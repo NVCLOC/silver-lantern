@@ -3,12 +3,22 @@
 Cross-thread coordination. Changes to the shared contract require review by both threads.
 
 ## Pending
-- [ ] Platform: prove warm restart completes startup (or document irreducible failure).
+- [ ] Platform: prove warm restart completes startup (or document irreducible failure). (M4)
+- [ ] Platform: `DRAW=0` isolation test (distinguish Canon freeze vs. our band write).
 - [ ] Platform: provide `platform_free_ram()` measurement on hardware.
 - [ ] Platform: provide `platform_frame_available()` decision (likely 0 on 30D).
 - [ ] Photography: complete host simulator and 320x240 preview renderer.
 - [ ] Photography: preview-to-final consistency tests.
 - [ ] Both: review platform contract v0.1; bump version on breaking changes.
+
+## Completed (M3)
+- [x] Runtime failure diagnosis: `docs/RUNTIME_FAILURE_DIAGNOSIS.md`.
+- [x] Evidence matrix (8+1 candidate causes ranked).
+- [x] Memory reconciliation: VxWorks pool ≈1.39 MB.
+- [x] Boot-flag address confirmed [RE]: 0xF8000004.
+- [x] Emulator [EMU] reproduced end-to-end.
+- [x] Skeptic M3 review: `docs/SKEPTIC_REVIEW_M3.md` (conditional).
+- [x] m3_checks.py + SL_DRAW_BANDS + R-15 + instrumentation.
 
 ## Completed
 - [x] Platform contract v0.1 drafted.
