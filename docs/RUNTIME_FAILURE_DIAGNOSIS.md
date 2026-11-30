@@ -1,0 +1,109 @@
+# Runtime Failure Diagnosis — Silver Lantern (M3)
+
+Baseline commit: `aecbfb2`. Prepared 2026-11-30. Scope: offline only; physical camera testing remains paused.
+
+## 1. Reproduced offline verification
+
+| Check | Result | How |
+|---|---|---|
+| Engine tests (`make test`) | **38 passed, 0 failed** | `engine/tests/run` |
+| ARM cross-compile (`make cross`) | **OK** (6 sources) | `arm-none-eabi-gcc` |
+| Runtime build (`payload/runtime/build.sh`) | **OK**, 1834 B (< 8192 B reserve) | size guard added |
+| Emulator (`tools/emu_boot.py`) | **Reproduces [EMU] claim**: 21 IO writes, DMA src=0xFFB58FD0 dst=0x1900 len=0xD5F0, jumped to clone r0=2, 0 pages stray RAM writes; clone vs ROM: all `bl` targets identical except the 2 intended changes | requires `item1_MAIN_FIRMWARE.bin` (not the decrypted FIR) |
+| Boot-flag address | **Confirmed [RE]**: `EnableBootDisk`/`DisableBootDisk` (0xFF9373C8/0xFF9374AC) compute r6=0xF8000004 and write 0xFFFFFFFF/0 | `tools/m3_bootflag*.py` |
+| usrInit integrity words | **Confirmed [RE]**: 0xFF810C0C=0xE1A03000, 0xFF810C18=0xE59F0040, 0xFF810C60=0xFF810A10 | `tools/chk_romwords.py` (on MAIN_FIRMWARE) |
+| Display shadow table addresses | **Confirmed [RE]**: 0x0001B7D8 and 0x0001BAC8 have ROM pool_refs (2 each); 0x00008B44 has 20 refs | `tools/m3_disp.py` |
+| Pool size | **Reconciled**: VxWorks pool = [0x2CE70, 0x180000) ≈ 1.39 MB (kernelInit args). Canon heap/image buffers = [0x200000, 0x800000) and 0x800000+ are separate | `tools/m3_mem*.py` |
+
+## 2. Unresolved M2 findings — status
+
+| Finding | Status |
+|---|---|
+| Status contradictions (ROADMAP/PROJECT_STATE/PHYSICAL_VALIDATION) | **Fixed** (commit aecbfb2) |
+| `bl_match` tests sibling-body (5D/400D) constants | **Open** — unverifiable offline (0xFFFF8AE0/0xFFFF89F0 are in bootloader region not in MAIN_FIRMWARE); labelled "sibling comparison only" |
+| No image-size guard | **Fixed** (build.sh) |
+| Shallow integrity gate (3 words) | **Open** — accepted as minimal gate; could be strengthened |
+| `emu_boot.py` not committed | **Fixed** (committed) |
+| M1/M2 Skeptic passes waived | **Partially addressed** — retroactive M2 done; M1 full report still not recovered |
+| No RISK_REGISTER entries for crash/non-functional restart | **Fixed** (R-13, R-14) |
+| Uncommitted task.c edit / crash incident | **Fixed** — logged in VERIFICATION M2 |
+| Pool size unverified | **Fixed** — reconciled (see §4) |
+| Boot-flag/bootloader addresses unverified | **Partially** — boot-flag confirmed; bootloader entries unverifiable offline |
+
+## 3. Eliminated unsupported assumptions
+
+- **"Pool ~1.3 MB" vs "heap ~6 MB"**: not contradictory. VxWorks kernel pool ≈ 1.39 MB (`[0x2CE70, 0x180000)`); Canon's own heap/image buffers occupy `[0x200000, 0x800000)` and above. Both statements are correct for different regions. RISK_REGISTER R-11 and HARDWARE_MAP §3/§5 should be read with this distinction.
+- **Boot-flag address 0xF8000004**: confirmed by the actual `EnableBootDisk`/`DisableBootDisk` routines in the 30D ROM (they compute r6 = 0xF8000004 and write 0xFFFFFFFF/0). Previously [RE] from event-proc table; now [RE] with direct code evidence.
+- **usrInit location 0xFF810B6C and integrity words**: confirmed on MAIN_FIRMWARE.
+- **Display shadow tables 0x1B7D8/0x1BAC8**: confirmed referenced by ROM.
+- **Unsupported retained**: 0xFFFF8AE0/0xFFFF89F0 (bootloader region, not in image), display buffer address (runtime-set), `create_task_cmd_shell` offset (unpinned).
+
+## 4. Memory reconciliation
+
+```
+VxWorks pool:  [0x0002CE70, 0x00180000)  ≈ 1.39 MB   (kernelInit args r2..r3)
+Canon heap:    [0x00200000, 0x00800000)  ≈ 6.0 MB     (image buffers / Canon allocs)
+Image buffers: [0x00800000, ...)                      (uncached 0x10800000+)
+Our reserve:   [0x0017E000, 0x00180000)  = 8 KB      (subtracted from pool top)
+```
+
+The 8 KB reserve removes 0.6% of the pool. The 64 KB reserve removed 4.6%. Pool exhaustion is therefore **not strongly supported** by the reserve sizes alone; Canon's app allocates from this pool during startup, but a 4.6% reduction is unlikely to be the sole cause of a total startup failure. This weakens (but does not disprove) the pool-exhaustion hypothesis.
+
+## 5. Emulator fidelity and limitations
+
+**Covers:** warm-reset block transcription (verified 48/48 insns identical to ROM 0xFF81017C), cold-boot .data copy (0xFFB58FD0→0x1900, 0xD5F0 B), usrInit clone with 2 intended changes, branch retargeting, r0=2 hand-off. IO writes match Canon's reset values (21 writes).
+
+**Does NOT cover:** CP15 (skipped), Canon's app layer (usrRoot returns only after app init in real life but emulator stops at clone entry), input/display hardware, pool allocation behaviour, timing, thermal. **Any late-manifesting transcription error or app-init failure is invisible to the emulator.** [EMU] must not be promoted to [EXEC]-equivalent for app startup.
+
+## 6. Evidence matrix — possible causes of failed startup
+
+| # | Hypothesis | Supporting evidence | Contradicting evidence | Verdict |
+|---|---|---|---|---|
+| 1 | VxWorks pool exhaustion (reserve too big) | Test A (64 KB) worse than A2 (8 KB) | Reserve is 0.6–4.6% of 1.39 MB pool; A2 still frozen despite tiny reserve; no measurement of free pool | **Weakly supported** |
+| 2 | Power/input sub-MCU still in firmware-update mode | Input non-responsive in A2; menu appeared | No evidence the sub-MCU is involved; display came up (so some init succeeded); many alternative causes | **Unsupported** (no evidence) |
+| 3 | Warm-reset transcription error (late) | App never fully starts; emulator doesn't cover app layer | Task ran (3 blinks) and display came up in A2, so early boot works; no specific transcription error found | **Possible, unverified** |
+| 4 | Canon app init incomplete / task not started | No capture files (FIO never available); menu frozen | Display came up, so partial init succeeded | **Possible** |
+| 5 | Our task starving CPU (prio 0x19, 30 s sleep + bitmap scan) | Test S crashed during 86400-byte probe | A2 (no heavy probe) still frozen; prio 0x19 is mid-range, Canon uses it for CFTestTask | **Weakly supported** (crash was probe-specific) |
+| 6 | FIO/filesystem unavailable (expected) | No capture files in A/A2 | This is a known consequence of warm restart, not a root cause | **Expected, not causal** |
+| 7 | ROM address errors in task.c | bl_match reads unverifiable bootloader constants | Only affects task.c reads, not boot; menu/freeze happens before task runs | **Not causal for startup failure** |
+| 8 | Display buffer / input init gated on a state the updater leaves set | Frozen menu (visible but unresponsive) | Display working implies framebuffer exists; input could be polled differently | **Possible** |
+
+**Ranking by evidence:** (3) and (4) are the most plausible but unverified; (1) is weakly supported; (2) is unsupported; (5) is weak; (6) expected; (7) not causal.
+
+## 7. Compatibility validation strengthened
+
+- `tools/m3_checks.py` (new): automated offline checks — integrity words, boot-flag address, pool-size derivation, emulator reproducibility prerequisites. Run before any hardware test.
+- `payload/runtime/build.sh`: image-size guard (≤ 8192 B) added.
+- `tools/emu_boot.py`: committed and documented to require `item1_MAIN_FIRMWARE.bin`.
+- Boot-flag address upgraded from [RE] (table) to [RE] (direct function disassembly).
+
+## 8. Offline regression tests
+
+- `tools/m3_checks.py` — asserts ROM words, addresses, pool arithmetic, file presence. Exits non-zero on any failure.
+- Engine tests — 38 passed, 0 failed (unchanged; no engine work this milestone).
+- Emulator — reproduced [EMU] claim end-to-end.
+
+## 9. Preserved artifacts
+
+- `artifacts/recovered_scratchpad/` (git-ignored) — firmware, keys, RE dumps, emulator, scans.
+- `tools/emu_boot.py`, `tools/m3_*.py`, `tools/chk_pkgs.py` — committed.
+- `docs/SKEPTIC_REVIEW_2026-11-30.md` — committed.
+
+## 10. Remaining uncertainties
+
+- Whether the warm-restart approach can ever yield normal operation (vs. a different bring-up).
+- Actual cause of frozen startup (pool vs. transcription vs. app init vs. input state).
+- Whether `platform_frame_available()` can ever return 1 on 30D (full-field readout unproven).
+- Display buffer address (runtime-set; not found).
+- Whether SL_FP_* fingerprint distinguishes 1.0.4/1.0.5 from 1.0.6.
+
+## 11. Acceptance criteria (next hardware milestone)
+
+A warm-restart test counts as passing **only** if, after our code runs:
+1. The camera reaches the normal shooting screen (not a frozen menu).
+2. Shutter button, dial, and menu navigation are responsive.
+3. A capture file (CR2 or JPEG) is written and readable.
+4. Recovery is clean (battery removal → normal boot, still 1.0.6).
+5. The cause of any prior failure is documented with measured evidence, not hypothesis.
+
+Until then: `[EXEC]` remains scoped to the volatile diagnostic only; no bootflag/NVRAM work (R-01, M4).

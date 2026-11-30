@@ -1,0 +1,40 @@
+# Platform State — Silver Lantern (Thread A)
+
+## Status (2026-11-30, baseline aecbfb2)
+- `[EXEC]` established **only** for the volatile diagnostic payload (`30D00107.FIR`).
+- Resident runtime (warm restart) exercised twice; **did not complete startup** (frozen menu / black LCD). Not functional.
+- Physical testing **paused**.
+
+## Active tasks (M3 runtime integration diagnosis)
+1. Reproduce offline verification (engine tests, ARM cross, build, emulator).
+2. Reconcile memory map / pool estimates (RISK_REGISTER vs HARDWARE_MAP).
+3. Review emulator fidelity and limitations.
+4. Evidence matrix for each possible cause of failed startup.
+5. Strengthen compatibility validation and automated memory-bound tests.
+6. Offline regression tests for identified defects.
+7. Retroactive Skeptic review of the diagnosis.
+
+## Outstanding defects (from VERIFICATION / Skeptic M2)
+- D-01: Status contradictions across control docs (partially fixed).
+- D-02: `bl_match` tests sibling-body (5D/400D) constants on 30D hardware.
+- D-03: No image-size guard (fixed in build.sh).
+- D-04: Integrity gate shallow (3 usrInit words).
+- D-05: `emu_boot.py` not committed (fixed).
+- D-06: M1/M2 Skeptic passes waived; unanswered findings.
+- D-07: No RISK_REGISTER entries for probe crash / non-functional restart (fixed R-13/R-14).
+- D-08: Uncommitted task.c edit / crash incident not formally logged (logged in VERIFICATION M2).
+- D-09: Pool size unverified ("~1.3 MB" vs ~6 MB heap).
+- D-10: Boot-flag / bootloader entry addresses unverified on 30D.
+
+## Dependencies on photography thread
+- Platform contract v0.1 published; photography may begin host-side against test doubles.
+- Frame acquisition on 30D remains unproven; photography must treat `has_live_view=0`.
+
+## Test results
+- Engine: 38 passed, 0 failed (host). ARM cross: OK.
+
+## Remaining uncertainties
+- Cause of frozen startup (pool vs. sub-MCU vs. transcription) — unmeasured.
+- Whether warm-restart approach is viable at all.
+- Display buffer address unknown.
+- Boot-flag location unverified.
