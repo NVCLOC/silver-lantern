@@ -73,7 +73,7 @@ test (R-15 / SL_DRAW_BANDS=0). See `docs/SKEPTIC_REVIEW_M3.md`.
 | 6 | FIO/filesystem unavailable (expected) | No capture files in A/A2 | This is a known consequence of warm restart, not a root cause | **Expected, not causal** |
 | 7 | ROM address errors in task.c | bl_match reads unverifiable bootloader constants | Only affects task.c reads, not boot; but freeze could be caused by task's own heuristic writes (see #9) | **Unverified (withdrawn per Skeptic M3)** |
 | 8 | Display buffer / input init gated on a state the updater leaves set | Frozen menu (visible but unresponsive) | Display working implies framebuffer exists; input could be polled differently | **Possible** |
-| 9 | Heuristic buffer write corrupts RAM / overwrites the menu | `task.c` writes bands into a buffer selected by a 64-byte distinct-nibble heuristic for 30 iterations; plausible cause of freeze and crash | Could be tested by `DRAW=0` build (R-15) | **Unexamined, high priority** |
+| 9 | Heuristic buffer write corrupts RAM / overwrites the menu | DRAW=0 isolation test (2026-11-30): freeze still occurs with zero framebuffer writes | **Ruled out** (measured) | **Not causal** |
 
 **Ranking by evidence:** (3) and (4) are the most plausible but unverified; (1) is weakly supported; (2) is unsupported; (5) is weak; (6) expected; (7) not causal.
 
@@ -95,6 +95,35 @@ test (R-15 / SL_DRAW_BANDS=0). See `docs/SKEPTIC_REVIEW_M3.md`.
 - `artifacts/recovered_scratchpad/` (git-ignored) — firmware, keys, RE dumps, emulator, scans.
 - `tools/emu_boot.py`, `tools/m3_*.py`, `tools/chk_pkgs.py` — committed.
 - `docs/SKEPTIC_REVIEW_2026-11-30.md` — committed.
+
+## 9a. DRAW=0 isolation test result (2026-11-30, controlled hardware run)
+
+Candidate: `artifacts/candidates/draw0/30D00107.FIR` (SHA 361de548…, DRAW=0).
+Result: menu still comes up frozen, ~2 min to menu, no error codes, clean recovery
+(battery removal → normal boot, still 1.0.6).
+
+**Conclusion: our heuristic framebuffer writes are ruled out as the cause of the freeze.**
+The freeze is in Canon's own startup path or in our boot/transcription/input state.
+Hypothesis 9 (heuristic buffer write) → NOT causal. R-15 remains open for the read-only
+probe risk but the write risk is cleared.
+
+## 9b. Strategic pivot: abandon warm-restart, adopt cache-hook (standard ML approach)
+
+Three warm-restart tests (A, A2, S-DRAW0) all failed to restore normal operation.
+The freeze is independent of our display writes. The warm-restart approach is not viable.
+
+Pivot: use the standard ML cache_hack approach — hook into Canon's normal boot without
+restarting firmware. Offline analysis found the hook point:
+
+- Canon's `usrRoot` calls `0xFF8104B0` → `0xFF8112E4`, which creates the "Startup"
+  task via `CreateTask("Startup", 0x19, 0x2000, 0xFF810F9C, 0)` at `0xFF811328`.
+- Hook point: `0xFF811328` (bl CreateTask). Patch I-cache to redirect to our init,
+  which creates our task then calls the original CreateTask for "Startup".
+- This requires: I-cache locking setup, bootflag (persistent, M4 authorization) or
+  FIR-each-boot, and a resident payload (not the 8 KB one-shot).
+
+This avoids the warm-restart freeze entirely. Offline work: plan the I-cache patch,
+find the cache lock/unlock routines, design the resident payload layout.
 
 ## 10. Remaining uncertainties
 

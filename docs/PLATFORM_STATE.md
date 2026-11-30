@@ -1,21 +1,22 @@
 # Platform State — Silver Lantern (Thread A)
 
-## Status (2026-11-30, baseline bd432e2)
+## Status (2026-11-30, baseline 97e3c68)
 - `[EXEC]` established **only** for the volatile diagnostic payload (`30D00107.FIR`).
-- Resident runtime (warm restart) exercised twice; **did not complete startup** (frozen menu / black LCD). Not functional.
-- M3 diagnosis complete: `docs/RUNTIME_FAILURE_DIAGNOSIS.md` (evidence matrix, memory reconciliation, emulator limits).
-- Boot-flag address confirmed [RE] (0xF8000004) via EnableBootDisk/DisableBootDisk disassembly.
-- VxWorks pool reconciled: [0x2CE70, 0x180000) ≈ 1.39 MB (kernelInit args).
-- Physical testing **paused**.
+- Warm-restart approach: tested 3 times (A, A2, S-DRAW0); **all failed** (frozen menu / black LCD). DRAW=0 ruled out our band drawing as cause.
+- **Strategic pivot**: abandon warm-restart; adopt standard ML cache_hack approach (hook at 0xFF811328 "Startup" task creation). Offline hook point found.
+- M3 diagnosis complete + DRAW=0 isolation result recorded.
+- Boot-flag address confirmed [RE] (0xF8000004).
+- VxWorks pool reconciled: [0x2CE70, 0x180000) ≈ 1.39 MB.
+- Physical testing: controlled DRAW=0 test completed (clean recovery); paused pending next approach.
 
-## Active tasks (M3 — complete; M4 pending Skeptic sign-off)
-1. [x] Reproduce offline verification (engine tests, ARM cross, build, emulator).
-2. [x] Reconcile memory map / pool estimates.
-3. [x] Review emulator fidelity and limitations.
-4. [x] Evidence matrix for each possible cause of failed startup.
-5. [x] Strengthen compatibility validation and automated memory-bound tests.
-6. [x] Offline regression tests for identified defects (`tools/m3_checks.py`).
-7. [~] Retroactive Skeptic review of the diagnosis (in progress).
+## Active tasks (M4 prep — cache-hook approach)
+1. [x] DRAW=0 isolation test completed (freeze not from band drawing).
+2. [x] Hook point found: 0xFF811328 (bl CreateTask for "Startup" task).
+3. [ ] Design I-cache patch and resident payload layout (offline).
+4. [ ] Find cache lock/unlock routines in 30D ROM.
+5. [ ] Plan bootflag integration (M4 authorization gate).
+6. [ ] Update emulator to model cache-hook path (optional).
+7. [ ] Skeptic review of cache-hook design before hardware test.
 
 ## Outstanding defects (from VERIFICATION / Skeptic M2)
 - D-01: Status contradictions across control docs (partially fixed).
