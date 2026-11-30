@@ -1,0 +1,10 @@
+# Kodak T-Max 3200 (B&W) — inspired approximation (uncalibrated). Silver Lantern.
+name TMax3200
+is_bw 1
+contrast 1.05
+shadow_lift 0.26
+highlight_soft 0.62
+push_pull 1.0
+grain_intensity 0.48
+grain_size 1.6
+luma_nr 0.12

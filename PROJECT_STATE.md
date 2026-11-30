@@ -1,0 +1,105 @@
+# PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
+
+_Last updated: 2026-11-30_
+
+Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
+Canon EOS 30D, plus a host-side computational-photography engine shared between the
+camera and offline development. It is **not** a full Magic Lantern port; it reuses the
+existing DIGIC II/VxWorks runtime work (ML 5Dc port, 400plus, 350D boot tooling) and
+adds a film-simulation / multiple-exposure / low-light / live-view layer on top.
+
+## Verification legend
+
+Every claim in this repo carries one of these tags. Never promote a lower tag to a
+higher one without the stated evidence (see `VERIFICATION.md`).
+
+- `[SRC]`   source code implemented (compiles).
+- `[HOST]`  host unit/integration test passed on a PC.
+- `[EMU]`   runs under QEMU / firmware emulation.
+- `[EXEC]`  custom code demonstrably executed on a physical EOS 30D.
+- `[FEAT]`  a camera feature demonstrably works on a physical EOS 30D.
+- `[PHOTO]` photographic image quality validated against reference captures.
+- `[RE]`    reverse-engineering fact derived from the firmware image (addresses, strings).
+- `[DOC]`   fact from vendor documentation / manuals.
+
+## Current status (one line)
+
+Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
+on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
+FIR is built and verified offline** `[HOST]` (payload load address `0x00800000` found;
+FIR packer proven byte-exact by round-tripping Canon's own FIR). **`[EXEC]` achieved
+2026-11-30, scoped to the volatile diagnostic only** (`30D00107.FIR` ran on the user's 30D;
+CF lamp heartbeat indicates our code ran past the fingerprint check). The *resident runtime*
+warm-restart path was exercised twice and **did not bring the camera to normal operation**
+(menu visible but frozen, or black LCD; no shooting). Physical testing is **paused** for
+consolidation, reproducible offline verification, and a retroactive Skeptic pass (see
+`VERIFICATION.md`, M2). No `[FEAT]`/`[PHOTO]`. Live View, film simulation, multiple
+exposure, and low-light remain the primary objectives.
+
+## Where each phase stands
+
+| Phase | Goal | Status |
+|------|------|--------|
+| 0 | Platform feasibility & loader | `[RE]` firmware decrypted/mapped; **payload load address `0x00800000` found**; `[HOST]` FIR packer validated (round-trip on Canon's FIR byte-exact) + diagnostic FIR built & verified. Camera on 1.0.6. **`[EXEC]`: diagnostic payload ran on hardware (2026-11-30), scoped to diagnostic only.** |
+| 1 | Live View feasibility | `[RE]`/`[DOC]` **answered on paper**: genuine sensor LV path exists in 30D ROM; Canon only ever shipped it as a 5x/10x cropped 30 s focus aid. Full-field preview unproven; no hardware measurement yet. |
+| 2 | Minimal extension runtime | `[SRC]`/`[EXEC]` design + diagnostic payload; boot method reused from ML 5Dc. **Warm restart exercised twice; did not complete startup** (menu frozen / black LCD; no shooting). Not functional. Physical testing paused. |
+| 3 | Film simulation engine | `[SRC]`/`[HOST]` host engine + 13 profiles + tests. The genuinely finished, verifiable part. |
+| 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
+| 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
+| 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
+| 7 | UI | `[SRC]` menu model + LCD layout; render pending `[EXEC]`. |
+| 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
+
+## The two foundational answers (Execution Directive §17)
+
+1. **Can an existing extension-loading architecture be adapted to the 30D?**
+   **Yes, on paper.** The 30D is DIGIC II + VxWorks 5.5.1, ROM at `0xFF810000`, ModelID
+   `0x80000234`, FIR "fw2" container (same family as 400D/5D). The ML **5Dc port**
+   (DIGIC II/VxWorks, `platform/unmaintained/5DC.111`) and the **40D** `cache_hack` boot
+   method are the correct bases to adapt; the 350D/5Dc bootflag enabler gives persistent
+   `AUTOEXEC.BIN` booting. The 30D ROM even contains `EnableBootDisk`/`DisableBootDisk`
+   event procedures. **But ML never completed a 30D port**, and no one has shown code
+   running on a 30D. So this is *feasible and well-scaffolded*, not *proven*. See
+   `HARDWARE_MAP.md`, `RESEARCH.md`.
+
+2. **Can the 30D provide genuine continuous sensor readout for composition?**
+   **Partially.** The 30D 1.0.6 ROM contains the full `LiveviewImagePass` engine and a
+   `SetLvFrameRateTime` event procedure (sets a 50-unit frame interval) — the *same*
+   binary code Canon shipped in the 20D/20Da (whose 2.0.3 updates are byte-identical).
+   Canon exposed it on the 20Da only as **FC1 (5×, ≈4 % center crop) / FC2 (10×, ≈1 %)**,
+   mirror-up, shutter-open, manual-focus, **≤30 s** focus aid. So a *sensor* live image is
+   reachable; a *full-field composition* preview at 320×240/15fps is **not yet
+   demonstrated** and may be gated by the cropped readout mode. See Phase 1 in `ROADMAP.md`
+   and `RISK_REGISTER.md` R-07.
+
+## Immediate next actions
+
+- [x] Skeptic review of the Phase 0/1 evidence (M0, 2026-11-30) — done; found and fixed a
+      broken anti-brick identity gate + address/doc precision errors (`VERIFICATION.md`).
+- [x] Retroactive Skeptic review of runtime integration (M2, 2026-11-30) — done; warm
+      restart is not functional; causes are hypotheses, not findings (`VERIFICATION.md`).
+- [x] Host film engine built and test suite run: `38 passed, 0 failed`; ARM cross-compile OK.
+- [x] Research artifacts recovered from temp scratchpad into `artifacts/` (git-ignored).
+- [ ] Pin 30D address provenance (boot flag, bootloader entries, display shadow table,
+      `create_task_cmd_shell`) on a ROM dump; replace sibling-body constants in `bl_match`.
+- [ ] Make the emulator claim reproducible: commit `tools/emu_boot.py`, automate clone-vs-ROM
+      check, add image-size guard to `build.sh` (done).
+- [ ] Instrument the warm-restart path to report pool free and last successful stage, so the
+      cause of the frozen startup is measured, not hypothesized.
+- [ ] Re-run the warm restart only after the cause is identified and the Skeptic signs off;
+      acceptance = camera boots and shoots normally after our code runs (R-01, M4).
+
+## What is explicitly NOT done / NOT claimed
+
+- `[EXEC]` is established **only for the volatile diagnostic payload** (2026-11-30). The resident
+  runtime is **not** functional: two warm-restart tests failed to bring the camera to normal
+  operation (menu frozen / black LCD; no shooting, no capture files).
+- No `[FEAT]` or `[PHOTO]` claim exists. Film profiles are *inspired approximations*, uncalibrated.
+- Live View is **not** declared working; only its underlying ROM path is proven to exist (no
+  hardware measurement of readout window, fps, or thermal limit).
+- The flasher/bootloader load address is found (`0x00800000`); the exact `taskCmdShell` hook
+  offset and boot-flag location for the 30D are **not yet pinned** (sibling values are templates).
+- The runtime identity fingerprint (`stubs_30d_106.h` `SL_FP_*`) is verified only against the
+  extracted MAIN_FIRMWARE image; it is not confirmed to distinguish 1.0.4/1.0.5 from 1.0.6.
+  Gate fails safe until then.
+- Black screen / LED activity is **not** evidence of successful runtime integration (Skeptic M2).

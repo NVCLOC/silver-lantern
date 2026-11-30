@@ -1,0 +1,16 @@
+# Kodak Portra 400 — inspired approximation (uncalibrated). Silver Lantern.
+name Portra400
+wb_r 1.05
+wb_g 1.00
+wb_b 1.01
+ccm 1.07 -0.05 -0.02  -0.03 1.06 -0.03  -0.01 -0.06 1.07
+contrast 0.90
+shadow_lift 0.22
+highlight_soft 0.72
+saturation 0.95
+grain_intensity 0.18
+grain_size 1.1
+halation_intensity 0.14
+halation_radius 3.5
+chroma_nr 0.14
+luma_nr 0.08

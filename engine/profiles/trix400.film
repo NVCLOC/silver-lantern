@@ -1,0 +1,9 @@
+# Kodak Tri-X 400 (B&W) — inspired approximation (uncalibrated). Silver Lantern.
+name TriX400
+is_bw 1
+contrast 1.12
+shadow_lift 0.14
+highlight_soft 0.55
+grain_intensity 0.30
+grain_size 1.3
+luma_nr 0.06

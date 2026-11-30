@@ -1,0 +1,16 @@
+# Kodak Ektar 100 — inspired approximation (uncalibrated). Silver Lantern.
+name Ektar100
+wb_r 1.03
+wb_g 1.00
+wb_b 1.00
+ccm 1.14 -0.08 -0.06  -0.05 1.10 -0.05  -0.03 -0.10 1.13
+contrast 1.10
+shadow_lift 0.06
+highlight_soft 0.50
+saturation 1.22
+grain_intensity 0.06
+grain_size 1.0
+halation_intensity 0.08
+halation_radius 2.5
+chroma_nr 0.08
+luma_nr 0.04

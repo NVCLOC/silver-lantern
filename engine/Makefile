@@ -1,0 +1,44 @@
+# Silver Lantern host engine build. GPLv2.
+#  make            -> build host CLI `sl` and the test runner
+#  make test       -> build + run the test suite
+#  make cross      -> cross-compile the engine objects for ARM (DIGIC II sanity)
+#
+# The engine sources are portable C89/C99; the same files compile for the camera.
+
+CC      ?= cc
+CFLAGS  ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
+LDLIBS  := -lm
+
+SRC := src/color.c src/image.c src/film.c src/grain.c src/expo.c \
+       src/denoise.c src/profile_io.c
+OBJ := $(SRC:.c=.o)
+
+all: sl tests/run
+
+sl: cli.c $(OBJ)
+	$(CC) $(CFLAGS) -o $@ cli.c $(OBJ) $(LDLIBS)
+
+tests/run: tests/run.c $(OBJ)
+	$(CC) $(CFLAGS) -o $@ tests/run.c $(OBJ) $(LDLIBS)
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+test: tests/run
+	./tests/run
+
+# ARM cross sanity: proves every engine source compiles for armv5te soft-float
+# (the DIGIC II target). PPM file I/O (image.c) is host-only; on the camera it is
+# replaced by Canon FIO_*, so it is excluded here.
+CROSS ?= arm-none-eabi-gcc
+CROSS_SRC := src/color.c src/film.c src/grain.c src/expo.c src/denoise.c src/profile_io.c
+cross:
+	@ok=0; for f in $(CROSS_SRC); do \
+	  $(CROSS) -march=armv5te -mfloat-abi=soft -std=c99 -Wall -c $$f -I src -o /tmp/$$(basename $$f .c).arm.o \
+	    && echo "  $$f OK" || { echo "  $$f FAIL"; exit 1; }; done; \
+	echo "ARM build OK"
+
+clean:
+	rm -f sl tests/run $(OBJ) tests/*.o
+
+.PHONY: all test cross clean

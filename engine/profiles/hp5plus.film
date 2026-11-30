@@ -1,0 +1,9 @@
+# Ilford HP5 Plus (B&W) — inspired approximation (uncalibrated). Silver Lantern.
+name HP5Plus
+is_bw 1
+contrast 1.04
+shadow_lift 0.18
+highlight_soft 0.60
+grain_intensity 0.28
+grain_size 1.3
+luma_nr 0.06

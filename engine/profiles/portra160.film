@@ -1,0 +1,16 @@
+# Kodak Portra 160 — inspired approximation (uncalibrated). Silver Lantern.
+name Portra160
+wb_r 1.04
+wb_g 1.00
+wb_b 1.02
+ccm 1.06 -0.04 -0.02  -0.03 1.05 -0.02  -0.01 -0.05 1.06
+contrast 0.92
+shadow_lift 0.18
+highlight_soft 0.70
+saturation 0.92
+grain_intensity 0.10
+grain_size 1.0
+halation_intensity 0.10
+halation_radius 3.0
+chroma_nr 0.10
+luma_nr 0.05

@@ -1,0 +1,84 @@
+# RESEARCH — prior art, reuse, and the Live View question
+
+## 1. Reusable projects (surveyed, licensed, cloned)
+
+| Project | Camera / OS | What we reuse | License |
+|---|---|---|---|
+| **Magic Lantern** `vxworks` branch, `platform/unmaintained/5DC.111` | 5D Classic, DIGIC II / VxWorks | Boot structure (`init.c`: cache-lock, `create_task_cmd_shell` hijack, `ml_init_task`), DryOS/VxWorks glue, `FIO_*`, `bmp_*`, menu/task model | GPLv2 |
+| **Magic Lantern** `platform/40d` | 40D, VxWorks | `cache_hack` boot method (the canonical DIGIC II/VxWorks loader) | GPLv2 |
+| **frantony/magic-lantern** `installer/5DC.111/build_scripts/eos_tools_v11` | DIGIC II | FIR decrypt/dissect/checksum tooling (`decrypt_fw1/fw2`, `dissect_fw2`, `assemble_fw`, `eos_fsum`) | GPLv2 / forum tools |
+| **400plus** | 400D, VxWorks | VxWorks libc shims, menu/scripting patterns, intermediate-ISO & AutoISO ideas, firmware stub style | GPLv2 |
+| **350D extra-features** (`sporadic-a`) | 350D, VxWorks | `bootflg2` BOOTDISK-flag enabler reference (read/write bootflag via bootloader routines, LED status protocol) | forum code |
+
+See `THIRD_PARTY_LICENSES.md`. We adapt the DIGIC II/VxWorks runtime rather than porting a
+newer DryOS Magic Lantern, per the mission directive — the 30D is VxWorks, like the 5Dc/40D.
+
+## 2. Loader feasibility — answered
+
+- The ML wiki / 30D forum thread (coutts, a1ex, 2012–2015) lays out the exact recipe:
+  extract FIR → map firmware → adapt 40D `cache_hack` boot → hook first task → enable
+  bootflag → dump ROM (`0xFF810000`–`0xFFFFFFFF`). We have completed **extract + map**;
+  the thread shows **no one ever completed boot/exec on a 30D**. Multiple owners
+  volunteered (2012–2015); webflunkie got as far as extracting the 1.0.6 FIR and starting
+  static analysis, then the thread went cold.
+- The **5Dc** (same SoC/OS) *did* reach demonstrated code execution (coutts, 2012: LED
+  blink from a signed FIR, then cache-hook boot). That is our proof-of-concept that the
+  DIGIC II/VxWorks loader class works; the 30D just has not had it applied.
+- Distinction we hold firmly: **extraction ≠ analysis ≠ demonstrated execution.** We have
+  the first two for the 30D, the third only for sibling cameras.
+
+## 3. The Live View question — the decisive finding
+
+**Question:** does the 30D have the 20Da's genuine sensor live view underneath?
+
+**Evidence gathered:**
+
+1. **20Da manual** `[DOC]` (`eos20da.pdf`, Canon 2005): Live View = two modes,
+   **FC1 (5× magnification, ≈4 % of the image center on the LCD)** and **FC2 (10×, ≈1 %)**.
+   Mechanism: mirror locks up, shutter opens, image shown on LCD *only while the shutter
+   button is fully pressed*; **focus must be set within 30 s or noise rises**; manual focus
+   only; you **cannot shoot** in FC1/FC2; it is a focus aid for astrophotography, not a
+   composition preview. The host PC shows the camera as "EOS 20D".
+
+2. **Firmware** `[RE]`: the 20D and 20Da 2.0.3 updates are **byte-identical**. The live-view
+   engine (`LiveviewImagePass`, `SetLvFrameRateTime`, `[MC] LView Sw`) is present in **both**
+   — and in the **30D 1.0.6** ROM as well. So the 20Da's live view is **not** a different
+   firmware build; the same code ships on the plain 20D (where the FC menu is not exposed)
+   and on the 30D.
+
+3. **Forum consensus** (POTN/ML/CloudyNights) correctly says "the 20Da is a hardware-modified
+   20D; the IR filter differs." That is true for the *astrophotography* purpose. But the
+   **live-view code itself is firmware**, present on non-modified bodies. The gating of the
+   FC menu is a configuration/strap/menu matter, not a missing code path.
+
+**Conclusion (Phase 1):** a *genuine sensor live image* is reachable on the 30D through its
+own ROM's `LiveviewImagePass` path — this is far stronger than "DIGIC II might be able to."
+**But** the only readout mode Canon ever exercised is a **center-cropped 5×/10× magnified
+focus view, time-limited (~30 s), manual-focus, non-capturing.** A **full-field 320×240
+composition preview at ≥5 fps, sustained, without cycling the shutter** is **not
+demonstrated** and is the open risk (R-07). Our plan:
+
+- First `[EXEC]`: register a handler and call `SetLvFrameRateTime`/the LV start proc, confirm
+  frames land in a RAM buffer, and measure the *actual* readout window (full field vs crop),
+  frame rate, and thermal/time limit **before** claiming compositional Live View.
+- If only cropped readout is available, investigate whether repeated reduced-area reads can
+  be stitched, or whether a reduced-res full-frame mode exists in the TG tables
+  (`SelectTgTable`), **before** declaring full-field LV infeasible.
+- We will **not** silently substitute a simulated preview for Live View. If full-field proves
+  impossible, the limitation will be documented with the specific readout-mode evidence.
+
+## 4. Low-light reality check `[RE]`/`[DOC]`
+
+- The 30D's top native setting behaves as ISO 1600 with +1 stop **digital** gain
+  (`EnableDigitalGain`/`SetDefIso` path), matching the long-standing forum observation.
+  Real extra analog sensitivity is unlikely; extended ISO ≥3200 must be honest *digital*
+  push + calibrated denoise, labelled as such in UI and EXIF (mission §10).
+- The ROM exposes `SelectAfeGainIso`/`SetAfeGain` — we will characterize whether any
+  additional *analog* AFE gain step exists via controlled RAW tests before promising it.
+
+## 5. Open research threads
+
+- Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
+- Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
+  LUT hardware for Phase 3 instead of a pure software pipeline.
+- Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).

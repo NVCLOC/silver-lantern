@@ -1,0 +1,17 @@
+# Kodak Gold 200 — inspired approximation (uncalibrated). Silver Lantern.
+name Gold200
+wb_r 1.08
+wb_g 1.00
+wb_b 0.94
+ccm 1.10 -0.06 -0.04  -0.02 1.04 -0.02  -0.02 -0.08 1.10
+contrast 0.98
+shadow_lift 0.12
+highlight_soft 0.60
+saturation 1.08
+hue_shift 0.01
+grain_intensity 0.16
+grain_size 1.1
+halation_intensity 0.16
+halation_radius 3.0
+chroma_nr 0.12
+luma_nr 0.06

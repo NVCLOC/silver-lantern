@@ -1,0 +1,14 @@
+# Fujifilm Velvia 50 — inspired approximation (uncalibrated). Silver Lantern.
+name Velvia50
+wb_r 1.00
+wb_g 1.01
+wb_b 1.02
+ccm 1.18 -0.10 -0.08  -0.06 1.16 -0.10  -0.06 -0.12 1.18
+contrast 1.18
+shadow_lift 0.04
+highlight_soft 0.45
+saturation 1.35
+grain_intensity 0.05
+grain_size 1.0
+chroma_nr 0.06
+luma_nr 0.03

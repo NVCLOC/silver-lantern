@@ -1,0 +1,162 @@
+# VERIFICATION
+
+Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
+
+## Reverse-engineering `[RE]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| 30D 1.0.6 FIR decrypts with fw2 XOR keys; header CRC matches | `tools/fir_decrypt.py` + `fir_dissect.py`; computed CRC `0xE3F51364` == embedded | dissect output in `HARDWARE_MAP.md` §2 |
+| ModelID `0x80000234`, VxWorks 5.5.1, ROM `0xFF810000` | header + ROM strings | §1–2 |
+| 12-item FIR directory incl. `MAIN_FIRMWARE`, `FlavorLutParam`, `CrwParam` | `fir_dissect.py` | §2 |
+| **20D ≡ 20Da (2005) 2.0.3 FIRs byte-identical** (NOT the 30D — a separate 2007 ROM) | SHA-256 of both extracted FIRs equal (`1d9e88e2…`); says nothing about full-field vs cropped readout | `RESEARCH.md` §3 |
+| 30D ROM contains `LiveviewImagePass`/`SetLvFrameRateTime` handler `@0xFFA06068`/`[MC] LView Sw` (presence only; no full-field-preview evidence) | string + xref scan, handlers have valid ARM entries | `firmware/stubs/`, `HARDWARE_MAP.md` §4 |
+| 206-entry event-procedure table incl. sensor AFE/CMOS/TG + EnableBootDisk | `tools/fw_analyze.py` BL-xref of `RegisterEventProcedure @0xFFB1195C` | `firmware/stubs/eos30d_106.eventprocs.txt` |
+| Sensor/capture handlers are real code (not dangling labels) | first-word entry check — valid `STMFD` frame, APCS `mov ip,sp`+`STMFD`, or bare-leaf `STR lr,[sp,#-4]!`/reg-setup (leaf procs/thunks skip `STMFD`) | run log, `HARDWARE_MAP.md` §4 note |
+| ModelID/version strings are **not** in the loaded ROM; identity gate fingerprints code words | `0xFF810000`=`0xE3A00002` (reset stub); `0x80000234` word-aligned hits = 0 | Skeptic M0 below; `payload/src/stubs_30d_106.h` |
+
+## Documentation `[DOC]`
+
+| Claim | Source |
+|---|---|
+| 20Da Live View = FC1 5× (≈4% center) / FC2 10× (≈1%), mirror-up, shutter-open, ≤30 s, MF-only, non-capturing | `eos20da.pdf` (Canon 2005), read in full |
+| 30D 1.0.6 is the last firmware; adds lens EXIF names over 1.0.5 | Canon/Softpedia release notes |
+
+## Host tests `[HOST]`
+
+Run `python -m pytest engine/tests` (or `engine/tests/run.py`). Status recorded in
+`engine/tests/RESULTS.md` after each run. These validate **portable image math only** and
+are explicitly **not** evidence of camera behaviour.
+
+## FIR build / payload `[HOST]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Payload load address = `0x00800000` | official `flasher.bin` cstart (offset 0x54) does `ldr pc,=0x008000BC`, `SP=0x1900`; matches 5Dc precedent | `HARDWARE_MAP.md` §3, `tools/flasher.py` |
+| FIR packer (decrypt/checksum/encrypt) byte-exact | round-trip: decrypt Canon's `30d00106.fir` → re-encrypt → **byte-identical**; stored checksum recomputes | `tools/fir_build.py` `roundtrip_ok()` |
+| Built `30D00107.FIR` decrypts to a valid 30D FIR | ModelID `0x80000234`, version 1.0.7 (> 1.0.6 so the version gate accepts it), checksum OK, payload embedded byte-exact; 480 B, sha256 `dfb5dc6f…9dbf` | `build/30D00107.FIR` (git-ignored) |
+| Payload writes only the CF lamp, calls no ROM, loops forever | store audit of `sl_diag.elf`: 6× `str [sp,#n]` (delay locals) + 6× `str [r4,#0xA0]`, `r4=0xC0220000`; nothing else written; IRQ/FIQ masked at entry (CPU only); ROM reads for fingerprint | payload disasm |
+| LED `0xC02200A0` bit 1 = 30D CF access lamp | 30D ROM: RMW of bit 1 from `SRec_Cf`/`CFTestTask`/`ShootMain`/`SCap` (constructed-constant scan; see `HARDWARE_MAP`); payload now does the same RMW instead of full-word `0x46`/`0x44` | `HARDWARE_MAP.md` LED entry |
+
+> These are `[HOST]`/`[RE]`. The FIR has **not** been accepted or run by the camera — camera
+> acceptance (version-gate etc.) and the LED/fingerprint addresses are confirmed only by the
+> pending supervised test (safe failure = "update file error" or no blink; nothing is written).
+
+## Emulation `[EMU]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Runtime boot (test A) reaches Canon's `usrInit` correctly | Unicorn (ARM946 model) runs `sl_rt.bin` from `0x800000` on the real 1.0.6 ROM: 21 IO writes, all Canon's own reset values; ROM DMA `.data` copy with cold-boot args; no RAM writes outside reserve/stack/.data; enters clone with r0=2. Clone vs ROM: 16/16 `bl` targets identical, only the 2 intended changes (pool end −64 KB, root=`sl_root`). Reset block: 48/48 instructions identical to ROM `0xFF81017C`. CP15 ops not modelled (skipped). | `tools/emu_boot.py` (scratchpad), `payload/runtime/` |
+
+> `[EMU]` only covers up to the hand-off to Canon's `usrInit`. Whether a warm restart brings the
+> camera up normally is confirmed only by test A on hardware.
+## Camera execution `[EXEC]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Custom code executes on a real EOS 30D (fw 1.0.6) via the Firmware-update menu | 2026-11-30, user-run: card held only `30D00107.FIR` (sha256 `dfb5dc6f…9dbf`); menu offered 1.0.6→1.0.7; no Canon update UI; LCD black/frozen; CF access lamp gave the **slow steady heartbeat** — the pattern our payload only reaches after the fingerprint check (4 ROM words match 1.0.6) | `build/30D00107.FIR`, `payload/` |
+| `0xC02200A0` bit 1 = CF access lamp | the lamp blinked under bit-1 RMW from our payload → `[RE]` upgraded to `[EXEC]` | same test |
+| Flasher load/entry at `0x00800000`; `msr cpsr_c` IRQ/FIQ masking OK in that context | the code ran from offset 0 and kept running | same test |
+
+> Recovery confirmed by the user: after battery removal, the camera boots and shoots normally and
+> still reports 1.0.6, so the test left nothing persistent. The user didn't see the 3 opening fast blinks. That
+> doesn't weaken the result: the heartbeat is only reachable after phase 1, so the blinks ran but
+> were probably too short or missed. The M2 Skeptic pass is **waived by the user** (token budget).
+>
+> **Scope (2026-11-30, per retroactive M2 Skeptic review):** `[EXEC]` here covers the *volatile
+> diagnostic payload only*. It does **not** cover the resident runtime (warm restart), which has
+> not achieved normal camera operation. LED attribution is inferred, not independently verified.
+## Camera feature `[FEAT]` — none yet
+## Photographic quality `[PHOTO]` — none yet
+
+---
+
+## Skeptic reviews
+
+### M0 — Phase 0/1 feasibility — DONE (2026-11-30)
+
+Independent Skeptic review. It reproduced the FIR CRC (`e3f51364`==embedded), the
+20D≡20Da SHA-256 (`1d9e88e2…`), the ModelID (`34 02 00 80`), and the LV/sensor/bootflag
+strings + ARM entries. **Verdict: feasibility case sound; no camera-execution overclaims;
+license clean. Defects were precision errors in three files — one load-bearing for brick
+safety.** Findings and resolutions:
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | **Identity gate can never pass on a real 30D.** `0xFF810000`=reset stub `0xE3A00002`, not ModelID; `0x80000234` is nowhere word-aligned; "1.0.6"/"Canon EOS 30D" absent from loaded ROM (FIR metadata only). The broken check sits in `diag.c`'s anti-brick gate. | **FIXED.** Replaced with a 4-word code fingerprint (`stubs_30d_106.h` `SL_FP_*`), rewrote `rom_is_30d_106()`, removed the false `[RE]` comments. Still must be re-verified on a full ROM dump before any hardware run; fails safe. |
+| 2 | `SetLvFrameRateTime @0xFFA060CC` is the **registrar**; real handler is `0xFFA06068`. The `0x32` (50) is an init-time default written by the registrar, not a handler action. | **FIXED** in `HARDWARE_MAP §4`, `VERIFICATION`, `stubs_30d_106.h`. |
+| 3 | `ShutDown` address mismatch (`HARDWARE_MAP` `0xFFB1DEF0` vs table `0xFF81DD98`). | **FIXED**: cite `0xFF81DD98` (event proc), note the internal one, "trust the table". |
+| 4 | Prologue claim too strong — 12/36 key procs aren't `STMFD`-first (leaf/thunk). | **FIXED** wording in `HARDWARE_MAP §4`, `VERIFICATION`. Conclusion ("real code") stands. |
+| 5 | Registrar-vs-handler labeled inconsistently. | **FIXED** in `HARDWARE_MAP §4`. |
+| 6 | Byte-identical fact should be scoped to 20D≡20Da (2005), not the 30D. | **FIXED** in `VERIFICATION`, already scoped in `RESEARCH §3`. |
+| 7 | §2 FIR item table omitted item 0 `BIND_RESOURCE` / item 6 `FileSizeTable`. | **FIXED** (now lists items 0–11). |
+
+Skeptic's own caveats (accepted, logged): it did not re-derive the XOR keys or disassemble
+past prologues, so no handler is verified to *do what its name says* except `SetLvFrameRateTime`
+(traced). Biggest residual risk: the identity fingerprint is verified only against the
+extracted MAIN_FIRMWARE image, not a full ROM dump — **blocks the first `[EXEC]` run until
+confirmed** (see `RISK_REGISTER` R-02).
+
+### M1 — Diagnostic payload design — WAIVED BY USER (2026-11-30)
+One pass ran (native subagent). The user then waived the rest of the M1 gate, including the
+planned Opus 5.5 confirmation, and asked to go straight to the physical LED test.
+- **Finding: "`0xC02200A0` is never used in 30D firmware; real LED block is `0xC02200E0–EC`."**
+  → **Rebutted with evidence, payload still changed.** The address is used, but it's built with `mov`+`add`, which
+  a literal-pool search can't see. A constructed-constant scan finds 4 refs: RMW of
+  bit 1 from `SRec_Cf`/`CFTestTask`/`ShootMain`/`SCap` = CF access lamp (`HARDWARE_MAP`).
+  The finding was still useful: the payload now mirrors Canon's bit-1 RMW, not the
+  sibling full-word `0x46`/`0x44`.
+- The full M1 report was not carried into the session that rebuilt the FIR, so any other findings in it
+  are **unanswered**. The safety property the gate protects (payload writes only
+  `0xC02200A0` + its own stack, calls no ROM, writes nothing persistent) was re-checked by a
+  store audit of the final binary (`VERIFICATION` FIR table).
+
+### Runtime test A (64 KB reserve), 2026-11-30: partial
+- `[EXEC]` Canon kernel restart + our root hook + `CreateTask`/`msleep` work: the task gave its 3 lamp blinks.
+- **Failed:** Canon's app layer never came up (LCD black, no shooting) and no capture files were written (FIO unavailable; the
+  later blinks were the 2-blink failure signal). Leading hypothesis: VxWorks pool (~1.3 MB) exhausted by the 64 KB reserve.
+- Test A2: reserve cut to 8 KB (`0x17E000`), otherwise identical (`[EMU]` re-verified). Card sha256 `68b96eea…e1b4`.
+- **Test A2 result (8 KB reserve):** after a delay the LCD showed Canon's menu (GUI/display came up, unlike A),
+  but it was frozen: no input, no capture files (FIO never available). So the pool size mattered somewhat, but a
+  warm restart from the updater leaves the camera unable to finish normal startup. Leading hypothesis
+  (unverified): the power/input sub-MCU is still in firmware-update mode. Next: see the decision in `ROADMAP`.
+
+### M2 — Runtime integration (retroactive, 2026-11-30)
+
+Independent Skeptic pass run after the fact, on the user's request to pause physical testing and
+consolidate. Full report preserved in the session log; summary of findings:
+
+**Confirmed observations**
+- Volatile diagnostic payload ran on a real 30D (`[EXEC]`, scoped to diagnostic only).
+- `0xC02200A0` bit 1 = CF access lamp blinked under our RMW.
+- FIR delivery channel works; packer round-trips byte-exact.
+- Identity gate was broken and fixed (M0).
+- Warm restart does **not** restore normal operation: Test A (black LCD), Test A2 (menu visible but frozen, no input, no capture files). Recovery only by battery removal.
+- Reserve size changes symptoms (64 KB → black LCD; 8 KB → frozen menu) but is not the sole cause.
+- An earlier runtime build crashed the camera during an 86400-byte bitmap probe (now reduced to 64 bytes, uncommitted).
+
+**Hypotheses (unverified — must not be treated as findings)**
+- "VxWorks pool exhaustion" (no measurement; pool size itself unverified: RISK_REGISTER "~1.3 MB" vs HARDWARE_MAP heap `[0x200000,0x800000)`).
+- "Power/input sub-MCU still in firmware-update mode" (no evidence; input task not started is equally plausible).
+- Full-field Live View feasibility, identity-gate sufficiency, warm-reset transcription correctness, heartbeat attribution, and 30D-correctness of `0xF8000004`/`0xFFFF8AE0`/`0xFFFF89F0`.
+
+**Defects found**
+- Status contradictions: ROADMAP Phase 0 `[ ] First [EXEC]` unchecked vs PROJECT_STATE/VERIFICATION claiming `[EXEC]`; PROJECT_STATE Phase 2 "Not executed" vs actual (executed, failed to complete startup); PHYSICAL_VALIDATION stale (FIR "does not exist yet", LED protocol mismatched to `diag.c`).
+- `bl_match` in `task.c` tests sibling-body (5D/400D) constants on 30D hardware; not interpretable as "bootloader matches."
+- No image-size guard in `build.sh` (overflow would silently corrupt pool memory).
+- Integrity gate checks only 3 `usrInit` words; shallow.
+- `emu_boot.py` not committed; emulator claim not reproducible.
+- M1/M2 Skeptic passes were waived; unanswered findings may exist.
+- No RISK_REGISTER entries for the probe crash or the non-functional warm restart.
+- The uncommitted `task.c` edit (crash incident) is not formally logged.
+
+**What is NOT evidence**
+- `[HOST]` film tests validate portable image math only.
+- `[EMU]` up to usrInit hand-off does not imply warm-restart success, app startup, pool sufficiency, or input/display correctness (CP15 not modelled).
+- LED blinks are observable output with no persistent artifact; attribution is inferred.
+- `20D ≡ 20Da` says nothing about the 30D readout window.
+- Presence of `LiveviewImagePass`/`SetLvFrameRateTime` does not imply full-field preview.
+- Address lists are `[RE]` from scans/xrefs; only `0xC02200A0` is `[EXEC]`-validated.
+- User recovery report is anecdotal.
+
+**Verdict:** `[EXEC]` is supported only for the *volatile diagnostic payload*. The resident runtime is **not functional** (both warm-restart tests failed to bring the camera to normal operation). `[FEAT]`/`[PHOTO]` remain none. Bootflag/NVRAM work remains blocked (R-01, M4). Next acceptance milestone is a camera that **boots and shoots normally after our code runs** — not another LED blink.

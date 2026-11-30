@@ -1,0 +1,76 @@
+/* boot.c — restart Canon's firmware with the Silver Lantern task attached.
+ *
+ * No ROM is patched and no cache tricks are used. We replay the 30D's own boot:
+ *   cold-boot .data copy (ROM routine) -> a RAM clone of usrInit with exactly two
+ *   changes: (1) kernelInit's memPoolEnd = sysMemTop() - 8 KB, which reserves our
+ *   image's RAM [0x17E000,0x180000) so VxWorks never allocates it; (2) kernelInit's
+ *   root routine = sl_root, which calls Canon's usrRoot unchanged and, when it
+ *   returns (Canon app started), creates our task.
+ * Every ROM word we rely on is checked first; on any mismatch we never start the
+ * firmware and just signal on the CF lamp (still volatile: power-cycle = stock).
+ * GPLv2. Part of Silver Lantern. */
+#include "rom30d.h"
+
+extern uint32_t _bss_start[], _bss_end[];
+void sl_task(void *arg);
+
+#define CLONE_WORDS ((ROM_USRINIT_END - ROM_USRINIT) / 4)
+static uint32_t usrinit_clone[CLONE_WORDS] __attribute__((aligned(32)));
+
+static void spin(int n) { volatile int i; for (i = 0; i < n * 100000; i++) ; }
+static void lamp(int on) { uint32_t v = MEM(LED_CF); MEM(LED_CF) = on ? (v | 2) : (v & ~2u); }
+
+/* Refuse to boot: fast double-blink forever. Nothing is started, nothing written. */
+static void __attribute__((noreturn)) refuse(void) {
+    for (;;) { lamp(1); spin(5); lamp(0); spin(5); lamp(1); spin(5); lamp(0); spin(40); }
+}
+
+typedef void (*root_fn)(uint32_t, uint32_t);
+
+void sl_root(uint32_t pool_start, uint32_t pool_size) {
+    ((root_fn)ROM_USRROOT)(pool_start, pool_size);   /* Canon boot, unchanged */
+    ((int (*)(int))ROM_msleep)(1000);
+    int (*create)(const char *, int, int, void (*)(void *), void *) = (void *)ROM_CreateTask;
+    /* prio 0x19 / stack arg 0: same values Canon's own CFTestTask uses */
+    if (create("SilverLantern", 0x19, 0, sl_task, 0) != 0)
+        sl_task(0);                                  /* fallback: run in root task */
+}
+
+static int is_branch(uint32_t w) { return (w >> 28) != 0xF && ((w >> 25) & 7) == 5; }
+
+void __attribute__((noreturn)) sl_boot_c(void) {
+    uint32_t *p;
+    for (p = _bss_start; p < _bss_end; p++) *p = 0;
+
+    /* integrity: this must be the 30D 1.0.6 usrInit we analysed */
+    if (MEM(USRINIT_MOVR3R0_AT) != USRINIT_MOVR3R0 ||
+        MEM(USRINIT_LDRROOT_AT) != USRINIT_LDRROOT ||
+        MEM(USRINIT_ROOTLIT_AT) != ROM_USRROOT ||
+        (uint32_t)_bss_end > ROM_SYSMEMTOP)
+        refuse();
+
+    /* cold-boot .data copy, using Canon's own routine (as ROM 0xFF81008C does) */
+    ((void (*)(uint32_t, uint32_t, uint32_t))ROM_DMA_COPY)(ROM_DATA_SRC, ROM_DATA_DST, ROM_DATA_LEN >> 2);
+
+    /* clone usrInit; re-target every branch that leaves the copied range */
+    uint32_t i, dst = (uint32_t)usrinit_clone;
+    for (i = 0; i < CLONE_WORDS; i++) {
+        uint32_t src = ROM_USRINIT + 4 * i, w = MEM(src);
+        if (is_branch(w)) {
+            int32_t off = (int32_t)(w << 8) >> 6;           /* sign-extended byte offset */
+            uint32_t target = src + 8 + off;
+            if (target < ROM_USRINIT || target >= ROM_USRINIT_END) {
+                int32_t noff = (int32_t)(target - (dst + 4 * i + 8));
+                if (noff < -0x2000000 || noff >= 0x2000000) refuse();
+                w = (w & 0xFF000000u) | (((uint32_t)noff >> 2) & 0x00FFFFFFu);
+            }
+        }
+        usrinit_clone[i] = w;
+    }
+    usrinit_clone[(USRINIT_MOVR3R0_AT - ROM_USRINIT) / 4] = USRINIT_SUBR3_RESV;
+    usrinit_clone[(USRINIT_ROOTLIT_AT - ROM_USRINIT) / 4] = (uint32_t)sl_root;
+
+    /* caches are off (warm-reset block), so the clone is executable as written */
+    ((void (*)(int))dst)(2);                         /* bootType 2, as ROM 0xFF810000 */
+    refuse();                                        /* unreachable */
+}

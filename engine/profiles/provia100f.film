@@ -1,0 +1,14 @@
+# Fujifilm Provia 100F — inspired approximation (uncalibrated). Silver Lantern.
+name Provia100F
+wb_r 1.01
+wb_g 1.00
+wb_b 1.01
+ccm 1.10 -0.06 -0.04  -0.04 1.09 -0.05  -0.03 -0.07 1.10
+contrast 1.06
+shadow_lift 0.08
+highlight_soft 0.55
+saturation 1.12
+grain_intensity 0.07
+grain_size 1.0
+chroma_nr 0.08
+luma_nr 0.04

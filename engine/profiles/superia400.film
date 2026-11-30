@@ -1,0 +1,17 @@
+# Fujifilm Superia 400 — inspired approximation (uncalibrated). Silver Lantern.
+name Superia400
+wb_r 0.98
+wb_g 1.02
+wb_b 1.00
+ccm 1.06 -0.04 -0.02  -0.04 1.10 -0.06  -0.02 -0.04 1.06
+contrast 1.00
+shadow_lift 0.14
+highlight_soft 0.62
+saturation 1.10
+hue_shift -0.01
+grain_intensity 0.20
+grain_size 1.1
+halation_intensity 0.10
+halation_radius 3.0
+chroma_nr 0.14
+luma_nr 0.08

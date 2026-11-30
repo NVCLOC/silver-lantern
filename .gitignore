@@ -1,0 +1,25 @@
+# build artifacts
+engine/sl
+engine/sl.exe
+engine/tests/run
+engine/tests/run.exe
+engine/**/*.o
+payload/**/*.o
+*.elf
+*.BIN
+__pycache__/
+
+# Canon firmware is copyright and must never be committed
+*.fir
+*.FIR
+*.exe
+*.sit
+30d106/
+*.dec
+*.RAM
+
+# large generated sample intermediates (keep PNG + sheet, drop bulky PPM)
+docs/samples/*.ppm
+
+# Recovered research artifacts: Canon firmware, keys, RE dumps (never commit)
+artifacts/

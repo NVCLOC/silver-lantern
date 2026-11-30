@@ -1,0 +1,17 @@
+# CineStill 800T (tungsten) — inspired approximation (uncalibrated). Silver Lantern.
+name CineStill800T
+wb_r 0.86
+wb_g 0.98
+wb_b 1.22
+ccm 1.08 -0.05 -0.03  -0.03 1.06 -0.03  -0.02 -0.06 1.14
+contrast 0.94
+shadow_lift 0.20
+highlight_soft 0.68
+saturation 1.00
+grain_intensity 0.26
+grain_size 1.2
+halation_intensity 0.42
+halation_radius 5.0
+bloom 0.10
+chroma_nr 0.18
+luma_nr 0.10

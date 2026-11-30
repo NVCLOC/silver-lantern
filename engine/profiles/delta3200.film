@@ -1,0 +1,10 @@
+# Ilford Delta 3200 (B&W) — inspired approximation (uncalibrated). Silver Lantern.
+name Delta3200
+is_bw 1
+contrast 1.02
+shadow_lift 0.28
+highlight_soft 0.64
+push_pull 1.0
+grain_intensity 0.52
+grain_size 1.7
+luma_nr 0.14

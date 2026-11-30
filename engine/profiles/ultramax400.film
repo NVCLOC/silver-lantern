@@ -1,0 +1,16 @@
+# Kodak Ultramax 400 — inspired approximation (uncalibrated). Silver Lantern.
+name Ultramax400
+wb_r 1.07
+wb_g 1.00
+wb_b 0.96
+ccm 1.12 -0.07 -0.05  -0.03 1.06 -0.03  -0.02 -0.09 1.11
+contrast 1.04
+shadow_lift 0.10
+highlight_soft 0.55
+saturation 1.14
+grain_intensity 0.24
+grain_size 1.2
+halation_intensity 0.18
+halation_radius 3.5
+chroma_nr 0.18
+luma_nr 0.10

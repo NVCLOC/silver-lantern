@@ -1,0 +1,169 @@
+# HARDWARE_MAP — Canon EOS 30D (DIGIC II)
+
+All firmware facts below are tagged `[RE]` (derived from the decrypted 30D 1.0.6 update,
+`30d00106.fir`, which the user legally owns) or `[DOC]` (vendor documentation). Addresses
+are facts; no Canon code is reproduced in this repository. Reproduce any address with
+`tools/fw_analyze.py` against your own firmware dump.
+
+## 1. Platform identity `[RE]`
+
+| Property | Value | Source |
+|---|---|---|
+| SoC | Canon DIGIC II | `[DOC]` |
+| CPU core | ARM (ARMv5TE; ML 5Dc/400plus build for `arm946e-s`) | `[DOC]`/reuse |
+| OS | VxWorks 5.5.1 (string `VxWorks5.5.1` in ROM) | `[RE]` |
+| ROM (code) base | `0xFF810000` (firmware entry; whole ROM `0xFF810000`–`0xFFFFFFFF`) | `[RE]` |
+| Firmware versions | 1.0.4, 1.0.5, **1.0.6** (last; lens-name EXIF only over 1.0.5) | `[DOC]` |
+| ModelID | `0x80000234` | `[RE]` (FIR header + `ModelID` item) |
+| ModelName string | `Canon EOS 30D` | `[RE]` |
+| ICU build date | `2007.08.27`, ICUVersion `18477` | `[RE]` |
+| Sensor | 8.2 MP APS-C CMOS, native 3504×2336 | `[DOC]` |
+| Rear LCD | 2.5" 230k; **same panel as 5D Classic** (ML note) | `[DOC]` |
+| CF | Type I/II, FAT16/FAT32 | `[DOC]` |
+
+## 2. FIR firmware container ("fw2" family) `[RE]`
+
+Confirmed by decrypting and dissecting `30d00106.fir`:
+
+- **Encryption:** stream XOR with two key tables `crypt1[512]`, `crypt2[513]` (the PAR 2007
+  "30D Firmware Decrypter" tables, shared by 30D/400D/5D). First `0x20` bytes are
+  plaintext header and are **not** XORed. Ported to `tools/fir_decrypt.py`.
+- **Header (0x30 bytes):** `[0x00]=ModelID (0x80000234)`, `[0x10]=version string "1.0.6"`,
+  `[0x20]=checksum`, `[0x28]=data_offset (0x1049B0)`. Header CRC verified: computed
+  `0xE3F51364` == embedded. `tools/fir_dissect.py` reproduces this.
+- **Body:** a flasher blob (`0x30`..`data_offset`) + a directory of 12 items:
+
+  | item | type | name | note |
+  |---|---|---|---|
+  | 0 | 8 | `BIND_RESOURCE` | bound resource blob |
+  | 1 | 3 | `MAIN_FIRMWARE` | 3.34 MB ARM image, loads at `0xFF810000` |
+  | 2–5 | 4 | `ModelName`/`ModelID`/`FirmwareVersion`/`ICUVersion` | metadata (NOT mapped at runtime) |
+  | 6 | 4 | `FileSizeTable` | size table |
+  | 7 | 4 | `LensNameTbl` | lens EXIF names |
+  | 8 | 4 | `AdjWbFix` | white-balance adjustment |
+  | 9 | 4 | `CrwParam` | CR2/CRW develop params |
+  | 10 | 4 | `FlavorLutParam` | **picture-style LUT params — relevant to Phase 3** |
+  | 11 | 4 | `ColorAdjustDefaultAngel` | color-adjust defaults |
+
+  The ModelID/version/name strings live only in items 2–5 (FIR metadata) and are **not**
+  present in the loaded firmware, so the runtime identity gate fingerprints code words
+  instead (see `payload/src/stubs_30d_106.h`).
+
+- The **20D and 20Da 2.0.3 updates (`20d00203.fir`, `20da0203.fir`) are byte-identical**
+  (same SHA-256) — one image serves both bodies. `[RE]` This is the single most important
+  Phase 1 fact (see below). These use the older "fw1" container (keys shared; the 30D fw2
+  keys also decrypt them in practice because the tables overlap — see `tools/fir_decrypt.py`).
+
+## 3. Loader / boot path `[RE]` + reuse
+
+- **Boot method to adapt:** 40D `cache_hack` (`platform/40d`) — hook `taskCmdShell` creation
+  to insert our init task, run from locked I-cache, then hand control to Canon firmware.
+  The ML **5Dc** port (`platform/unmaintained/5DC.111/init.c`) is the closest *working
+  template* (DIGIC II/VxWorks): it patches `create_task_cmd_shell` via `cache_fake`,
+  reserves 512 KB of RAM, and starts `ml_init_task`. We adapt its structure; **the 30D
+  cache-patch addresses are not the 5Dc ones** and must be found in the 30D ROM.
+- **FIR flasher / custom-payload load address = `0x00800000`.** `[RE]` The FIR "flasher" runs
+  via the in-camera *Firmware update* menu; its `cstart` (flasher offset `0x54`) sets up DIGIC II
+  MMIO (`0xC0400000`, `0xC0000000` watchdog/clock), loads `SP = 0x00001900`, then does an
+  absolute `LDR PC,=0x008000BC` — i.e. the flasher image is linked/loaded at **`0x00800000`**.
+  So a custom diagnostic FIR = the official 1.0.6 header (`0x30` bytes, ModelID `0x80000234`) +
+  our payload linked at `0x00800000` in place of the flasher, re-checksummed (`eos_fsum`) and
+  re-encrypted. This matches the 5Dc precedent ("bootloader copies our code to 0x800000") and
+  is the proven 350D/5Dc custom-code channel. **Verify by round-tripping the official FIR
+  before building a custom one; not yet run on hardware.**
+- **FIR loading mechanism verified on the actual camera (2026-11-30):** the operator's 30D
+  accepted Canon's signed 1.0.6 FIR through *Firmware update* and rebooted to 1.0.6. This
+  proves the delivery channel our code will use works on this body — but it was **Canon's**
+  FIR, **not** our code, so it is **not** an `[EXEC]` of custom code.
+- **Persistent boot:** 350D/5Dc **bootflag** enabler toggles the camera's BOOTDISK flag so
+  it boots `AUTOEXEC.BIN` from a bootable CF card without a signed FIR each time. The 30D
+  ROM contains the matching Canon event procedures:
+  - `EnableBootDisk` `@0xFF9373C8` `[RE]`
+  - `DisableBootDisk` `@0xFF9374AC` `[RE]`
+  These are the reversible levers; **we will not call them until a volatile diagnostic FIR
+  has run and reported the card/flag state** (see `RISK_REGISTER.md` R-01).
+- **CF access lamp:** `0xC02200A0`, **bit 1** (`orr #2` on / `bic #2` off, read-modify-write)
+  `[EXEC, 30D 1.0.6 — blinked on hardware 2026-11-30]` — ROM `0xFFACD70C` (on) / `0xFFACD6D0` (off), called from `SRec_Cf`,
+  `CFTestTask`, `ShootMain` and the `SCap.c` capture-error path. The firmware builds the
+  address with `mov`+`add`, so a literal-pool search finds no reference (that is why the
+  M1 Skeptic reported it unused). Sibling `0x46`/`0x44` values differ only in bit 1.
+  `EdLedOn/Off` (`0xFFB0E690/678`) write `0xC0210014` — a factory debug line, not the lamp.
+
+## 4. Sensor / imaging pipeline event procedures `[RE]`
+
+The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list in
+`firmware/stubs/eos30d_106.eventprocs.txt`). The ones that matter:
+
+**Live View / readout**
+- `SetLvFrameRateTime` handler `@0xFFA06068`; its registrar `@0xFFA060CC` writes a default
+  frame-interval `0x32` (50) at init and calls `RegisterEventProcedure`. (The registrar, not
+  the handler, writes the `0x32` default — don't call `0xFFA060CC` expecting a frame-rate set;
+  it re-registers.) Proof the LV engine is wired, not dead strings. `[RE]`
+- `LiveviewImagePass` register `@0xFFA083D4`, `LiveviewImage` register `@0xFFA06124`,
+  `DummyLiveviewPass` `@0xFFA0BBC4`. Engine source path in ROM:
+  `../../xENGINE/Pass/LiveviewPass/LiveviewImagePass.c`. `[RE]`
+- `[MC] LView Sw :%d(%d)` logger `@0xFF822188` — a master-controller LV switch handler. `[RE]`
+
+**Sensor analog chain (Phase 1/6 — real gain, not digital)**
+- AFE gain: `SetAfeGain @0xFFB0C370`, `GetAfeGain @0xFFB0C3D0`, `SelectAfeGainIso @0xFFB0C300`,
+  `SelectAfeGainCh @0xFFB0C338`, `Save/Load/PrintAfeGain`. `[RE]`
+- CMOS params: `SetCmosParam @0xFFB0C574`, `SelectCmosParamIso @0xFFB0C504`,
+  `SelectCmosParamCDS @0xFFB0C53C`. `[RE]`
+- Timing generator: `SelectTgTable @0xFFB0B4D8`, `SetTgTableData @0xFFB0C988`,
+  `ChangeTgAdTiming @0xFFB0B798`. `[RE]`
+- Digital gain (the ISO-3200 "push"): `EnableDigitalGain @0xFFA0FF0C`,
+  `DisableDigitalGain @0xFFA0FF24`, `SetDefIso @0xFFA10A50`. `[RE]` This is the lever behind
+  Walter Schulz's forum note that "30D ISO 3200 is 1600 pushed up."
+- Defect/shading: `GetCmosNumberOfDefectsHard/Firm`, `EnableVShading @0xFFA0C430`,
+  `GetHShading @0xFFA0DF60`, `DetectDefTestImage`, `DefectsTestImage`. `[RE]`
+
+**Capture / develop (Phase 5/8)**
+- `CaptureTestImage @0xFF812DA4`, `DevelopTestImage @0xFF813B0C`,
+  `YuvDevelopTestImage @0xFF813BA8`, `GetCrawBuf @0xFF813E14`, `GetYuvImage @0xFF813AC8`,
+  `WriteTestImage @0xFF813018`, `SubtractTestImage @0xFF813334` (native frame subtraction —
+  useful for dark-frame / multi-exposure). `[RE]`
+- `EnableDevelop @0xFF818B60`, `DisableDevelop @0xFF818B7C`. `[RE]`
+
+**LCD / display (Phase 7)**
+- `SetLcdBright/Pos/Con/Sdac`, `TransferNormalScreen @0xFF930B24` (+ UpsideDown/Mirror/Rotate
+  variants). YUV422 LV/HD buffer pointers follow the 5Dc layout family. `[RE]`
+
+**System services (Phase 2)**
+- `RegisterEventProcedure @0xFFB1195C` (the hub all of the above hang off),
+  `DebugMsg`-style logger `@0xFFB1F4C0`, `ShutDown @0xFF81DD98` (event proc; an internal
+  `ShutDown @0xFFB1DEF0` also exists), `AutoShutDown @0xFFB1E018`,
+  transient-memory API (`AddTransMemory @0xFF9E483C`, `GetTransMemory @0xFF9E4884`). `[RE]`
+  Where this file and the auto-generated `firmware/stubs/eos30d_106.eventprocs.txt` differ,
+  trust the table.
+
+> All sensor/capture handlers above were confirmed to begin with a valid ARM entry — an
+> `STMFD SP!,{…}` frame, an APCS `mov ip,sp; STMFD {…,fp,ip,lr,pc}` frame, or a bare-leaf
+> `STR lr,[sp,#-4]!` / register-setup entry (leaf event procs and thunks don't use STMFD).
+> They are real code entry points, not dangling labels. Verified by `tools/fw_analyze.py`.
+
+## 5. Known unknowns (must be pinned on hardware before relying on them)
+
+- ~~Exact 30D flasher RAM load address~~ **FOUND: `0x00800000`** (§3). The
+  `create_task_cmd_shell` cache-patch site (needed only for the *resident* runtime, a later
+  phase — not the one-shot volatile diagnostic) is still unpinned (5Dc has `0xFF811218`; the
+  30D equivalent is **not** assumed equal).
+- The RAM map / free region for the extension (5Dc reserves 512 KB; 30D has less total RAM).
+- Whether `SetLvFrameRateTime` + `LiveviewImagePass` can be driven to deliver **full-field**
+  (not 5×/10× crop) frames to a RAM buffer. This is the Phase 1 gate.
+
+## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
+- Warm-reset block `0xFF81017C–0xFF810244` (caches/MPU off, INTC `0xC0200000` all-masked,
+  clocks) → cold-boot `.data` copy `0xFF8100BC(0xFFB58FD0→0x1900, 0xD5F0 B)` →
+  `usrInit 0xFF810B6C(2)` → `kernelInit(usrRoot 0xFF810A10, 0x4000, 0x2CE70, sysMemTop())`.
+- `sysMemTop()` = `0x180000` (`.data 0x1994`=0 → 128 MB default − `0x7E80000`). Canon heap
+  `[0x200000,0x800000)` (`0xFF8112E4`). `0x800000+` = image buffers (`0x10800000` uncached).
+- `usrRoot` returns after `0xFF8104B0 → 0xFF8112E4` (Canon app init), so a root wrapper can
+  run code after it with no ROM patch.
+- Runtime reserves `[0x170000,0x180000)` by passing `memPoolEnd = sysMemTop() − 64 KB`.
+- Services: `CreateTask 0xFFB171C0(name, prio 1..32, stack, entry, arg)`;
+  `msleep 0xFFB21D50(ms)` → `taskDelay 0xFFB363C0`; Canon FIO wrappers (as `CFTestTask`):
+  remove `0xFFAAEBC4`, create `0xFFAAEBB4`, write `0xFFAAEBF4`, close `0xFFAAEC00`, open
+  `0xFFAAEBA4`, read `0xFFAAEBDC`; paths `A:/NAME.EXT`.
+- Display: `[BmpDDev]`/`[DispCon]` drivers at `0xFFA11xxx–0xFFA13xxx`; DispCon register block
+  `0xC0F14000+` (table at RAM `0x8B44`). Bitmap overlay buffer address **not yet known**:
+  it's set at runtime, so it'll be found from test A's RAM capture. No blind writes.
