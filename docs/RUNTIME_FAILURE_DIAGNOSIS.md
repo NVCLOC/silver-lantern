@@ -107,6 +107,35 @@ The freeze is in Canon's own startup path or in our boot/transcription/input sta
 Hypothesis 9 (heuristic buffer write) → NOT causal. R-15 remains open for the read-only
 probe risk but the write risk is cleared.
 
+## 9a2. Resident payload (cache-hook) test result (2026-11-30, controlled hardware run)
+
+Candidate: `artifacts/candidates/resident/30D00107.FIR` (SHA e6a382d8…, cache-hook multi-line).
+Result: **crash/hang — no LED, no boot, no menu.** Clean recovery by battery removal
+(user reported "crash/hang nothing no light anything").
+
+**Conclusion: the cache-hook implementation (writing fakes to ROM addresses via STR with
+D-cache enabled) did not work on the 30D. The crash is not diagnosed — it could be a data
+abort from writing to flash-backed addresses, a partial fake corrupting Canon's boot, or
+the jump to 0xFF810000 not completing. The diagnosis remains unverified (per user
+instruction: do not assume the ROM write caused the crash).**
+
+## 9a3. Next isolation test (pending)
+
+Candidate: isolation payload (jump to 0xFF810000, NO cache fake, NO ROM writes).
+Purpose: determine whether jumping to Canon's reset vector from the FIR context works at
+all. If it works (menu appears) → the cache fake (ROM writes) was the crash cause.
+If it crashes → the jump itself is broken → the entire "run Canon's boot from FIR
+context" approach is non-viable.
+
+Candidate: `artifacts/candidates/draw0/30D00107.FIR` (SHA 361de548…, DRAW=0).
+Result: menu still comes up frozen, ~2 min to menu, no error codes, clean recovery
+(battery removal → normal boot, still 1.0.6).
+
+**Conclusion: our heuristic framebuffer writes are ruled out as the cause of the freeze.**
+The freeze is in Canon's own startup path or in our boot/transcription/input state.
+Hypothesis 9 (heuristic buffer write) → NOT causal. R-15 remains open for the read-only
+probe risk but the write risk is cleared.
+
 ## 9b. Strategic pivot: abandon warm-restart, adopt cache-hook (standard ML approach)
 
 Three warm-restart tests (A, A2, S-DRAW0) all failed to restore normal operation.
