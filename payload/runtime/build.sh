@@ -5,7 +5,8 @@ set -e
 cd "$(dirname "$0")"
 CROSS=${CROSS:-arm-none-eabi-}
 OUT=${OUT:-/tmp/sl_rt}; mkdir -p "$OUT"
-CFLAGS="-march=armv5te -marm -mfloat-abi=soft -std=c99 -Os -ffreestanding -nostdlib -Wall -Wextra -fno-builtin -fno-stack-protector -fno-common"
+DRAW=${DRAW:-1}
+CFLAGS="-march=armv5te -marm -mfloat-abi=soft -std=c99 -Os -ffreestanding -nostdlib -Wall -Wextra -fno-builtin -fno-stack-protector -fno-common -DSL_DRAW_BANDS=${DRAW}"
 ${CROSS}gcc $CFLAGS -c entry.S -o "$OUT/entry.o"
 ${CROSS}gcc $CFLAGS -c boot.c  -o "$OUT/boot.o"
 ${CROSS}gcc $CFLAGS -c task.c  -o "$OUT/task.o"

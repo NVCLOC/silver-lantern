@@ -160,3 +160,15 @@ consolidate. Full report preserved in the session log; summary of findings:
 - User recovery report is anecdotal.
 
 **Verdict:** `[EXEC]` is supported only for the *volatile diagnostic payload*. The resident runtime is **not functional** (both warm-restart tests failed to bring the camera to normal operation). `[FEAT]`/`[PHOTO]` remain none. Bootflag/NVRAM work remains blocked (R-01, M4). Next acceptance milestone is a camera that **boots and shoots normally after our code runs** — not another LED blink.
+
+### M3 — Runtime failure diagnosis (2026-11-30)
+
+Independent Skeptic pass completed. Full report: `docs/SKEPTIC_REVIEW_M3.md`.
+
+**Confirmed (Skeptic agrees):** boot-flag address [RE], usrInit integrity words, pool reconciliation (1.39 MB), display shadow table refs, emulator reproduces clone entry, warm restart failed, reserve size affects symptoms.
+
+**Defects closed in this turn:** `m3_checks.py` tautological boot-flag check (now real checks + documented git-ignored dep); `bl_match` relabelled in `task.c` as sibling comparison only; R-15 added for heuristic buffer writes; `SL_DRAW_BANDS` build switch (DRAW=0/1) for the isolation test; `PHYSICAL_VALIDATION.md` LED protocol reconciled; CP15 non-coverage documented.
+
+**Remaining for unconditional pass:** instrumented warm restart (CreateTask result, sl_task ran, buf found) via LED codes; `DRAW=0` isolation test on hardware; fingerprint version discrimination (no 1.0.4/1.0.5 available).
+
+**Verdict:** conditional. Resident runtime still not functional. No bootflag/NVRAM work.

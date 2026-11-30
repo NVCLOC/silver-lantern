@@ -14,6 +14,7 @@
 extern uint32_t _bss_start[], _bss_end[];
 void sl_task(void *arg);
 
+#define msleep(ms) ((int (*)(int))ROM_msleep)(ms)
 #define CLONE_WORDS ((ROM_USRINIT_END - ROM_USRINIT) / 4)
 static uint32_t usrinit_clone[CLONE_WORDS] __attribute__((aligned(32)));
 
@@ -32,8 +33,14 @@ void sl_root(uint32_t pool_start, uint32_t pool_size) {
     ((int (*)(int))ROM_msleep)(1000);
     int (*create)(const char *, int, int, void (*)(void *), void *) = (void *)ROM_CreateTask;
     /* prio 0x19 / stack arg 0: same values Canon's own CFTestTask uses */
-    if (create("SilverLantern", 0x19, 0, sl_task, 0) != 0)
+    int rc = create("SilverLantern", 0x19, 0, sl_task, 0);
+    if (rc == 0) {
+        lamp(1); msleep(200); lamp(0);              /* 1 blink = task created OK */
+    } else {
+        lamp(1); msleep(200); lamp(0); msleep(200); /* 2 blinks = CreateTask failed */
+        lamp(1); msleep(200); lamp(0);
         sl_task(0);                                  /* fallback: run in root task */
+    }
 }
 
 static int is_branch(uint32_t w) { return (w >> 28) != 0xF && ((w >> 25) & 7) == 5; }

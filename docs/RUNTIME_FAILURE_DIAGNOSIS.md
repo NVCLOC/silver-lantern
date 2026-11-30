@@ -1,6 +1,7 @@
 # Runtime Failure Diagnosis — Silver Lantern (M3)
 
-Baseline commit: `aecbfb2`. Prepared 2026-11-30. Scope: offline only; physical camera testing remains paused.
+Baseline commit: `bd432e2`. Prepared 2026-11-30. Scope: offline only; physical camera testing remains paused.
+Skeptic M3 review: `docs/SKEPTIC_REVIEW_M3.md` (conditional verdict; items 1–5 to close).
 
 ## 1. Reproduced offline verification
 
@@ -57,6 +58,11 @@ The 8 KB reserve removes 0.6% of the pool. The 64 KB reserve removed 4.6%. Pool 
 
 ## 6. Evidence matrix — possible causes of failed startup
 
+Note (Skeptic M3): hypothesis 2 (sub-MCU) is labelled "Unsupported (no evidence)" here; the
+earlier "Leading hypothesis (unverified)" wording in VERIFICATION M2 was speculative and is
+not substantiated. Hypothesis 7's "not causal" conclusion is withdrawn pending the isolation
+test (R-15 / SL_DRAW_BANDS=0). See `docs/SKEPTIC_REVIEW_M3.md`.
+
 | # | Hypothesis | Supporting evidence | Contradicting evidence | Verdict |
 |---|---|---|---|---|
 | 1 | VxWorks pool exhaustion (reserve too big) | Test A (64 KB) worse than A2 (8 KB) | Reserve is 0.6–4.6% of 1.39 MB pool; A2 still frozen despite tiny reserve; no measurement of free pool | **Weakly supported** |
@@ -65,8 +71,9 @@ The 8 KB reserve removes 0.6% of the pool. The 64 KB reserve removed 4.6%. Pool 
 | 4 | Canon app init incomplete / task not started | No capture files (FIO never available); menu frozen | Display came up, so partial init succeeded | **Possible** |
 | 5 | Our task starving CPU (prio 0x19, 30 s sleep + bitmap scan) | Test S crashed during 86400-byte probe | A2 (no heavy probe) still frozen; prio 0x19 is mid-range, Canon uses it for CFTestTask | **Weakly supported** (crash was probe-specific) |
 | 6 | FIO/filesystem unavailable (expected) | No capture files in A/A2 | This is a known consequence of warm restart, not a root cause | **Expected, not causal** |
-| 7 | ROM address errors in task.c | bl_match reads unverifiable bootloader constants | Only affects task.c reads, not boot; menu/freeze happens before task runs | **Not causal for startup failure** |
+| 7 | ROM address errors in task.c | bl_match reads unverifiable bootloader constants | Only affects task.c reads, not boot; but freeze could be caused by task's own heuristic writes (see #9) | **Unverified (withdrawn per Skeptic M3)** |
 | 8 | Display buffer / input init gated on a state the updater leaves set | Frozen menu (visible but unresponsive) | Display working implies framebuffer exists; input could be polled differently | **Possible** |
+| 9 | Heuristic buffer write corrupts RAM / overwrites the menu | `task.c` writes bands into a buffer selected by a 64-byte distinct-nibble heuristic for 30 iterations; plausible cause of freeze and crash | Could be tested by `DRAW=0` build (R-15) | **Unexamined, high priority** |
 
 **Ranking by evidence:** (3) and (4) are the most plausible but unverified; (1) is weakly supported; (2) is unsupported; (5) is weak; (6) expected; (7) not causal.
 

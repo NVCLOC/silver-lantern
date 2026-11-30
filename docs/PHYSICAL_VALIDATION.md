@@ -26,10 +26,14 @@ that the firmware signature gate works — using LED feedback only, writing noth
   `A:/SL_DIAG.TXT`, then hand control back to Canon firmware.
 - Does **not**: write the bootflag, write NVRAM, erase/flash firmware, or alter any setting.
 
-**Expected result (success).**
-1. Two blue blinks — code is executing (no firmware calls yet).
-2. Three blue blinks — ROM signature matched 30D 1.0.6.
-3. Solid blue, then off — done. Camera returns to normal; power-cycle and shoot as usual.
+**Expected result (success, current protocol in `payload/src/diag.c`).**
+1. Three quick blinks of the CF lamp — code is executing and the ROM fingerprint matched
+   30D 1.0.6 (the diagnostic payload's phase 1).
+2. Slow steady heartbeat — payload's main loop (phase 2), reachable only after phase 1.
+   If the fingerprint fails instead: a fast stuttering blink.
+3. Solid off after battery removal — recovery; camera returns to normal and still reports 1.0.6.
+
+The older "2 blue / 3 blue / solid blue" description above is stale and must not be used.
 
 **Failure signatures (all non-destructive).**
 - Solid red for ~1 s then off = wrong camera/firmware; the gate stopped it. Nothing changed.

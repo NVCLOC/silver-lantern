@@ -1,18 +1,21 @@
 # Platform State — Silver Lantern (Thread A)
 
-## Status (2026-11-30, baseline aecbfb2)
+## Status (2026-11-30, baseline bd432e2)
 - `[EXEC]` established **only** for the volatile diagnostic payload (`30D00107.FIR`).
 - Resident runtime (warm restart) exercised twice; **did not complete startup** (frozen menu / black LCD). Not functional.
+- M3 diagnosis complete: `docs/RUNTIME_FAILURE_DIAGNOSIS.md` (evidence matrix, memory reconciliation, emulator limits).
+- Boot-flag address confirmed [RE] (0xF8000004) via EnableBootDisk/DisableBootDisk disassembly.
+- VxWorks pool reconciled: [0x2CE70, 0x180000) ≈ 1.39 MB (kernelInit args).
 - Physical testing **paused**.
 
-## Active tasks (M3 runtime integration diagnosis)
-1. Reproduce offline verification (engine tests, ARM cross, build, emulator).
-2. Reconcile memory map / pool estimates (RISK_REGISTER vs HARDWARE_MAP).
-3. Review emulator fidelity and limitations.
-4. Evidence matrix for each possible cause of failed startup.
-5. Strengthen compatibility validation and automated memory-bound tests.
-6. Offline regression tests for identified defects.
-7. Retroactive Skeptic review of the diagnosis.
+## Active tasks (M3 — complete; M4 pending Skeptic sign-off)
+1. [x] Reproduce offline verification (engine tests, ARM cross, build, emulator).
+2. [x] Reconcile memory map / pool estimates.
+3. [x] Review emulator fidelity and limitations.
+4. [x] Evidence matrix for each possible cause of failed startup.
+5. [x] Strengthen compatibility validation and automated memory-bound tests.
+6. [x] Offline regression tests for identified defects (`tools/m3_checks.py`).
+7. [~] Retroactive Skeptic review of the diagnosis (in progress).
 
 ## Outstanding defects (from VERIFICATION / Skeptic M2)
 - D-01: Status contradictions across control docs (partially fixed).

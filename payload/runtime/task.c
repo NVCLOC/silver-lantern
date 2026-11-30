@@ -4,13 +4,19 @@
  * bulk). The only writes are pixels into a buffer that (a) a shadow entry points to and
  * (b) whose first 64 bytes contain 2..12 distinct byte values (a small, safe probe; the
  * earlier 86400-byte probe is what crashed the camera). Bands drawn at the top:
- *   band 1 (rows 0-23):  solid  = bootloader matches the 5D/400D boot-flag routines
- *                        fine stripes = it does not
+ *   band 1 (rows 0-23):  solid  = the two words at 0xFFFF8AE0/0xFFFF89F0 equal the 5D/400D
+ *                        constants (SIBLING COMPARISON ONLY; not verified as 30D values)
+ *                        fine stripes = they do not (also expected, since unverified)
  *   band 2 (rows 32-47): solid  = boot flag currently OFF (0, stock)
  *                        stripes = boot flag currently ON (~0); absent = other value
  * If no safe buffer is found, no screen write happens and the result is reported with the
  * CF lamp instead (see below). GPLv2. Part of Silver Lantern. */
 #include "rom30d.h"
+
+/* Diagnostic switch: 0 disables all framebuffer writes (isolates the frozen-menu cause). */
+#ifndef SL_DRAW_BANDS
+#define SL_DRAW_BANDS 1
+#endif
 
 #define msleep(ms) ((int (*)(int))ROM_msleep)(ms)
 #define BMP_W   360
@@ -73,7 +79,11 @@ void sl_task(void *arg) {
         }
     }
 
-    if (buf) {
+    /* status report via lamp (measured evidence): 1/2 = bl_match, 1/2/3 = flag, 1/2 = buf found */
+    blink_n(bl_match ? 1 : 2); msleep(300); blink_n(flag == 0u ? 1 : (flag == ~0u ? 2 : 3)); msleep(300);
+    blink_n(buf ? 1 : 2); msleep(1000);
+
+    if (buf && SL_DRAW_BANDS) {
         /* draw bands; fg/bg approximated from the probe's most common byte */
         uint8_t fg = 0x80, bg = 0x00;
         const volatile uint8_t *p = (const volatile uint8_t *)(buf & ~0x10000000u);
