@@ -40,4 +40,15 @@
 - Cause of frozen startup (pool vs. sub-MCU vs. transcription) — unmeasured.
 - Whether warm-restart approach is viable at all.
 - Display buffer address unknown.
-- Boot-flag location unverified.
+- Boot-flag location verified (0xF8000004); bootloader entry constants (0xFFFF8AE0/0xFFFF89F0) unverified.
+- `create_task_cmd_shell` offset unpinned.
+- Fingerprint does not distinguish 1.0.4/1.0.5 (no older firmware available).
+
+## Emulator coverage note
+CP15 ops (cache/MPU/TCM) are skipped by `tools/emu_boot.py` by advancing PC. This is a
+deliberate modeling choice: the emulator models the warm-reset state with caches OFF, which
+matches the runtime's assumption that caches are off. It does not validate the CP15
+transcription itself. A CP15 error would not be caught. Documented limitation, not a bug.
+
+## Resource budget
+See `docs/PLATFORM_RESOURCE_BUDGET.md`. Extension image <= 8 KB (enforced by build.sh).

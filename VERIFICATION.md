@@ -98,6 +98,14 @@ extracted MAIN_FIRMWARE image, not a full ROM dump — **blocks the first `[EXEC
 confirmed** (see `RISK_REGISTER` R-02).
 
 ### M1 — Diagnostic payload design — WAIVED BY USER (2026-11-30)
+
+**Formal waiver (2026-11-30, M3):** The M1 full report was not carried into the session that
+rebuilt the FIR. Only the LED-block finding is recorded as resolved. The remaining M1
+findings (if any) are **explicitly waived in writing** by the user for token-budget reasons
+and are not considered open blockers. Safety-critical properties (payload writes only
+0xC02200A0 + stack, calls no ROM, writes nothing persistent) were re-verified by a store
+audit of the final binary (see FIR table). No further M1 pass will be attempted unless a
+new payload design change warrants it.
 One pass ran (native subagent). The user then waived the rest of the M1 gate, including the
 planned Opus 5.5 confirmation, and asked to go straight to the physical LED test.
 - **Finding: "`0xC02200A0` is never used in 30D firmware; real LED block is `0xC02200E0–EC`."**
