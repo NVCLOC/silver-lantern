@@ -9,6 +9,14 @@
  *        any --shutter key / SHOOT_BEGIN--> YIELD (SL does nothing) --SHOOT_END--> BACKGROUND
  *        any --POWER_OFF--> STOPPED (session closed, task exits)
  *
+ * Display ownership is the single sl_gui_display_t (gui/sl_gui_display.h), not a second
+ * copy of state. sl_cx_init gives the policy its own authority; sl_cx_init_with_display
+ * binds the GUI coexistence model's authority instead. The per-row gate reads that
+ * authority, so a Canon-side revocation (dialog, shutter, stock menu) stops SL within one
+ * row even when the notification arrives while sl_rt_step is drawing. Before each step,
+ * and after a step error, the policy reconciles: FOREGROUND with the display no longer
+ * owned by SL becomes BACKGROUND and the session closes.
+ *
  * Three entry points, each for one Canon context:
  *   sl_cx_notify / sl_cx_filter_key   Canon task context (MainCtrl's key dispatch, or the
  *                                     adapter's notification hook). O(1): no platform call, no
@@ -26,6 +34,7 @@
 #define SL_COEXIST_H
 
 #include "sl_runtime.h"
+#include "sl_gui_display.h"
 
 /* EOS 30D 1.0.6 task priorities (CreateTask, 1..32, lower runs first) [RE] K2. */
 #define SL_CX_30D_PRIO_SCAP      19   /* SCap_Power / 1stCapture / 2ndCapture */
@@ -65,17 +74,30 @@ typedef struct {
     sl_platform_t pf;                /* the adapter's platform with input and display gated */
     const sl_platform_t *base;
     sl_runtime_t rt;
+    sl_gui_display_t own_display;    /* used when no external authority is bound */
+    sl_gui_display_t *display;       /* own_display, or the GUI model's authority */
     volatile sl_cx_state_t state;
     volatile int shooting, power_off;
     volatile unsigned keyq_head;     /* written by filter_key only */
     unsigned keyq_tail;              /* written by iterate only */
     SlInputEvent keyq[SL_CX_KEYQ];
     sl_status_t last;                /* last runtime error, SL_OK if none */
-    unsigned long consumed, passed, dropped, refused_presents, sessions;
+    unsigned long consumed, passed, dropped, refused_presents, sessions, faults;
 } sl_cx_t;
 
-/* Prepare; touches no platform service (Canon may not be up yet). */
+/* Prepare; touches no platform service (Canon may not be up yet). The policy gets its
+ * own display authority, initialized to STOCK. */
 void sl_cx_init(sl_cx_t *cx, const sl_platform_t *pf);
+
+/* Prepare and share `display` with the GUI coexistence model (or any single owner).
+ * `display` must already be initialized and outlive `cx`; NULL is the same as
+ * sl_cx_init. The policy only writes it on Canon-side events and reconciles to it
+ * before each step, so it is the one place display ownership is stored. */
+void sl_cx_init_with_display(sl_cx_t *cx, const sl_platform_t *pf,
+                             sl_gui_display_t *display);
+
+/* The authority this policy reads and writes; NULL before init / for NULL. */
+sl_gui_display_t *sl_cx_display(sl_cx_t *cx);
 
 /* Canon-side notification (task context, O(1)). */
 void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev);

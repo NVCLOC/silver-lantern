@@ -180,10 +180,27 @@ Three entry points, one per Canon context (`runtime/sl_coexist.h`):
 | `sl_cx_iterate` | SL's own task at priority 30 | one bounded runtime step |
 
 The runtime sees a *gated* platform (`sl_coexist.c`): `display_present_rect` refuses unless SL
-is `FOREGROUND` and not shooting (per-row check, R3.9), and `poll_input_event` returns only the
-keys `MainCtrl` handed over (R4.12). Everything else — arenas, files, log — passes through to
-the context's platform, so the same policy runs over the 30D adapter
-(`docs/PLATFORM_ADAPTER_30D.md`) or over the host simulator.
+is `FOREGROUND`, not shooting and the display authority says SL owns the LCD (per-row check,
+R3.9), and `poll_input_event` returns only the keys `MainCtrl` handed over (R4.12). Everything
+else — arenas, files, log — passes through to the context's platform, so the same policy runs
+over the 30D adapter (`docs/PLATFORM_ADAPTER_30D.md`) or over the host simulator.
+
+### 4.1 One display authority
+
+`state == FOREGROUND` and the GUI coexistence model's owner both used to describe display
+ownership. They now share one `sl_gui_display_t` (`gui/sl_gui_display.h`):
+`sl_cx_init_with_display` binds the model's authority, the policy writes it on Canon-side
+events, and the per-row gate and key dispatch read it. The policy's `state` is the session
+lifecycle only; before each step it reconciles to the authority (`FOREGROUND` without the
+LCD becomes `BACKGROUND`) and a step error is a guest fault that releases the display. A
+Canon-side revocation therefore stops SL within one row even if the notification arrives
+while `sl_rt_step` is drawing.
+
+`runtime/test_integrated.c` runs the 30D adapter, this policy and the GUI ownership model
+together over simulated services and checks asynchronous revocation, shutter priority,
+resource cleanup and 64 repeated sessions; `docs/INTEGRATION_30D_COEXIST_GUI.md` has the
+results and the negative controls. Everything there is `[SRC]`/`[HOST]`; the camera claims
+in §6 are unchanged.
 
 Invariants, each with a test:
 

@@ -22,7 +22,7 @@ CPPFLAGS := -I. -I$(ENGINE) -I$(GUI) -I$(INPUT)
 
 # The portable runtime and the engine/GUI code it links. cr2_decode and image come in with
 # raw_dev's stdio developer, which the runtime never calls (dropped by --gc-sections on ARM).
-PORTABLE := sl_runtime.c sl_coexist.c sl_cr2src.c sl_gui_model.c sl_gui_render.c jpeg.c film.c color.c grain.c \
+PORTABLE := sl_runtime.c sl_coexist.c sl_cr2src.c sl_gui_model.c sl_gui_render.c sl_gui_display.c jpeg.c film.c color.c grain.c \
             profile_io.c config.c raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
 # The SIMULATED platform and the 30D MPU key decoder it feeds (host and ARM demo only).
 SIM      := sl_simpf.c sl_input.c
@@ -58,16 +58,27 @@ $(HOST)/runtime_demo: runtime_demo.c $(H_OBJ)
 $(HOST)/test_30d: test_30d.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
+# The three subsystems together: 30D adapter over emulated services, the coexistence
+# policy, and the GUI ownership model, sharing one display authority. The adapter's
+# storage is off (R-23), so this test grafts a SIMULATED in-memory file service.
+$(HOST)/test_integrated: test_integrated.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_gui_coexist.o $(HOST)/sl_input.o
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
 $(HOST) $(ARM):
 	mkdir -p $@
 
-test: $(HOST)/test_runtime $(HOST)/test_30d
+test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_integrated
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
+	./$(HOST)/test_integrated
 
-controls: $(HOST)/test_runtime $(HOST)/test_30d
+integrated: $(HOST)/test_integrated
+	./$(HOST)/test_integrated
+
+controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_integrated
 	bash controls.sh
 	bash controls_30d.sh
+	bash controls_integrated.sh
 
 # Demo storage: the profiles, plus the CR2 named by SL_TEST_CR2 (private files stay outside Git).
 DEMO_CR2 := $(if $(SL_TEST_CR2),SAMPLE.CR2)
@@ -87,8 +98,11 @@ ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unu
 STACK_LIMIT ?= 1024
 A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
 
-$(H_OBJ) $(A_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h
+$(H_OBJ) $(A_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h sl_coexist.h $(GUI)/sl_gui_display.h
 $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(ARM)/sl_30d.o: sl_30d.h sl_30d_emu.h
+$(HOST)/sl_gui_coexist.o: $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h
+# Order-only: headers must exist but are not link inputs ($^ stays object files).
+$(HOST)/test_integrated: | $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h sl_30d.h sl_coexist.h
 
 $(ARM)/%.o: %.c | $(ARM)
 	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -103,7 +117,7 @@ $(ARM)/runtime_demo.elf: runtime_demo.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(AR
 # JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
 # (host-only screenshot helper holding a whole framebuffer) is never called and is excluded.
 # 1 KB matches the GUI's per-frame target; the camera task stack size is not yet known.
-STACK_SU := sl_runtime sl_coexist sl_cr2src sl_gui_model sl_gui_render jpeg film color config profile_io raw_dev cr2_meta lj92 sl_30d
+STACK_SU := sl_runtime sl_coexist sl_cr2src sl_gui_model sl_gui_render sl_gui_display jpeg film color config profile_io raw_dev cr2_meta lj92 sl_30d
 # Libc gate: the runtime's own objects call no file I/O or allocator (only the contract).
 LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
 # sl_30d.c is compiled for the target too: the adapter must stay libc-free and stack-bounded,
@@ -137,4 +151,4 @@ arm-run: $(ARM)/runtime_demo.elf demo
 clean:
 	rm -rf build
 
-.PHONY: all test controls demo arm arm-run coexist coexist-arm-run clean
+.PHONY: all test integrated controls demo arm arm-run coexist coexist-arm-run clean

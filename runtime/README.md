@@ -105,14 +105,24 @@ make SL yield, navigation keys go to SL only while it owns the screen, and any o
 the screen back. All constants come from Canon's 1.0.6 image and are re-derived by
 `tools/coexist_check.py` (8 facts, 12 controls).
 
+Display ownership is one `sl_gui_display_t` (`gui/sl_gui_display.h`). By default the policy
+owns its own authority; `sl_cx_init_with_display` binds the GUI coexistence model's authority
+so both read and write one object. The per-row gate reads it, and the policy reconciles its
+session state to it before each step: a Canon revocation that arrives while the runtime is
+drawing stops SL within one row, and a step error releases the display.
+
 ```
 make coexist          # lifecycle emulation next to modelled Canon tasks (26 checks)
 make coexist-arm-run  # the same test built armv5te, under qemu-arm
+make integrated       # 30D adapter + policy + GUI ownership, one authority (1316 checks)
 ```
 
-Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITECTURE.md`.
-No camera claim: concurrent coexistence still needs an MPU session resume Canon does not
-define (R-14, R-20), there is no loader, and the task costs are placeholders (R-27).
+Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITECTURE.md`;
+the integrated behaviour, its negative controls and the cleanup/repeated-session checks are
+in `docs/INTEGRATION_30D_COEXIST_GUI.md`. No camera claim: concurrent coexistence still needs
+an MPU session resume Canon does not define (R-14, R-20), there is no loader, and the task
+costs are placeholders (R-27). The integrated test's storage is a labelled in-memory graft
+because the adapter has none (R-23, R-28).
 
 ## Budgets enforced
 
@@ -136,8 +146,9 @@ define (R-14, R-20), there is no loader, and the task costs are placeholders (R-
 
 ## Build and run (WSL)
 
-    make test       # 412 host checks (435 with SL_TEST_CR2=<30D .CR2>); each with a control
-    make controls   # 23 mutants (11 runtime + 12 adapter) must fail `test`
+    make test       # 1728 host checks (1751 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make controls   # 34 mutants (11 runtime + 12 adapter + 11 integrated) must fail `test`
+    make integrated # 30D adapter + policy + GUI ownership over simulated services
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
     make arm        # libslruntime.a + runtime_demo.elf + the adapter object; stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's

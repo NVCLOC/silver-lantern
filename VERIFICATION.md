@@ -1123,3 +1123,65 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## Integrated 30D adapter, coexistence policy and GUI ownership (2026-12-01): offline
+
+Method and scope: `runtime/test_integrated.c` runs the real `runtime/sl_30d.c` adapter over
+the emulated 30D services (`runtime/sl_30d_emu.c`), the real coexistence policy
+(`runtime/sl_coexist.c`) and the real GUI ownership model (`gui/sl_gui_coexist.c`) over one
+`sl_gui_display_t` authority (`gui/sl_gui_display.c`). The 30D adapter has no storage (R-23),
+so the test composite grafts a small in-memory file service, labelled SIMULATED, to exercise
+configuration save/restore and file-handle cleanup; the adapter's own capability report
+stays honest. `runtime/controls_integrated.sh` mutates each guard. Design and per-check
+detail: `docs/INTEGRATION_30D_COEXIST_GUI.md`. No camera access, no firmware change, no
+deployment, no write of any kind. Everything below is `[SRC]`/`[HOST]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Display ownership is one stored value shared by the policy and the GUI model; a repeated grant is a no-op and is not counted | `test_integrated` authority/wiring checks; 64 sessions produce exactly 128 authority changes; mutants "duplicate authority grant counted" and "authority accepts NONE" rejected | `[SRC]` `[HOST]` |
+| Canon can revoke the display between two rows: SL writes exactly N rows, the lock is released, no adapter call follows, the session closes and releases memory/files | `test_integrated` asynchronous-revocation and mid-frame-shutter checks (N = 20 and N = 10); display begin/end paired, lock depth 0, `bad_draws == 0` | `[SRC]` `[HOST]` |
+| The per-row gate refuses on the authority alone, before the policy reconciles | after a bare `sl_gui_coexist_revoke`, policy state is still `FOREGROUND`; a direct present returns `SL_ERR_BUSY` and the adapter is not called; the next pass closes the session with no step error | `[SRC]` `[HOST]` |
+| Shutter keys always pass and make SL yield; SL makes no runtime step or display call while Canon shoots; entry is refused busy; `SHOOT_END` leaves the LCD with Canon | policy-only `SHOOT_BEGIN`, routed full press, 8 idle iterations with `steps`/presents unchanged, half press, `SL_GUI_COEX_BUSY`; mutants "shutter key does not yield" and "shutter begin keeps the display" rejected | `[SRC]` `[HOST]` |
+| Cleanup holds after exit, revocation, display fault and power-off; a power-off during recording writes nothing and drops the pending setting | `clean()` (grants, used, runtime, open files, lock depth/errors, begin==end) after each path; write counter unchanged on the recording power-off; mutants "power-off keeps the display", "no reconcile before the step", "session survives a revoked display" rejected | `[SRC]` `[HOST]` |
+| 64 repeated sessions do not grow grants, session memory, locks, file handles or authority transitions; configuration reloads from alternating slots | 64 enter/step/change/exit cycles; `sessions/entries == 64`, `forced_exits == 0`, constant `high_water`/session bytes, `opens == closes`, card probe once, both slots used; profile index 1 reloaded instead of defaults | `[SRC]` `[HOST]` |
+| The GUI model's own render path is gated by the same authority | after revocation `sl_gui_coexist_render_rgb` returns 0 and leaves the buffer untouched; mutant "GUI render ignores the authority" rejected | `[SRC]` `[HOST]` |
+
+Commands (WSL, worktree):
+
+- `runtime: make test`: `test_runtime` 224, `test_30d` 188, `test_integrated` 1316; 0 failed.
+- `runtime: make coexist`: PASS, 0 failing checks, unchanged 10-state trace; `make
+  coexist-arm-run`: PASS under `qemu-arm -cpu arm926`.
+- `runtime: make controls`: 11/11 runtime + 12/12 adapter + 11/11 integrated mutants rejected.
+- `runtime: make arm`: stack gate OK (<= 1024 B/frame), libc gate OK, `libslruntime.a`
+  text 106238 (+848), hash `cc93cfe2…5b39`; `runtime_demo.elf` `a3a88940…7b6c`.
+- `gui: make test`: `test_gui` 279, `test_gui_coexist` 661, 0 failed; `make controls`
+  14/14 rejected; `make cross` OK (new module max frame 24 B); screenshot parity 23/23.
+- Toolchain: `cc` 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), `arm-none-eabi-gcc` 13.2.1
+  20231009, GNU Make 4.3, `qemu-arm`.
+- Source hashes: `sl_gui_display.c` `b3167fa1…29b6`, `sl_gui_display.h` `93f0d662…caae`,
+  `sl_gui_coexist.c` `012423c0…efcf`, `sl_gui_coexist.h` `29e4bdef…1102`,
+  `sl_coexist.c` `2220acdb…33d6`, `sl_coexist.h` `ae411dfe…bfb6`,
+  `test_integrated.c` `060b68de…ad21`, `controls_integrated.sh` `2c6fae06…dad5`.
+- Binaries: `build/host/test_integrated` `d2a5b2b5…5c9a`, `build/host/test_30d`
+  `44d5c05f…8135`, `build/host/test_runtime` `3b680c16…56e9`,
+  `build/arm/test_coexist.elf` `8ea98c75…14d3`, `gui/test_gui_coexist` `f5f4b1e0…c1a2`.
+
+### Self-review: integrated 30D coexistence (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new hardware assumption. Display/input/memory are the existing 30D adapter facts; the body is an explicitly labelled emulator and the storage graft is labelled. |
+| 2 | Identities and addresses traced | **Pass.** None added; the policy constants are the existing `[RE]` facts checked by `tools/coexist_check.py`. |
+| 3 | Related-model carry-over labelled | **Pass.** No other body is used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing claim; the scheduler costs remain the existing placeholders. |
+| 5 | Reversibility / brick safety | **Pass.** Host only; no camera, flash, bootflag, NVRAM or card write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real adapter, policy, GUI model, runtime and authority; the 30D body, Canon side and storage are labelled models. Eleven integrated mutants demonstrate the guards. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-28 (the integrated storage and Canon side are models, and the shared authority's
+two-context ordering is fail-safe rather than atomic), R-23 (no camera storage), R-24 (no
+loader/RAM/stack context), R-26 (palette and callback lifetime), R-27 (scheduler model),
+R-14/R-20 (no MPU session resume; concurrent coexistence stays BLOCKED), R-17 (MENU code
+unknown).
