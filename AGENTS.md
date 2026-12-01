@@ -39,6 +39,17 @@
 - **Process cleanup**: terminate all outstanding commands started by your own session before
   reporting task completion. Do not terminate commands belonging to other agents.
 
+## Git synchronization policy
+
+- Push every verified commit to its assigned remote branch immediately after committing.
+- Use native Windows `git.exe` for remote operations if WSL authentication is unavailable.
+- Verify that the remote branch contains the new commit.
+- Never force-push or merge unrelated branches.
+- Never stage unrelated worker changes, credentials, private photographs, or excluded proprietary artifacts.
+- If pushing fails, preserve the local commit and report the failure explicitly.
+- Include the branch, commit SHA, push status, and verification results in every completion report.
+- Preserve all existing AGENTS.md instructions and worktree isolation requirements.
+
 ## Hardware input model (EOS 30D)
 
 Use the camera's physical controls only: the rear Quick Control Dial, SET, MENU, the top
