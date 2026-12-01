@@ -3,6 +3,9 @@
 #include "grain.h"
 #include "image.h"
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
 
 void sl_profile_defaults(sl_profile_t *p) {
     int i;
@@ -120,4 +123,328 @@ void sl_film_render_image(const sl_film_t *f, struct sl_image *img, uint32_t see
     /* spatial stage: halation/bloom then grain (operate on encoded buffer) */
     sl_grain_halation(img, f->p);
     sl_grain_apply(img, f->p, seed);
+}
+
+/* ===================== streaming film renderer ===================== */
+
+typedef struct {
+    int width, height, radius, win;
+    int next_in;
+    int next_out;
+    int mode; /* 0 = halation, 1 = bloom */
+    fx_t intensity;
+    /* RGB ring: (radius+1) rows, each width*3 bytes */
+    unsigned char *rgb_ring;
+    /* horizontal-blurred mask ring: (2*radius+1) rows, each width bytes */
+    unsigned char *hm_ring;
+    unsigned char *hm_scratch; /* width bytes */
+    sl_film_stream_emit_fn emit;
+    void *user;
+    size_t peak;
+} sl_spatial_stage_t;
+
+struct sl_film_stream {
+    int width, height;
+    sl_film_t film;
+    int has_film;
+    uint32_t seed;
+    sl_film_stream_emit_fn emit;
+    void *user;
+    unsigned char *row_scratch; /* width*3 */
+    int has_halation;
+    int has_bloom;
+    int has_grain;
+    sl_spatial_stage_t hal;
+    sl_spatial_stage_t bloom;
+    int finished;
+    int error;
+    size_t peak;
+};
+
+/* (peak accounting is tracked directly in stage_init and stream_new) */
+
+static int stage_rgb_slot(sl_spatial_stage_t *st, int y) {
+    int cap = st->radius + 1;
+    return ((y % cap) + cap) % cap;
+}
+
+static int stage_hm_slot(sl_spatial_stage_t *st, int y) {
+    int cap = 2 * st->radius + 1;
+    return ((y % cap) + cap) % cap;
+}
+
+static unsigned char *stage_rgb_row(sl_spatial_stage_t *st, int y) {
+    return st->rgb_ring + (size_t)stage_rgb_slot(st, y) * (size_t)st->width * 3u;
+}
+
+static unsigned char *stage_hm_row(sl_spatial_stage_t *st, int y) {
+    return st->hm_ring + (size_t)stage_hm_slot(st, y) * (size_t)st->width;
+}
+
+static void stage_hblur(sl_spatial_stage_t *st, const unsigned char *src, unsigned char *dst) {
+    int x, i, r = st->radius, w = st->width, win = st->win;
+    for (x = 0; x < w; x++) {
+        int sum = 0;
+        for (i = -r; i <= r; i++) sum += src[iclamp(x + i, 0, w - 1)];
+        dst[x] = (uint8_t)(sum / win);
+    }
+}
+
+static uint8_t stage_vblur_at(sl_spatial_stage_t *st, int y, int x) {
+    int i, sum = 0, r = st->radius, win = st->win;
+    for (i = -r; i <= r; i++) {
+        int yy = iclamp(y + i, 0, st->height - 1);
+        sum += stage_hm_row(st, yy)[x];
+    }
+    return (uint8_t)(sum / win);
+}
+
+static void stage_compute_mask_row(sl_spatial_stage_t *st, const unsigned char *rgb, unsigned char *mask) {
+    int i, n = st->width;
+    if (st->mode == 0) {
+        /* halation: luma threshold 200 */
+        for (i = 0; i < n; i++) {
+            int l = (rgb[3*i]*77 + rgb[3*i+1]*150 + rgb[3*i+2]*29) >> 8;
+            mask[i] = (uint8_t)(l > 200 ? (l - 200) * 255 / 55 : 0);
+        }
+    } else {
+        /* bloom: luma threshold 180 */
+        for (i = 0; i < n; i++) {
+            int l = (rgb[3*i]*77 + rgb[3*i+1]*150 + rgb[3*i+2]*29) >> 8;
+            mask[i] = (uint8_t)(l > 180 ? (l - 180) * 255 / 75 : 0);
+        }
+    }
+}
+
+static void stage_apply_row(sl_spatial_stage_t *st, int y, unsigned char *rgb) {
+    int x, w = st->width;
+    for (x = 0; x < w; x++) {
+        uint8_t mv = stage_vblur_at(st, y, x);
+        int add = fx_to_int(fx_mul(st->intensity, fx_from_int(mv)));
+        if (add == 0) continue;
+        if (st->mode == 0) {
+            rgb[3*x+0] = (uint8_t)iclamp(rgb[3*x+0] + add, 0, 255);
+            rgb[3*x+1] = (uint8_t)iclamp(rgb[3*x+1] + (add >> 2), 0, 255);
+        } else {
+            rgb[3*x+0] = (uint8_t)iclamp(rgb[3*x+0] + add, 0, 255);
+            rgb[3*x+1] = (uint8_t)iclamp(rgb[3*x+1] + add, 0, 255);
+            rgb[3*x+2] = (uint8_t)iclamp(rgb[3*x+2] + add, 0, 255);
+        }
+    }
+}
+
+static int stage_emit_ready(sl_spatial_stage_t *st, int up_to_exclusive) {
+    while (st->next_out < up_to_exclusive && st->next_out < st->height) {
+        int y = st->next_out;
+        unsigned char *rgb = stage_rgb_row(st, y);
+        stage_apply_row(st, y, rgb);
+        if (st->emit(y, rgb, st->width, st->user) != 0) return -1;
+        st->next_out++;
+    }
+    return 0;
+}
+
+static int stage_push(sl_spatial_stage_t *st, int y, const unsigned char *rgb, int width) {
+    unsigned char *dst;
+    unsigned char *hm;
+    (void)width;
+    if (y != st->next_in) return -1;
+    dst = stage_rgb_row(st, y);
+    memcpy(dst, rgb, (size_t)st->width * 3u);
+    hm = stage_hm_row(st, y);
+    stage_compute_mask_row(st, rgb, st->hm_scratch);
+    stage_hblur(st, st->hm_scratch, hm);
+    st->next_in++;
+    /* row y-r can be emitted once y is available (has hm rows y-2r..y) */
+    return stage_emit_ready(st, st->next_in - st->radius);
+}
+
+static int stage_finish(sl_spatial_stage_t *st) {
+    return stage_emit_ready(st, st->height);
+}
+
+static void stage_free(sl_spatial_stage_t *st) {
+    if (!st) return;
+    free(st->rgb_ring);
+    free(st->hm_ring);
+    free(st->hm_scratch);
+    st->rgb_ring = NULL;
+    st->hm_ring = NULL;
+    st->hm_scratch = NULL;
+}
+
+static int stage_init(sl_spatial_stage_t *st, int width, int height, int radius,
+                      int mode, fx_t intensity, sl_film_stream_emit_fn emit, void *user) {
+    size_t rgb_bytes, hm_bytes;
+    memset(st, 0, sizeof *st);
+    st->width = width;
+    st->height = height;
+    st->radius = radius < 1 ? 1 : radius;
+    st->win = 2 * st->radius + 1;
+    st->mode = mode;
+    st->intensity = intensity;
+    st->emit = emit;
+    st->user = user;
+    rgb_bytes = (size_t)(st->radius + 1) * (size_t)width * 3u;
+    hm_bytes = (size_t)(2 * st->radius + 1) * (size_t)width;
+    st->rgb_ring = (unsigned char *)calloc(1, rgb_bytes);
+    st->hm_ring = (unsigned char *)calloc(1, hm_bytes);
+    st->hm_scratch = (unsigned char *)malloc((size_t)width);
+    if (!st->rgb_ring || !st->hm_ring || !st->hm_scratch) {
+        stage_free(st);
+        return -1;
+    }
+    st->peak = rgb_bytes + hm_bytes + (size_t)width;
+    return 0;
+}
+
+/* ---- stream ---- */
+
+static void stream_apply_grain_row(sl_film_stream_t *s, int y, unsigned char *px) {
+    int x, gs, w = s->width;
+    fx_t intensity = s->film.p->grain_intensity;
+    uint32_t seed = s->seed;
+    if (intensity <= 0) return;
+    gs = fx_to_int(s->film.p->grain_size);
+    if (gs < 1) gs = 1;
+    for (x = 0; x < w; x++) {
+        int i = x;
+        int l = (px[3*i]*77 + px[3*i+1]*150 + px[3*i+2]*29) >> 8;
+        int wgt = 255 - abs(2 * l - 255);
+        /* deterministic per absolute coordinate */
+        uint32_t h = (uint32_t)(x / gs) * 73856093u ^ (uint32_t)(y / gs) * 19349663u ^ seed;
+        h ^= h >> 16; h *= 0x7feb352dU; h ^= h >> 15; h *= 0x846ca68bU; h ^= h >> 16;
+        {
+            int nz = (int)(h & 0xFF) - 128;
+            int amt = (int)(((int64_t)fx_to_int(fx_mul(intensity, fx_from_int(wgt))) * nz) / 255);
+            if (amt == 0) continue;
+            px[3*i+0] = (uint8_t)iclamp(px[3*i+0] + amt, 0, 255);
+            px[3*i+1] = (uint8_t)iclamp(px[3*i+1] + amt, 0, 255);
+            px[3*i+2] = (uint8_t)iclamp(px[3*i+2] + amt, 0, 255);
+        }
+    }
+}
+
+static int stream_emit_final(sl_film_stream_t *s, int y, unsigned char *rgb) {
+    if (s->has_grain) stream_apply_grain_row(s, y, rgb);
+    if (s->emit(y, rgb, s->width, s->user) != 0) { s->error = 1; return -1; }
+    return 0;
+}
+
+/* bloom stage emits to final */
+static int bloom_emit_cb(int y, const unsigned char *rgb, int width, void *user) {
+    sl_film_stream_t *s = (sl_film_stream_t *)user;
+    (void)width;
+    return stream_emit_final(s, y, (unsigned char *)rgb);
+}
+
+/* halation stage emits to bloom or final */
+static int hal_emit_cb(int y, const unsigned char *rgb, int width, void *user) {
+    sl_film_stream_t *s = (sl_film_stream_t *)user;
+    if (s->has_bloom) return stage_push(&s->bloom, y, rgb, width);
+    return stream_emit_final(s, y, (unsigned char *)rgb);
+}
+
+size_t sl_film_stream_peak_memory(const sl_film_stream_t *s) {
+    size_t p;
+    if (!s) return 0;
+    p = s->peak;
+    if (s->has_halation) p += s->hal.peak;
+    if (s->has_bloom) p += s->bloom.peak;
+    return p;
+}
+
+void sl_film_stream_free(sl_film_stream_t *s) {
+    if (!s) return;
+    if (s->has_halation) stage_free(&s->hal);
+    if (s->has_bloom) stage_free(&s->bloom);
+    free(s->row_scratch);
+    free(s);
+}
+
+sl_film_stream_t *sl_film_stream_new(int width, int height, const sl_film_t *film,
+                                     uint32_t seed, sl_film_stream_emit_fn emit, void *user) {
+    sl_film_stream_t *s;
+    if (width <= 0 || height <= 0 || !film || !emit) return NULL;
+    s = (sl_film_stream_t *)calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->width = width;
+    s->height = height;
+    s->film = *film;
+    s->has_film = 1;
+    s->seed = seed;
+    s->emit = emit;
+    s->user = user;
+    s->peak = sizeof(*s);
+    s->row_scratch = (unsigned char *)malloc((size_t)width * 3u);
+    if (!s->row_scratch) { free(s); return NULL; }
+    s->peak += (size_t)width * 3u;
+    s->has_grain = (film->p && film->p->grain_intensity > 0);
+    s->has_halation = (film->p && film->p->halation_intensity > 0);
+    s->has_bloom = (film->p && film->p->bloom > 0);
+    if (s->has_halation) {
+        int r = fx_to_int(film->p->halation_radius);
+        if (r < 1) r = 1;
+        if (stage_init(&s->hal, width, height, r, 0, film->p->halation_intensity,
+                       hal_emit_cb, s) != 0) {
+            sl_film_stream_free(s);
+            return NULL;
+        }
+    }
+    if (s->has_bloom) {
+        sl_film_stream_emit_fn b_emit = bloom_emit_cb;
+        void *b_user = s;
+        if (stage_init(&s->bloom, width, height, 4, 1, film->p->bloom,
+                       b_emit, b_user) != 0) {
+            sl_film_stream_free(s);
+            return NULL;
+        }
+    }
+    return s;
+}
+
+int sl_film_stream_push(sl_film_stream_t *s, int y, const unsigned char *rgb, int width) {
+    int x;
+    if (!s || !rgb || width != s->width) return -1;
+    if (s->error || s->finished) return -1;
+    if (y < 0 || y >= s->height) return -1;
+    /* per-pixel film to scratch */
+    for (x = 0; x < width; x++) {
+        fx_t r = sl_srgb8_to_linear(rgb[x*3+0]);
+        fx_t g = sl_srgb8_to_linear(rgb[x*3+1]);
+        fx_t b = sl_srgb8_to_linear(rgb[x*3+2]);
+        sl_film_pixel(&s->film, &r, &g, &b);
+        s->row_scratch[x*3+0] = sl_linear_to_srgb8(r);
+        s->row_scratch[x*3+1] = sl_linear_to_srgb8(g);
+        s->row_scratch[x*3+2] = sl_linear_to_srgb8(b);
+    }
+    if (s->has_halation) {
+        if (stage_push(&s->hal, y, s->row_scratch, width) != 0) { s->error = 1; return -1; }
+        return 0;
+    }
+    if (s->has_bloom) {
+        if (stage_push(&s->bloom, y, s->row_scratch, width) != 0) { s->error = 1; return -1; }
+        return 0;
+    }
+    /* no spatial effects: emit directly (grain only or no-op grain) */
+    if (stream_emit_final(s, y, s->row_scratch) != 0) return -1;
+    return 0;
+}
+
+int sl_film_stream_finish(sl_film_stream_t *s) {
+    if (!s) return -1;
+    if (s->finished) return s->error ? -1 : 0;
+    s->finished = 1;
+    if (s->error) return -1;
+    if (s->has_halation) {
+        if (stage_finish(&s->hal) != 0) { s->error = 1; return -1; }
+    } else if (s->has_bloom) {
+        if (stage_finish(&s->bloom) != 0) { s->error = 1; return -1; }
+    }
+    /* if halation was active and bloom is chained, halation finish will
+     * drain through bloom; bloom must also be finished. */
+    if (s->has_halation && s->has_bloom) {
+        if (stage_finish(&s->bloom) != 0) { s->error = 1; return -1; }
+    }
+    return s->error ? -1 : 0;
 }

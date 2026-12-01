@@ -222,3 +222,40 @@ Not changed in this commit because it is a public API/type change (`sl_cr2_row_c
 - 64 KiB default is not a camera-measured budget.
 - Narrower sample types (uint16_t) identified but not applied due API surface.
 - No on-camera `[EXEC]/[PHOTO]` evidence.
+
+## Streaming spatial film effects (2026-12-01, `photography/streaming-spatial-film`)
+
+### Scope
+
+Implemented bounded-memory grain, halation, and highlight bloom for the streaming RAW-to-JPEG film pipeline (`engine/src/film.c`, `engine/src/film.h`, `engine/src/jpeg.c`, `engine/src/jpeg.h`, `engine/tests/test_film_stream.c`, `engine/Makefile`). `[HOST]`
+
+### Implementation
+
+- **Streaming film API**: `sl_film_stream_new/push/finish/free/peak_memory` applies per-pixel film, halation, bloom, and grain to rows in order with bounded buffers. No full-image allocation.
+- **Grain**: deterministic by absolute image coordinates `(x/gs, y/gs, seed)` using the same hash as full-image `sl_grain_apply`; configurable seed; no neighborhood buffer.
+- **Halation/bloom**: two cascaded spatial stages, each with a separable box blur. Each stage keeps `(radius+1)` RGB rows + `(2*radius+1)` horizontally-blurred mask rows + one horizontal scratch row. Halation mask computed from post-film-pixel RGB; bloom mask computed from halation-applied RGB, matching full-image order. Edge clamping matches full-image `sl_box_blur_plane`.
+- **JPEG integration**: `jpeg_develop_common` routes RAW rows through `sl_film_stream` before `sl_jpeg_rows`. All profile/compiled-film/seed variants added. "none"/NULL profile preserves no-film path. If film is configured, effects are never silently omitted; stream creation/finish failure fails the pipeline.
+- **Memory accounting**: `sl_film_stream_peak_memory()` reports stream buffers; `sl_jpeg_pipeline_peak_memory()` reports `raw_dev + film_stream + jpeg` peak sum for the RAW->JPEG pipeline (conservative concurrent sum).
+- **Demosaic preserved**: `raw_dev.c` untouched; corrected 3-row sliding window behavior preserved.
+
+### Unavoidable differences vs full-image rendering
+
+- Pixel-exact match: streaming vs `sl_film_render_image` compared with `maxdiff==0` for all 13 film profiles across 5 image dimensions (64x48, 65x49, 128x96, 96x80, 17x19), seed 42+di. `[HOST]`
+- Spatial blur math/clamping is identical; streaming computes vertical blur on emit (O(r*w) per output row) rather than full-image tmp plane. Result identical for tested cases.
+- Pipeline form differs: streaming emits rows to JPEG without a full RGB image buffer; full-image renders a whole `sl_image` then can be encoded. Given identical pre-JPEG pixels, JPEG output is identical.
+- Peak memory is reported as a conservative sum of subsystem peaks, not a single allocator high-water mark. It may over-report by a small constant if subsystem peaks do not coincide exactly, but it does not under-report spatial effect buffers.
+
+### Verification (`[HOST]`)
+
+- `make test`: `tests/run` **119 passed, 0 failed**; `tests/test_jpeg_stream` **610 passed, 0 failed**; `tests/test_film_stream` **317 passed, 0 failed**.
+- `make config-test`: **110 passed, 0 failed**.
+- `make cross`: **ARM build OK** (armv5te soft-float).
+- New streaming film tests cover: deterministic seed behavior; grain/halation/bloom independently and combined; negative controls (disabled effects do not alter output, enabled effects do); all 13 profiles vs full-image render across multiple dimensions; JPEG 16-row boundary dimensions (16x16,17x17,31x33,32x32,64x65,80x79); spatial halation spread beyond bright pixels; memory accounting (peak < full image, spatial > grain-only).
+- Genuine EOS 30D CR2 fixtures were **not available** in the local workspace during this run, so no CR2 reference JPEGs were generated here. Keep private fixtures/outputs outside Git.
+
+### Remaining limitations
+
+- No on-camera `[EXEC]/[PHOTO]` evidence.
+- JPEG encoder remains baseline 4:2:0; film stream does not change chroma subsampling behavior.
+- Peak accounting is a conservative sum, not a measured concurrent allocator peak.
+- Multi-slice CR2 and full compressed-input streaming limits remain as previously documented.

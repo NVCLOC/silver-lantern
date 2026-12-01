@@ -29,6 +29,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "film.h"
 
 typedef struct {
     const char *when;   /* optional timestamp metadata */
@@ -57,6 +58,8 @@ int sl_jpeg_write(const char *path, const unsigned char *rgb, int stride, int wi
 
 /* Peak memory (bytes) observed by JPEG encoders in this process. */
 size_t sl_jpeg_peak_memory(void);
+/* Peak memory (bytes) observed by raw->jpeg pipeline (raw_dev + film stream + jpeg). */
+size_t sl_jpeg_pipeline_peak_memory(void);
 
 /* Memory-buffer access for path==NULL encoders. Valid only after sl_jpeg_end(). */
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size);
@@ -66,5 +69,39 @@ void sl_jpeg_free(sl_jpeg_encoder_t *j);
 
 /* Integration helper: develop a CR2 into a JPEG. */
 int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality);
+int sl_raw_develop_to_jpeg_profile(const char *raw_path, const char *jpeg_path, int quality,
+                                   const char *profile_path);
+int sl_raw_develop_to_jpeg_with_profile(const char *raw_path, const char *jpeg_path, int quality,
+                                        const char *profile_path);
+int sl_raw_develop_to_jpeg_film(const char *raw_path, const char *jpeg_path, int quality,
+                                const char *profile_path);
+int sl_raw_develop_to_jpeg_with_film_path(const char *raw_path, const char *jpeg_path, int quality,
+                                          const char *profile_path);
+int sl_raw_to_jpeg_profile(const char *raw_path, const char *jpeg_path, int quality,
+                           const char *profile_path);
+int sl_raw_to_jpeg_film(const char *raw_path, const char *jpeg_path, int quality,
+                        const char *profile_path);
+int sl_raw_develop_to_jpeg_profile_ptr(const char *raw_path, const char *jpeg_path, int quality,
+                                       const sl_profile_t *profile);
+int sl_raw_develop_to_jpeg_with_profile_ptr(const char *raw_path, const char *jpeg_path, int quality,
+                                            const sl_profile_t *profile);
+int sl_raw_develop_to_jpeg_with_profile_obj(const char *raw_path, const char *jpeg_path, int quality,
+                                            const sl_profile_t *profile);
+int sl_raw_develop_film_to_jpeg(const char *raw_path, const char *jpeg_path, int quality,
+                                const sl_profile_t *profile);
+int sl_raw_develop_profile_to_jpeg(const char *raw_path, const char *jpeg_path, int quality,
+                                   const sl_profile_t *profile);
+int sl_raw_develop_to_jpeg_with_film(const char *raw_path, const char *jpeg_path, int quality,
+                                     const sl_film_t *film);
+int sl_raw_develop_to_jpeg_with_compiled_film(const char *raw_path, const char *jpeg_path, int quality,
+                                              const sl_film_t *film);
+int sl_raw_develop_film_to_jpeg_compiled(const char *raw_path, const char *jpeg_path, int quality,
+                                         const sl_film_t *film);
+int sl_raw_develop_to_jpeg_profile_seed(const char *raw_path, const char *jpeg_path, int quality,
+                                        const char *profile_path, uint32_t seed);
+int sl_raw_develop_to_jpeg_with_profile_seed(const char *raw_path, const char *jpeg_path, int quality,
+                                             const sl_profile_t *profile, uint32_t seed);
+int sl_raw_develop_to_jpeg_with_film_seed(const char *raw_path, const char *jpeg_path, int quality,
+                                          const sl_film_t *film, uint32_t seed);
 
 #endif /* SL_JPEG_H */

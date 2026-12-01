@@ -27,6 +27,9 @@ tests/run: tests/run.c $(OBJ)
 tests/test_jpeg_stream: tests/test_jpeg_stream.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ tests/test_jpeg_stream.c $(OBJ) $(LDLIBS)
 
+tests/test_film_stream: tests/test_film_stream.c $(OBJ)
+	$(CC) $(CFLAGS) -o $@ tests/test_film_stream.c $(OBJ) $(LDLIBS)
+
 slsim: sim_cli.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ sim_cli.c $(OBJ) $(LDLIBS)
 
@@ -36,9 +39,10 @@ bench: bench.c $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-test: tests/run tests/test_jpeg_stream
+test: tests/run tests/test_jpeg_stream tests/test_film_stream
 	./tests/run
 	./tests/test_jpeg_stream
+	./tests/test_film_stream
 
 config-test: tests/config_test
 	./tests/config_test
@@ -58,6 +62,6 @@ cross:
 	echo "ARM build OK"
 
 clean:
-	rm -f sl slsim bench tests/run tests/test_jpeg_stream tests/config_test $(OBJ) tests/*.o
+	rm -f sl slsim bench tests/run tests/test_jpeg_stream tests/test_film_stream tests/config_test $(OBJ) tests/*.o
 
 .PHONY: all test cross clean config-test

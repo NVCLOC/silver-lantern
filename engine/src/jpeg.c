@@ -1,5 +1,7 @@
 /* jpeg.c — bounded-memory streaming baseline JPEG encoder. GPLv2. */
 #include "jpeg.h"
+#include "film.h"
+#include "profile_io.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -88,6 +90,7 @@ struct sl_jpeg_encoder {
 };
 
 static size_t g_jpeg_peak = 0;
+static size_t g_pipeline_peak = 0;
 
 static void jpeg_note_peak(struct sl_jpeg_encoder *j, size_t bytes) {
     if (bytes > j->peak) j->peak = bytes;
@@ -441,6 +444,7 @@ int sl_jpeg_write(const char *path, const unsigned char *rgb, int stride, int wi
 }
 
 size_t sl_jpeg_peak_memory(void) { return g_jpeg_peak; }
+size_t sl_jpeg_pipeline_peak_memory(void) { return g_pipeline_peak; }
 
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size) {
     if (size) *size = 0;
@@ -465,31 +469,172 @@ void sl_jpeg_free(sl_jpeg_encoder_t *j) {
 /* ---------- integration helper ---------- */
 #include "raw_dev.h"
 
-typedef struct { struct sl_jpeg_encoder *enc; int width; } jpeg_dev_user_t;
+typedef struct {
+    struct sl_jpeg_encoder *enc;
+    sl_film_stream_t *film_stream;
+    int width;
+    int ok;
+} jpeg_dev_user_t;
 
-static int jpeg_dev_row_cb(int row, const unsigned char *rgb, int width, void *user) {
+static int jpeg_emit_to_encoder(int row, const unsigned char *rgb, int width, void *user) {
     jpeg_dev_user_t *u = (jpeg_dev_user_t *)user;
-    (void)row; (void)width;
+    (void)row;
+    (void)width;
+    if (!u->enc || !u->enc) return -1;
     sl_jpeg_rows(u->enc, rgb, u->enc->width * 3, 1);
     return u->enc->ok ? 0 : -1;
 }
 
-int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality) {
+static int jpeg_dev_row_cb(int row, const unsigned char *rgb_in, int width, void *user) {
+    jpeg_dev_user_t *u = (jpeg_dev_user_t *)user;
+    (void)row;
+    if (u->film_stream) {
+        return sl_film_stream_push(u->film_stream, row, rgb_in, width);
+    }
+    sl_jpeg_rows(u->enc, rgb_in, u->enc->width * 3, 1);
+    return u->enc->ok ? 0 : -1;
+}
+
+static int jpeg_develop_common(const char *raw_path, const char *jpeg_path, int quality,
+                               const char *profile_path, const sl_profile_t *profile_ptr,
+                               const sl_film_t *film_ptr, uint32_t seed) {
     sl_cr2_meta_t meta;
+    int width, height;
+    jpeg_dev_user_t u;
+    sl_profile_t loaded_profile;
+    int have_loaded_profile = 0;
+    sl_film_t compiled_film;
+    const sl_film_t *use_film = NULL;
+    int rc, ok;
+
+    memset(&u, 0, sizeof u);
     if (sl_cr2_parse_metadata(raw_path, &meta) != 0) return -1;
     if (meta.width <= 0 || meta.height <= 0) return -1;
-    int width = meta.width * meta.ljpeg.components;
+    width = meta.width * meta.ljpeg.components;
     if (width <= 0) width = meta.width;
-    int height = meta.height;
+    height = meta.height;
 
-    sl_jpeg_encoder_t *enc = sl_jpeg_begin(jpeg_path, width, height, quality, NULL);
-    if (!enc) return -1;
-    jpeg_dev_user_t u;
-    u.enc = enc;
+    if (film_ptr) {
+        use_film = film_ptr;
+    } else if (profile_ptr) {
+        sl_film_compile(&compiled_film, profile_ptr);
+        use_film = &compiled_film;
+    } else if (profile_path && profile_path[0] != '\0' &&
+               strcmp(profile_path, "none") != 0 && strcmp(profile_path, "NONE") != 0) {
+        if (sl_profile_load_file(&loaded_profile, profile_path) != 0) return -1;
+        have_loaded_profile = 1;
+        sl_film_compile(&compiled_film, &loaded_profile);
+        use_film = &compiled_film;
+    } else {
+        use_film = NULL;
+    }
+    (void)have_loaded_profile;
+
+    u.enc = sl_jpeg_begin(jpeg_path, width, height, quality, NULL);
+    if (!u.enc) return -1;
     u.width = width;
-    int rc = sl_raw_develop_stream(raw_path, jpeg_dev_row_cb, &u);
-    int ok = sl_jpeg_end(enc);
-    sl_jpeg_free(enc);
+    u.ok = 1;
+
+    if (use_film && use_film->p) {
+        u.film_stream = sl_film_stream_new(width, height, use_film, seed, jpeg_emit_to_encoder, &u);
+        if (!u.film_stream) {
+            sl_jpeg_free(u.enc);
+            return -1;
+        }
+    }
+
+    rc = sl_raw_develop_stream(raw_path, jpeg_dev_row_cb, &u);
+    if (u.film_stream) {
+        size_t film_peak = sl_film_stream_peak_memory(u.film_stream);
+        if (rc == 0) rc = sl_film_stream_finish(u.film_stream);
+        /* account film stream peak before free */
+        if (film_peak + sl_raw_peak_memory() + sl_jpeg_peak_memory() > g_pipeline_peak)
+            g_pipeline_peak = film_peak + sl_raw_peak_memory() + sl_jpeg_peak_memory();
+        sl_film_stream_free(u.film_stream);
+        u.film_stream = NULL;
+    } else {
+        size_t pp = sl_raw_peak_memory() + sl_jpeg_peak_memory();
+        if (pp > g_pipeline_peak) g_pipeline_peak = pp;
+    }
+    ok = sl_jpeg_end(u.enc);
+    sl_jpeg_free(u.enc);
     if (rc != 0) return -1;
     return ok ? 0 : -1;
+}
+
+int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, NULL, NULL, 0);
+}
+
+int sl_raw_develop_to_jpeg_profile(const char *raw_path, const char *jpeg_path, int quality,
+                                   const char *profile_path) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, 0);
+}
+int sl_raw_develop_to_jpeg_with_profile(const char *raw_path, const char *jpeg_path, int quality,
+                                        const char *profile_path) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, 0);
+}
+int sl_raw_develop_to_jpeg_film(const char *raw_path, const char *jpeg_path, int quality,
+                                const char *profile_path) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, 0);
+}
+int sl_raw_develop_to_jpeg_with_film_path(const char *raw_path, const char *jpeg_path, int quality,
+                                          const char *profile_path) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, 0);
+}
+int sl_raw_to_jpeg_profile(const char *raw_path, const char *jpeg_path, int quality,
+                           const char *profile_path) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, 0);
+}
+int sl_raw_to_jpeg_film(const char *raw_path, const char *jpeg_path, int quality,
+                        const char *profile_path) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, 0);
+}
+
+int sl_raw_develop_to_jpeg_profile_ptr(const char *raw_path, const char *jpeg_path, int quality,
+                                       const sl_profile_t *profile) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, profile, NULL, 0);
+}
+int sl_raw_develop_to_jpeg_with_profile_ptr(const char *raw_path, const char *jpeg_path, int quality,
+                                            const sl_profile_t *profile) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, profile, NULL, 0);
+}
+int sl_raw_develop_to_jpeg_with_profile_obj(const char *raw_path, const char *jpeg_path, int quality,
+                                            const sl_profile_t *profile) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, profile, NULL, 0);
+}
+int sl_raw_develop_film_to_jpeg(const char *raw_path, const char *jpeg_path, int quality,
+                                const sl_profile_t *profile) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, profile, NULL, 0);
+}
+int sl_raw_develop_profile_to_jpeg(const char *raw_path, const char *jpeg_path, int quality,
+                                   const sl_profile_t *profile) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, profile, NULL, 0);
+}
+
+int sl_raw_develop_to_jpeg_with_film(const char *raw_path, const char *jpeg_path, int quality,
+                                     const sl_film_t *film) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, NULL, film, 0);
+}
+int sl_raw_develop_to_jpeg_with_compiled_film(const char *raw_path, const char *jpeg_path, int quality,
+                                              const sl_film_t *film) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, NULL, film, 0);
+}
+int sl_raw_develop_film_to_jpeg_compiled(const char *raw_path, const char *jpeg_path, int quality,
+                                         const sl_film_t *film) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, NULL, film, 0);
+}
+
+/* Seed-capable variants */
+int sl_raw_develop_to_jpeg_profile_seed(const char *raw_path, const char *jpeg_path, int quality,
+                                        const char *profile_path, uint32_t seed) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, profile_path, NULL, NULL, seed);
+}
+int sl_raw_develop_to_jpeg_with_profile_seed(const char *raw_path, const char *jpeg_path, int quality,
+                                             const sl_profile_t *profile, uint32_t seed) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, profile, NULL, seed);
+}
+int sl_raw_develop_to_jpeg_with_film_seed(const char *raw_path, const char *jpeg_path, int quality,
+                                          const sl_film_t *film, uint32_t seed) {
+    return jpeg_develop_common(raw_path, jpeg_path, quality, NULL, NULL, film, seed);
 }

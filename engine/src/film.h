@@ -15,6 +15,7 @@
 #define SL_FILM_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "fixed.h"
 #include "color.h"
 
@@ -67,5 +68,27 @@ void sl_film_pixel(const sl_film_t *f, fx_t *r, fx_t *g, fx_t *b);
  * w*h pixels, 3 bytes each. Applies the full pipeline incl. grain/halation. */
 struct sl_image; /* fwd */
 void sl_film_render_image(const sl_film_t *f, struct sl_image *img, uint32_t seed);
+
+/* ---- Bounded-memory streaming film renderer ----
+ * Applies the same film pipeline as sl_film_render_image to a row stream:
+ *   per-pixel film -> halation -> bloom -> grain.
+ * Spatial effects use bounded row buffers (radius-dependent halos); no full-image
+ * allocation. Grain is deterministic from absolute (x,y,seed).
+ *
+ * Rows must be pushed in order y=0..height-1. push() may emit zero or more rows
+ * via the emit callback. finish() emits all remaining rows. free() releases all
+ * resources (safe on NULL). */
+typedef int (*sl_film_stream_emit_fn)(int y, const unsigned char *rgb, int width, void *user);
+typedef struct sl_film_stream sl_film_stream_t;
+
+sl_film_stream_t *sl_film_stream_new(int width, int height, const sl_film_t *film,
+                                     uint32_t seed, sl_film_stream_emit_fn emit, void *user);
+/* Push one RGB row (width*3 bytes). Returns 0 on success, -1 on emit failure. */
+int sl_film_stream_push(sl_film_stream_t *s, int y, const unsigned char *rgb, int width);
+/* Flush delayed rows after the last push. Returns 0 on success, -1 on emit failure. */
+int sl_film_stream_finish(sl_film_stream_t *s);
+void sl_film_stream_free(sl_film_stream_t *s);
+/* Peak heap bytes allocated by this stream (includes internal buffers). */
+size_t sl_film_stream_peak_memory(const sl_film_stream_t *s);
 
 #endif /* SL_FILM_H */
