@@ -207,7 +207,32 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
   (`0x8063CC`) sends `COM_CMD_SHUT_DOWN` `0x52` ICU→MPU.
 - Intercom classes `0xC6` (MPU/LPU ROM) and `0xCB` (EEPROM) are used by the flasher's update writes.
 - `[0x180000, 0x200000)` is not free: `0xFF811158` passes `0x180000`, `0x40000`, `0x1C0000` to
-  `0xFFB1F238` (debug-log setup). Canon heap `[0x200000, 0x800000)` (`0xFF8112E4`).
+  `0xFFB1F238`, which allocates its control block from the application heap. Canon heap
+  `[0x200000, 0x800000)` (`0xFF8112E4`). See "Normal-operation memory ownership" below.
+
+## Normal-operation memory ownership `[RE]`
+Re-derived from the 1.0.6 image on every run by `tools/memory_map_check.py` (9 facts, 17
+negative controls), with the constants in `runtime/sl_30d_memmap.h`. Full derivation,
+allocator semantics and consequences: `docs/MEMORY_ARCHITECTURE.md`.
+
+| Range | Size | Owner |
+|---|---|---|
+| `[0x00001900, 0x0000EEF0)` | `0xD5F0` | RAM image `.data` (cold-boot copy from `0xFFB58FD0`) |
+| `[0x0000EEF0, 0x0002CE70)` | `0x1DF80` | RAM image `.bss` (zeroed by `usrInit`, ends at the pool start) |
+| `[0x0002CE70, 0x00180000)` | `0x153190` | VxWorks system partition (`kernelInit`, `sysMemTop()` = `0x180000`) |
+| `[0x00180000, 0x001C0000)` | `0x40000` | App-init buffer A (`0xFFB1F238`) |
+| `[0x001C0000, 0x00200000)` | `0x40000` | App-init buffer B (same call) |
+| `[0x00200000, 0x00800000)` | `0x600000` | Canon application heap (`../Memory/Memory.c`) |
+| `0x00800000`+ | — | not attributed for normal operation |
+
+- Canon heap interface: create `0xFFB17E84(start,end)` -> `0xFFB18174`, id at `0xDFA8`;
+  allocate `0xFFB17F1C` -> `0xFFB18524` (returns 0 when full, no assert); free `0xFFB17F38`
+  -> `0xFFB186AC` (**asserts** on a foreign/misaligned block); realloc `0xFFB17EF8` ->
+  `0xFFB182E8`; logged `AllocateMemory` `0xFFB1E6B0`. 353/278/704 call sites.
+- It is live from init and subdivided: FileCache carves `0x25800` and `0x15400` sub-heaps via
+  `AllocateMemory` (`0xFF940250`-`0xFF94028C`), as do PackHeap and SharedBuffer.
+- **No region is spare.** The heap's size is a range, not capacity; occupancy at the shooting
+  screen is unmeasured (R-28).
 
 ## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
 > Superseded as an approach (2026-11-30): this restart runs inside the open update session and
@@ -216,10 +241,16 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
   clocks) → cold-boot `.data` copy `0xFF8100BC(0xFFB58FD0→0x1900, 0xD5F0 B)` →
   `usrInit 0xFF810B6C(2)` → `kernelInit(usrRoot 0xFF810A10, 0x4000, 0x2CE70, sysMemTop())`.
 - `sysMemTop()` = `0x180000` (`.data 0x1994`=0 → 128 MB default − `0x7E80000`). Canon heap
-  `[0x200000,0x800000)` (`0xFF8112E4`). `0x800000+` = image buffers (`0x10800000` uncached).
+  `[0x200000,0x800000)` (`0xFF8112E4`). `0x800000+` was recorded as image buffers with an
+  uncached alias at `0x10800000`; that was **not** re-derived by the 2026-12-01 memory work and
+  is treated as unattributed in `docs/MEMORY_ARCHITECTURE.md`.
 - `usrRoot` returns after `0xFF8104B0 → 0xFF8112E4` (Canon app init), so a root wrapper can
   run code after it with no ROM patch.
 - Runtime reserves `[0x170000,0x180000)` by passing `memPoolEnd = sysMemTop() − 64 KB`.
+  *Corrected 2026-12-01:* `payload/runtime/boot.c` actually removes **8 KB** and
+  `link.ld` links at `0x0017E000`, while `entry.S` says `0x00170000`. The three figures are
+  unreconciled. Any such reserve takes memory from Canon's kernel pool and belongs only to
+  this retired path; it is not a normal-operation grant (`docs/MEMORY_ARCHITECTURE.md` §3.3).
 - Services: `CreateTask 0xFFB171C0(name, prio 1..32, stack, entry, arg)`;
   `msleep 0xFFB21D50(ms)` → `taskDelay 0xFFB363C0`; Canon FIO wrappers (as `CFTestTask`):
   remove `0xFFAAEBC4`, create `0xFFAAEBB4`, write `0xFFAAEBF4`, close `0xFFAAEC00`, open

@@ -36,6 +36,20 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
 
+**2026-12-01, normal-operation memory architecture `[RE]` `[SRC]` `[HOST]`:** the 30D's
+memory ownership boundaries, allocator interfaces and resident budget are derived from the
+1.0.6 image and re-checked on every run (`tools/memory_map_check.py`: 9 facts, 17 controls;
+constants in `runtime/sl_30d_memmap.h`). Every byte from `0x1900` to `0x800000` has an owner:
+image `.data`/`.bss`, the VxWorks system partition to `0x180000`, two 256 KiB app-init
+buffers, and Canon's 6 MB application heap (`../Memory/Memory.c`; allocate `0xFFB17F1C` fails
+closed with 0, free `0xFFB17F38` asserts on a foreign block). Nothing above `0x800000` is
+attributed, and **no range is spare**: the runtime needs 205,120 B of arenas (session 9,664 +
+a 195,456 B CR2 job at the 3596-sample width; up to 430,224 B at the largest image it accepts)
+plus 5,136 B bss, and has no grant in normal operation. Offline validation found and fixed a
+grant-overlap defect in the adapter allocator and pins the budget boundary (177,520 B admitted
+for a 3596-wide PPM job, one byte less refused). Details: `docs/MEMORY_ARCHITECTURE.md`; risk
+R-28.
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
@@ -182,6 +196,10 @@ exposure, and low-light remain the primary objectives.
 - [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record
       whether the camera powers off without a battery pull (`docs/VOLATILE_COEXISTENCE.md` §8).
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
+- [ ] Before any residency claim, measure Canon's heap occupancy read-only with its own
+      memory-reporting commands (`memShow`/`GetMemoryInformation`; name strings at
+      `0xFFB291FC`/`0xFFB29220`) and prove that a ~205 KB request succeeds while Canon is
+      shooting (`docs/MEMORY_ARCHITECTURE.md` §7, R-28).
 
 ## What is explicitly NOT done / NOT claimed
 

@@ -339,6 +339,34 @@ static void test_jobs(const char *root) {
     CHECK(all_released() && !exists("ABORT.JPG"));
 }
 
+/* Resident-budget boundary (docs/MEMORY_ARCHITECTURE.md): the runtime needs a fixed
+ * session arena plus one job arena sized by the image width. At 3596 samples (the 30D CR2
+ * width recorded in runtime/README.md) a PPM job needs 167,856 B, so the platform peak is
+ * 9,664 + 167,856 = 177,520 B. A RAW job adds sl_cr2src's 27,600 B, making the full-width
+ * CR2 requirement 205,120 B. The platform must admit exactly the requirement, refuse one
+ * byte less, and return every byte at shutdown. */
+static void test_budget_boundary(const char *root) {
+    const size_t session_want = 9664, ppm_job_want = 167856, total_want = 177520;
+    fresh_dir(root, "budget");
+    put_ppm("WIDE8.PPM", "P6", 3596, 8, 8);
+
+    new_sim(g_dir, NULL, 0);
+    sim.ram_budget = total_want;
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    CHECK(rt.session_bytes == session_want);
+    CHECK(develop("WIDE8.PPM", "WIDE8.JPG") == SL_OK);
+    CHECK(rt.job_bytes_peak == ppm_job_want);
+    CHECK(sim.arena_peak == total_want);          /* session and job live together */
+    CHECK(sl_cr2src_footprint(3596) == 27600 && total_want + 27600 == 205120);
+    CHECK(sl_rt_shutdown(&rt) == SL_OK && all_released());
+
+    new_sim(g_dir, NULL, 0);
+    sim.ram_budget = total_want - 1;              /* one byte short: refused, no leak */
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    CHECK(develop("WIDE8.PPM", "WIDE8B.JPG") == SL_ERR_NOMEM && !exists("WIDE8B.JPG"));
+    CHECK(sl_rt_shutdown(&rt) == SL_OK && all_released());
+}
+
 static unsigned char sinkbuf[65536];
 static size_t sinklen;
 static int sink(void *u, const unsigned char *d, size_t n) {
@@ -709,6 +737,7 @@ int main(int argc, char **argv) {
     test_config(root);
     test_no_storage();
     test_jobs(root);
+    test_budget_boundary(root);
     test_jpeg_sink();
     test_profile_table();
     test_settings_table();

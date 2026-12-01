@@ -81,7 +81,7 @@ static void a_caps(void *ctx, SlCapabilitySet *out) {
 static sl_status_t a_arena_init(void *ctx, SlArena *ar, size_t bytes, SlAllocClass cls) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     size_t off = 0, want;
-    int slot = -1, moved;
+    int slot = -1, clear = 0;
     if (!a || !ar || bytes == 0) return SL_ERR_INVALID_ARG;
     memset(ar, 0, sizeof(*ar));
     if (!a->running) return SL_ERR_UNSUPPORTED;
@@ -89,17 +89,22 @@ static sl_status_t a_arena_init(void *ctx, SlArena *ar, size_t bytes, SlAllocCla
     want = ALIGN8(bytes);
     if (want < bytes || want > a->reserve_size) return SL_ERR_NOMEM;
 
-    /* Lowest free offset: step past every live grant that covers the candidate. */
-    do {
-        moved = 0;
+    /* Lowest free offset: the whole candidate range [off, off+want) must be clear, not just
+     * its first byte. Any live grant that overlaps the range moves the candidate past that
+     * grant; the range is re-tested, so a hole smaller than the request is skipped rather
+     * than overlapped. Each iteration passes at least one grant, so the loop is bounded. */
+    for (int step = 0; step <= SL_30D_MAX_GRANTS; step++) {
+        const sl_30d_grant_t *hit = NULL;
+        size_t oend = (want > SIZE_MAX - off) ? SIZE_MAX : off + want;
         for (int i = 0; i < SL_30D_MAX_GRANTS; i++) {
             const sl_30d_grant_t *g = &a->grants[i];
-            if (g->live && off >= g->off && off < g->off + g->size) {
-                off = g->off + g->size;
-                moved = 1;
-            }
+            if (!g->live || !(g->off < oend && off < g->off + g->size)) continue;
+            if (!hit || g->off + g->size > hit->off + hit->size) hit = g;
         }
-    } while (moved);
+        if (!hit) { clear = 1; break; }
+        off = hit->off + hit->size;
+    }
+    if (!clear) return SL_ERR_NOMEM;              /* no clear range within the step bound */
     if (off > a->reserve_size || want > a->reserve_size - off) return SL_ERR_NOMEM;
 
     for (int i = 0; i < SL_30D_MAX_GRANTS; i++) {

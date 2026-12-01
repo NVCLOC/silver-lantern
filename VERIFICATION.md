@@ -870,7 +870,9 @@ Open items:
 
 - Halation, bloom and NR in jobs need arena-backed multi-row buffers.
 - Camera fit: a RAW job needs about 232 KB against the unmeasured 64 KB target, and the
-  library is ~103 KB of text (R-24).
+  library is ~103 KB of text (R-24). *(Superseded 2026-12-01 by the measured banded-encoder
+  figures: 195,456 B job and 205,120 B peak at the 3596-sample width, plus 5,136 B bss;
+  `docs/MEMORY_ARCHITECTURE.md`, R-24/R-28.)*
 - Camera storage (R-23).
 
 ## JPEG band and spatial-effect memory profile (2026-12-01, master): host
@@ -1123,3 +1125,54 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## Normal-operation memory architecture (2026-12-01, master): offline
+
+Boundaries, allocator interfaces and the resident budget for the EOS 30D in normal
+operation (Canon's shooting application running, not the updater). Evidence tags:
+`[RE]` for the image facts, `[SRC]` `[HOST]` for the Silver Lantern side. No camera access.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| The map from `0x1900` to `0x800000` is contiguous and every range has an owner: image `.data` `[0x1900,0xEEF0)`, `.bss` `[0xEEF0,0x2CE70)`, VxWorks system partition `[0x2CE70,0x180000)`, app-init buffers `[0x180000,0x1C0000)` and `[0x1C0000,0x200000)`, Canon application heap `[0x200000,0x800000)` | `tools/memory_map_check.py` M1-M4, M9: PASS; derived from `kernelInit`/`bzero`/`0xFF8112E4`/`0xFF811158` on every run | `docs/MEMORY_ARCHITECTURE.md` §2, `runtime/sl_30d_memmap.h` |
+| The pool end is boot data: `sysMemTop()` = `0x180000` because the boot `.data` words `0x1994`/`0x1998` are 0, so the 128 MB default and `-0x7E80000` cap apply | M1 includes the image word at the `.data` copy source, not just the code | same |
+| Canon's application heap is its own allocator (`../Memory/Memory.c`), not VxWorks `malloc`: create `0xFFB17E84`->`0xFFB18174`, allocate `0xFFB17F1C`->`0xFFB18524` (returns 0 when full), free `0xFFB17F38`->`0xFFB186AC` (asserts, lines 0x207/0x210), realloc `0xFFB17EF8`, `AllocateMemory` `0xFFB1E6B0` | M5-M7 decode the thunks, the tail branches and the assert file literal; M8 counts 353/278/10/704 call sites | same §3 |
+| The heap is live from init and subdivided (FileCache `0x25800` + `0x15400` sub-heaps via `AllocateMemory`) | M7 decodes `0xFF940250`-`0xFF94028C`; M6 checks `AllocateMemory` allocates through `0xFFB17F1C` | same §3.2 |
+| No range is spare: the 8 KB `[0x17E000,0x180000)` reserve is a retired warm-restart `memPoolEnd` patch, documented elsewhere as 64 KB at `[0x170000,0x180000)`; nothing above `0x800000` is attributed | `payload/runtime/boot.c`, `link.ld`, `entry.S`; M9 refuses any gap or header drift | same §3.3, §4 |
+| Resident requirement: session 9,664 B; job at `w=3504` 163,800 B (PPM) / 190,848 B (CR2), at `w=3596` 167,856 B / 195,456 B; peak 205,120 B; static bss 5,136 B; worst frame 920 B; text 105,390 B | `test_budget_boundary` in `test_runtime.c` (3596-wide PPM admitted at exactly 177,520 B, refused at 177,519; `sl_cr2src_footprint(3596) = 27,600`); `size -t build/arm/libslruntime.a`; `make arm` stack gate | same §5 |
+| The adapter's arena allocator never overlaps live grants and accounts for every byte; with no reserve it grants nothing | `test_30d.c` `test_memory`: range invariant after every operation incl. a 256-step churn, exact fit, slot bound, double/foreign release, no-reserve | same §6.2 |
+| A mock-only allocation test would not have caught the overlap defect: the churn test reproduced grants at `[864,1616)` and `[584,1464)` before the fix | the failing control is the churn invariant; `controls_30d.sh` "released grant stays allocated" now trips 270 checks | `runtime/sl_30d.c` `a_arena_init` |
+
+Commands (WSL, `runtime/`):
+
+- `make test`: `test_runtime` 234 passed (224 before), `test_30d` 456 passed (188 before),
+  0 failed. `SL_TEST_CR2` unset: the genuine-RAW budget path is skipped.
+- `make controls`: 11/11 runtime mutants, 12/12 adapter mutants rejected.
+- `make arm`: stack gate OK (worst frame 920 B, limit 1024), libc gate OK,
+  `libslruntime.a` text 105390 data 4 bss 5136.
+- `python3 tools/memory_map_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_30d_memmap.h`:
+  `RESULT: PASS (9/9 facts, 17/17 controls rejected)`.
+- Toolchain: `cc` 13.3.0 (Ubuntu 24.04), `arm-none-eabi-gcc` 13.2.1, capstone 5.0.7.
+- Hashes: `sl_30d_memmap.h` `f4ed3b46...2090`, `memory_map_check.py` `7cabd714...7fd3`,
+  `MEMORY_ARCHITECTURE.md` `0695e8ce...b570`, `sl_30d.c` `7a924fd5...6f7b`,
+  `sl_30d.h` `8b3b1b2e...c6ec`, `test_30d.c` `2375fe40...89b5`,
+  `test_runtime.c` `b35f7257...a6c9`, `build/host/test_30d` `42802595...f2fd`,
+  `build/host/test_runtime` `402d481e...7475`, `build/arm/libslruntime.a`
+  `647b5a6d...0270` (unchanged: the adapter is outside the lib).
+
+### Self-review: normal-operation memory architecture (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every range is an instruction decode or a `.data` word in the 1.0.6 image, re-derived per run; the "pool leftover"/"6 MB free" assumptions are explicitly refused. |
+| 2 | Identities and addresses traced | **Pass.** 9 facts, 17 one-word controls; the header is checked against the image, so a stale constant fails the tool. |
+| 3 | Related-model carry-over labelled | **Pass, labelled.** VxWorks 5.5.1 is the ROM's own version string; the sentence about what the system partition holds is VxWorks semantics, marked as such and not presented as a 30D trace. No sibling-body value is used. |
+| 4 | Performance estimates measured or labelled | **Pass.** Byte counts are measured (`sizeof`, host run, ARM `size`); stack depth is labelled unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Read-only image analysis, host and ARM tests; nothing written to camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real ROM bytes, real adapter, real runtime and contract; the emulated platform is labelled, so no tag above `[RE]`/`[SRC]`/`[HOST]`. The churn test found a real defect, which shows it is not vacuous. |
+| 7 | Evidence tags | **Pass.** `[RE]` `[SRC]` `[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-28 (no granted region; Canon heap occupancy unmeasured), R-24 (no loader context; RAM,
+code and stack unmeasured on hardware), R-16 (stack depth).

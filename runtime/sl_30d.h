@@ -21,9 +21,10 @@
  *            this context (R-17) and BACK is dropped rather than emitted unadvertised.
  *   memory   The adapter grants arenas from the reserve its service supplies and reports
  *            exactly that size.  No probe, no assumption: with no reserve it reports
- *            SL_ALLOC_NONE and 0 bytes.  The 64 KB figure used by the emulator is the
- *            documented target, not a measurement (docs/PLATFORM_RESOURCE_BUDGET.md,
- *            R-24).
+ *            SL_ALLOC_NONE and 0 bytes.  No reserve exists in normal operation today and
+ *            Canon's heap occupancy is unmeasured (docs/MEMORY_ARCHITECTURE.md); the 64 KB
+ *            figure used by the emulator is a test reserve, and the runtime's measured
+ *            requirement is 205,120 B of arenas for a 3596-sample CR2 job (R-24, R-28).
  *
  * What is explicitly disabled (the services may exist; the adapter never calls them):
  *
