@@ -153,6 +153,6 @@ dumps). Their `6728c57` records stand; nothing is re-claimed here.
 **Newly reproduced issues: none.** Candidates above remain candidates until a reproducer exists;
 no row was promoted or deleted.
 
-**46 issues/requirements, not 46 confirmed bugs.** 11 are resolved: SL-002–SL-007 in this branch
+**46 issues/requirements, not 46 confirmed bugs.** 10 are resolved: SL-002–SL-007 in this branch
 and SL-015–SL-018 at `bc12fb5`/`334ce91`. Revalidate candidates against the consolidated source;
 record exact resolving commits and test evidence rather than deleting history.
