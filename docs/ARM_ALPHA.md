@@ -32,6 +32,34 @@ pipeline's ARM stage builds this executable.
 | Stack | worst linked frame 920 B (`draw_detail_screen`), limit 1,024 B; not a task-stack bound |
 | Artifacts | `ALPHA_CHART.JPG` `bc7a4af2…35b51ba8`, `ALPHA_30D_LCD.PPM` `ae54b828…7fae3c71` (full hashes in `SHA256SUMS`); ARM == host byte for byte |
 
+**Accepted-harness reconciliation (2026-12-01).** The accepted concurrency correction
+(`37021bd`, SL-015..SL-018) changed two policy semantics that the pre-existing alpha and
+acceptance harnesses had not adopted:
+
+1. a session-open fault leaves the raw `state` at FOREGROUND while the public
+   `sl_cx_state()` reports BACKGROUND (the authority already names Canon); the harnesses now
+   assert the public view, not the stale internal field;
+2. a power-off that preempts `sl_rt_step` releases the session and returns **-1 from the
+   same `sl_cx_iterate`**, not from the next one; the harnesses now assert that accepted
+   contract.
+
+The behavioural mutation seams in `arm_alpha/controls_accept.sh` and
+`tools/arm_alpha_build.py` were retargeted to the consolidated policy (`cx_foreground`, the
+deferred `cx_release` and the power-off owner write) because their old source patterns no
+longer existed. No product source and no freestanding source changed.
+
+| Run after reconciliation | Result |
+|---|---|
+| `make -C arm_alpha check` | 82 checks, 0 failures, ARM == host; `ALPHA_CHART.JPG` `bc7a4af2…`, `ALPHA_30D_LCD.PPM` `ae54b828…` (the recorded artifacts) |
+| `make -C arm_alpha controls` | 19/19 rejected |
+| `make -C arm_alpha gate` | gate result OK |
+| `make -C arm_alpha accept-check` | 172 checks, 0 failures, ARM == host |
+| `make -C arm_alpha accept-controls` | 12/12 rejected |
+
+The alpha ELF hash recorded in `docs/ARM_ALPHA.md` §2 is the `6728c57` build; rebuilding from
+this branch's harness source gives a different ELF hash because the harness object is part of
+the image, while the generated photographic and LCD artifacts remain the recorded hashes.
+
 Reproduce from a clean checkout (WSL/Linux):
 
 ```
