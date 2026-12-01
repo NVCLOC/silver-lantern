@@ -186,6 +186,10 @@ Development pre-release manifest for project-generated Canon EOS 30D firmware-up
   firmware trees are deliberately excluded under `.gitignore` and redistribution rules.
 - No FIR is provided for a functional camera runtime; the resident runtime remains
   unproven.
+- **No alpha FIR is published.** `release/fir/v0.1.0-alpha/GATE.json` records the release as
+  `WITHHELD`: no evidenced normal-operation loading route exists, and the container the offline
+  pipeline rebuilds is the reference diagnostic, not the alpha payload. The staged
+  `reference/30D00107.FIR` is regenerated and git-ignored; it is not a new archived entry.
 
 ## Safety statement
 

@@ -180,6 +180,7 @@ payload/               Camera-side experimental components
 firmware/              Derived maps and stubs
 assets/                Project assets
 tools/                Offline analysis and verification utilities
+release/fir/          Versioned FIR release records (gate verdict, manifests)
 docs/                 Architecture, validation and research
 docs/handover/        Bounded research and integration reviews
 README.md             Project overview
@@ -197,6 +198,17 @@ Local artifacts and build outputs are intentionally not treated as tracked sourc
 [dev-prerelease](https://github.com/NVCLOC/silver-lantern/releases/tag/dev-prerelease) is a private engineering archive. The repository worker reported it targets `2eaca21` and contains 12 FIR assets whose downloaded SHA-256 set matches [FIR_MANIFEST.md](FIR_MANIFEST.md). The release is a historical snapshot, not the current development head. The later corrected stack diagnostic was built offline and is not assumed to be part of those assets.
 
 Use the manifest for exact filenames, hashes and historical classifications. Failed, superseded and experimental candidates are preserved as evidence, not recommended downloads. The reported remote master synchronization does not independently confirm the latest photography branch has been pushed.
+
+### Offline FIR release: v0.1.0-alpha is withheld
+
+`tools/fir_release.py` builds and verifies a FIR release without a camera: stock 1.0.6 container
+round-trip, compatibility (load base, identity fingerprint, version gate), container integrity,
+the integrated ARM executable, and reproducibility. Publication is gated on an evidenced
+normal-operation loading architecture and on the container carrying the alpha payload.
+**Neither is true, so no deployable alpha exists**: the verdict and per-route missing evidence
+are in [release/fir/v0.1.0-alpha/GATE.json](release/fir/v0.1.0-alpha/GATE.json), method in
+[docs/FIR_RELEASE.md](docs/FIR_RELEASE.md). A FIR launched from Canon's update menu is not
+normal operation and is not offered as the alpha.
 
 ## Verification and next steps
 

@@ -1,0 +1,32 @@
+{
+  "schema": "silver-lantern.fir-release-request.v1",
+  "product": "silver-lantern",
+  "release": "v0.1.0-alpha",
+  "target": {
+    "body": "Canon EOS 30D",
+    "model_id": "0x80000234",
+    "installed_firmware": "1.0.6",
+    "cpu": "armv5te"
+  },
+  "fir": {
+    "version": "1.0.7",
+    "container_payload": "reference-diag"
+  },
+  "alpha_payload": "runtime-arm",
+  "artifact": {
+    "form": "fir-updater",
+    "loading_route": "A"
+  },
+  "required_forms": {
+    "updater-menu": "fir-updater",
+    "bootflag-autoload": "autoload-binary",
+    "modified-main-image": "modified-main-image",
+    "warm-restart": "warm-restart"
+  },
+  "reference_container": {
+    "name": "reference-diag",
+    "fir_sha256": "dfb5dc6f2a1b38ecdda70c0124787491e1ec62dc2f9507464caa00ecf1029dbf",
+    "blob_sha256": "7d228a38d62a7009f5c6b5a243f1d78ec2727c5fa9302c532758e45156169533",
+    "note": "The only custom-code FIR with a hardware execution record (FIR_MANIFEST.md entry 1). It is rebuilt here to exercise the container path; it is not the alpha payload and is never published as one."
+  }
+}

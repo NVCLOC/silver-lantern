@@ -63,7 +63,7 @@ a 195,456 B CR2 job at the 3596-sample width; up to 430,224 B at the largest ima
 plus 5,136 B bss, and has no grant in normal operation. Offline validation found and fixed a
 grant-overlap defect in the adapter allocator and pins the budget boundary (177,520 B admitted
 for a 3596-wide PPM job, one byte less refused). Details: `docs/MEMORY_ARCHITECTURE.md`; risk
-R-28.
+R-40.
 
 **2026-12-01, normal-startup loader mechanisms audited `[RE]`:** the first-task hook is pinned
 on the 30D itself: `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
@@ -127,6 +127,21 @@ mode. Two independent builds are byte-identical; the static/relocation, initiali
 artifacts equal the host build byte for byte. Measured: text 161,424 B, data 2,024 B, BSS
 344,684 B. Not a firmware image and not deployable: it is 62x the 8 KiB camera reserve (R-24).
 Details: `docs/ARM_ALPHA.md`, `release/arm/v0.1.0-alpha/`.
+
+**2026-12-01, offline FIR release pipeline (v0.1.0-alpha) `[SRC]` `[HOST]`; release withheld.**
+`tools/fir_release.py` builds and verifies the alpha FIR release without a camera: the stock
+1.0.6 container round-trips byte-identically through the fw2 keys and passes Canon's own FIR
+check; the load base `0x00800000` and payload run base `0x00800030` are re-derived from the
+stock flasher's cstart; 4/4 runtime identity fingerprint points match `MAIN_FIRMWARE`; the
+container's payload region is byte-exact with only transition rule `S` tripped and no flash
+write or boot handover in emulation; the integrated ARM executable (armv5te, stack and libc
+gates) builds twice identically; the container rebuild equals the archived hardware-verified
+diagnostic `dfb5dc6f…9dbf`. The **loading gate withholds** publication: no evidenced
+normal-operation architecture exists, and the container carries the reference diagnostic, not
+the alpha payload. No deployable FIR, no updater-menu substitute, no hardware access.
+Release record `release/fir/v0.1.0-alpha/`; method `docs/FIR_RELEASE.md`; controls
+`tools/test_fir_release.py` (12 container mutants, 1 acceptance check, 6 gate controls). Risk
+R-40.
 
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
@@ -307,7 +322,7 @@ exposure, and low-light remain the primary objectives.
 
 | Phase | Goal | Status |
 |------|------|--------|
-| 0 | Platform feasibility & loader | `[RE]` firmware decrypted/mapped; **payload load address `0x00800000` found**; `[HOST]` FIR packer validated (round-trip on Canon's FIR byte-exact) + diagnostic FIR built & verified. Camera on 1.0.6. **`[EXEC]`: diagnostic payload ran on hardware (2026-11-30), scoped to diagnostic only.** |
+| 0 | Platform feasibility & loader | `[RE]` firmware decrypted/mapped; **payload load address `0x00800000` found**; `[HOST]` FIR packer validated (round-trip on Canon's FIR byte-exact) + diagnostic FIR built & verified. Camera on 1.0.6. **`[EXEC]`: diagnostic payload ran on hardware (2026-11-30), scoped to diagnostic only.** Offline release pipeline (`tools/fir_release.py`) verifies container, compatibility, integrity and reproducibility, and withholds the alpha (no evidenced normal-operation route). |
 | 1 | Live View feasibility | `[RE]`/`[DOC]` **answered on paper**: genuine sensor LV path exists in 30D ROM; Canon only ever shipped it as a 5x/10x cropped 30 s focus aid. Full-field preview unproven; no hardware measurement yet. |
 | 2 | Minimal extension runtime | `[SRC]`/`[EXEC]` design + diagnostic payload; boot method reused from ML 5Dc. **Warm restart exercised twice; did not complete startup** (menu frozen / black LCD; no shooting). `[SRC]`/`[EMU]` normal-startup payload (`payload/startup/`) now replays Canon's cold start and validates the task lifecycle in Canon's real code; no loader delivers it at normal power-on. Not functional. Physical testing paused. |
 | 3 | Film simulation engine | `[SRC]`/`[HOST]` host engine + 13 profiles + tests. The genuinely finished, verifiable part. |
@@ -377,6 +392,11 @@ exposure, and low-light remain the primary objectives.
       memory-reporting commands (`memShow`/`GetMemoryInformation`; name strings at
       `0xFFB291FC`/`0xFFB29220`) and prove that a ~205 KB request succeeds while Canon is
       shooting (`docs/MEMORY_ARCHITECTURE.md` §7, R-28).
+- [x] Offline FIR release pipeline built and verified; alpha **withheld** by the loading gate
+      (2026-12-01). Record: `release/fir/v0.1.0-alpha/GATE.json`.
+- [ ] Before any camera alpha release: close route B's required prerequisites at `[EXEC]`
+      (`release/fir/v0.1.0-alpha/LOADING_EVIDENCE.json`) and build the alpha payload in a
+      loader form that route accepts (needs a measured loader context, R-24).
 
 ## What is explicitly NOT done / NOT claimed
 
@@ -400,6 +420,9 @@ exposure, and low-light remain the primary objectives.
 - No CF autoload at normal startup without writing internal flash: the bootflag is the only
   trigger, and an official FIR does not clear it. SL runs by a menu launch each session
   (`docs/CF_STARTUP_LOADING.md`, R-18).
+- No deployable alpha FIR is published. `v0.1.0-alpha` is withheld: the container is a
+  reference diagnostic, not the alpha payload, and no loading route passes the gate
+  (`release/fir/v0.1.0-alpha/GATE.json`, R-40).
 - Genuine RAW fixture tests were not run in this consolidation: no `.CR2` fixture was present in
   the accessible artifacts/workspace paths; engine tests skip those cases when `SL_TEST_CR2` is unset.
 - The embedded alpha integration target is an **offline executable**, not a persistent firmware

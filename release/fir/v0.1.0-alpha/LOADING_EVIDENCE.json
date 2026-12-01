@@ -1,0 +1,147 @@
+{
+  "schema": "silver-lantern.loading-architecture-evidence.v1",
+  "product": "silver-lantern",
+  "release": "v0.1.0-alpha",
+  "requirement": "A release artifact is deployable only when its own loading route is a normal-operation route (starts at power-on, not from the firmware-update menu) and every required prerequisite of that route carries [EXEC] evidence on this body, cited to a file in this repository. Host, emulator, sibling-model and community evidence never satisfy a prerequisite (AGENTS.md; PROJECT_STATE.md verification tags).",
+  "evidence_levels": {
+    "EXEC": "custom code or the described behaviour demonstrably ran on a physical EOS 30D",
+    "RE": "derived from the 30D 1.0.6 firmware image",
+    "HOST": "host test only",
+    "EMU": "emulator only",
+    "SIBLING": "observed on another DIGIC II body, not the 30D",
+    "COMMUNITY": "public report for another generation, not the 30D",
+    "UNKNOWN": "no evidence",
+    "FAILED": "attempted on the 30D and did not produce the behaviour",
+    "BLOCKED": "no experiment is available that could produce the evidence"
+  },
+  "normal_operation_entry": "bootflag-autoload",
+  "routes": [
+    {
+      "id": "A",
+      "name": "menu-launched FIR as a guest of Canon's firmware-update session",
+      "entry": "updater-menu",
+      "form": "fir-updater",
+      "starts_at_normal_boot": false,
+      "prerequisites": [
+        {
+          "id": "normal_boot_entry",
+          "required": true,
+          "evidence": "RE",
+          "claim": "Route A has no power-on trigger. The FIR runs only after the user opens Firmware update, inside the MPU-supervised update session.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "resident_while_shooting",
+          "required": true,
+          "evidence": "RE",
+          "claim": "Canon's code ends an update session only with an MPU power-off, and defines no session resume, so Silver Lantern cannot be resident while Canon shoots from route A.",
+          "source": "docs/VOLATILE_COEXISTENCE.md"
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "name": "bootflag, bootable card and AUTOEXEC.BIN",
+      "entry": "bootflag-autoload",
+      "form": "autoload-binary",
+      "starts_at_normal_boot": true,
+      "prerequisites": [
+        {
+          "id": "bootloader_marker_semantics",
+          "required": true,
+          "evidence": "UNKNOWN",
+          "claim": "What the 30D bootloader does at power-on with the update marker armed, or with a main image that will not boot, is not evidenced for this body.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "card_marker_check",
+          "required": true,
+          "evidence": "SIBLING",
+          "claim": "The AUTOEXEC.BIN boot-sector markers are documented for other DIGIC II bodies only.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "mpu_ack_in_bootloader_update",
+          "required": true,
+          "evidence": "UNKNOWN",
+          "claim": "Whether the MPU acknowledges a bootloader-started update session has no 30D evidence.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "recovery_card_removal_fallback",
+          "required": true,
+          "evidence": "SIBLING",
+          "claim": "The card-removal stock fallback with the flag set is known only from sibling install notes.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "recovery_disable_bootdisk_observed",
+          "required": true,
+          "evidence": "RE",
+          "claim": "DisableBootDisk exists in the 30D ROM, but its effect on a flagged body has never been observed.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "flash_backup_sector0",
+          "required": true,
+          "evidence": "BLOCKED",
+          "claim": "Sector 0, sector 1 and both ROM-manager stores have never been backed up; the read-only dump FIR is the only route and it is not approved.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "resident_while_shooting",
+          "required": true,
+          "evidence": "UNKNOWN",
+          "claim": "No evidence exists that Silver Lantern can be resident while Canon's shooting application runs after a normal boot.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "name": "modified MAIN_FIRMWARE written by Canon's flasher",
+      "entry": "modified-main-image",
+      "form": "modified-main-image",
+      "starts_at_normal_boot": true,
+      "prerequisites": [
+        {
+          "id": "modified_image_boot",
+          "required": true,
+          "evidence": "UNKNOWN",
+          "claim": "No mechanism shows that a modified main image boots.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        },
+        {
+          "id": "modified_image_recovery",
+          "required": true,
+          "evidence": "BLOCKED",
+          "claim": "Installed-but-does-not-boot has no exit at any evidence level; a cleanly written image that does not start is a dead end.",
+          "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "name": "FIR then a warm restart into Canon firmware",
+      "entry": "warm-restart",
+      "form": "warm-restart",
+      "starts_at_normal_boot": false,
+      "prerequisites": [
+        {
+          "id": "warm_restart_startup",
+          "required": true,
+          "evidence": "FAILED",
+          "claim": "Three warm-restart runs and the resident cache-hook build did not bring the camera to normal operation.",
+          "source": "docs/VOLATILE_COEXISTENCE.md"
+        },
+        {
+          "id": "resident_while_shooting",
+          "required": true,
+          "evidence": "FAILED",
+          "claim": "The resident goal was never reached; the runs froze or showed a black LCD with no shooting.",
+          "source": "VERIFICATION.md"
+        }
+      ]
+    }
+  ]
+}
