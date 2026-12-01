@@ -525,3 +525,47 @@ Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_ch
 `positive: PASS` and rejects 8/8 negative controls. `tools/cf_startup_check.py` gives
 `positive: PASS` and rejects 4/4. No payload source changed and nothing is built, so there is no
 build hash. `tools/transition_audit.py` was not re-run: none of its inputs changed.
+
+## Independent recovery blockers B-R1–B-R6 (2026-12-01): offline
+
+Method and evidence: `docs/RECOVERY_ARCHITECTURE.md`. Checked by `tools/recovery_check.py` on
+the decrypted `30d00106.fir` (sha256 `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`)
+and `30d00105.fir` (encrypted `69f58f4ee3924512139090a0054f8b95114a3885a900b502edf355d717087faf`,
+decrypted `ac3067d3e2a98031bc9ca8c214d452c609d1b387c4f57261f5be444ef7a24c73`).
+
+| Claim | How verified | Tag |
+|---|---|---|
+| 1.0.5 carries item types 8/3/4 only, and its flasher is byte-identical to 1.0.6's | R1–R8 on 1.0.5; byte compare of the flasher | `[RE]` |
+| Both FIRs' header checksum (`~bytesum`, whole file without `0x20..0x23`) and data checksum hold | `integrity()`; control: one byte flipped | `[RE]` |
+| The flasher checks the data checksum first; a bad file sends `{0x61,1}` and returns before any write | R9; 2 controls. Hardware: CFW error-path run 2026-11-30 | `[RE]` + earlier `[EXEC]` |
+| Flash geometry is a static table at `0xF8000000`: 8 × 8 KB, 126 × 64 KB, 8 × 8 KB, built identically by the flasher and the main firmware | R10; 2 controls | `[RE]` (code model, part not read) |
+| Stores: `UserSetting` `0xF8004000–0xF800FFFF`; `ProductParameter` `0xF8630000–0xF87EFFFF`; type-4 resources are written into `ProductParameter` | R11; 2 controls | `[RE]` |
+| The main-firmware handler ignores erase/program status and returns 0, so the marker is cleared without verification | R12; control | `[RE]` |
+| The main firmware's direct flash-erase sites are bootflag on/off, board adjustment and the ROM manager only (no marker write) | R13 (direct BLs); control | `[RE]`, scoped |
+| The session starts with `{0x61,1}` and an untimed wait, then the dialog and the ModelID check | R14; control | `[RE]` |
+| Magic Lantern names `0xF8000000` the `MAIN_FIRMWARE` flag on DIGIC IV/V | `src/installer.c` read 2026-12-01 | sibling only, not 30D evidence |
+
+Not proven: anything the bootloader does; the MPU's answer in a session the main firmware did
+not open; the fitted flash part; per-body content of the stores. Verdict: recovery of a cleanly
+written but unbootable main image is **not established**, and it cannot be established from
+available artifacts (R-22, R-23). P08 stays BLOCKED.
+
+### Self-review: recovery blockers (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used. No camera was accessed,
+nothing was written to a camera, card, flash, NVRAM or MPU, and no safeguard was changed.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Geometry, stores and checks are read from the 30D flasher and main firmware. The flash part is Canon's code model, labelled as such. The `0xFFFF0000` alias and the bootloader's FIR loader are labelled inference. |
+| 2 | Addresses traced | **Pass.** R9–R14 cite addresses and are re-derived by the checker. Corrections: assessment §4 region pairing, `CF_STARTUP_LOADING.md` §2.2/§2.3, R-18, `RECOVERY.md` Q1/Q8. |
+| 3 | No carry-over from related models | **Pass.** The Magic Lantern flag name (DIGIC IV/V) and the 5D Mark II/70D reports are labelled sibling, and none supports a 30D claim. The 20D FIRs were not decrypted. |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** Offline only. Next steps E1/E2 are one read-only dump behind M1. E4/E5 stay behind M4 and are not authorized. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** Checks run on Canon's real images; static only. The one hardware result cited (CFW error path) predates this work. |
+| 7 | Tags | **Pass.** `[RE]` for new facts; sibling evidence untagged and labelled. |
+
+Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_check.py` on
+1.0.6 and 1.0.5 gives `positive: PASS` for both and rejects **18/18** negative controls.
+`tools/cf_startup_check.py` gives `positive: PASS` and rejects 4/4. No payload source changed
+and nothing is built, so there is no build hash.
