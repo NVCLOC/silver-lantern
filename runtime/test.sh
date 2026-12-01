@@ -37,9 +37,8 @@ run sl_runtime.c "$E/film_jpeg.c"
 
 mutant() {   # name, sed expression, file (sl_runtime.c by default)
     f=${3:-sl_runtime.c}
-    tr -d '\r' < "$f" > "$T/o.c"   # CRLF checkouts: the controls match on LF text
-    sed "$2" "$T/o.c" > "$T/m.c"
-    if cmp -s "$T/o.c" "$T/m.c"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
+    sed "$2" "$f" > "$T/m.c"
+    if cmp -s "$f" "$T/m.c"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
     if [ "$f" = sl_runtime.c ]; then set -- "$1" "$T/m.c" "$E/film_jpeg.c"; else set -- "$1" sl_runtime.c "$T/m.c"; fi
     if run "$2" "$3" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
     echo "ok   control '$1' rejected"
