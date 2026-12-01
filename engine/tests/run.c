@@ -664,6 +664,227 @@ static void test_lj92_entropy(void) {
     }
 }
 
+/* ---- LJ92 incremental bounded marker parsing ---- */
+static int write_bytes_file(const char *path, const unsigned char *buf, size_t n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    if (fwrite(buf, 1, n, f) != n) { fclose(f); return -1; }
+    fclose(f);
+    return 0;
+}
+
+static size_t build_min_lj92(unsigned char *out, size_t cap, int w, int h, int comp) {
+    /* Minimal valid lossless JPEG: SOI, SOF3, DHT(id=0, sym 0), SOS, 1 byte entropy, EOI */
+    size_t p = 0;
+    unsigned char dht_counts[16];
+    memset(dht_counts, 0, sizeof dht_counts);
+    dht_counts[0] = 1; /* one symbol of length 1 */
+    if (cap < 64) return 0;
+    out[p++]=0xFF; out[p++]=0xD8; /* SOI */
+    /* SOF3 */
+    out[p++]=0xFF; out[p++]=0xC3; out[p++]=0x00; out[p++]=0x0B;
+    out[p++]=0x0C; /* precision 12 */
+    out[p++]=(unsigned char)(h>>8); out[p++]=(unsigned char)(h&0xFF);
+    out[p++]=(unsigned char)(w>>8); out[p++]=(unsigned char)(w&0xFF);
+    out[p++]=(unsigned char)comp;
+    out[p++]=0x01; out[p++]=0x11; out[p++]=0x00; /* Ci, sampling, Tq */
+    /* DHT: id 0, 1 symbol (0) */
+    out[p++]=0xFF; out[p++]=0xC4; out[p++]=0x00; out[p++]=0x14; /* len = 2+1+16+1 = 20 */
+    out[p++]=0x00; /* class 0, id 0 */
+    { int i; for (i=0;i<16;i++) out[p++]=dht_counts[i]; }
+    out[p++]=0x00; /* symbol 0 */
+    /* SOS */
+    out[p++]=0xFF; out[p++]=0xDA; out[p++]=0x00; out[p++]=0x08; /* len=8 */
+    out[p++]=0x01; /* ns */
+    out[p++]=0x01; out[p++]=0x00; /* comp1 id, td/ta */
+    out[p++]=0x01; /* psv */
+    out[p++]=0x00; /* se */
+    out[p++]=0x00; /* ah/al */
+    /* entropy: symbol 0 is code '0', pad with zeros */
+    out[p++]=0x00;
+    out[p++]=0xFF; out[p++]=0xD9;
+    (void)cap;
+    return p;
+}
+
+static void test_lj92_incremental_parse(void) {
+    printf("lj92 incremental parse\n");
+    /* 1) Large APP segment before SOF3 - should be skipped without big alloc */
+    {
+        unsigned char *buf;
+        size_t cap = 70000u, p = 0;
+        size_t app_payload = 65533u; /* max JPEG segment payload */
+        buf = (unsigned char *)malloc(cap);
+        CHECK(buf != NULL, "alloc large app buf");
+        if (buf) {
+            unsigned char tail[64];
+            size_t tail_n;
+            sl_lj92_header_t h;
+            int rc;
+            buf[p++]=0xFF; buf[p++]=0xD8; /* SOI */
+            /* APP1 with large payload */
+            buf[p++]=0xFF; buf[p++]=0xE1;
+            buf[p++]=(unsigned char)(((app_payload+2)>>8)&0xFF);
+            buf[p++]=(unsigned char)((app_payload+2)&0xFF);
+            memset(buf+p, 0x41, app_payload);
+            p += app_payload;
+            tail_n = build_min_lj92(tail, sizeof tail, 2, 2, 1);
+            /* build_min_lj92 includes SOI; skip it */
+            CHECK(tail_n > 2, "tail built");
+            memcpy(buf+p, tail+2, tail_n-2);
+            p += tail_n-2;
+            sl_lj92_reset_peak_memory();
+            rc = sl_lj92_parse_buffer(buf, p, &h);
+            CHECK(rc == 0 && h.valid, "large APP parse_buffer ok");
+            /* parse_file incremental */
+            CHECK(write_bytes_file("/tmp/sl_lj92_bigapp.jpg", buf, p) == 0, "write bigapp");
+            sl_lj92_reset_peak_memory();
+            memset(&h, 0, sizeof h);
+            rc = sl_lj92_parse_file("/tmp/sl_lj92_bigapp.jpg", 0, (unsigned)p, &h);
+            CHECK(rc == 0 && h.valid == 1, "large APP parse_file ok");
+            CHECK(h.width == 2 && h.height == 2 && h.components == 1, "large APP dims");
+            CHECK(sl_lj92_peak_memory() < 65536u, "large APP parse peak bounded");
+            /* decoder init file should also work and not allocate huge header buf */
+            {
+                sl_lj92_decoder_t dec;
+                sl_lj92_reset_peak_memory();
+                rc = sl_lj92_decoder_init_file(&dec, "/tmp/sl_lj92_bigapp.jpg", 0, (unsigned)p, 4096);
+                CHECK(rc == 0, "large APP decoder_init_file ok");
+                CHECK(sl_lj92_peak_memory() < 65536u + 8192u, "large APP decoder init peak bounded");
+                sl_lj92_decoder_close(&dec);
+            }
+            free(buf);
+        }
+    }
+
+    /* 2) Multiple large APP segments */
+    {
+        unsigned char *buf;
+        size_t cap = 140000u, p = 0;
+        size_t app_payload = 60000u;
+        buf = (unsigned char *)malloc(cap);
+        CHECK(buf != NULL, "alloc multi app buf");
+        if (buf) {
+            unsigned char tail[64]; size_t tail_n; sl_lj92_header_t h; int rc; int k;
+            buf[p++]=0xFF; buf[p++]=0xD8;
+            for (k = 0; k < 2; k++) {
+                uint16_t seg = (uint16_t)(app_payload + 2);
+                buf[p++]=0xFF; buf[p++]=(unsigned char)(0xE0 + k);
+                buf[p++]=(unsigned char)(seg>>8); buf[p++]=(unsigned char)(seg&0xFF);
+                memset(buf+p, (int)(0x30 + k), app_payload);
+                p += app_payload;
+            }
+            tail_n = build_min_lj92(tail, sizeof tail, 4, 3, 1);
+            memcpy(buf+p, tail+2, tail_n-2); p += tail_n-2;
+            CHECK(write_bytes_file("/tmp/sl_lj92_multiapp.jpg", buf, p) == 0, "write multiapp");
+            sl_lj92_reset_peak_memory();
+            rc = sl_lj92_parse_file("/tmp/sl_lj92_multiapp.jpg", 0, (unsigned)p, &h);
+            CHECK(rc == 0 && h.width == 4 && h.height == 3, "multi APP parse ok");
+            CHECK(sl_lj92_peak_memory() < 65536u, "multi APP parse peak bounded");
+            free(buf);
+        }
+    }
+
+    /* 3) Malformed headers */
+    {
+        unsigned char bad[32];
+        sl_lj92_header_t h;
+        /* truncated / no SOI */
+        memset(bad, 0, sizeof bad);
+        CHECK(sl_lj92_parse_buffer(bad, 4, &h) != 0, "truncated parse fails");
+        /* wrong SOI */
+        bad[0]=0xFF; bad[1]=0xD9; bad[2]=0xFF; bad[3]=0xD9;
+        CHECK(sl_lj92_parse_buffer(bad, 4, &h) != 0, "wrong SOI fails");
+        /* segment length too small */
+        {
+            unsigned char m[16] = {0xFF,0xD8, 0xFF,0xE1, 0x00,0x01, 0xFF,0xD9};
+            CHECK(sl_lj92_parse_buffer(m, sizeof m, &h) != 0, "seglen<2 fails");
+        }
+        /* segment extends beyond buffer */
+        {
+            unsigned char m[12] = {0xFF,0xD8, 0xFF,0xE1, 0x00,0x10, 0,0,0,0, 0xFF,0xD9};
+            CHECK(sl_lj92_parse_buffer(m, sizeof m, &h) != 0, "seg extends beyond fails");
+        }
+        /* missing SOS */
+        {
+            unsigned char m[20];
+            size_t n = build_min_lj92(m, sizeof m, 1, 1, 1);
+            /* corrupt SOS marker to APP0 */
+            if (n > 10) { m[n-6] = 0xFF; m[n-5] = 0xE0; }
+            CHECK(sl_lj92_parse_buffer(m, n, &h) != 0, "missing SOS fails");
+        }
+        /* missing SOF3 */
+        {
+            unsigned char m[64];
+            size_t p = 0;
+            m[p++]=0xFF; m[p++]=0xD8;
+            m[p++]=0xFF; m[p++]=0xC4; m[p++]=0x00; m[p++]=0x14; m[p++]=0x00;
+            { int i; unsigned char cnt[16]; memset(cnt,0,sizeof cnt); cnt[0]=1; for(i=0;i<16;i++) m[p++]=cnt[i]; m[p++]=0; }
+            m[p++]=0xFF; m[p++]=0xDA; m[p++]=0x00; m[p++]=0x08; m[p++]=0x01; m[p++]=0x01; m[p++]=0x00; m[p++]=0x01; m[p++]=0x00; m[p++]=0x00;
+            m[p++]=0x00; m[p++]=0xFF; m[p++]=0xD9;
+            CHECK(sl_lj92_parse_buffer(m, p, &h) != 0, "missing SOF3 fails");
+        }
+        /* DHT bad count */
+        {
+            unsigned char m[64]; size_t p=0;
+            m[p++]=0xFF; m[p++]=0xD8;
+            m[p++]=0xFF; m[p++]=0xC3; m[p++]=0x00; m[p++]=0x0B; m[p++]=0x0C; m[p++]=0; m[p++]=1; m[p++]=0; m[p++]=1; m[p++]=1; m[p++]=0x01; m[p++]=0x11; m[p++]=0;
+            m[p++]=0xFF; m[p++]=0xC4; m[p++]=0x00; m[p++]=0x13; /* len 19, but count sum will be 0 - bad */
+            m[p++]=0x00; { int i; for(i=0;i<16;i++) m[p++]=0; }
+            m[p++]=0xFF; m[p++]=0xDA; m[p++]=0x00; m[p++]=0x08; m[p++]=1; m[p++]=1; m[p++]=0; m[p++]=1; m[p++]=0; m[p++]=0;
+            m[p++]=0; m[p++]=0xFF; m[p++]=0xD9;
+            CHECK(sl_lj92_parse_buffer(m, p, &h) != 0, "DHT bad count fails");
+        }
+    }
+
+    /* 4) Malformed file: truncated APP extends beyond file */
+    {
+        unsigned char hdr[16];
+        FILE *f = fopen("/tmp/sl_lj92_trunc_app.jpg", "wb");
+        CHECK(f != NULL, "open trunc app");
+        if (f) {
+            sl_lj92_header_t h; int rc;
+            hdr[0]=0xFF; hdr[1]=0xD8; hdr[2]=0xFF; hdr[3]=0xE1; hdr[4]=0xFF; hdr[5]=0xFF; /* seglen 65535 */
+            memset(hdr+6, 0, 10);
+            fwrite(hdr, 1, 16, f);
+            fclose(f);
+            rc = sl_lj92_parse_file("/tmp/sl_lj92_trunc_app.jpg", 0, 16, &h);
+            CHECK(rc != 0, "truncated APP segment fails safely");
+        }
+    }
+
+    /* 5) Genuine RAW fixtures (when available) */
+    {
+        const char *p14 = getenv("SL_TEST_CR2_14BIT");
+        const char *p12 = getenv("SL_TEST_CR2");
+        const char *paths[2]; int i;
+        paths[0] = p12; paths[1] = p14;
+        for (i = 0; i < 2; i++) {
+            const char *path = paths[i];
+            sl_cr2_meta_t m;
+            if (!path) continue;
+            if (sl_cr2_parse_metadata(path, &m) == 0 && m.ljpeg.valid) {
+                sl_lj92_header_t h2;
+                sl_lj92_decoder_t dec;
+                int rc;
+                sl_lj92_reset_peak_memory();
+                rc = sl_lj92_parse_file(path, m.raw_offset, m.raw_length, &h2);
+                CHECK(rc == 0 && h2.valid, "fixture parse_file ok");
+                CHECK(h2.width == m.ljpeg.width && h2.height == m.ljpeg.height, "fixture dims match");
+                /* peak should be bounded (no 64KB-1MB header buffer) */
+                CHECK(sl_lj92_peak_memory() < 65536u, "fixture parse peak bounded");
+                sl_lj92_reset_peak_memory();
+                rc = sl_lj92_decoder_init_file(&dec, path, m.raw_offset, m.raw_length, 8192);
+                CHECK(rc == 0, "fixture decoder_init_file ok");
+                /* init overlap: scan buf + input buf should be small */
+                CHECK(sl_lj92_peak_memory() < 65536u, "fixture decoder init peak bounded");
+                sl_lj92_decoder_close(&dec);
+            }
+        }
+        if (!p12 && !p14) printf("  (genuine RAW fixtures skipped: env not set)\n");
+    }
+}
+
 /* ---- CR2 metadata (optional, requires SL_TEST_CR2 env var) ---- */
 static void test_cr2_meta(void) {
     const char *path = getenv("SL_TEST_CR2");
@@ -997,6 +1218,7 @@ int main(void) {
     test_lut3d();
     test_align();
     test_lj92_entropy();
+    test_lj92_incremental_parse();
     test_cr2_meta();
     test_jpeg();
     test_raw_dev();

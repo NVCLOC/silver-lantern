@@ -25,6 +25,10 @@ int sl_lj92_parse_buffer(const uint8_t *data, size_t len, sl_lj92_header_t *out)
 /* Parse from a file at a given offset/length (CR2 RAW segment). */
 int sl_lj92_parse_file(const char *path, unsigned offset, unsigned length, sl_lj92_header_t *out);
 
+/* Peak memory observed by LJ92 header parsing / decoder init (bytes). */
+size_t sl_lj92_peak_memory(void);
+void   sl_lj92_reset_peak_memory(void);
+
 /* ---------------------------------------------------------------- entropy */
 
 /* Canonical Huffman table (JPEG DHT). `bits[0..15]` are counts for code

@@ -1,5 +1,6 @@
 /* raw_dev.c — bounded-memory RAW development pipeline. GPLv2. */
 #include "raw_dev.h"
+#include "lj92.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -260,12 +261,16 @@ static size_t dev_compute_peak(const dev_state_t *st) {
     size_t lj92_rows = 2u * (size_t)st->width * sizeof(int);
     size_t in_buf = sl_cr2_get_input_buf_size();
     size_t raw_len = (size_t)st->meta.raw_length;
+    size_t lj92_peak;
     /* Bounded compressed input: actual buffer is min(configured, entropy/raw len). */
     if (raw_len > 0 && in_buf > raw_len) in_buf = raw_len;
     /* Whole pipeline: output + dev 3-row window + RGB scratch + bounded
      * compressed input buffer + LJ92 prev/cur rows. All live simultaneously
      * during decode callback. */
     peak = out_bytes + rowbuf_bytes + rgb_bytes + in_buf + lj92_rows;
+    /* Include LJ92 metadata parsing / decoder-init overlap / entropy buffers. */
+    lj92_peak = sl_lj92_peak_memory();
+    if (lj92_peak > peak) peak = lj92_peak;
     return peak;
 }
 
@@ -317,6 +322,8 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
 
     rc = sl_cr2_decode_raw_stream(path, dev_row_cb, &st);
     if (rc != 0) {
+        st.peak = dev_compute_peak(&st);
+        if (st.peak > g_peak) g_peak = st.peak;
         for (i = 0; i < 3; i++) free(st.rowbuf[i]);
         free(st.rgb_scratch);
         sl_image_free(st.out);
@@ -326,6 +333,8 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
     if (st.rows_received == 1) {
         const int *r0 = st.rowbuf[0];
         if (dev_emit_row(&st, 0, r0, r0, r0) != 0) {
+            st.peak = dev_compute_peak(&st);
+            if (st.peak > g_peak) g_peak = st.peak;
             for (i = 0; i < 3; i++) free(st.rowbuf[i]);
             free(st.rgb_scratch);
             sl_image_free(st.out);
@@ -333,6 +342,8 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
         }
     }
 
+    st.peak = dev_compute_peak(&st);
+    if (st.peak > g_peak) g_peak = st.peak;
     for (i = 0; i < 3; i++) free(st.rowbuf[i]);
     free(st.rgb_scratch);
     if (out) *out = st.out;
