@@ -65,8 +65,9 @@ Other facts used, from the documents named:
   not in the image. The earlier "shutter key" path in the policy was unsupported.
 - **Power.** The power switch (or card door) reaches `MainCtrl` as MPU class `0x5C` — the
   flasher's `TERMINATE` — and is handled by `0xFF824340` in task context (K8), not by a polled
-  `PowerMgr` task. The handler's body does not yield (K9), so `SL` at 30 cannot run between the
-  switch and the cut.
+  `PowerMgr` task. The handler's direct body does not yield (K9; its nested calls are
+  unmeasured, R-28), so the policy cannot depend on `SL` at 30 running between the switch and
+  the cut.
 - **Storage.** The updater context has no filesystem (R-23), and concurrent Canon shares no
   file-level lock with SL. Storage is therefore withheld in the policy (R-29), not granted
   speculatively.
