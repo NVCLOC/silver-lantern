@@ -149,6 +149,10 @@ output is byte-identical across the change (`VERIFICATION.md`). The symbol gate 
 regression control: any host stdio/allocator symbol in the closure fails the build, and a build
 without the profile is a negative control that must be rejected.
 
+The closure's resource split — product code, product static state, arenas, stack chains, and
+the emulator/harness bytes that are not product requirements — is measured by
+`tools/resource_report.py` and recorded in `docs/OFFLINE_RESOURCES.md`.
+
 **Semihosting:** only through newlib `rdimon` in the alpha image. The harness's stdio
 (transcript, PPM/JPEG artifacts, CR2 and profile loading) uses it directly; the product closure
 contains no host stdio symbol, so no product path can reach semihosting. A camera image has no
@@ -179,7 +183,7 @@ asserts it). Each line is an integration point with its evidence and the open ri
 | `CANON_READY`, `CANON_GUI`, entry `TOGGLE` notifications | A1, A2, A4 | design integration points | UNAVAILABLE |
 | `SHOOT_BEGIN/END` from SCap; capture signal | A4 | `[RE]` K10 capture path | UNAVAILABLE (R-32) |
 | `0x5C` handler calling `sl_cx_power_off` | A6 | `[RE]` K8/K9 direct body; total duration unmeasured | UNAVAILABLE (R-31) |
-| task stack, timing, scheduler costs | all | placeholders; worst frame 920 B is not a stack bound | UNAVAILABLE (R-27, SL-020, SL-021) |
+| task stack, timing, scheduler costs | all | **offline 2026-12-01:** worst static chain 2,160 B (lower bound; GUI draw path, platform/libc frames excluded), step bounds 8 events / 16 rows / queue 4 (`docs/OFFLINE_RESOURCES.md` §6–§7); a camera task stack, wall-clock cost and interrupt nesting remain unmeasured | UNAVAILABLE for the physical part (R-27, R-28, SL-020, SL-021) |
 
 ## 6. Competing implementations: disposition
 
@@ -252,4 +256,5 @@ that a camera provides them.
 ```
 python3 tools/arm_alpha_build.py --require-clean   # two builds, all gates, emulated + host runs
 make -C arm_alpha controls                          # every negative control must be rejected
+python3 tools/resource_report.py                    # offline code/static/arena/stack report
 ```

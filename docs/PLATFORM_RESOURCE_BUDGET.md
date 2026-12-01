@@ -4,6 +4,13 @@ _Baseline: bd432e2 / ce2d1c8. Revised 2026-12-01: the memory rows below are repl
 evidence-derived map in `docs/MEMORY_ARCHITECTURE.md`; the old reserve rows are kept only as
 a record of the retired warm-restart proposal._
 
+**2026-12-01, measured offline (SL-023):** the requirement rows in this file are superseded by
+`docs/OFFLINE_RESOURCES.md` and `docs/OFFLINE_RESOURCE_REPORT.json`, which separate the
+product (104,568 B linked closure text, 5,132 B closure bss + 7,508 B instances), the
+emulated platform (8,100 B linked text, 148,384 B device state), the harness (9,737 B text,
+44,144 B state) and the C library. The tables below are the retired framing; the numbers in
+them must not be used for a fit decision.
+
 ## Memory regions (EOS 30D, fw 1.0.6) — normal operation
 
 Derived from `item1_MAIN_FIRMWARE.bin` by `tools/memory_map_check.py`, which also checks
@@ -34,16 +41,24 @@ Derived from `item1_MAIN_FIRMWARE.bin` by `tools/memory_map_check.py`, which als
 
 ## Resource budget (measured on the host and cross-checked on ARM)
 
-| Item | Requirement | Source |
+**Superseded 2026-12-01 by `docs/OFFLINE_RESOURCES.md`.** The table is kept as the retired
+framing; the measured requirements are:
+
+| Item | Requirement (measured) | Source |
 |---|---|---|
-| Session arena | 9,664 B | `test_runtime.c` |
-| Job arena, `w=3504` (sensor nominal) | 163,800 B PPM / 190,848 B CR2 | `sl_runtime.c` formula |
-| Job arena, `w=3596` (CR2 sample width) | 167,856 B PPM / 195,456 B CR2 | asserted boundary |
-| **Peak arena demand at `w=3596`** | **205,120 B** | session + CR2 job |
-| Peak at the largest accepted image (`w=8192`) | 430,224 B | `SL_RT_MAX_DIM`; refused if not granted |
-| Static `.bss` outside arenas | 5,136 B | `size -t build/arm/libslruntime.a` |
-| Task stack | worst frame 920 B; total unmeasured | `make arm` stack gate; R-16 |
-| Code | 105,390 B text | `size -t build/arm/libslruntime.a` |
+| Session arena (menu-only configuration) | **9,664 B** | `runtime/sl_runtime.c`; `tools/resource_probe.c` |
+| PPM job, `w=3504` | **264,376 B**; with session 274,040 B | same |
+| PPM job, `w=3596` | **271,304 B**; with session 280,968 B | same |
+| CR2 job, `w=3596` (30D fixture) | **295,832 B**; with session 305,496 B | same |
+| PPM job, `w=8192` (largest accepted) | **611,288 B**; with session 620,952 B | same |
+| Product static state | 5,132 B closure bss + 7,508 B instances = **12,640 B** | linked attribution |
+| Product code (linked closure) | **104,568 B** text, 0 B data | `arm_alpha_build.py` |
+| Worst static stack chain | **2,160 B** lower bound (platform/libc frames excluded) | `.su` + call graph |
+| Emulated platform (never ships) | 8,100 B text, **148,384 B** device state | memory attribution |
+| Harness (never ships) | 9,737 B text, 44,144 B state | memory attribution |
+
+The figures above are requirements to be granted, not an allocation, and they say nothing
+about free memory on a camera (`docs/MEMORY_ARCHITECTURE.md` §4).
 
 The earlier "≤ 8 KB image + ≤ 64 KB heap" target is superseded: it cannot hold one
 full-width job. The emulated adapter's 64 KB reserve (`SL_30D_EMU_RESERVE_MAX`) is kept as

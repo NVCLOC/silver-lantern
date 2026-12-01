@@ -179,8 +179,15 @@ nothing about whether the camera can supply them.
 > above predates the planar JPEG band and streaming NR of `9fed738`. The consolidated figures
 > at `w=3596` are a 271,304 B PPM job, a 280,968 B peak with the session and **305,496 B for a
 > CR2** on host (303,416 B under qemu-arm), pinned by `test_runtime`'s budget boundary and the
-> alpha's A7 RAW job. The 8192-wide maximum was not re-measured. The derivation below is kept
-> as recorded.
+> alpha's A7 RAW job. The derivation below is kept as recorded.
+>
+> **Measured 2026-12-01 (`perf/resource-budget-sl020-023`, `docs/OFFLINE_RESOURCES.md`).** All
+> figures re-measured through the real runtime over the SIMULATED platform, including the
+> 8192-wide maximum the note above left open: 611,288 B per PPM job, 620,952 B with the
+> session. The worst static stack chain is 2,160 B (a lower bound: platform and libc frames
+> are excluded), and the product's static state is 5,132 B closure bss plus 7,508 B of
+> instances. These are requirements to be granted; the absence of any grant in normal
+> operation (section 4, R-24/R-28) is unchanged.
 
 So a resident Silver Lantern is a **~205 KiB RAM (200.3 KiB of arenas + 5 KiB static bss) plus
 ~103 KiB of code** proposition before its stack, using the 3596-sample CR2 width; at the

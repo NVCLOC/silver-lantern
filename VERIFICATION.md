@@ -2367,3 +2367,73 @@ Toolchain: `cc` 13.3.0 (Ubuntu 24.04, AddressSanitizer), `arm-none-eabi-gcc` 13.
 
 Unresolved findings are logged as R-42 and R-43; R-33's earlier "never an SL write after revocation" was wrong and is
 annotated.
+
+## Offline resource budget (2026-12-01, perf/resource-budget-sl020-023): `[SRC]` `[HOST]`
+
+**Scope.** Resolve the offline portions of SL-020–SL-023 from `6728c57` in an isolated
+worktree: measure the portable application's complete code, static memory, dynamic arenas and
+worst-case stack chains; separate emulator/harness overhead; identify the menu-only and
+photographic configurations. No physical memory availability is assumed and nothing is
+deployed. Lead only, no subagent. Full write-up: `docs/OFFLINE_RESOURCES.md`; machine-readable
+results: `docs/OFFLINE_RESOURCE_REPORT.json`.
+
+**Method.** `tools/resource_report.py` reads the ARM objects from `arm_alpha/build` (`size`,
+`nm`, `objdump -dr`, `.su`), a second `-fno-inline` build (`arm_alpha/build-analysis`) for the
+source-boundary call graph, and the linked product closure from `tools/arm_alpha_build.py`.
+Arenas are measured by `tools/resource_probe.c`, which drives the real `sl_runtime` over the
+SIMULATED platform and prints the runtime's own counters. The probe's composition of each job
+peak from its parts is checked, and a 1-byte mutation of the arena slack must be rejected.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1, cc 13.3.0).**
+
+| Measurement | Value |
+|---|---|
+| Product code, linked closure | 104,568 B text, 0 B data, 5,132 B bss; plus 7,508 B product instances = 12,640 B static |
+| Product code, archive (all functions) | 122,708 B (text 101,144 + rodata 21,564), 5,152 B static |
+| Emulated platform (never ships) | 8,100 B linked text (9,120 archive), 148,384 B device state |
+| Harness (never ships) | 9,737 B linked text (14,659 archive), 44,144 B state |
+| C library in the image | 66,193 B text, 2,672 B static; unattributed linker output 17,088 B text |
+| Menu-only configuration (analysis build) | 53,105 B code, 146 functions, 13 modules, 5,128 B module static |
+| Photographic configuration (analysis build) | 82,771 B code, 272 functions, 20 modules, 5,140 B module static |
+| Session arena (menu-only) | 9,664 B |
+| PPM job 3504 / 3596 / 8192 wide | 264,376 / 271,304 / 611,288 B; peaks with session 274,040 / 280,968 / 620,952 B |
+| CR2 job at 3596 (fixture IMG_8676) | 295,832 B; peak with session 305,496 B |
+| Worst static stack chain | 2,160 B from `sl_cx_iterate` (GUI draw path); per entry point, power-off 720 B, init 48 B, notify/filter/display 0–24 B |
+| Per-step work bound | 8 input events, 16 image rows, queue 4; ≤ 146 steps for a 2,336-row job |
+| Allocator behaviour (SL-022) | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342, 0 failed; controls 18/18, 15/15, 26/26, 15/15 rejected |
+| Build gate (`--gate-only`) | OK: closure, budgets, 920 B worst frame, 27/27 modules classified, attribution reconciles, freeze 37/37 |
+
+**Ticket disposition.** SL-020: the offline bounded-work portion is measured (8 events/16 rows/
+146 steps); wall-clock, blocking and scheduler costs stay unknown. SL-021: the static chain is
+2,160 B, a lower bound that excludes platform callees, libc frames and interrupt nesting; the
+920 B frame was never a chain bound, and physical headroom stays unknown. SL-022: the churn,
+alignment, overflow, double/foreign-release and failure-unwind tests pass on the consolidated
+tree with all mutants rejected. SL-023: code, static data, simulator bytes, job peaks and stack
+are reported separately, and no heap capacity is assumed; the 8192-wide image is now measured.
+
+**Controls.** The arena composition is rejected when `ARENA_SLACK` is changed by one byte; the
+menu-only set (53,105 B) is smaller than the same roots without the develop cut (82,451 B), and
+the uncut control is larger than menu-only, so the cut is what separates the configurations.
+The 74 runtime mutants above include the allocator churn and budget-boundary negatives.
+
+**Not established.** No granted memory or free heap on a camera (R-28); no camera task stack or
+interrupt nesting (R-16, R-24); no wall-clock or scheduler measurement (R-27); no menu-only
+build (the sources have no switch; it is a reachable-set measurement); libc and platform frames
+are outside the chain. The CR2 peak uses a private 12-bit 30D fixture copied to a temporary
+directory; nothing from it is committed (SL-036).
+
+### Self-review: offline resource budget (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware assumption; every arena is stated as a requirement to be granted, and the absence of a grant is retained (R-24, R-28). |
+| 2 | Identities, addresses, register meanings traced | **Pass.** No address is used; bytes come from the build artefacts and the runtime's own counters. |
+| 3 | Related-model carry-over labelled | **Pass.** None. The 4,096 B message-task stack is a 30D `[RE]` figure used only to show what is not proven. |
+| 4 | Performance estimates measured or labelled | **Pass.** Byte counts, peaks and step bounds are measured; timing, blocking, scheduler cost and physical stack headroom are explicitly unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Host builds and host execution only; the fixture is read and copied to a temporary directory; no camera, card, flash or NVRAM access. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real ARM objects, real linked closure, real runtime and allocator suites, real adapter; the platform below the contract is SIMULATED and labelled. Controls: composition mutation rejected, configuration-cut control, 74 runtime mutants. |
+| 7 | Evidence tags | **Pass.** `[SRC]` for the tool, `[HOST]` for the results, `[RE]` for referenced firmware facts; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-24 (no loader or granted memory; camera stack unmeasured), R-27 (timing is a model),
+R-28 (heap occupancy unmeasured). R-41 (host stdio in the frozen engine's closure) is closed by
+this baseline's product-dep-closure work, so the alpha's dependency set no longer depends on it.
