@@ -6,7 +6,9 @@
 #                  file adapter and arbiter objects, and the stack and libc gates
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
-#   make normal-input  normal-operation 30D key map: routing and custom-menu navigation
+#   make normal-input  normal-operation 30D key map: routing, custom-menu navigation,
+#                      MENU+SET visibility chord
+#   make normal-input-controls  mutants the chord checks must reject
 #   The one integrated executable of the embedded application is arm_alpha/ (gates in
 #   tools/arm_alpha_build.py, architecture in docs/EMBEDDED_ARCHITECTURE.md). This Makefile
 #   holds the unit and integration tests of the same objects; sl_simpf.c is test
@@ -82,6 +84,9 @@ $(HOST)/test_input_30d: test_input_30d.c $(H_OBJ)
 
 normal-input: $(HOST)/test_input_30d
 	./$(HOST)/test_input_30d
+
+normal-input-controls: $(HOST)/test_input_30d
+	bash controls_input_30d.sh
 # Offline embedded alpha integration target lives in arm_alpha/ (one authoritative build);
 # runtime/Makefile keeps the unit tests and the ARM demo that share these objects.
 
@@ -102,6 +107,7 @@ controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_inp
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh
+	bash controls_input_30d.sh
 	bash controls_integrated.sh
 
 # ---- ARM (the DIGIC II toolchain flags used across the repo) ----
@@ -161,4 +167,4 @@ coexist-arm-run: $(ARM)/test_coexist.elf
 clean:
 	rm -rf build
 
-.PHONY: all test integrated controls arm coexist coexist-controls coexist-arm-run clean
+.PHONY: all test integrated controls arm coexist coexist-controls coexist-arm-run normal-input normal-input-controls clean
