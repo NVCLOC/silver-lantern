@@ -217,6 +217,32 @@ traced above.
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
 
+## 4g. Guest-policy paths audited against the main image `[RE]`
+
+Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run by
+`tools/coexist_check.py` (K8–K10; 11 facts, 19 controls).
+
+- **Power switch.** `MainCtrl`'s type-1 message loop (`0xFF822C10`) calls the class dispatcher
+  `0xFF822920` for MPU classes `0x50..0x62`. The second dispatcher (`0xFF823F74`) copies the
+  15-word table at `0xFF823E98` and indexes it by `class - 0x50`; class `0x5C` is
+  `0xFF824340`. That function is a normal `push {r4,r5,lr}` / `pop {r4,r5,pc}` body, and its
+  direct calls are `0xFF81CDD0`, `0xFF823128`, `0xFF81F17C`, `0xFF81F16C`, `0xFF81EE78`,
+  `0xFF821238`, `0xFF811630`, `0xFF811780` and `0xFF82103C`; none of them is `SleepTask` or
+  `msgQReceive`. It therefore runs to completion in `MainCtrl` (priority 21), and SL at 30
+  cannot clean up between the switch and the cut. The policy's cleanup entry
+  (`sl_cx_power_off`) is called from that handler before it returns.
+- **Capture.** `SCap_Power` (`CreateTask` at `0xFF816A2C`, priority 19, entry `0xFF8164B0`)
+  loops on `CaptureEventFlag` (`0x286E0`) with bits 1 and `0xE`. The flag is created at
+  `0xFF816A04` and set by `0xFF816B98` (bits 1 and 2). The shutter is polled at
+  `0xFF822100`: `0xC0220098` bit `0x200`, then `SleepTask(10)`, then `0xFF816B98`. The
+  `0xA0..0xBF` key callback (`0xFF81DA68`) does not reach that poll. The poll is the only
+  capture trigger found; that it is the shutter switch is inferred from function, not from a
+  wiring trace. So "shutter key always passes" is not a property of `MainCtrl`'s key dispatch;
+  capture priority has to come from a `SHOOT_BEGIN` notification on the capture path, and a
+  half press cannot imply a shot.
+- **Storage.** `SRec_Cf` (priority 25) writes the card; no shared file/card lock between it and
+  a guest is visible. Concurrent storage is withheld (R-29), as in the updater context (R-23).
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

@@ -50,6 +50,9 @@ coexist: $(HOST)/test_coexist
 	rm -rf build/coexist_storage && mkdir -p build/coexist_storage
 	./$(HOST)/test_coexist build/coexist_storage
 
+coexist-controls: $(HOST)/test_coexist
+	bash controls_coexist.sh
+
 $(HOST)/runtime_demo: runtime_demo.c $(H_OBJ)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
@@ -137,4 +140,4 @@ arm-run: $(ARM)/runtime_demo.elf demo
 clean:
 	rm -rf build
 
-.PHONY: all test controls demo arm arm-run coexist coexist-arm-run clean
+.PHONY: all test controls demo arm arm-run coexist coexist-controls coexist-arm-run clean
