@@ -160,7 +160,7 @@ and fails above 1 KB. The stdio RAW developer's 2 KB frames are absent from the 
 * Reproducibility is itself gated: a negative control builds with `-O1` and requires the hash
   to differ from the release image.
 * Release image: `48e122a249e46026171c82b4af89b4038cfa541fb254395dafa8ba69379929f6`.
-  Source tree digest: `e468259157115f9ba6541c1fd70b13a372efa018f79d556857ad11bde7205679`.
+  Source tree digest: `c5bfd8ec8008cb7fbdf724484d4d09a367d49fe6d01081b01856bf80e68fe090`.
 
 ## 7. Emulated results
 

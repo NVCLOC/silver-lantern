@@ -1,12 +1,12 @@
 {
   "artifact_kind": "offline-emulation-executable",
   "budgets": {
-    "bss_bytes": 344684,
+    "bss_bytes": 348528,
     "data_bytes": 2024,
-    "static_total_bytes": 508132,
-    "text_bytes": 161424
+    "static_total_bytes": 516960,
+    "text_bytes": 166408
   },
-  "build_time_utc": "2026-12-01T17:34:51Z",
+  "build_time_utc": "2026-12-01T19:22:49Z",
   "capability_boundary": {
     "not_evidence_of": "No camera execution, no firmware image, no bootflag or flash change. Emulator and host results are [EMU]/[HOST] only and never imply EOS 30D compatibility.",
     "not_sized_for_camera": "The camera image reserve is 8 KiB code+data+BSS; this executable is far above it by design and must not be installed on a camera.",
@@ -18,8 +18,8 @@
       "name": "BUDGETS.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "BUDGETS.json",
-      "sha256": "2c8142fa1f991d31429eec134da4f2ce65494fa18febba6c5538af728ef6188f",
-      "size_bytes": 1371,
+      "sha256": "1ca35aa34187a95d3e9e8d67725aed784b428f5382f2e109f564b62f8dac987c",
+      "size_bytes": 3525,
       "status": "informational"
     },
     {
@@ -27,8 +27,8 @@
       "name": "BUILD_INFO.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "BUILD_INFO.json",
-      "sha256": "83254cda55bfd2c8a1a020ad9ecb62b6ef9af2e105001a42d8e62eade773ed13",
-      "size_bytes": 2112,
+      "sha256": "25ef9804544d5b07de7574d7794808b3c6edc16c8f5455cbd7acd523bc17f943",
+      "size_bytes": 2118,
       "status": "informational"
     },
     {
@@ -36,7 +36,7 @@
       "name": "EMU_RUN.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "EMU_RUN.json",
-      "sha256": "1873a06c46ab74187a5df567958b8af86e80b7116242a17d5ce43c0fa8e9bd0c",
+      "sha256": "2b6e1e460ca4aff0f5205f1947e2901fdf6cc99914175fb8a1347a549468bc1c",
       "size_bytes": 927,
       "status": "informational"
     },
@@ -72,8 +72,8 @@
       "name": "sl_alpha.elf",
       "notes": "armv5te soft-float static ELF; runs under qemu-arm user mode, not a firmware image.",
       "path": "bin/sl_alpha.elf",
-      "sha256": "24ad2f99b1907f71942f2a51be29c14c287937296070530b55d6f63fceb08df1",
-      "size_bytes": 616992,
+      "sha256": "48e122a249e46026171c82b4af89b4038cfa541fb254395dafa8ba69379929f6",
+      "size_bytes": 622428,
       "status": "offline-emulation-image"
     },
     {
@@ -81,8 +81,8 @@
       "name": "sl_alpha.map",
       "notes": "Link map for the budgeted sections.",
       "path": "bin/sl_alpha.map",
-      "sha256": "68741eeb618b4c6e2ce1fef55ade5397169335c12676e8b9892936bbb9697b9f",
-      "size_bytes": 299039,
+      "sha256": "13c0bc194490410dad064af3cacfe5c27bc0b4b609113de391b91bd9ff69ae5f",
+      "size_bytes": 299491,
       "status": "informational"
     },
     {
@@ -90,8 +90,8 @@
       "name": "budgets.source.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "budgets.source.json",
-      "sha256": "75296aab62a20fd317cccb513bf5b8d9b3494f5201db14065c2b8f102a7720a9",
-      "size_bytes": 1273,
+      "sha256": "27cbc3de335a2ce5fc76a09e863dc355eee08c417305af7cf76e51c59dcfb5ff",
+      "size_bytes": 2176,
       "status": "informational"
     },
     {
@@ -99,8 +99,8 @@
       "name": "ARM_ALPHA.md",
       "notes": "Documentation and licence material.",
       "path": "docs/ARM_ALPHA.md",
-      "sha256": "198b2d015cc38c210b71233ccae997827b89e381a78c6e25c023c497322a785e",
-      "size_bytes": 11405,
+      "sha256": "40156a038668f97559b115407689d72d40daaec903c8298f8a138caa3f2b82ea",
+      "size_bytes": 18023,
       "status": "informational"
     },
     {
@@ -108,8 +108,8 @@
       "name": "ARM_ALPHA_BUILD.md",
       "notes": "Documentation and licence material.",
       "path": "docs/ARM_ALPHA_BUILD.md",
-      "sha256": "c2ceef3ff171cda1be7b7a03c33299a32b96ac075f0ca372dfd0c4e5bae23095",
-      "size_bytes": 4175,
+      "sha256": "2fd0cc3de53da5b812e902bb5084673b439617192b0771bfc851d4edd6aa6206",
+      "size_bytes": 5422,
       "status": "informational"
     },
     {
@@ -261,18 +261,160 @@
       "name": "RUN_LOG.txt",
       "notes": "Produced by the ARM image under qemu-arm; harness output, not camera evidence.",
       "path": "share/silver-lantern/run/RUN_LOG.txt",
-      "sha256": "d065b12078ee5a22bc7f8405e3573fc7e1c68d65bf3fa8e89eec8c85a32eb79d",
-      "size_bytes": 2182,
+      "sha256": "46a541b9adfa4fc390e6f0da7c89cbebb6f24aadeff94ca7cbe93cde5a96dbf4",
+      "size_bytes": 4170,
       "status": "emulated"
     }
   ],
+  "dependencies": {
+    "freeze": {
+      "files": 35,
+      "sha256": "5d6bc00f6116a3093272b1e49dd14b6c648c1fa772ffde5359a20c0268363ca8"
+    },
+    "modules": [
+      {
+        "group": "portable-runtime",
+        "object": "color.o",
+        "path": "engine/src/color.c",
+        "sha256": "5a3f40623f3e5e3fb0e5e3371b0769cf82bacf3667a38dacb2a732ff2f9cd31a"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "config.o",
+        "path": "engine/src/config.c",
+        "sha256": "da177f213dbff65000749f4f4f1c536d38fe9f0611defe1c2f962139341f9fc9"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "cr2_decode.o",
+        "path": "engine/src/cr2_decode.c",
+        "sha256": "d73331cddb33027128e4b14816cc315d1a2742622f15c5d5e9a38d670c185d3a"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "cr2_meta.o",
+        "path": "engine/src/cr2_meta.c",
+        "sha256": "30b994ef382b65bb6c6779bb908cbfef7ad8f14a494f86869cf5ff9bd8a0117d"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "film.o",
+        "path": "engine/src/film.c",
+        "sha256": "773748e0207c3838ae14e5260fe59150f1b85af97ab5a79b5a73856c00f39eaa"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "grain.o",
+        "path": "engine/src/grain.c",
+        "sha256": "7d2e337c095d3e913247a0931d3126a4c00bacd337826aa1fb3b5d8317d948bc"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "image.o",
+        "path": "engine/src/image.c",
+        "sha256": "7e83dc95c6fb3f2b496ea8d07e97936a765dcd110f9e98f5a507e68226cb595a"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "jpeg.o",
+        "path": "engine/src/jpeg.c",
+        "sha256": "c12354ac4472b6138b5bb78fa8bc5826287a7d930b64297f116a6b22088041b2"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "lj92.o",
+        "path": "engine/src/lj92.c",
+        "sha256": "7cfd43c6bcb8d0b219412f2bdb24f4d2089331ac1f300f8eaeab3dc7cba5941b"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "profile_io.o",
+        "path": "engine/src/profile_io.c",
+        "sha256": "658a4539a84bab19b7a1cba49be24a0e7cee4408f8abf3956323843850a817bb"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "raw_dev.o",
+        "path": "engine/src/raw_dev.c",
+        "sha256": "c95f47a7fcc9935d49d4be05bc5bad93ca00f51a94224c39e5b8fe5f39167644"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_30d.o",
+        "path": "runtime/sl_30d.c",
+        "sha256": "0ad2e8ea70d5e65d25e1a160418e400acbba6645335470eea5a9282744421da0"
+      },
+      {
+        "group": "emulated-platform",
+        "object": "sl_30d_emu.o",
+        "path": "runtime/sl_30d_emu.c",
+        "sha256": "63f84d52e8fd746bed04b4056f4392d6630aedd86b0be1f31ef2c4e10c4b161d"
+      },
+      {
+        "group": "application-harness",
+        "object": "sl_alpha.o",
+        "path": "arm_alpha/sl_alpha.c",
+        "sha256": "e3d8c251446ed278b1f77eb8328e4b4be2f5166121a92e8100e9f9b00bc16615"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_cr2src.o",
+        "path": "runtime/sl_cr2src.c",
+        "sha256": "a0907aa8b5efd76fbe96918608fc1682f39adbf7c60ca45a78455113ac0d20e6"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_model.o",
+        "path": "gui/sl_gui_model.c",
+        "sha256": "f03c870ad6b79e33a924d7a8888cf8f376985b9e29ce47c03342f8152906b593"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_render.o",
+        "path": "gui/sl_gui_render.c",
+        "sha256": "35f7b7b64cdc5c06900ffe93d22dbe7a6739c7f16deda6fbc6ace345405f2c44"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_input.o",
+        "path": "payload/text/sl_input.c",
+        "sha256": "27bce32534feeb69480e54065f5e622233cf6c8162c68f2fd9347337b4c4b9a2"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_runtime.o",
+        "path": "runtime/sl_runtime.c",
+        "sha256": "945f0e9f7a4e85d749b31b53c1f0ee7e498711da95c55496536d0637a3c9d08a"
+      },
+      {
+        "group": "emulated-platform",
+        "object": "sl_simpf.o",
+        "path": "runtime/sl_simpf.c",
+        "sha256": "7fdea62e9c18d688d4bd34d1b84d017a4ea997b15d0f14a143774b45a706a201"
+      }
+    ],
+    "services": {
+      "camera_body": 0,
+      "contract_entries": 15,
+      "emulated_body": 7,
+      "service_entries": 7
+    }
+  },
   "deployable_firmware": false,
   "emulator": "qemu-arm user mode, -cpu arm926",
-  "git_commit": "604b6055118263419277675812170290b59d1c11",
+  "git_commit": "45945b245b5a1e182219f8473e79e832d67a9c8e",
+  "memory_split": {
+    "application_harness_memory_bytes": 7617,
+    "c_library_memory_bytes": 2672,
+    "emulated_platform_memory_bytes": 334792,
+    "portable_runtime_memory_bytes": 5132,
+    "report": "BUDGETS.json memory",
+    "unattributed_memory_bytes": 339
+  },
   "product": "silver-lantern",
   "release": "0.1.0-alpha",
   "release_channel": "alpha",
-  "schema": "silver-lantern.arm-alpha-manifest.v1",
-  "source_tree_sha256": "db1f88c6e1b463ddfe953bc9769f63d9a447a3c776d63ea908927b25d9931f85",
+  "schema": "silver-lantern.arm-alpha-manifest.v2",
+  "source_tree_sha256": "c5bfd8ec8008cb7fbdf724484d4d09a367d49fe6d01081b01856bf80e68fe090",
   "target": "armv5te-soft-float"
 }

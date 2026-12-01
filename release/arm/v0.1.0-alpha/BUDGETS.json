@@ -1,30 +1,87 @@
 {
   "camera_image_reserve_bytes": 8192,
-  "camera_reserve_multiple": 62.03,
+  "camera_reserve_multiple": 63.11,
   "deployable_firmware": false,
   "limits": {
     "bss_bytes": 360448,
     "data_bytes": 4096,
     "dynamic_relocations": 0,
     "stack_frame_bytes": 1024,
-    "static_total_bytes": 540672,
-    "text_bytes": 180224,
+    "static_total_bytes": 557056,
+    "text_bytes": 196608,
+    "unattributed_memory_bytes": 512,
     "undefined_symbols": 0
   },
   "measured": {
-    "bss_bytes": 344684,
+    "bss_bytes": 348528,
     "data_bytes": 2024,
-    "static_total_bytes": 508132,
-    "text_bytes": 161424
+    "static_total_bytes": 516960,
+    "text_bytes": 166408
   },
-  "measured_from": "bin/sl_alpha.elf (loadable sections) and the .su stack records",
+  "measured_from": "bin/sl_alpha.elf (loadable sections), its symbol table and the .su stack records",
+  "memory": {
+    "ambiguous_symbols": [],
+    "camera_comparison": {
+      "camera_image_reserve_bytes": 8192,
+      "emulated_platform_memory_bytes": 334792,
+      "note": "Emulated platform memory (the SIMULATED LCD, reserve and storage bodies) is simulator state and never ships; it must not be read as a runtime requirement. Neither figure is a camera fit claim.",
+      "portable_runtime_memory_bytes": 5132
+    },
+    "device_state": {
+      "symbols": {
+        "g_emu": 104264,
+        "g_sim": 230524
+      },
+      "total_bytes": 334788
+    },
+    "groups": {
+      "application-harness": {
+        "bss_bytes": 7613,
+        "data_bytes": 4,
+        "memory_bytes": 7617,
+        "text_bytes": 6040
+      },
+      "c-library": {
+        "bss_bytes": 952,
+        "data_bytes": 1720,
+        "memory_bytes": 2672,
+        "text_bytes": 66109
+      },
+      "emulated-platform": {
+        "bss_bytes": 334792,
+        "data_bytes": 0,
+        "memory_bytes": 334792,
+        "text_bytes": 3488
+      },
+      "portable-runtime": {
+        "bss_bytes": 5132,
+        "data_bytes": 0,
+        "memory_bytes": 5132,
+        "text_bytes": 75354
+      }
+    },
+    "method": "linked ELF symbol sizes in loadable sections, charged to the group of the defining object; unattributed bytes are linker output no symbol covers",
+    "schema": "silver-lantern.arm-alpha-memory-report.v1",
+    "totals": {
+      "bss_bytes": 348528,
+      "data_bytes": 2024,
+      "text_bytes": 166408
+    },
+    "unattributed": {
+      "bss_bytes": 39,
+      "data_bytes": 300,
+      "text_bytes": 15417
+    },
+    "unattributed_symbols": []
+  },
   "notes": [
-    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals.",
-    "Ceilings are regression gates with about 10% headroom over the figures measured when the alpha executable was introduced. They are not a hardware claim and not a camera fit budget.",
-    "bss is dominated by the two emulated devices the alpha must carry: the 38,400 B packed 4bpp LCD, the 65,536 B adapter reserve and the 230,400 B simulated RGB LCD = 334,336 B.",
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals. They are ceilings on one image, not a camera fit budget.",
+    "The same report attributes every loadable byte to a group: the portable runtime (runtime, adapter, MPU decoder, GUI, engine), the emulated platform (sl_simpf.c, sl_30d_emu.c and the device state they drive), the application harness, and the C library. Bytes no symbol covers are reported unattributed; the groups plus that residual equal the section totals.",
+    "bss is dominated by emulated platform state the alpha must carry: the 38,400 B packed 4bpp LCD, the 65,536 B adapter reserve and the 230,400 B simulated RGB LCD = 334,336 B. Those bytes are simulator state and never ship; they must not be read as a runtime requirement.",
+    "Ceilings are regression gates with about 10% headroom over the figures measured when the reconciled alpha executable was introduced.",
     "The camera-side image reserve from docs/PLATFORM_RESOURCE_BUDGET.md (8 KiB code+data+bss) is reported for comparison only. This executable is explicitly not sized for it and is not deployable."
   ],
-  "schema": "silver-lantern.arm-alpha-budget-report.v1",
+  "schema": "silver-lantern.arm-alpha-budget-report.v2",
   "stack_max_frame_bytes": 920,
   "stack_max_frame_function": "draw_detail_screen"
 }

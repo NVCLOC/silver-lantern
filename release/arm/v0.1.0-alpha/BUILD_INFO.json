@@ -6,11 +6,11 @@
     "make -C arm_alpha -j16 host",
     "qemu-arm -cpu arm926 build/sl_alpha.elf <storage-dir>"
   ],
-  "build_time_utc": "2026-12-01T17:34:51Z",
+  "build_time_utc": "2026-12-01T19:22:49Z",
   "deployable_firmware": false,
-  "git_branch": "integration/arm-offline-alpha",
-  "git_commit": "604b6055118263419277675812170290b59d1c11",
-  "git_worktree_clean": false,
+  "git_branch": "integration/arm-alpha-reconcile-43aa",
+  "git_commit": "45945b245b5a1e182219f8473e79e832d67a9c8e",
+  "git_worktree_clean": true,
   "platform": "linux-x86_64",
   "product": "silver-lantern",
   "python": "3.12.3",
@@ -22,8 +22,8 @@
     "The source digest folds CRLF to LF and .gitattributes keeps the build inputs LF, so a checkout's line-ending style cannot change the digest.",
     "Cross-machine hashes depend on the toolchain recorded here; no proprietary Canon firmware, FIR, key material or private RAW fixture is used or packaged."
   ],
-  "source_date_epoch": "1796146491",
-  "source_tree_sha256": "db1f88c6e1b463ddfe953bc9769f63d9a447a3c776d63ea908927b25d9931f85",
+  "source_date_epoch": "1796152969",
+  "source_tree_sha256": "c5bfd8ec8008cb7fbdf724484d4d09a367d49fe6d01081b01856bf80e68fe090",
   "target": "armv5te-soft-float, newlib rdimon, qemu-arm user mode",
   "toolchain": {
     "gcc": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",

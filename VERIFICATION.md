@@ -1138,7 +1138,8 @@ image and not a payload: nothing is flashed and no Canon code is loaded or modif
 `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`.
 
 Recorded build: branch `integration/arm-alpha-reconcile-43aa`, commit
-`<COMMIT>`, clean tracked tree, source date epoch from the commit. Toolchain:
+`45945b245b5a1e182219f8473e79e832d67a9c8e`, clean tracked tree, source tree digest
+`c5bfd8ec8008cb7fbdf724484d4d09a367d49fe6d01081b01856bf80e68fe090`. Toolchain:
 arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2, gcc 13.3.0 (Ubuntu 24.04), Python 3.12.3.
 
 | Claim | Tag | Evidence |
