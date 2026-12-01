@@ -6,7 +6,7 @@
     "static_total_bytes": 402464,
     "text_bytes": 194292
   },
-  "build_time_utc": "2026-12-01T20:23:21Z",
+  "build_time_utc": "2026-12-01T20:34:22Z",
   "capability_boundary": {
     "not_evidence_of": "No camera execution, no firmware image, no bootflag or flash change. Emulator and host results are [EMU]/[HOST] only and never imply EOS 30D compatibility.",
     "not_sized_for_camera": "The camera image reserve is 8 KiB code+data+BSS; this executable is far above it by design and must not be installed on a camera.",
@@ -18,8 +18,8 @@
       "name": "BUDGETS.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "BUDGETS.json",
-      "sha256": "ada2a1c163402ee7da77f6ce880f7b52e03dde80d8130df925e76e8493483070",
-      "size_bytes": 3572,
+      "sha256": "2c2d6497ff1ba4fa9be5b032b743b934e21b3ade5df84ecc46128ae4b6565c60",
+      "size_bytes": 3777,
       "status": "informational"
     },
     {
@@ -27,7 +27,7 @@
       "name": "BUILD_INFO.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "BUILD_INFO.json",
-      "sha256": "7c0d81e33dc94090e7c5be195b5a1ee296d63d1e250d776630a83dacdab814fd",
+      "sha256": "1b325fa6584d9ece68b2cb5b5ddf8bb19b97244acc59bb82c58d043b1a47037f",
       "size_bytes": 2117,
       "status": "informational"
     },
@@ -90,8 +90,8 @@
       "name": "budgets.source.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "budgets.source.json",
-      "sha256": "27cbc3de335a2ce5fc76a09e863dc355eee08c417305af7cf76e51c59dcfb5ff",
-      "size_bytes": 2176,
+      "sha256": "42dfb25c1b83f9acaf9d04e80477ce4c68d8995ee7af06cc76ab0d3d8a150bc2",
+      "size_bytes": 2479,
       "status": "informational"
     },
     {
@@ -99,8 +99,8 @@
       "name": "ARM_ALPHA.md",
       "notes": "Documentation and licence material.",
       "path": "docs/ARM_ALPHA.md",
-      "sha256": "536984a76127ccdf9a70e987bd29f98b4af027bd7fa7b463968ca884c8c1e70a",
-      "size_bytes": 18035,
+      "sha256": "2cd91516a731ee753625da96c0c20d9084760fae668b064e8df7c1cd2d943257",
+      "size_bytes": 5558,
       "status": "informational"
     },
     {
@@ -546,7 +546,7 @@
   },
   "deployable_firmware": false,
   "emulator": "qemu-arm user mode, -cpu arm926",
-  "git_commit": "0f7207ee3cb39d2f51391843962fceae37e66884",
+  "git_commit": "0f11777b1798d1bdd2a3e107d4dc9906e03d0ec3",
   "memory_split": {
     "application_harness_memory_bytes": 44144,
     "c_library_memory_bytes": 2672,
@@ -559,6 +559,6 @@
   "release": "0.1.0-alpha",
   "release_channel": "alpha",
   "schema": "silver-lantern.arm-alpha-manifest.v2",
-  "source_tree_sha256": "3ffcf43a3152b455e63183b9c23a9113c945c583811d7c8b47ed0eb5623f69b0",
+  "source_tree_sha256": "bdff3fb263566a1d87b1313fa0eebfb1440bf8dfb94be4334e53c12d587c7d6d",
   "target": "armv5te-soft-float"
 }
