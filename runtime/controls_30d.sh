@@ -7,8 +7,9 @@ set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 CPP="-I. -I../engine/src -I../gui -I../payload/text"
-# test_30d links exactly one sl_input_event client (the adapter), never the simulator.
-OBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d|sl_simpf)\.o$')
+# test_30d links exactly one sl_input_event client (the adapter), never the simulator or the
+# simulated camera body (which links the simulator).
+OBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d|sl_simpf|sl_camera|sl_gui_coexist)\.o$')
 n=0
 
 mutant() {   # name, file, sed expression

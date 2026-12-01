@@ -10,7 +10,9 @@
  *                   grain -> streaming JPEG (engine film.h, jpeg.h)
  * Every byte of runtime memory comes from platform arenas, so the platform's RAM budget
  * bounds the runtime; every file access goes through the contract. No libc allocator or
- * file I/O is used here.
+ * file I/O is used here. A caller may supply its own GUI application
+ * (sl_rt_init_gui); the simulated camera platform does, so the coexistence arbiter and the
+ * runtime share one menu and one set of settings.
  *
  * Cooperative scheduling: each step handles at most SL_RT_EVENTS_PER_STEP input events and
  * SL_RT_ROWS_PER_STEP job rows, so neither a stuck control nor a long job starves the other.
@@ -86,6 +88,18 @@ typedef struct {
  * unknown or too small). Missing, unreadable or corrupt configuration is not a failure:
  * defaults are used. */
 sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf);
+
+/* Start a session whose GUI application is owned by the caller, for a caller that arbitrates
+ * events itself (runtime/sl_camera.c hands it the coexistence model's app). The app must
+ * already be initialised with sl_gui_init; the runtime applies the loaded configuration to it
+ * and routes rendering through it, and never resets it. gui == NULL behaves like sl_rt_init.
+ * Failures are the same, and the caller keeps its app on failure. */
+sl_status_t sl_rt_init_gui(sl_runtime_t *rt, const sl_platform_t *pf, sl_gui_app_t *gui);
+
+/* Copy setting values that changed in the GUI application into the configuration (marking it
+ * dirty) and request a redraw. Needed when events are routed by sl_gui_coexist_event instead
+ * of through sl_rt_step; safe when not running. */
+void sl_rt_sync_gui(sl_runtime_t *rt);
 
 /* One cooperative iteration: input, at most SL_RT_ROWS_PER_STEP job rows, redraw.
  * Returns SL_OK, the input error, or the display error. */

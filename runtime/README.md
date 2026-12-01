@@ -57,6 +57,23 @@ host_alpha uses). The rendering status of each setting:
   (film stream, denoise) that are not arena-backed yet. A job logs this when they are set.
 - **Display only:** zebra.
 
+## Simulated camera platform (runtime + GUI coexistence)
+
+`sl_camera.c` composes the runtime, the stock/Silver Lantern arbitration model
+(`gui/sl_gui_coexist.c`) and the SIMULATED Canon services into one camera body. The runtime
+starts through `sl_rt_init_gui` on the coexistence model's GUI application, so one menu holds
+the settings that are rendered and persisted. The camera arbitrates every physical control:
+the runtime's contract input always reports `SL_INPUT_NONE`, and display presents are refused
+while stock owns the LCD. `sl_rt_sync_gui` copies guest changes into the configuration.
+
+```
+make camera     # startup, menu, guest navigation, shooting, persistence, shutdown + screenshots
+```
+
+The Canon menu, shutter, LCD and card are SIMULATED. Details, screenshots list, negative
+controls and the self-review are in `docs/CAMERA_SIMULATION.md`. This adds no camera claim:
+U05 stays BLOCKED.
+
 ## EOS 30D adapter (offline)
 
 `sl_30d.c` is the Platform Contract v0.2 table implemented against 30D services instead of
@@ -75,8 +92,8 @@ reserve (the documented, unmeasured target), CF presence flag, and fault injecti
 context, stride, reserve size and card state. It is labelled SIMULATED and is host only.
 
 ```
-make test       # test_runtime 224 + test_30d 188 checks
-make controls   # 11 runtime mutants + 12 adapter mutants
+make test       # test_runtime 224 + test_30d 188 + test_camera 161 checks
+make controls   # 11 runtime + 12 adapter + 8 camera mutants
 make arm        # adapter is also cross-compiled and gated (stack <= 1 KB, contract only)
 ```
 
@@ -107,9 +124,10 @@ the GUI context's callable lifetime on hardware and any on-camera RAM budget rem
 
 ## Build and run (WSL)
 
-    make test       # 412 host checks (435 with SL_TEST_CR2=<30D .CR2>); each with a control
-    make controls   # 23 mutants (11 runtime + 12 adapter) must fail `test`
+    make test       # 573 host checks (596 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make controls   # 31 mutants (11 runtime + 12 adapter + 8 camera) must fail `test`
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
+    make camera     # one SIMULATED camera: startup, menu, shooting, persistence, shutdown
     make arm        # libslruntime.a + runtime_demo.elf + the adapter object; stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
 
@@ -118,7 +136,8 @@ outside Git (under `artifacts/`).
 
 `sl_simpf.c` is the simulated platform. Its log lines and demo files are labelled `SIMULATED`.
 It maps the 30D controls (Quick Control Dial -> DOWN/UP, Main Dial -> RIGHT/LEFT, SET, MENU,
-INFO; JUMP is unmapped). This mapping is a proposal and has not been verified on hardware.
+INFO, shutter half/full; JUMP is unmapped). This mapping is a proposal and has not been
+verified on hardware.
 `sl_simpf_key` feeds 30D MPU key messages through `payload/text/sl_input.c`, whose dial and SET
 decoding is hardware-tested.
 

@@ -8,6 +8,7 @@
 #                  object, and the stack and libc gates
 #   make arm-run   runtime_demo.elf under qemu-arm user mode; its JPEGs must equal the host demo's
 #                  (emulation, not camera evidence)
+#   make camera    one SIMULATED camera: runtime + GUI coexistence + simulated Canon services
 
 ENGINE := ../engine/src
 GUI    := ../gui
@@ -24,6 +25,10 @@ PORTABLE := sl_runtime.c sl_cr2src.c sl_gui_model.c sl_gui_render.c jpeg.c film.
             profile_io.c config.c raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
 # The SIMULATED platform and the 30D MPU key decoder it feeds (host and ARM demo only).
 SIM      := sl_simpf.c sl_input.c
+# The simulated camera body: stock menu/shutter, LCD arbitration and the shared GUI app.
+# The coexistence model (gui/sl_gui_coexist.c) is host-only, like the camera body.
+CAMERA   := sl_camera.c
+COEX     := sl_gui_coexist.c
 
 HOST := build/host
 ARM  := build/arm
@@ -31,9 +36,10 @@ CROSS ?= arm-none-eabi-
 H_PORTABLE := $(addprefix $(HOST)/,$(PORTABLE:.c=.o))
 H_SIM      := $(addprefix $(HOST)/,$(SIM:.c=.o))
 H_ADAPTER  := $(addprefix $(HOST)/,sl_30d.o sl_30d_emu.o)
+H_CAMERA   := $(HOST)/sl_camera.o $(addprefix $(HOST)/,$(COEX:.c=.o))
 H_OBJ      := $(H_PORTABLE) $(H_SIM)
 
-all: $(HOST)/test_runtime $(HOST)/runtime_demo $(HOST)/test_30d
+all: $(HOST)/test_runtime $(HOST)/runtime_demo $(HOST)/test_30d $(HOST)/test_camera $(HOST)/camera_demo
 
 $(HOST)/%.o: %.c | $(HOST)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -44,6 +50,15 @@ $(HOST)/test_runtime: test_runtime.c $(H_OBJ)
 $(HOST)/runtime_demo: runtime_demo.c $(H_OBJ)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
+$(HOST)/sl_camera.o: sl_camera.c sl_camera.h $(GUI)/sl_gui_coexist.h sl_runtime.h sl_simpf.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+
+$(HOST)/test_camera: test_camera.c $(H_CAMERA) $(H_OBJ)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
+$(HOST)/camera_demo: camera_demo.c $(H_CAMERA) $(H_OBJ)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
 # The 30D adapter over emulated camera services. sl_30d.c is the only sl_input_event client
 # in this binary, so sl_simpf.o (the simulator's client) is deliberately not linked.
 $(HOST)/test_30d: test_30d.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o
@@ -52,13 +67,15 @@ $(HOST)/test_30d: test_30d.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o
 $(HOST) $(ARM):
 	mkdir -p $@
 
-test: $(HOST)/test_runtime $(HOST)/test_30d
+test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_camera
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
+	./$(HOST)/test_camera build/camera_test_storage
 
-controls: $(HOST)/test_runtime $(HOST)/test_30d
+controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_camera
 	bash controls.sh
 	bash controls_30d.sh
+	bash controls_camera.sh
 
 # Demo storage: the profiles, plus the CR2 named by SL_TEST_CR2 (private files stay outside Git).
 DEMO_CR2 := $(if $(SL_TEST_CR2),SAMPLE.CR2)
@@ -71,6 +88,12 @@ DEMO_DIR := build/demo_storage
 demo: $(HOST)/runtime_demo
 	$(call stage_storage,$(DEMO_DIR))
 	./$(HOST)/runtime_demo $(DEMO_DIR) $(DEMO_CR2)
+
+# The camera demo writes its screenshots and SIMULATED captures into the storage dir.
+CAMERA_DIR := build/camera_storage
+camera: $(HOST)/camera_demo
+	rm -rf $(CAMERA_DIR) && mkdir -p $(CAMERA_DIR)
+	./$(HOST)/camera_demo $(CAMERA_DIR)
 
 # ---- ARM (the DIGIC II toolchain flags used across the repo) ----
 ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter \
@@ -120,4 +143,4 @@ arm-run: $(ARM)/runtime_demo.elf demo
 clean:
 	rm -rf build
 
-.PHONY: all test controls demo arm arm-run clean
+.PHONY: all test controls demo camera arm arm-run clean

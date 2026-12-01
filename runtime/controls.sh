@@ -8,7 +8,8 @@ cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 CPP="-I. -I../engine/src -I../gui -I../payload/text"
 # The adapter objects define sl_input_event too; test_runtime links the simulator's client.
-OBJS=$(ls build/host/*.o | grep -v -E '/sl_30d(_emu)?\.o$')
+# The simulated camera body is a separate host demo and is not part of the runtime tests.
+OBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d(_emu)?|sl_camera|sl_gui_coexist)\.o$')
 n=0
 
 mutant() {   # name, file, sed expression

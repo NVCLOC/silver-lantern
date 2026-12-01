@@ -61,6 +61,20 @@ it. Stock input/state and shooting state are compared across sessions. 636 check
 negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
 BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
 
+**2026-12-01, one simulated camera `[SRC]` `[HOST]`:** `runtime/sl_camera.c` composes the
+unified runtime, the portable GUI renderer and the coexistence arbitration model into one
+camera body over the SIMULATED Canon services (`sl_simpf.c`). The runtime starts through
+`sl_rt_init_gui` on the coexistence model's GUI application, so the guest menu and the
+persisted configuration are one state; the camera arbitrates every physical control, refuses
+runtime display presents while stock owns the LCD, and advances the simulated Canon shutter
+(`EXPOSING -> WRITING -> idle`). The demo shows startup, Canon menu navigation, guest entry,
+Emulsion > Profile changed to Portra 400, return and shooting, orderly shutdown, and a second
+power-on that loads the persisted profile before powering off from inside the guest. Results:
+test_camera 161 checks, 8/8 integration controls, `make camera` DEMO OK with eight labelled
+screenshots and one simulated capture; runtime 224, adapter 188 and GUI 636 checks unchanged;
+ARM build and qemu demo unchanged. Host-only: U05 remains BLOCKED and no Canon coexistence is
+claimed. Details: `docs/CAMERA_SIMULATION.md`.
+
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
 GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch

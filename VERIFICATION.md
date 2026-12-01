@@ -42,6 +42,73 @@ R-14/R-20. Self-review (2026-12-01): all seven checklist items pass within host 
 hardware, firmware, flash or persistent change; tags `[SRC]` `[HOST]` only. Details:
 `docs/GUI_COEXISTENCE.md` §5.2.
 
+## Simulated camera platform: unified runtime + coexistence `[SRC]` `[HOST]`
+
+**Scope.** `runtime/sl_camera.c` integrates the unified portable runtime with
+`gui/sl_gui_coexist.c` over the SIMULATED Platform Contract services (`runtime/sl_simpf.c`).
+One GUI application is shared: the runtime starts through `sl_rt_init_gui`, applies the
+persisted configuration to the coexistence model's app, and `sl_rt_sync_gui` copies guest
+changes back. The camera arbitrates every physical control and refuses runtime display
+presents while stock owns the LCD. The Canon menu, shutter, LCD and card are labelled
+SIMULATED. No camera, firmware, flash or persistent change; U05 stays BLOCKED.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| Startup initialises the simulated body, gives stock the LCD, starts the runtime on the coexistence model's GUI application (one app, no duplicate menu) and loads persisted settings into it. | `[HOST]` | `test_camera` startup/restart; `rt.gui == &coexist.app`; `sl_rt_init_gui` allocates no GUI (session arena smaller than `sl_rt_init`) |
+| Stock input and state change only through the stock handler. Canon MENU/cursor/shutter state and input counts are unchanged by guest navigation, entry or exit. | `[HOST]` | `test_stock_menu_and_entry`, `test_guest_navigation` |
+| The Quick Control Dial navigates the guest menu through the real GUI model; a setting changed in the guest reaches the runtime configuration and is persisted. | `[HOST]` | Emulsion > Profile -> Portra 400; `cfg.profile_index == 3`, `cfg_dirty`; session 2 loads it from `SLCFG.A` |
+| Stock controls always win. MENU while the guest owns the LCD reclaims it and toggles Canon's menu once; a shutter press reclaims it too; entry is refused `BUSY` while exposing/writing and MENU is ignored there. | `[HOST]` | `test_stock_priority`, `test_shooting` |
+| The runtime can never consume a Canon control, and cannot draw while stock owns the LCD. A refused present is counted and leaves the stock framebuffer untouched. | `[HOST]` | `test_start` gate checks; camera controls "runtime polls Canon controls directly" and "guest may draw while stock owns the LCD" |
+| The shared GUI is rendered through the runtime one row at a time and is byte-identical to `sl_gui_render_rgb`; the stock screen is deterministic and redrawn on reclaim. | `[HOST]` | framebuffer compared with the reference render after entry and after each navigation |
+| The simulated Canon shutter moves `EXPOSING -> WRITING -> IDLE`, records one capture, writes `SIMULATED_SHOT_0001.PPM`, then returns to idle; a second press is possible. | `[HOST]` | `test_shooting` |
+| Orderly shutdown releases the guest, saves the changed configuration, releases every arena and file, and is idempotent. | `[HOST]` | `test_shooting`, `test_restart` |
+| Negative controls: 8 of 8 camera mutants rejected (settings sync, display gate, input gate, stock redraw, shutter advance, guest BACK, shutdown, caller-owned GUI). | `[HOST]` | `make controls` -> `controls: 8/8 camera mutants rejected` |
+| Demonstration: startup, Canon menu, guest entry, custom navigation, return, shooting, persistence, restart and power-off. | `[HOST]` | `make camera` -> `CAMERA DEMO OK` (2 sessions, 8 screenshots, 1 capture) |
+| Existing runtime, adapter and GUI behaviour is unchanged. | `[HOST]` | `test_runtime` 224, `test_30d` 188, `gui` 279 + 636; 11/11 runtime and 12/12 adapter controls; `make arm`, `make arm-run` and `make demo` OK |
+
+**Totals.** `make test` now runs 573 host checks (224 runtime + 188 adapter + 161 camera), and
+`make controls` rejects 31 mutants (11 + 12 + 8), each with a failing positive control.
+
+**Reproduction (WSL).**
+
+```sh
+cd runtime
+make clean && make test && make controls && make camera && make arm && make arm-run
+cd ../gui && make test
+```
+
+**Toolchain:** `cc` 13.3.0, GNU Make 4.3, `arm-none-eabi-gcc` 13.2.1, `qemu-arm` 8.2.2,
+Ubuntu 24.04. Source SHA-256 at this verification:
+
+| File | SHA-256 |
+|---|---|
+| `runtime/sl_camera.c` | `98f6ae70baef47a7ba61823ecd6b80197cc076a8bcf19b20e3a1472d8488d90b` |
+| `runtime/sl_camera.h` | `560318b40ebd85dcb6f1aa0d395fe96c998baa7d0c144a80e1ee9882a878f0c5` |
+| `runtime/test_camera.c` | `9b44262c7b3ccd1013679d05e436115917b15447f8288595b426893b1dc6525d` |
+| `runtime/camera_demo.c` | `a3d40a5cd091d1fb9d8bedeebfa551c809e0f45e11b708f38fab66e3eb202466` |
+| `runtime/controls_camera.sh` | `6f26a55894c160d02b79508b5845d6dc9f6f71a9c1383fd640780a25bb5d6211` |
+| `runtime/sl_runtime.c` | `495d6396c6faa9d801e93ae0dbc3d3948ab279365a8b1415ea028db2fc89b93e` |
+| `runtime/sl_runtime.h` | `516a57ed0d3f1e4448bdf815868ea4848ebf9ead6e2f75045ea4c4a4c3fe5673` |
+| `runtime/sl_simpf.c` | `e8fb292f90a6156c0f9c40da91dfcbbe5c45beb69da0b3f91627aedf07514dfd` |
+| `docs/CAMERA_SIMULATION.md` | `52e4e4458553ef3421d88943ba5f9c994169ea48ded473ccd55bc3aee079937f` |
+
+ARM artifacts from the same source (note these supersede the previous section's hashes,
+which describe the earlier commit): `libslruntime.a`
+`1d56a59ffc345fcff1ed84bb16e202453be810485af0a2c1bc623ebc9caa9cc1` (text 104289 B) and
+`runtime_demo.elf` `249e591fab38a8f05657dd34fa5f478bb60c94fe7f52c7e8763561c5fb6e4176`.
+
+### Self-review: simulated camera platform (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by evidence | **Pass, scoped.** No hardware assumption. The Canon side is an explicitly labelled mock; the control mapping stays the simulator's proposal. |
+| 2 | Firmware identities/addresses traced | **Pass.** None used. |
+| 3 | Related-model carry-over labelled | **Pass.** No Canon model is used; U05 stays BLOCKED. |
+| 4 | Performance estimates measured or labelled | **Pass.** Step counts and arena sizes are measured; shutter timing is simulated steps, not camera time. |
+| 5 | Reversibility / brick safety | **Pass.** Host binaries only; no firmware, flash, bootflag or NVRAM access. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Real runtime, renderer and arbitration; the Canon platform is a labelled simulation. Eight mutants prove each integration guard. |
+| 7 | Evidence tags match evidence | **Pass.** `[SRC]` `[HOST]` only. |
+
 ## FIR build / payload `[HOST]`
 
 | Claim | How verified | Artifact |

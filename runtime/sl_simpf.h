@@ -19,7 +19,9 @@ typedef enum {
     SIM_QCD_CW, SIM_QCD_CCW,     /* rear Quick Control Dial -> DOWN / UP */
     SIM_MAIN_CW, SIM_MAIN_CCW,   /* top Main Dial -> RIGHT / LEFT */
     SIM_SET, SIM_MENU, SIM_INFO,
-    SIM_JUMP                     /* deliberately unmapped: must yield SL_INPUT_NONE */
+    SIM_JUMP,                    /* deliberately unmapped: must yield SL_INPUT_NONE */
+    SIM_SHUTTER_HALF,            /* two-stage shutter release */
+    SIM_SHUTTER_FULL
 } sl_sim_control_t;
 
 #define SIM_FB_W 320

@@ -472,7 +472,7 @@ static void job_step(sl_runtime_t *rt) {
 
 /* ---- lifecycle ---- */
 
-sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf) {
+static sl_status_t rt_init(sl_runtime_t *rt, const sl_platform_t *pf, sl_gui_app_t *gui) {
     sl_contract_version_t v;
     size_t need;
     sl_status_t st;
@@ -502,21 +502,24 @@ sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf) {
         return SL_ERR_NOMEM;
     }
 
-    need = ALIGN8(sizeof(sl_gui_app_t)) + ALIGN8(SL_GUI_WIDTH * 3) + ALIGN8(SL_CONFIG_MAX_BYTES) + ARENA_SLACK;
+    need = (gui ? 0 : ALIGN8(sizeof(sl_gui_app_t))) + ALIGN8(SL_GUI_WIDTH * 3) +
+           ALIGN8(SL_CONFIG_MAX_BYTES) + ARENA_SLACK;
     if ((st = pf->arena_init(pf->ctx, &rt->session, need, SL_ALLOC_CLASS_ARENA)) != SL_OK) {
         logf_(rt, "session needs %lu bytes, budget %lu: not starting", (unsigned long)need,
               (unsigned long)rt->caps.ram_budget_bytes);
         return st;
     }
-    rt->gui = (sl_gui_app_t *)sl_arena_alloc(&rt->session, sizeof(sl_gui_app_t), 8);
+    rt->gui = gui ? gui : (sl_gui_app_t *)sl_arena_alloc(&rt->session, sizeof(sl_gui_app_t), 8);
     rt->disp_row = (uint8_t *)sl_arena_alloc(&rt->session, SL_GUI_WIDTH * 3, 8);
     rt->scratch = (uint8_t *)sl_arena_alloc(&rt->session, SL_CONFIG_MAX_BYTES, 8);
     if (!rt->gui || !rt->disp_row || !rt->scratch) {
         pf->arena_release(pf->ctx, &rt->session);
+        rt->gui = NULL;
+        rt->disp_row = rt->scratch = NULL;
         return SL_ERR_NOMEM;
     }
     sl_color_init();   /* sRGB<->linear tables the film pass needs; idempotent, static */
-    sl_gui_init(rt->gui);
+    if (!gui) sl_gui_init(rt->gui);
     config_load(rt);
     config_to_gui(rt);
     rt->session_bytes = need;
@@ -525,6 +528,20 @@ sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf) {
     logf_(rt, "runtime started: session %lu of %lu budget bytes", (unsigned long)need,
           (unsigned long)rt->caps.ram_budget_bytes);
     return SL_OK;
+}
+
+sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf) {
+    return rt_init(rt, pf, NULL);
+}
+
+sl_status_t sl_rt_init_gui(sl_runtime_t *rt, const sl_platform_t *pf, sl_gui_app_t *gui) {
+    return rt_init(rt, pf, gui);
+}
+
+void sl_rt_sync_gui(sl_runtime_t *rt) {
+    if (!rt || !rt->running || !rt->gui) return;
+    config_from_gui(rt);
+    rt->redraw = 1;
 }
 
 static int map_input(SlInputEvent e, sl_gui_event_t *out) {

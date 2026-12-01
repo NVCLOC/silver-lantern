@@ -40,7 +40,8 @@ static void sim_caps(void *ctx, SlCapabilitySet *out) {
     out->allocator_mode = s->ram_budget ? SL_ALLOC_STATIC_ARENA : SL_ALLOC_NONE;
     out->input_flags = (1u << SL_INPUT_UP) | (1u << SL_INPUT_DOWN) | (1u << SL_INPUT_LEFT) |
                        (1u << SL_INPUT_RIGHT) | (1u << SL_INPUT_SET) | (1u << SL_INPUT_MENU) |
-                       (1u << SL_INPUT_INFO);
+                       (1u << SL_INPUT_INFO) | (1u << SL_INPUT_SHUTTER_HALF) |
+                       (1u << SL_INPUT_SHUTTER_FULL);
     out->flags &= ~s->drop_caps;
 }
 
@@ -98,7 +99,8 @@ static sl_status_t sim_present_rect(void *ctx, const SlFrame *f, int x, int y, i
 static sl_status_t sim_poll(void *ctx, SlInputEvent *out, uint32_t *ts) {
     static const SlInputEvent map[] = {
         SL_INPUT_DOWN, SL_INPUT_UP, SL_INPUT_RIGHT, SL_INPUT_LEFT,
-        SL_INPUT_SET, SL_INPUT_MENU, SL_INPUT_INFO, SL_INPUT_NONE
+        SL_INPUT_SET, SL_INPUT_MENU, SL_INPUT_INFO, SL_INPUT_NONE,
+        SL_INPUT_SHUTTER_HALF, SL_INPUT_SHUTTER_FULL
     };
     sl_simpf_t *s = (sl_simpf_t *)ctx;
     if (!out) return SL_ERR_INVALID_ARG;
