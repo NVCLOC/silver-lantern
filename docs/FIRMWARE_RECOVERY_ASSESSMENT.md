@@ -100,9 +100,10 @@ Consequences:
   once (`[EXEC]` of Canon's code; one sample, not a reliability figure).
 - If power is lost inside one of those rewrites, the block reads erased. The marker then reads
   armed, the bootflag reads enabled (`0xFFFFFFFF`), and any other data in the block is gone.
-  Board adjustment data (`0xF8002000`, `ResetBoardAdjData` checks magic `0x1FF` there) shares
-  the block if the block is larger than 8 KB. The size is still run-time (flasher device list
-  `*0x4838`, main firmware `*0xE0B8`).
+  *Closed 2026-12-01 (R9, `docs/NORMAL_BOOT_FEASIBILITY.md` §2):* the block is sector 0,
+  `0xF8000000`–`0xF8001FFF`, 8 KB. Both images build the sector table in code: 8 × 8 KB,
+  126 × 64 KB, 8 × 8 KB. Board adjustment data (`0xF8002000`, `ResetBoardAdjData` checks magic
+  `0x1FF` there) is in sector 1, so it is **not** in the window.
 - Supporting inference, not evidence: the main firmware's ROM manager erases its regions
   directly (`0xFFB221D8` called from `0xFFB230C8`, `0xFFB2433C`, `0xFFB24F10`, `0xFFB24F68`,
   with no RAM copy). If a 16 KB region at `0xF8004000` were erased with a larger block, every
@@ -110,15 +111,16 @@ Consequences:
   ≤ 8 KB parameter sectors at the bottom of the flash, as at the top (R4). Which of its region
   pairs the ROM manager actually erases was not traced.
 
-Per-body data that **no FIR carries** and that the project has never backed up (R7; regions are
-paired by adjacent getters in the flasher, `0x8D11B4..0x8D1220`):
+Per-body data that **no FIR carries** and that the project has never backed up. *Corrected
+2026-12-01 (R10):* the getters `0x8D11B4..0x8D1220` form two stores, each a pair of adjacent
+banks, created by `0x8D00D4`. The earlier pairing of bottom with top banks is withdrawn.
 
 | Region | Owner |
 |---|---|
-| `0xF8000000`–`0xF8001FFF` (at least the first words) | update marker, bootflag |
-| `0xF8002000`– | board adjustment data |
-| `0xF8004000`–`0xF8007FFF` and `0xF8630000`–`0xF864FFFF` | ROM-manager region pair 1 |
-| `0xF8008000`–`0xF800FFFF` and `0xF8650000`–`0xF87EFFFF` | ROM-manager region pair 2 (`UserSetting` / `ProductParameter`, not attributed) |
+| `0xF8000000`–`0xF8001FFF` (sector 0) | update marker, bootflag, rest unknown |
+| `0xF8002000`–`0xF8003FFF` (sector 1) | board adjustment data |
+| `0xF8004000`–`0xF800FFFF` (two banks) | ROM-manager `UserSetting` |
+| `0xF8630000`–`0xF87EFFFF` (two banks) | ROM-manager `ProductParameter`; official type-4 items are written here (R11) |
 | `0xF8620000`–`0xF862FFFF` | not attributed |
 
 ## 5. Safeguards this assessment preserves
@@ -143,12 +145,13 @@ firmware unbootable.
 | B-R1 | **Bootloader behaviour at power-on is unknown.** Does it read the marker? Does it check the main image? Is there a forced update mode? | The only route to a re-flash on an unbootable body. Without it, every non-booting modification is a brick | Read-only dump of `0xFFFF0000`–`0xFFFFFFFF` by a hosted FIR (design + M1, `CF_STARTUP_LOADING.md` §7). Alternatively, look offline for a Canon 30D FIR (1.0.4/1.0.5) that carries a type-5 bootloader item: `tools/recovery_check.py` shows the type, and 1.0.6 has none |
 | B-R2 | **MPU behaviour in a bootloader-started update is unknown.** The flasher's `{0x61,2}` wait has no timeout | If the MPU does not acknowledge, recovery stalls before it writes anything. That is safe but not a recovery | Inferred only. Any probe is an intercom experiment (R-20, M4). Observing a real interrupted update is the only non-intercom evidence, and it is a brick-risk test (not authorized) |
 | B-R3 | **No backup of the per-body data in §4** | Loss in a marker-block rewrite, or by any modification, is unrecoverable. A restore tool would itself be an M4 write | Read-only dump to the card of `0xF8000000`–`0xF800FFFF` and `0xF8620000`–`0xF87EFFFF`, kept off-camera with hashes, before any persistent step |
-| B-R4 | **Erase-block geometry at `0xF8000000` is unknown** | Bounds the blast radius of each marker/bootflag rewrite (R-18) | Dump the flasher's device list `*0x4838` and its block table, or the main firmware's `*0xE0B8`, read-only. Do not issue a CFI query: it is a flash command write |
+| B-R4 | ~~Erase-block geometry at `0xF8000000` is unknown~~ **Closed 2026-12-01 (R9)** | The marker/bootflag rewrite covers sector 0 only (8 KB) | — |
 | B-R5 | **The success-cleared marker does not cover "written but unbootable"** | A modified image that installs cleanly and then crashes leaves no armed marker | Only B-R1 can show whether a second trigger exists. Until then, never write a modified main image |
-| B-R6 | **Resource writes (type 4) target not traced** | If they land in the ROM-manager regions, a 1.0.6 re-flash rewrites part of the per-body area | Trace `0x8D0968` offline (no hardware). Lower priority: those are Canon's own values |
+| B-R6 | ~~Resource writes (type 4) target not traced~~ **Closed 2026-12-01 (R11)** | Type 4 goes into `ProductParameter`, never `UserSetting`. Open: whether that store holds per-body entries that a compaction rewrites | Trace the property store (`0x8CDB7C`, `0x8CEE6C`, `0x8CFCF4`) offline |
 
-Order: B-R6 (offline) → B-R1, B-R3, B-R4 together, by one read-only dump FIR after an M1 review →
-re-assess. B-R2 and any persistent step stay behind M4.
+Order: B-R1 and B-R3 together, by one read-only dump FIR after an M1 review, then re-assess.
+B-R2 and any persistent step stay behind M4. The candidate lifecycles are checked against these
+blockers in `docs/NORMAL_BOOT_FEASIBILITY.md` (`tools/lifecycle_check.py`).
 
 ## 7. What this changes in the existing record
 
@@ -171,6 +174,10 @@ the driver; RMW erase skipped; type 5 routed to a no-op; bootloader written even
 MPU-ack wait given a timeout; FIR retagged to carry a bootloader item; FIR retagged to carry an
 MPU-ROM item. `tools/cf_startup_check.py` still passes, and its 4 controls are rejected. Its F3
 remains true as code, but the scope of its conclusion is corrected above.
+
+*2026-12-01 follow-up:* R9–R11 (flash geometry, ROM-manager stores, type-4 target) were added
+with five more controls. The run gives `positive: PASS` and rejects 13/13 controls
+(`docs/NORMAL_BOOT_FEASIBILITY.md` §6).
 
 Limits: static analysis of Canon's flasher, plus the decrypted item directory. Nothing is
 emulated. The bootloader, the MPU firmware and the run-time block list are not available. The

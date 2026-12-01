@@ -24,6 +24,18 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-01, normal-boot feasibility: no supported architecture today `[RE]`, offline.**
+- Flash geometry closed: sector 0 (8 KB) holds the marker and the bootflag; board adjustment is
+  in sector 1.
+- Official type-4 items go to the ROM manager's `ProductParameter` store, never `UserSetting`.
+- The lifecycle model counts recovery only on `[EXEC]` edges, with power loss injected at every
+  step:
+  - the menu-launched route A recovers;
+  - the bootflag route recovers only if the unknown bootloader and MPU behaviour and the
+    sibling-only card-removal fallback are assumed;
+  - a modified main image has a dead end at any evidence level.
+- P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.

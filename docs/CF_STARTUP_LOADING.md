@@ -81,7 +81,10 @@ The ROM manager's error strings name `UserSetting` and `ProductParameter`. Which
 which is not traced. Whether the flag's erase block also covers `0xF8002000` and above depends
 on the unknown block size. The region boundaries (8 K / 8 K / 16 K / 32 K) look like a classic
 parameter-block layout, which would put the flag alone in an 8 KB block. That is an
-**inference, not evidence**.
+**inference, not evidence**. *Confirmed 2026-12-01 `[RE]`:* both images build the sector table
+in code (8 × 8 KB, 126 × 64 KB, 8 × 8 KB), so the flag and the marker share sector 0
+(`0xF8000000`–`0xF8001FFF`) and nothing else from this table. Board adjustment is in sector 1,
+and `UserSetting` is at `0xF8004000`–`0xF800FFFF` (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
 
 ### 2.4 Canon's FIR rewrites the bootflag block but preserves the flag `[RE]`
 
@@ -133,8 +136,9 @@ state that we cannot repair with tools we have.
 2. **B2, the bootloader is not inspectable.** The `AUTOEXEC.BIN` check, the card-marker
    requirements and the no-card fallback live at `0xFFFF0000`/`0xF87F0000`, which our FIR images
    do not contain. Bootloader entry addresses (`0xFFFF8AE0`, `0xFFFF89F0`) remain sibling values.
-3. **B3, the flag's erase-block size is unknown** (run-time list `*0xE0B8`), so the power-loss
-   blast radius (§3) cannot be bounded offline.
+3. ~~**B3, the flag's erase-block size is unknown**~~ **Closed 2026-12-01 `[RE]`:** sector 0,
+   8 KB. The power-loss blast radius (§3) is the marker, the flag and the rest of sector 0, not
+   the board adjustment data (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
 4. **B4, no way back to the shooting app from route A.** Warm restart from the flasher failed
    three times (R-14). So route A cannot provide "SL alongside normal shooting" either.
 

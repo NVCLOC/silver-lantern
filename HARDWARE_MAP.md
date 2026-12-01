@@ -151,6 +151,24 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
 - Whether `SetLvFrameRateTime` + `LiveviewImagePass` can be driven to deliver **full-field**
   (not 5×/10× crop) frames to a RAM buffer. This is the Phase 1 gate.
 
+## Internal flash map (1.0.6) `[RE]`
+
+There is one flash device at `0xF8000000`, 8 MB. Both the flasher and the main firmware build
+its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, then 8 × 8 KB.
+
+| Range | Contents |
+|---|---|
+| `0xF8000000`–`0xF8001FFF` (sector 0) | update marker `+0`, bootflag `+4`, rest unknown |
+| `0xF8002000`–`0xF8003FFF` | board adjustment data |
+| `0xF8004000`–`0xF800FFFF` | ROM-manager `UserSetting` (two banks) |
+| `0xF8010000`–`0xF85EFFFF` | main firmware (94 × 64 KB) |
+| `0xF85F0000`–`0xF861FFFF` | bind resource |
+| `0xF8620000`–`0xF862FFFF` | not attributed |
+| `0xF8630000`–`0xF87EFFFF` | ROM-manager `ProductParameter` (two banks; FIR type-4 items) |
+| `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB) |
+
+Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
+
 ## Flasher key input (flasher RAM, 1.0.6) `[RE]` + `[EMU]`
 - Runs in the SIO3 interrupt: `SIO3_ISR` `0x8BBD98` (interrupt `0x36`) → byte handler
   `0x8BA0DC` → MPU dispatcher `0x8B99B8`. No semaphores in this context (`*0x5050` = nesting).

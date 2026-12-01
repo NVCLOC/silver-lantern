@@ -973,3 +973,48 @@ Open items:
 - The spatial stream's 209,072 B worst case stands; see the bound above.
 - Camera-fit remains unmeasured (R-24). This change lowers the JPEG band but does not
   establish an on-camera memory budget.
+
+## Normal-boot architecture feasibility (2026-12-01, master): offline
+
+Method and evidence: `docs/NORMAL_BOOT_FEASIBILITY.md`. No camera access, no deployment, no
+firmware change. Nothing was written to a card, the flash, NVRAM or the MPU.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Flasher and main firmware both install one flash device at `0xF8000000`. Each builds an 8 × 8 KB / 126 × 64 KB / 8 × 8 KB sector table in code, and the block lookups behind the marker/bootflag RMW walk that list | `recovery_check` R9; 3 controls | `[RE]` |
+| The marker and the bootflag share sector 0 (`0xF8000000`–`0xF8001FFF`); board adjustment is in sector 1 | R9, derived from the table | `[RE]` |
+| The ROM manager has two stores: `UserSetting` `0xF8004000`–`0xF800FFFF` and `ProductParameter` `0xF8630000`–`0xF87EFFFF` (getters evaluated from code, names from Canon's error strings) | R10; control | `[RE]` |
+| Official type-4 items are written into `ProductParameter`, never `UserSetting` | R11; control | `[RE]` |
+| `30d00105.fir` carries item types 8, 3 and 4 only; the 20D/20Da 2.0.3 FIRs do not decrypt with the 30D keys | ad-hoc decrypt and directory listing, not in a checker | `[RE]` |
+| Public bootloader-update-mode documentation exists only for other generations | web sources listed in the doc | `[COMMUNITY]`, not 30D evidence |
+| No candidate starts at normal boot **and** recovers on `[EXEC]` edges. A recovers; B recovers only if recovery is assumed; C has a dead end at any evidence level; D recovers but its goal is `[UNKNOWN]` | `lifecycle_check`; 5 controls | model over cited evidence; no tag above `[RE]` |
+
+### Self-review: normal-boot feasibility (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used for review. Web fetches
+went through the fetch helper only.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** R9–R11 are read from the 30D 1.0.6 flasher and main firmware. Bootloader and MPU behaviour stay unknown. Public sources are tagged `[COMMUNITY]`/`[SIBLING]` and carry no weight in the lifecycle verdict. |
+| 2 | Addresses traced | **Pass.** Each address is in `docs/NORMAL_BOOT_FEASIBILITY.md` §2 and `RESEARCH.md` §4e, and the checker re-derives it. R7's earlier region pairing is corrected in `FIRMWARE_RECOVERY_ASSESSMENT.md` §4. |
+| 3 | No carry-over from related models | **Pass.** The ML wiki's DIGIC 4/5 marker semantics are recorded as consistent with R1, not as 30D behaviour. The card-removal fallback stays `SIBLING`. |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** Nothing is proposed for hardware. The next step is the read-only dump FIR (M1). Any flag or image write stays behind M4. The doc states that the card-removal fallback can be seen only after a flag write. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** `recovery_check` runs on Canon's real image. `lifecycle_check` is a model: it supports no claim above `[RE]`, and its edges cite the record. |
+| 7 | Tags | **Pass.** `[RE]` for the new facts. No `[EXEC]` is claimed beyond earlier records. |
+
+Regression and controls (WSL, Python 3.12.3, capstone 5.0.7):
+
+- `python3 tools/recovery_check.py artifacts/recovery/30d106.dec` (input sha256
+  `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`): `positive: PASS`, 13/13
+  controls rejected, exit 0. A per-control rerun confirms that each new control trips only its
+  target check, except "UserSetting in sector 0", which also trips R7, as expected.
+- `python3 -I tools/lifecycle_check.py`: `positive: PASS`, 5/5 controls behave as required,
+  exit 0.
+- `tools/cf_startup_check.py`, rerun unchanged: `positive: PASS`, 4/4 controls rejected.
+
+Nothing is built, so there is no build hash. Tool hashes are recorded in the commit.
+
+Open: B-R1, B-R2 and B-R3 (R-22). The internals of the ProductParameter property store were not
+traced.

@@ -166,6 +166,29 @@ from the main firmware. What is missing is the bootloader's reaction at power-on
 1.0.6) and the MPU's acknowledgement, which the flasher waits for with no timeout. Recovery of a
 modified image that installs cleanly but does not boot has no known mechanism.
 
+## 4e. Normal-boot architecture feasibility `[RE]`
+
+Assessed 2026-12-01 (`docs/NORMAL_BOOT_FEASIBILITY.md`). The R9–R11 checks were added to
+`tools/recovery_check.py`, and the lifecycle model is `tools/lifecycle_check.py`.
+
+**Flash geometry is built in code** (`Install_mbm29dl64df`: flasher `0x8D2928`, main
+`0xFFB28A5C`, both installed at `0xF8000000`). The table is 8 × 8 KB, 126 × 64 KB, 8 × 8 KB. So
+the marker and the bootflag share sector 0 alone. Board adjustment is in sector 1.
+
+**The ROM manager has two stores** (`0x8D00D4`):
+- `UserSetting` at `0xF8004000`–`0xF800FFFF`;
+- `ProductParameter` at `0xF8630000`–`0xF87EFFFF`.
+
+Official type-4 items are written into `ProductParameter` (`0x802DBC` → `0x8D0968`).
+
+`30d00105.fir` has no bootloader item either. The 20D FIRs do not decrypt with the 30D keys.
+Public documentation on bootloader update mode exists only for other generations
+(`[COMMUNITY]`).
+
+Lifecycle check: route A is the only candidate that recovers on `[EXEC]` edges, and it is not a
+normal-boot mode. The bootflag route passes only if recovery is assumed. A modified main image
+has a dead end at any evidence level. **No supported normal-boot architecture today.**
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
