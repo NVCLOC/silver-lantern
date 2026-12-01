@@ -166,6 +166,18 @@ from the main firmware. What is missing is the bootloader's reaction at power-on
 1.0.6) and the MPU's acknowledgement, which the flasher waits for with no timeout. Recovery of a
 modified image that installs cleanly but does not boot has no known mechanism.
 
+*Continued 2026-12-01 (`docs/RECOVERY_ARCHITECTURE.md`, R9–R14):* 1.0.5 is the only other
+official 30D FIR. It has no bootloader item, and its flasher is byte-identical to 1.0.6's, so
+the bootloader is in no official package. Flash geometry is a static table: 8 × 8 KB, 126 × 64 KB
+and 8 × 8 KB at `0xF8000000`. The marker block is therefore 8 KB, and board adjustment data is
+not in it. Type-4 resources are written into the `ProductParameter` store
+(`0xF8630000–0xF87EFFFF`); `UserSetting` is `0xF8004000–0xF800FFFF`. The flasher checks the FIR
+data checksum and the ModelID before writing. It clears the marker without checking erase or
+program status. The main firmware never writes the marker, so the menu enters update mode by
+a non-flash request (`{0x61,0}`). Magic Lantern names the marker `MAIN_FIRMWARE` on DIGIC IV/V
+(sibling evidence only). Recovery of a cleanly written, unbootable image is not established
+and cannot be from available artifacts.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

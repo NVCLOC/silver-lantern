@@ -366,14 +366,14 @@ feature/recovery claim; **P3** = improves confidence but not blocking.
 
 | # | Priority | Question | Why it matters | Evidence gap | Source / risk |
 |---|---|---|---|---|---|
-| Q1 | P1 | What is the bootflag's erase-block size, and does it share `0xF8002000` (board adjustment) or `0xF8004000`/`0xF8008000` (ROM-manager regions)? | Bounds the blast radius of an interrupted flag write; decides whether a flag write can destroy calibration data. | Block list is run-time (`*0xE0B8`); never read. | R-18, B3 |
+| Q1 | P1 | What is the bootflag's erase-block size, and does it share `0xF8002000` (board adjustment) or `0xF8004000`/`0xF8008000` (ROM-manager regions)? | Bounds the blast radius of an interrupted flag write; decides whether a flag write can destroy calibration data. | *Answered 2026-12-01 `[RE]`:* 8 KB sector `0xF8000000–0xF8001FFF`. Board adjustment and the ROM-manager stores are in other sectors (static table; Canon's code model of the part). | R-18, `RECOVERY_ARCHITECTURE.md` R10 |
 | Q2 | P1 | Does CF card removal actually recover a 30D that is stuck? | Determines whether the standard ML "remove card" step can be given to an operator. | Never tested on 30D; assumed from siblings. | SKEPTIC_REVIEW_ISOLATION §7 |
 | Q3 | P1 | Is an interrupted official Canon FIR update recoverable on the 30D? | Highest-severity brick scenario. | *Narrowed 2026-12-01:* bootloader integrity is guaranteed for 1.0.6 (no type-5 item). Open: does the bootloader act on the armed marker (B-R1), and does the MPU acknowledge (B-R2)? | `FIRMWARE_RECOVERY_ASSESSMENT.md` §6 |
 | Q4 | P1 | Does the power switch end a hosted SL session without a battery pull? | Decides whether Route A ever needs a battery pull in normal use. | Predicted by P6/P9; not recorded on hardware. | VOLATILE_COEXISTENCE §8 |
 | Q5 | P2 | Does `DisableBootDisk` actually disable autoload on the 30D? | Required for the toggle-back path (R-01). | Routine traced; effect on boot unverified. | CF_STARTUP_LOADING §4 |
 | Q6 | P2 | Do the 30D bootloader entry addresses match the sibling values (`0xFFFF8AE0`, `0xFFFF89F0`)? | Needed to verify bootflag loading and any bootflag recovery test. | Bootloader not in images. | B2, CF_STARTUP_LOADING §5 |
 | Q7 | P2 | Does the bootloader set an "update in progress" flag, and how is it cleared? | Affects whether a volatile run that jumps into Canon's boot leaves a side-effect. | Unverified caveat. | SKEPTIC_REVIEW_ISOLATION §3 |
-| Q8 | P2 | Do resource/patch/MPU/EEPROM writes during an official update touch `0xF8000000–0xF800FFFF`? | Closes the "does re-flashing clear the flag?" question. | *Partly answered 2026-12-01:* 1.0.6 has no patch/MPU/EEPROM item; the marker writes rewrite the block but keep the flag. Open: the `WriteResource` target (B-R6). | `FIRMWARE_RECOVERY_ASSESSMENT.md` §2, §4 |
+| Q8 | P2 | Do resource/patch/MPU/EEPROM writes during an official update touch `0xF8000000–0xF800FFFF`? | Closes the "does re-flashing clear the flag?" question. | *Partly answered 2026-12-01:* 1.0.6 has no patch/MPU/EEPROM item; the marker writes rewrite the block but keep the flag. *Answered 2026-12-01:* resources go to `ProductParameter` (`0xF8630000–0xF87EFFFF`), not to the first 64 KB. | `RECOVERY_ARCHITECTURE.md` R11 | `FIRMWARE_RECOVERY_ASSESSMENT.md` §2, §4 |
 | Q9 | P2 | Does the identity fingerprint discriminate 1.0.4/1.0.5 from 1.0.6? | A wrong-firmware run must fail safe; recovery from a misidentified body depends on it. | Verified only against extracted MAIN_FIRMWARE, not a full ROM dump. | R-02, M0 |
 | Q10 | P3 | How does the MPU behave during the update session (resume message)? | Would unlock concurrent coexistence — but it is a persistent-write risk. | MPU firmware not available; inferred only. | R-20, VOLATILE_COEXISTENCE §6 |
 | Q11 | P3 | Is the bootloader's card-bootability check present on the 30D at all? | Determines whether Route B (bootflag + AUTOEXEC.BIN) is even possible. | No AUTOEXEC/BOOTDISK/EOS_DEVELOP string in main firmware/flasher; bootloader uninspectable. | CF_STARTUP_LOADING §2.1, B2 |
@@ -398,15 +398,17 @@ Q10 (explicitly not pursued; blocked by design).
 | Canon's flasher error path has no flash write | Confirmed `[RE]` | `CFW_DISPLAY_POC.md` §1 |
 | Canon's 1.0.6 FIR erases main fw `0xF8010000`+ and bind resource `0xF85F0000`+, not the bootloader (no type-5 item) | Confirmed `[RE]` (corrected 2026-12-01) | `recovery_check.py` R3–R5, R8 |
 | Every official update rewrites the marker/bootflag block twice (flag preserved) | Confirmed `[RE]` (corrects "does not cover `0xF8000000–0xF800FFFF`") | `recovery_check.py` R1, R2 |
-| Bootloader re-enters update mode on an armed marker | **Inference** (marker design; reader not in our images) | `FIRMWARE_RECOVERY_ASSESSMENT.md` §3 |
+| Bootloader re-enters update mode on an armed marker | **Inference** (marker design; Magic Lantern names the word `MAIN_FIRMWARE` on DIGIC IV/V, sibling only; reader not in any 30D package) | `RECOVERY_ARCHITECTURE.md` §4 |
+| Canon's flasher verifies the main image before declaring success | **False** `[RE]`: erase/program status ignored, no read-back (R-24) | `recovery_check.py` R12 |
+| Recovery after a cleanly written but unbootable main image | **No mechanism**; not establishable from available artifacts | `RECOVERY_ARCHITECTURE.md` §1, FM9–FM11 |
 | `EnableBootDisk`/`DisableBootDisk` shape (copy/erase/program block) | Confirmed `[RE]` | `cf_startup_check.py` F2 |
 | Erased flash reads `0xFFFFFFFF` = enabled | Confirmed `[RE]` | `CF_STARTUP_LOADING.md` §2.2, §3 |
 | No card-autoload route in main firmware/flasher | Confirmed `[RE]` (scoped) | `cf_startup_check.py` F1, F5 |
 | MPU supervises the update session; session ends only by power-off | Confirmed `[RE]`+`[EMU]` | P1–P9, `transition_audit.py` |
 | Intercom programs MPU/LPU ROM (`0xC6`) and EEPROM (`0xCB`) | Confirmed `[RE]` | P10 |
 | Warm restarts failed; cause = open session | Confirmed `[RE]`+`[EMU]` | `VOLATILE_COEXISTENCE.md` §3 |
-| Bootflag block size and shared contents | **Inference** (block list run-time, never read) | `CF_STARTUP_LOADING.md` §2.2–§2.3 |
-| Flag alone in an 8 KB block | **Inference** (region boundaries "look like" a param layout) | `CF_STARTUP_LOADING.md` §2.3 |
+| Bootflag block size and shared contents | Confirmed `[RE]` 2026-12-01: 8 KB, flags only (static table) | `recovery_check.py` R10 |
+| Flag alone in an 8 KB block | Confirmed `[RE]` 2026-12-01 (sector 0 holds marker + bootflag) | `recovery_check.py` R10 |
 | CF card removal recovers on 30D | **Inference** (siblings only) | `SKEPTIC_REVIEW_ISOLATION.md` |
 | Bootloader entry addresses `0xFFFF8AE0`/`0xFFFF89F0` | **Inference** (sibling values) | `CF_STARTUP_LOADING.md` §5 B2 |
 | Bootloader sets "update in progress" flag | **Inference** (unverified caveat) | `SKEPTIC_REVIEW_ISOLATION.md` §3 |

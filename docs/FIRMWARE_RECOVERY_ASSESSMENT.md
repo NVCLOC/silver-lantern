@@ -100,10 +100,11 @@ Consequences:
   once (`[EXEC]` of Canon's code; one sample, not a reliability figure).
 - If power is lost inside one of those rewrites, the block reads erased. The marker then reads
   armed, the bootflag reads enabled (`0xFFFFFFFF`), and any other data in the block is gone.
-  Board adjustment data (`0xF8002000`, `ResetBoardAdjData` checks magic `0x1FF` there) shares
-  the block if the block is larger than 8 KB. The size is still run-time (flasher device list
-  `*0x4838`, main firmware `*0xE0B8`).
-- Supporting inference, not evidence: the main firmware's ROM manager erases its regions
+  Board adjustment data (`0xF8002000`, `ResetBoardAdjData` checks magic `0x1FF` there) would
+  share the block if the block were larger than 8 KB. *Resolved 2026-12-01:* it is not larger.
+  The device lists `*0x4838`/`*0xE0B8` are filled from a static table of 8 KB sectors at the
+  bottom of the flash (`RECOVERY_ARCHITECTURE.md` R10).
+- Supporting inference, now confirmed by R10: the main firmware's ROM manager erases its regions
   directly (`0xFFB221D8` called from `0xFFB230C8`, `0xFFB2433C`, `0xFFB24F10`, `0xFFB24F68`,
   with no RAM copy). If a 16 KB region at `0xF8004000` were erased with a larger block, every
   settings save would wipe the marker, the flag and the board adjustment data. That points to
@@ -115,11 +116,16 @@ paired by adjacent getters in the flasher, `0x8D11B4..0x8D1220`):
 
 | Region | Owner |
 |---|---|
-| `0xF8000000`–`0xF8001FFF` (at least the first words) | update marker, bootflag |
-| `0xF8002000`– | board adjustment data |
-| `0xF8004000`–`0xF8007FFF` and `0xF8630000`–`0xF864FFFF` | ROM-manager region pair 1 |
-| `0xF8008000`–`0xF800FFFF` and `0xF8650000`–`0xF87EFFFF` | ROM-manager region pair 2 (`UserSetting` / `ProductParameter`, not attributed) |
+| `0xF8000000`–`0xF8001FFF` (one 8 KB sector) | update marker, bootflag |
+| `0xF8002000`–`0xF8003FFF` (one 8 KB sector) | board adjustment data |
+| `0xF8004000`–`0xF8007FFF` and `0xF8008000`–`0xF800FFFF` | ROM-manager store `UserSetting` |
+| `0xF8630000`–`0xF864FFFF` and `0xF8650000`–`0xF87EFFFF` | ROM-manager store `ProductParameter`; also receives the FIR's type-4 resources |
 | `0xF8620000`–`0xF862FFFF` | not attributed |
+
+*Corrected 2026-12-01 (`docs/RECOVERY_ARCHITECTURE.md` R10, R11):* the getter-adjacency pairing
+first given here was wrong. The two stores are built from the regions shown above. The sector
+table is static: 8 × 8 KB, 126 × 64 KB, 8 × 8 KB. So the marker block is the 8 KB sector
+`0xF8000000`–`0xF8001FFF`, and board adjustment data is **not** in it.
 
 ## 5. Safeguards this assessment preserves
 
@@ -137,6 +143,11 @@ paired by adjacent getters in the flasher, `0x8D11B4..0x8D1220`):
 "Recoverable modification" means a persistent change (main-firmware image, bootflag, or
 autoload) such that a stock 1.0.6 camera can be restored even when the change makes the main
 firmware unbootable.
+
+*Status 2026-12-01, `docs/RECOVERY_ARCHITECTURE.md` §2:* B-R4 and B-R6 are closed `[RE]`.
+B-R1 and B-R2 are narrowed but still open: 1.0.5, the only other 30D package, has no
+bootloader item and the same flasher. B-R5 is confirmed: the marker is cleared without any
+write verification. B-R3 is open, with its scope now exact.
 
 | # | Blocker | Why it blocks | How to close it without a persistent write |
 |---|---|---|---|
