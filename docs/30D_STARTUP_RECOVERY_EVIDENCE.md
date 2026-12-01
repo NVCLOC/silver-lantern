@@ -62,7 +62,9 @@ this project. The official Mac package `eos30d106.dmg` is also archived
 30D-specific update instructions are archived as `eos30d_firmup-e.pdf` (113,854 bytes,
 archived 2007-02-08). All three decrypted `.fir` headers pass Canon's whole-file checksum and
 carry ModelID `0x80000234`, so the item listings and the fingerprint words below are read from
-correctly decrypted images.
+correctly decrypted images. Decryption used the fw2 keystream derived from the 1.0.6
+encrypted/decrypted pair (period 512 × 513, `tools/cfw_fir.py`); applying it to 1.0.4 and 1.0.5
+yields valid headers and plausible item directories.
 
 The 1.0.4 release note is narrow: it corrects an LCD menu display problem in Chinese. 1.0.6 adds
 lens names to EXIF and DPP 3.2 lens-aberration support. None of these release notes mentions a
