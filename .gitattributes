@@ -1,2 +1,6 @@
 # Shell scripts run under bash/WSL: keep LF on every checkout.
 *.sh text eol=lf
+# The ARM alpha sources and its build driver are build inputs whose content is hashed:
+# keep LF so a checkout on any platform produces the same source digest.
+arm_alpha/* text eol=lf
+tools/arm_alpha_build.py text eol=lf

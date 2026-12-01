@@ -1123,3 +1123,49 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## ARM alpha executable for offline emulation (2026-12-01): `[SRC]` `[HOST]` `[EMU]`
+
+**Scope.** `arm_alpha/` links the portable runtime, the portable GUI, the EOS 30D platform
+adapter (over its emulated services) and the simulated platform into one static armv5te ELF,
+and runs it under `qemu-arm` user mode. It is a normal executable, not a firmware image and
+not a payload: nothing is flashed and no Canon code is loaded or modified. Details and the
+budget derivation are in `docs/ARM_ALPHA.md`.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| One image integrates runtime, GUI and the 30D adapter. 27 checks, 0 failures, `ALPHA OK`; the second emulated run reproduces the transcript and every artifact exactly. | `[EMU]` | `make -C arm_alpha check`; `tools/arm_alpha_build.py` |
+| Static link completed: `ET_EXEC` at `0x8000`, entry `_start` at `0x8320`, no dynamic section, no `DT_NEEDED`, no interpreter, no relocations, no undefined symbols, EABI5 `v5TE`, soft-float ABI with no `Tag_ABI_VFP_args`. | `[SRC]` | ELF gates in `tools/arm_alpha_build.py` |
+| Initialisation is exercised, not assumed: `.data` copied, `.bss` zeroed, `.rodata` readable and an indirect call through a const function table all pass inside the image; `_start` is the entry and `__libc_init_array` is linked. | `[EMU]` | startup self-check in the run transcript |
+| Station 1 over the 30D adapter: CF probed once, session arena granted inside the reserve, no storage capability, dial input selects Portra 400, 10,702 present calls with 0 rejects, draw lock balanced, develop refused with 0 file calls, arena released, adapter shutdown idempotent. | `[EMU]` | run transcript; emulated services, not camera evidence |
+| Station 2 over the simulated platform develops the chart to a 20,742 B JPEG through the contract and releases every arena and file. | `[EMU]` | `share/silver-lantern/run/ALPHA_CHART.JPG` |
+| The ARM image and the same sources built for the host produce byte-identical JPEG and LCD exports. | `[HOST]` `[EMU]` | `make -C arm_alpha check` artifact comparison |
+| Budgets, measured from loadable sections: text 161,424 B (ceiling 180,224), data 2,024 B (4,096), BSS 344,684 B (360,448), static total 508,132 B (540,672); worst stack frame 920 B (1,024) over the 160 linked functions that have a `.su` record. | `[SRC]` | `arm_alpha/budgets.json`, `BUDGETS.json` in the release stage |
+| The image is 62x the 8 KiB camera image reserve and is explicitly not deployable; R-24 stays open. | `[DOC]` | `BUDGETS.json`, `docs/ARM_ALPHA.md` section 5 |
+| Two independent builds in different directories are byte-identical: ELF sha256 `24ad2f99b1907f71942f2a51be29c14c287937296070530b55d6f63fceb08df1`. The source digest is recorded so the image can be checked without the commit id. | `[HOST]` | `tools/arm_alpha_build.py`, `BUILD_INFO.json` |
+| Negative controls: 4/4 rejected. A 1 KiB text ceiling, a 64 B stack limit, the host PIE binary against the static/relocation gate, and an `-O1` build against the reproducibility comparison all fail as they must. | `[HOST]` | `make -C arm_alpha controls` |
+| The stdio RAW developer (`cr2_decode.c`, `image.c`) is linked in but unreachable; `--gc-sections` drops it, and no `sl_cr2_decode*`/`sl_image_*` symbol is present, so its 2 KB frames are not on the runtime's paths. | `[SRC]` | symbol gate and stack gate |
+| One global `sl_input_event` client: both platform bodies implement it, so each is compiled under its own symbol name and `sl_alpha.c` routes to the active platform; the gate asserts all three symbols are present. | `[SRC]` | ELF gate, `arm_alpha/README.md` |
+
+**Release artifacts.** `release/arm/v0.1.0-alpha/` holds `MANIFEST.json`, `SHA256SUMS`,
+`BUILD_INFO.json` and `BUDGETS.json`; the staged tree (ELF, link map, profiles, emulated run
+artifacts, `EMU_RUN.json`, `RUN_LOG.txt`, docs) is produced under `dist/`, which is excluded
+from Git. The manifest records `deployable_firmware: false` and the emulator used. Because
+the manifests are committed after the build, `git_commit` names the tree the image was built
+from (as in `release/host/`) and `source_tree_sha256` names the exact inputs.
+
+### Self-review: ARM alpha executable (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware claim: the adapter's display/input facts keep their `[RE]`/`[EXEC]` sources in `docs/PLATFORM_ADAPTER_30D.md`. |
+| 2 | Identities and addresses traced | **Pass.** No new firmware call site; the `0xA6`/`0xAA` decode keeps its `docs/SL_INPUT.md` trace. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the emulated body is explicitly not a 30D model. |
+| 4 | Performance estimates measured or labelled | **Pass.** Sizes and stack frames are measured from the built ELF and `.su` files; no timing is claimed. |
+| 5 | Reversibility / brick safety | **Pass.** No install, flash, bootflag or NVRAM step exists. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** A real ARM ELF under a real emulator against real profile files, compared byte-for-byte with the host build; the 30D services are emulated, so this supports `[EMU]` only. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+Open: R-23 (no storage in any SL camera context), R-24 (no proven camera RAM/code/stack
+context; this image is not sized for the 8 KiB reserve), R-26 (the packed 4bpp nibble-to-colour
+mapping is still an unverified adapter convention).

@@ -36,6 +36,15 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
 
+**2026-12-01, ARM alpha executable for offline emulation `[SRC]` `[HOST]` `[EMU]`:** `arm_alpha/`
+builds one static armv5te ELF linking the portable runtime, the GUI, the EOS 30D platform
+adapter (over emulated services) and the simulated platform, and runs it under `qemu-arm` user
+mode. Two independent builds are byte-identical; the static/relocation, initialisation, stack
+(920 B worst frame) and code/data/BSS gates pass; the 27 in-image checks pass and the ARM
+artifacts equal the host build byte for byte. Measured: text 161,424 B, data 2,024 B, BSS
+344,684 B. Not a firmware image and not deployable: it is 62x the 8 KiB camera reserve (R-24).
+Details: `docs/ARM_ALPHA.md`, `release/arm/v0.1.0-alpha/`.
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.

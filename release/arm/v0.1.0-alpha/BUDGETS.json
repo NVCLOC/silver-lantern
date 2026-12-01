@@ -1,0 +1,30 @@
+{
+  "camera_image_reserve_bytes": 8192,
+  "camera_reserve_multiple": 62.03,
+  "deployable_firmware": false,
+  "limits": {
+    "bss_bytes": 360448,
+    "data_bytes": 4096,
+    "dynamic_relocations": 0,
+    "stack_frame_bytes": 1024,
+    "static_total_bytes": 540672,
+    "text_bytes": 180224,
+    "undefined_symbols": 0
+  },
+  "measured": {
+    "bss_bytes": 344684,
+    "data_bytes": 2024,
+    "static_total_bytes": 508132,
+    "text_bytes": 161424
+  },
+  "measured_from": "bin/sl_alpha.elf (loadable sections) and the .su stack records",
+  "notes": [
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals.",
+    "Ceilings are regression gates with about 10% headroom over the figures measured when the alpha executable was introduced. They are not a hardware claim and not a camera fit budget.",
+    "bss is dominated by the two emulated devices the alpha must carry: the 38,400 B packed 4bpp LCD, the 65,536 B adapter reserve and the 230,400 B simulated RGB LCD = 334,336 B.",
+    "The camera-side image reserve from docs/PLATFORM_RESOURCE_BUDGET.md (8 KiB code+data+bss) is reported for comparison only. This executable is explicitly not sized for it and is not deployable."
+  ],
+  "schema": "silver-lantern.arm-alpha-budget-report.v1",
+  "stack_max_frame_bytes": 920,
+  "stack_max_frame_function": "draw_detail_screen"
+}
