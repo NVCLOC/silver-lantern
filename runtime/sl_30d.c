@@ -11,11 +11,22 @@
 
 #define ALIGN8(n) (((size_t)(n) + 7u) & ~(size_t)7u)
 
-/* Worst-case 4-bit luma of an RGB888 pixel: Y ~= (77R + 150G + 29B) / 256, then the high
- * nibble.  This is the adapter's blit convention, NOT a proven 30D palette (see header). */
-static unsigned luma4(const uint8_t *p) {
-    unsigned y = (77u * p[0] + 150u * p[1] + 29u * p[2] + 128u) >> 8;
-    return y >> 4;
+/* The packed 4bpp pixel is an index into Canon's live 16-entry palette, not a luma level
+ * (header and docs/handover/NATIVE_GUI_NORMAL.md).  Pick the nearest entry in a
+ * perceptually weighted RGB metric: 2R + 5G + 1B, the usual integer approximation of
+ * luminance sensitivity.  The palette comes from the service on every draw; this function
+ * never assumes a fixed palette.  Ties go to the lower index, so the result is stable. */
+static unsigned nearest_palette(const uint8_t *pal, unsigned r, unsigned g, unsigned b) {
+    unsigned best = 0, bestd = 0xFFFFFFFFu;
+    for (unsigned i = 0; i < SL_30D_PALETTE_ENTRIES; i++) {
+        int dr = (int)r - pal[i * 3 + 0];
+        int dg = (int)g - pal[i * 3 + 1];
+        int db = (int)b - pal[i * 3 + 2];
+        unsigned d = 2u * (unsigned)(dr * dr) + 5u * (unsigned)(dg * dg) +
+                     (unsigned)(db * db);
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    return best;
 }
 
 static void a_log(void *ctx, const char *msg) {
@@ -140,9 +151,9 @@ static void a_arena_release(void *ctx, SlArena *ar) {
 
 static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int w, int h) {
     sl_30d_t *a = (sl_30d_t *)ctx;
-    uint8_t *fb = NULL;
-    int stride = 0;
+    sl_30d_view_t v;
     sl_status_t st;
+    int rx, ry, rw, rh;
     if (!a) return SL_ERR_INVALID_ARG;
     a->present_calls++;
     if (!a->running) {
@@ -156,32 +167,70 @@ static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int
         return (f && f->format != SL_PIXEL_FMT_RGB888) ? SL_ERR_UNSUPPORTED : SL_ERR_INVALID_ARG;
     }
 
-    /* The Canon GUI context is only valid inside a draw callback; ask every time. */
-    st = a->svc.display_begin(a->svc.ctx, &fb, &stride);
+    /* The Canon GUI context is only valid inside a draw callback; ask every time and keep
+     * nothing after display_end. */
+    memset(&v, 0, sizeof(v));
+    st = a->svc.display_begin(a->svc.ctx, &v);
     if (st != SL_OK) {
         a->present_busy++;
         return st;
     }
-    if (!fb || stride != SL_30D_LCD_STRIDE) {
-        a->svc.display_end(a->svc.ctx);
+    if (!v.fb || v.stride != SL_30D_LCD_STRIDE || v.width != SL_30D_LCD_W ||
+        v.height != SL_30D_LCD_H || v.w <= 0 || v.h <= 0 ||
+        v.x < 0 || v.y < 0 || v.x > v.width - v.w || v.y > v.height - v.h) {
+        a->svc.display_end(a->svc.ctx, v.generation);
         a->present_rejects++;
         a_log(a, "display context bounds do not match the 320x240 packed LCD");
         return SL_ERR_INVALID_ARG;
     }
 
-    for (int r = 0; r < h; r++) {
-        const uint8_t *src = (const uint8_t *)f->pixels + (size_t)r * (size_t)f->stride_bytes;
-        uint8_t *row = fb + (size_t)(y + r) * (size_t)SL_30D_LCD_ROW_BYTES;
-        for (int i = 0; i < w; i++) {
-            size_t px = (size_t)(x + i);
-            uint8_t *b = row + (px >> 1);
-            unsigned v = luma4(src + (size_t)i * 3u);
-            /* Even x is the low nibble, odd x the high nibble (NATIVE_DISPLAY.md S6.2). */
-            if (px & 1u) *b = (uint8_t)((*b & 0x0Fu) | (uint8_t)(v << 4));
-            else         *b = (uint8_t)((*b & 0xF0u) | (uint8_t)v);
+    /* Clip to the draw window, the context and the LCD.  The guest owns the window, not
+     * the screen: anything outside it is Canon's and is never written. */
+    rx = x > v.x ? x : v.x;
+    ry = y > v.y ? y : v.y;
+    {
+        int right = x + w, wright = v.x + v.w;
+        int bottom = y + h, wbottom = v.y + v.h;
+        if (right > wright) right = wright;
+        if (bottom > wbottom) bottom = wbottom;
+        if (right > v.width) right = v.width;
+        if (bottom > v.height) bottom = v.height;
+        rw = right - rx;
+        rh = bottom - ry;
+    }
+    if (rw <= 0 || rh <= 0) {                       /* fully outside: nothing to draw */
+        a->svc.display_end(a->svc.ctx, v.generation);
+        a->present_clipped++;
+        return SL_OK;
+    }
+    if (rw != w || rh != h || rx != x || ry != y) a->present_clipped++;
+
+    for (int r = 0; r < rh; r++) {
+        /* Canon's GUI task has a lower priority number and preempts SL mid-frame.  Ask
+         * before every row; if the window is no longer current, stop and report it. */
+        if (!a->svc.display_owned(a->svc.ctx, v.generation)) {
+            a->svc.display_end(a->svc.ctx, v.generation);
+            a->present_busy++;
+            a_log(a, "display ownership lost mid-frame; stock redraw will repaint");
+            return SL_ERR_BUSY;
+        }
+        {
+            const uint8_t *src = (const uint8_t *)f->pixels +
+                                 (size_t)(ry - y + r) * (size_t)f->stride_bytes +
+                                 (size_t)(rx - x) * 3u;
+            uint8_t *row = v.fb + (size_t)(ry + r) * (size_t)SL_30D_LCD_ROW_BYTES;
+            for (int i = 0; i < rw; i++) {
+                size_t px = (size_t)(rx + i);
+                uint8_t *b = row + (px >> 1);
+                unsigned idx = nearest_palette(v.palette, src[i * 3 + 0], src[i * 3 + 1],
+                                               src[i * 3 + 2]);
+                /* Even x is the low nibble, odd x the high nibble (fast fill 0xFF926CB0). */
+                if (px & 1u) *b = (uint8_t)((*b & 0x0Fu) | (uint8_t)(idx << 4));
+                else         *b = (uint8_t)((*b & 0xF0u) | (uint8_t)idx);
+            }
         }
     }
-    a->svc.display_end(a->svc.ctx);
+    a->svc.display_end(a->svc.ctx, v.generation);
     return SL_OK;
 }
 
@@ -310,8 +359,8 @@ sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc) {
     if (!a) return SL_ERR_INVALID_ARG;
     if (a->running) return SL_ERR_BUSY;
     memset(a, 0, sizeof(*a));
-    if (!svc || !svc->display_begin || !svc->display_end || !svc->input_pop ||
-        !svc->card_present || !svc->log)
+    if (!svc || !svc->display_begin || !svc->display_end || !svc->display_owned ||
+        !svc->input_pop || !svc->card_present || !svc->log)
         return SL_ERR_INVALID_ARG;
     if ((svc->reserve_base == NULL) != (svc->reserve_size == NULL))   /* one without the other */
         return SL_ERR_INVALID_ARG;

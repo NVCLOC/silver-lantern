@@ -227,3 +227,9 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
 - Display: `[BmpDDev]`/`[DispCon]` drivers at `0xFFA11xxx–0xFFA13xxx`; DispCon register block
   `0xC0F14000+` (table at RAM `0x8B44`). Bitmap overlay buffer address **not yet known**:
   it's set at runtime, so it'll be found from test A's RAM capture. No blind writes.
+- Normal-operation GUI `[RE]`: GUI magic `*0x5C18`, flag `*0x5C2C`, context pointer `*0x5C34`,
+  current window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw
+  0xFF9309BC`, `box_fill 0xFF9303A4`, fast fill `0xFF926CB0`, `clip_set 0xFF928A3C`.
+  The 4-bit pixel indexes a 16-entry YUV palette at RAM `0x1B908`, programmed by
+  `SetYUVPaletteToDisplayDevice 0xFFA1173C` / `SetRGBPaletteToDisplayDevice 0xFFA119B0`
+  (`docs/handover/NATIVE_GUI_NORMAL.md`).

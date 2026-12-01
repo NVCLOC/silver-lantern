@@ -217,6 +217,30 @@ traced above.
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
 
+## 4g. Normal-operation GUI services `[RE]` `[EMU]`
+
+Traced 2026-12-01 in Canon's 1.0.6 `MAIN_FIRMWARE` (`docs/handover/NATIVE_GUI_NORMAL.md`,
+checked by `tools/verify_native_gui.py`, 19 checks and 11/11 controls).
+
+- **Same library, different globals.** The main firmware's GUI core is the flasher's code
+  linked at another base. Globals: magic `*0x5C18`, flag `*0x5C2C`, ctx pointer `*0x5C34`,
+  current window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw`
+  `0xFF9309BC` sets window/task, clips, calls `win->draw(win,user,x-win.x,y-win.y,w,h)` at
+  `win+0x20`, then clears both globals to 7 and restores the clip. `box_fill` `0xFF9303A4`
+  refuses with `0xD` unless task and window match; the fast fill is `0xFF926CB0`.
+- **Lifetime.** The `GUI_CTX` and the draw window exist only inside the callback. A guest
+  must re-check ownership per row because `GuiMainTask` (priority 24) preempts a guest task.
+- **Palette.** The 4-bit pixel is an index, not luma: the fast fill uses `colour&0xF` to read
+  the 64-byte table at `0x1B908`. Canon programs that table with
+  `SetYUVPaletteToDisplayDevice 0xFFA1173C` or `SetRGBPaletteToDisplayDevice 0xFFA119B0`
+  (16 × 4 B `{flag,Y,U,V}` / `{flag,R,G,B}`). The conversion is BT.601 and was exercised
+  under Unicorn. The default table is Canon runtime data, not in the image, so the adapter
+  takes the live palette from its service and maps RGB to the nearest entry; it does not
+  assume a grey ramp.
+- **Ownership.** The guest owns its window, not the screen. It clips to the window, keeps no
+  framebuffer pointer, releases the lock on every path, and leaves a partial frame to
+  Canon's next `gui_redraw` rather than restoring stock pixels itself.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
