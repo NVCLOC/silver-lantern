@@ -1171,3 +1171,35 @@ Lead self-review against the AGENTS.md checklist. No subagent was used.
 Open: R-28 (the alpha is blocked by the loading architecture), R-24 (no loader context for the
 runtime: code space, RAM and stack), R-22 (no evidenced recovery for an unbootable image).
 `release/fir/v0.1.0-alpha/` contains no deployable artifact by design.
+
+## Release readiness audit (2026-12-01, `audit/release-readiness-3f84941`): host, release withheld
+
+Authoritative record: `docs/RELEASE_READINESS_LEDGER.md`. Base `3f84941`. Offline only. No
+camera, card, flash, NVRAM or MPU access, and no subagent. Toolchain (WSL): Python 3.12.3,
+`arm-none-eabi-gcc` 13.2.1 20231009, GNU Make 4.3, Unicorn 2.1.4. Canon inputs read in place:
+FIR `1108426e…3722`, decryption `2f6c14d6…1a5f`.
+
+| Claim | Evidence | Tag |
+|---|---|---|
+| The `3f84941` pipeline reproduces | exit 2 WITHHELD. Container `dfb5dc6f…9dbf`, payload `7d228a38…9533` and the three ARM artifacts equal the committed hashes, and `GATE.json` is byte-identical. `BUILD_INFO`/`MANIFEST`/`SHA256SUMS` did **not** reproduce: they named `604b605`, which lacks the pipeline (ledger C-7) | `[HOST]` |
+| The gate had three bypasses | Probes against `evaluate_gate`: an empty route-B prerequisite list, all prerequisites `required:false`, and dropped recovery prerequisites each gave `deployable=True`; so did a `runtime-arm` payload label over a `sl_diag` container | `[HOST]` |
+| The bypasses are closed | `ALPHA_CRITERIA` floor and `check_request_matches_build` (`adb21b7`). 3/4 probes now rejected. The 4th (an `EXEC` label citing an unrelated file) is a residual limit, controlled by process (ledger §4.3) | `[HOST]` |
+| The new controls have failing cases | With `ALPHA_CRITERIA = {}`, gate control "a dropped alpha criterion is rejected" raises. With the request check removed, a relabelled request is accepted | `[HOST]` |
+| Controls after the fix | `tools/test_fir_release.py`: 12/12 container mutants and 2/2 relabel mutants rejected, the acceptance check passes, 8/8 gate controls pass, real record WITHHELD | `[HOST]` |
+| The records reproduce across checkouts | Built at `ecdeb19` (`git_tree_clean: true`) in this worktree and in a separate detached checkout. `GATE.json`, every artifact and both logs are identical. `BUILD_INFO` differs only in `git_branch` (`HEAD` when detached), and `MANIFEST`/`SHA256SUMS` only by that file's hash. `--gate-only` exits 2 and agrees | `[HOST]` |
+| Runtime suites at `3f84941`, clean checkout | `make -C runtime test controls coexist`: 224 + 188 pass, 11/11 + 12/12 mutants rejected, coexist PASS, with `sl_runtime.c` checked out CRLF | `[HOST]` |
+
+### Self-review (AGENTS.md checklist)
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware claim. Every tier II–IV criterion stays at its recorded non-`EXEC` level |
+| 2 | Identities and addresses traced | **Pass.** None added. The ledger cites existing `[RE]` facts (L1–L13, R1–R11) by source |
+| 3 | No carry-over from related models | **Pass.** `SIBLING` and `COMMUNITY` facts are listed only as missing evidence. C-6 keeps R-14's cause from being read as evidence for route B |
+| 4 | Performance estimates measured or labelled | **Pass.** None claimed. RAM and code figures are quoted with their tags |
+| 5 | Reversibility and brick safety | **Pass.** Nothing deployed or written. The ledger states that IV-1 and IV-2 need an M4 write, which is not authorized here |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon images, real builds and real containers. Gate probes run against the real records. No camera, so nothing above `[HOST]`/`[EMU]` |
+| 7 | Evidence tags | **Pass.** `[RE]` and `[HOST]` only. Release recorded WITHHELD |
+
+Open: R-28, R-24, R-22. SL-001/SL-040 (no consolidated baseline). SL-035 (host alpha record).
+SL-036 (14-bit untested). SL-037 (no tracked eol rule for C sources).

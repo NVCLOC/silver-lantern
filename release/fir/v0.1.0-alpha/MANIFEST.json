@@ -10,8 +10,8 @@
       "name": "metadata:BUILD_INFO.json",
       "notes": "Build environment and reproducibility metadata.",
       "path": "BUILD_INFO.json",
-      "sha256": "1048b48dbb2c049f8f1ee0b28b6a2496d28e7533df3c96985d34c2faba368711",
-      "size_bytes": 1698,
+      "sha256": "75e729f36e7de7adb2b8ee2542413353fb7b965e6143187fa1bff66c0f3d7165",
+      "size_bytes": 1733,
       "status": "informational"
     },
     {
@@ -19,8 +19,8 @@
       "name": "metadata:GATE.json",
       "notes": "Loading-architecture gate verdict.",
       "path": "GATE.json",
-      "sha256": "9a97934817027ec36aee6108d3c60a76b18804b396870c5a22239587b3177b6b",
-      "size_bytes": 3949,
+      "sha256": "320307748d801df4162bc10d944e9b94dcfe8cc10a3f00d484fc4163f3059b87",
+      "size_bytes": 4329,
       "status": "authoritative"
     },
     {
@@ -79,12 +79,12 @@
     }
   ],
   "deployable": false,
-  "git_commit": "604b6055118263419277675812170290b59d1c11",
+  "git_commit": "ecdeb19a9c1ab79d38e38d0837d79ed085e57574",
   "platform": "linux-x86_64",
   "product": "silver-lantern",
   "release": "v0.1.0-alpha",
   "release_channel": "alpha",
   "schema": "silver-lantern.fir-release-manifest.v1",
-  "source_date_epoch": "1796146491",
+  "source_date_epoch": "1796155162",
   "verdict": "WITHHELD"
 }
