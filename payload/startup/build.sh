@@ -19,9 +19,11 @@ ${CROSS}gcc $CFLAGS $INC -c ../runtime/entry.S -o "$OUT/entry.o"
 ${CROSS}gcc $CFLAGS $INC -c ../runtime/boot.c  -o "$OUT/boot.o"
 ${CROSS}gcc $CFLAGS $INC -c task.c             -o "$OUT/task.o"
 ${CROSS}gcc $CFLAGS $INC -c ../../runtime/sl_coexist.c -o "$OUT/coexist.o"
+# The policy writes the one display authority (gui/sl_gui_display.c, 4b97028).
+${CROSS}gcc $CFLAGS $INC -c ../../gui/sl_gui_display.c -o "$OUT/display.o"
 
 ( cd "$OUT" && ${CROSS}gcc -nostdlib -Wl,-T,"$OLDPWD/../runtime/link.ld" \
-    entry.o boot.o task.o coexist.o -o sl_startup.elf -lgcc )
+    entry.o boot.o task.o coexist.o display.o -o sl_startup.elf -lgcc )
 ${CROSS}objcopy -O binary "$OUT/sl_startup.elf" "$OUT/sl_startup.bin"
 ${CROSS}nm -n "$OUT/sl_startup.elf" > "$OUT/sl_startup.syms"
 
