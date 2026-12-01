@@ -10,8 +10,8 @@
       "name": "metadata:BUILD_INFO.json",
       "notes": "Build environment and reproducibility metadata.",
       "path": "BUILD_INFO.json",
-      "sha256": "09eacb60b67d39c0429e70190dac308598b79375d21d195361e08483526e2d70",
-      "size_bytes": 1711,
+      "sha256": "ea3e4c20ef98cb23fcda39a6e568c32fc0f903b07b606f069cf8712edce923ce",
+      "size_bytes": 1736,
       "status": "informational"
     },
     {
@@ -19,8 +19,8 @@
       "name": "metadata:GATE.json",
       "notes": "Loading-architecture gate verdict.",
       "path": "GATE.json",
-      "sha256": "9a97934817027ec36aee6108d3c60a76b18804b396870c5a22239587b3177b6b",
-      "size_bytes": 3949,
+      "sha256": "320307748d801df4162bc10d944e9b94dcfe8cc10a3f00d484fc4163f3059b87",
+      "size_bytes": 4329,
       "status": "authoritative"
     },
     {
@@ -28,8 +28,8 @@
       "name": "arm-artifact:libslruntime.a",
       "notes": "Integrated portable runtime library for armv5te; no evidenced 30D loader.",
       "path": "arm/libslruntime.a",
-      "sha256": "2226fbe393671af8e5750bae87c8c7bd56ed603bacb14051088eafc7b7e9664f",
-      "size_bytes": 225264,
+      "sha256": "364fd585bf0d1b0c0b61443fcf49f144a16fdb4382cf0a64e2391f1b6ef791ce",
+      "size_bytes": 227896,
       "status": "verified-not-loadable"
     },
     {
@@ -37,8 +37,8 @@
       "name": "arm-artifact:sl_30d.o",
       "notes": "EOS 30D platform adapter object; no evidenced 30D loader.",
       "path": "arm/sl_30d.o",
-      "sha256": "419beaee0fa0d2ff7b2a05b3f34634abe1ee1b45948d84091d79c79bfa31a0e6",
-      "size_bytes": 10384,
+      "sha256": "109badd57a75b223799cf3b85e5fe8b7a5de0404fa41cee01b83106144090859",
+      "size_bytes": 10704,
       "status": "verified-not-loadable"
     },
     {
@@ -46,8 +46,8 @@
       "name": "arm-artifact:sl_alpha.elf",
       "notes": "Integrated alpha executable for qemu-arm user mode (SIMULATED services); not a firmware image; no evidenced 30D loader.",
       "path": "arm/sl_alpha.elf",
-      "sha256": "8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae",
-      "size_bytes": 650752,
+      "sha256": "697c95a2ddc8476a5dafac6596e2e4ab259be90d439a278f614050a11268dba6",
+      "size_bytes": 649208,
       "status": "verified-not-loadable"
     },
     {
@@ -79,12 +79,12 @@
     }
   ],
   "deployable": false,
-  "git_commit": "0f7207ee3cb39d2f51391843962fceae37e66884",
+  "git_commit": "9e4c8fcb625da238890f63562d074fb641c13ccf",
   "platform": "linux-x86_64",
   "product": "silver-lantern",
   "release": "v0.1.0-alpha",
   "release_channel": "alpha",
   "schema": "silver-lantern.fir-release-manifest.v1",
-  "source_date_epoch": "1796156601",
+  "source_date_epoch": "1796165989",
   "verdict": "WITHHELD"
 }
