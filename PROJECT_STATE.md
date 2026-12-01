@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (integration/accepted-baseline-9c41: consolidated accepted platform,
+_Last updated: 2026-12-01 (platform/freestanding-arm-runtime-7d2c: accepted baseline plus the freestanding runtime; consolidated accepted platform,
 storage, concurrency, dependency, resource, acceptance, CF-assessment and release-readiness
 work)._
 

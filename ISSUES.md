@@ -122,7 +122,7 @@ AGENTS.md now requires a fresh unique worktree and branch per assignment and res
 for the coordinator. The accepted platform, imaging, storage, startup, ARM and FIR work is
 integrated at `6728c57`; SL-002–SL-007 are closed by this branch (documentation only). Next:
 integrate `fix/runtime-lifetime-sl015-018-4b97` (SL-017/SL-018 hardening — code, not docs), then
-split SL-026–SL-033 and SL-034–SL-040 among isolated workers with owned-file boundaries. Review
+split SL-026–SL-033 and SL-035–SL-040 among isolated workers with owned-file boundaries; SL-034 is resolved for the offline build. Review
 SL-008–SL-014 independently using existing lawful evidence. Hold P2 work. Do not claim physical
 startup or release readiness while P0 evidence gates remain open.
 

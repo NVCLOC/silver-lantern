@@ -190,7 +190,7 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
 2. Integrate `fix/runtime-lifetime-sl015-018-4b97` — its adapter-side authority binding, field
    ownership inventory and interleaving test (SL-017/SL-018, R-42). SL-015/SL-016 are already
    fixed at `5f2d170` on this baseline; do not re-open the warm-restart experiments (R-14).
-3. Split SL-026–SL-033 (storage ownership and durability) and SL-034–SL-040 (build and
+3. Split SL-026–SL-033 (storage ownership and durability) and SL-035–SL-040 (build and
    verification evidence) among isolated workers with owned-file boundaries (`AGENTS.md`,
    `ISSUES.md`).
 4. Measure a RAM/code/stack budget in a real loader context before any residency claim; the
