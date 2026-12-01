@@ -179,3 +179,45 @@ Development pre-release manifest for project-generated Canon EOS 30D firmware-up
 - Verified entries are limited to volatile, write-free FIR paths or display/input methods.
 - Failed and experimental entries must not be presented as safe for deployment.
 - No archived FIR writes the bootflag or persistent camera state.
+
+
+## Reconciliation addendum (2026-11-30 snapshot)
+
+This section supplements the 12-entry inventory above. Do not replace or delete the 12 verified entries above. The repository worker reported that all 12 downloaded assets match the existing SHA-256 inventory. The full original manifest was not re-generated from a release API in this revision, so no missing filenames or hashes are invented here.
+
+This supplements the existing `FIR_MANIFEST.md`. Do not replace the existing 12-entry inventory. The repository worker reported that all 12 downloaded assets match its SHA-256 inventory. The full original manifest was not supplied for this revision, so no missing filenames or hashes are invented here.
+
+## Release snapshot
+
+- Tag: `dev-prerelease`
+- Target: `2eaca21` (reported)
+- Classification: private engineering prerelease; historical archive
+- Asset count: 12 (reported)
+- Downloaded hash set: reported exact match with the 12 existing manifest entries
+- URL: https://github.com/NVCLOC/silver-lantern/releases/tag/dev-prerelease
+
+The report does not establish that any of the 12 artifacts is a safe installation release. Do not distribute proprietary firmware beyond applicable permissions.
+
+## Later diagnostic reconciliation
+
+| Field | Deployed stack diagnostic | Corrected offline diagnostic |
+|---|---|---|
+| Source | `605f32a`; deployment record `a8b6776` | Unfinished local source changes; handover `9238c85` |
+| FIR name | `30D00107.FIR` | Build/test output named `30D00107.FIR` or `sl_input_test.FIR` in reports |
+| Size | 1,068,792 bytes | 1,068,836 bytes |
+| FIR SHA-256 | `d4c272eb4242d76796cd3609fae59397b515db282ffaa02ac649e64257c85411` | `951ec3d69e4f9db8a2987276d780925b74c83369af10de31a8b15a28a3ba02f6` |
+| Blob SHA-256 | `ac54f16a…f6d54` (partial; obtain full value locally) | `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321` |
+| Purpose | Task-context input and stack watermark | Correct invalid stack readout while preserving input behavior |
+| Hardware | Rear dial, SET, display worked; no freeze reported; `F----`; soak unrecorded | Not run on camera |
+| Offline | Input verifier and negative controls reported passed | Reproducible build; Canon task emulation + 13 layout cases reported; 17 explicit rejected mutants + one acceptance check |
+| Classification | Historical experimental; invalid stack measurement | Unreleased, offline-verified research candidate; no deployment endorsement |
+
+`F----` means validation failed, not that the stack is exhausted. The correction has not established physical stack headroom or sustained input reliability. The source commit and archived artifact for the corrected build remain to be reconciled. Do not infer that the historical release contains it.
+
+## Reconciliation procedure for the repository maintainer
+
+- Preserve all 12 original rows and their exact hashes and source information.
+- Compare any candidate discovered in project-local artifact directories against existing hashes; do not identify it by filename alone.
+- Record a new entry only when its source state, build configuration, hash, size and evidence are confirmed. Do not package unfinished source as a completed release.
+- Keep failed and superseded candidates clearly classified. A release snapshot must be immutable in meaning; use a separate versioned prerelease for later reviewed artifacts.
+- Record physical and offline evidence separately. No firmware deployment, recovery assurance or change to protected camera state is implied.
