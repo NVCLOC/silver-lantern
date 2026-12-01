@@ -489,8 +489,19 @@ int sl_jpeg_test_dev_row_cb(int row, const unsigned char *rgb, int width,
     return jpeg_dev_row_cb(row, rgb, width, &u);
 }
 
+static char *sl_jpeg_tmp_path(const char *path) {
+    size_t n = strlen(path);
+    const char suffix[] = ".sl_tmp";
+    char *tmp = (char *)malloc(n + sizeof(suffix));
+    if (!tmp) return NULL;
+    memcpy(tmp, path, n);
+    memcpy(tmp + n, suffix, sizeof(suffix));
+    return tmp;
+}
+
 int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality) {
     sl_cr2_meta_t meta;
+    char *tmp_path = NULL;
     if (!raw_path || !jpeg_path) return -1;
     if (sl_cr2_parse_metadata(raw_path, &meta) != 0) return -1;
     if (meta.width <= 0 || meta.height <= 0) return -1;
@@ -498,9 +509,13 @@ int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int qual
     if (width <= 0) width = meta.width;
     int height = meta.height;
 
-    sl_jpeg_encoder_t *enc = sl_jpeg_begin(jpeg_path, width, height, quality, NULL);
+    tmp_path = sl_jpeg_tmp_path(jpeg_path);
+    if (!tmp_path) return -1;
+
+    sl_jpeg_encoder_t *enc = sl_jpeg_begin(tmp_path, width, height, quality, NULL);
     if (!enc) {
-        remove(jpeg_path);
+        remove(tmp_path);
+        free(tmp_path);
         return -1;
     }
     jpeg_dev_user_t u;
@@ -510,8 +525,15 @@ int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int qual
     int ok = sl_jpeg_end(enc);
     sl_jpeg_free(enc);
     if (rc != 0 || !ok) {
-        remove(jpeg_path);
+        remove(tmp_path);
+        free(tmp_path);
         return -1;
     }
+    if (rename(tmp_path, jpeg_path) != 0) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
+    free(tmp_path);
     return 0;
 }
