@@ -79,6 +79,13 @@ typedef struct {
 
 int sl_lj92_decoder_init(sl_lj92_decoder_t *dec, const uint8_t *data, size_t len);
 int sl_lj92_decode_all(sl_lj92_decoder_t *dec, int *out, size_t max_out, size_t *ndiff);
+/* Streaming row callback. row_pixels has width (=header.width*components)
+   samples. Return 0 to continue, nonzero to abort. */
+typedef int (*sl_lj92_row_cb)(int row, const int *row_pixels, int width, void *user);
+
+/* Decode incrementally, emitting one row at a time; no full-image array. */
+int sl_lj92_decode_stream(sl_lj92_decoder_t *dec, sl_lj92_row_cb cb, void *user, size_t *ndiff);
+
 
 /* Convenience: decode entropy from a buffer already positioned at the entropy
    data, using caller-supplied tables. Returns number decoded or -1. */
