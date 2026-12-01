@@ -33,6 +33,9 @@ tests/test_film_stream: tests/test_film_stream.c $(OBJ)
 tests/test_film_jpeg: tests/test_film_jpeg.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ tests/test_film_jpeg.c $(OBJ) $(LDLIBS)
 
+tests/test_jpeg_golden: tests/test_jpeg_golden.c $(OBJ)
+	$(CC) $(CFLAGS) -o $@ tests/test_jpeg_golden.c $(OBJ) $(LDLIBS)
+
 slsim: sim_cli.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ sim_cli.c $(OBJ) $(LDLIBS)
 
@@ -42,11 +45,12 @@ bench: bench.c $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-test: tests/run tests/test_jpeg_stream tests/test_film_stream tests/test_film_jpeg
+test: tests/run tests/test_jpeg_stream tests/test_film_stream tests/test_film_jpeg tests/test_jpeg_golden
 	./tests/run
 	./tests/test_jpeg_stream
 	./tests/test_film_stream
 	./tests/test_film_jpeg
+	./tests/test_jpeg_golden
 
 config-test: tests/config_test
 	./tests/config_test
@@ -71,6 +75,6 @@ cross:
 	@awk -F'[	 ]+' '$$1 ~ /:scan_jpeg_file$$/ { if ($$2+0 >= 1024) { print "scan_jpeg_file stack too large:", $$2; exit 1 } else { print "scan_jpeg_file stack OK:", $$2 } found=1 } END { if (!found) { print "scan_jpeg_file not found in .su"; exit 1 } }' $(CROSS_OUT)/lj92.arm.su
 
 clean:
-	rm -f sl slsim bench tests/run tests/test_jpeg_stream tests/test_film_stream tests/test_film_jpeg tests/config_test $(OBJ) tests/*.o
+	rm -f sl slsim bench tests/run tests/test_jpeg_stream tests/test_film_stream tests/test_film_jpeg tests/test_jpeg_golden tests/config_test $(OBJ) tests/*.o
 
 .PHONY: all test cross clean config-test

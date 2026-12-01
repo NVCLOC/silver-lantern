@@ -115,7 +115,7 @@ Film rendering still needs end-to-end integration and photographic quality valid
 |---|---|
 | Decoder: 74 MB → 8.3 MB peak RSS | Host comparison, not target RAM |
 | RAW development: approximately 33 MB host RSS | Reported full development test; tracked peak approximately 25.6 MB |
-| JPEG encoder: up to 16 RGB rows | Encoder band only; other buffers and output allocation must be counted |
+| JPEG encoder: one 16-row planar YCbCr 4:2:0 band, `16*width + 48*(mcu_w/2)` bytes (Y u8, Cb/Cr i16, i32 row sums) | `sl_jpeg_footprint()`: 183,184 B → 154,528 B at 3596 wide (−15.6%), bit-exact output |
 | 104/104 tests at streaming decoder milestone | With 12-bit and 14-bit fixtures |
 | 109/109 tests at RAW development milestone | With genuine 30D fixture |
 | 108/108 tests at JPEG milestone | Different count; reconcile fixture coverage and test inventory |
