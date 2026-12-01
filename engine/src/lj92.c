@@ -343,23 +343,106 @@ int sl_lj92_decoder_init(sl_lj92_decoder_t *dec, const uint8_t *data, size_t len
     return 0;
 }
 
+static void sl_lj92_bitstream_skip_restart(sl_lj92_bitstream_t *bs) {
+    if (!bs) return;
+    if (bs->pos > 2) bs->pos -= 2;
+    else bs->pos = 0;
+    while (bs->pos + 1 < bs->len) {
+        if (bs->data[bs->pos] == 0xFF) {
+            uint8_t m = bs->data[bs->pos + 1];
+            if (m >= 0xD0 && m <= 0xD7) {
+                bs->pos += 2;
+                break;
+            }
+        }
+        bs->pos++;
+    }
+    bs->bitbuf = 0;
+    bs->nbits = 0;
+    bs->error = 0;
+}
+
 int sl_lj92_decode_all(sl_lj92_decoder_t *dec, int *out, size_t max_out, size_t *ndiff) {
     if (!dec || !out || !ndiff) return -1;
-    size_t total_samples = (size_t)dec->header.width * (size_t)dec->header.height * (size_t)dec->header.components;
+    int bits = dec->header.bits;
+    int width = dec->header.width;
+    int height = dec->header.height;
+    int components = dec->header.components;
+    int psv = dec->header.predictor;
+    int restart = dec->header.restart_interval;
+    if (bits < 1 || bits > 31) return -1;
+    if (width < 1 || height < 1 || components < 1) return -1;
+    size_t total_samples = (size_t)width * (size_t)height * (size_t)components;
     if (max_out < total_samples) return -1;
+
     sl_lj92_bitstream_t bs;
     sl_lj92_bitstream_init(&bs, dec->entropy, dec->entropy_len);
+
+    /* per-component predictor state for the first column */
+    int vpred[8];
+    for (int c = 0; c < components && c < 8; c++)
+        vpred[c] = 1 << (bits - 1);
+
     size_t done = 0;
-    while (done < total_samples) {
-        int comp = (int)(done % (size_t)dec->header.components);
-        int t = comp < dec->ntables ? comp : dec->ntables - 1;
-        if (t < 0) t = 0;
-        if (sl_lj92_decode_diff(&dec->tables[t], &bs, &out[done]) != 0) {
-            bs.error = 1;
-            *ndiff = done;
-            return -1;
+    for (int row = 0; row < height; row++) {
+        for (int col = 0; col < width; col++) {
+            /* restart interval handling (align bitstream, reset predictor state) */
+            if (restart > 0 && col == 0 && row > 0 &&
+                ((row * width) % restart) == 0) {
+                for (int c = 0; c < components && c < 8; c++)
+                    vpred[c] = 1 << (bits - 1);
+                sl_lj92_bitstream_skip_restart(&bs);
+            }
+            for (int c = 0; c < components; c++) {
+                int t = c < dec->ntables ? c : dec->ntables - 1;
+                if (t < 0) t = 0;
+                int diff;
+                if (sl_lj92_decode_diff(&dec->tables[t], &bs, &diff) != 0) {
+                    bs.error = 1;
+                    *ndiff = done;
+                    return -1;
+                }
+                int pred;
+                if (col == 0) {
+                    /* first column: predictor carries previous first-column sample */
+                    pred = (vpred[c] += diff) - diff;
+                } else {
+                    size_t left_idx = ((size_t)row * width + (size_t)(col - 1)) * components + (size_t)c;
+                    pred = out[left_idx];
+                }
+                /* predictor selection using the previous row (when available) */
+                if (row > 0 && col > 0) {
+                    size_t above_idx = ((size_t)(row - 1) * width + (size_t)col) * components + (size_t)c;
+                    size_t above_left_idx = ((size_t)(row - 1) * width + (size_t)(col - 1)) * components + (size_t)c;
+                    int above = out[above_idx];
+                    int above_left = out[above_left_idx];
+                    switch (psv) {
+                        case 1: break;
+                        case 2: pred = above; break;
+                        case 3: pred = above_left; break;
+                        case 4: pred = pred + above - above_left; break;
+                        case 5: pred = pred + ((above - above_left) >> 1); break;
+                        case 6: pred = above + ((pred - above_left) >> 1); break;
+                        case 7: pred = (pred + above) >> 1; break;
+                        default: pred = 0; break;
+                    }
+                }
+                int sample = pred + diff;
+                int limit = 1 << bits;
+                if (sample < 0 || sample >= limit) {
+                    bs.error = 1;
+                    *ndiff = done;
+                    return -1;
+                }
+                size_t idx = ((size_t)row * width + (size_t)col) * components + (size_t)c;
+                out[idx] = sample;
+                done++;
+                if (bs.error) {
+                    *ndiff = done;
+                    return -1;
+                }
+            }
         }
-        done++;
     }
     *ndiff = done;
     return 0;
