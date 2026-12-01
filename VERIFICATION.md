@@ -1488,3 +1488,104 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-21 (no evidenced instruction-side install path), B-R1/B-R3 (bootloader and per-body
 backup), H-6 (`AUTOEXEC.BIN` base), H-7 (MPU state on a flagged boot), M4 authorisation before
 any write.
+
+## Consolidated platform branches (2026-12-01): integration milestone
+
+Branch `integration/platform-consolidate-9f21`, worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/platform-consolidate-9f21`, based on `604b605`.
+Branches consolidated (each replaced by its merge commit on this branch):
+
+| Branch tip | Topic |
+|---|---|
+| `ecb33d7` | 30D normal-operation memory map and allocator interfaces |
+| `86d3465` | normal-operation display context, palette and window ownership |
+| `c9b5238` | CF filesystem adapter over the evidenced FIO interface |
+| `a2844df` | coexistence policy audited against 30D firmware paths |
+| `743a8a1` | integrated adapter, coexistence policy and GUI ownership |
+| `1da0848` | normal-operation 30D key map and menu routing |
+| `f9cd5f2` | normal-operation loader mechanisms scoped to evidence |
+
+### What reconciliation changed, and why
+
+| Area | Before | Consolidated |
+|---|---|---|
+| Display interface | Two incompatible service shapes: `display_begin(ctx, &fb, &stride)`/`display_end(ctx)` on one branch, a `sl_30d_view_t` (window, bounds, stride, live palette, generation) + `display_owned` on another | One shape: the view struct and per-row ownership check. The adapter clips to the window and the policy splits presents per row, so a preempting Canon task stops SL within one row. |
+| Pixel meaning | Luma nibble convention (a guess) | Nearest entry in Canon's live 16-entry palette, supplied per draw; no fixed palette is assumed. |
+| Allocator | The arena search moved past grants containing the candidate's *start* only, so a request larger than a hole crossed a live grant | The whole `[off, off+want)` range is tested; a too-small hole is skipped. Regression: the 256-step churn invariant. |
+| Storage | Disabled everywhere (R-23) vs. served blindly | Adapter serves the eight file calls when a mounted filesystem service is supplied (updater context: none); the concurrent coexistence policy strips every file capability and refuses every entry point, because Canon's `SRec_Cf` shares no file/card lock (R-29). |
+| Shutdown | Refused while an arena grant was live | Also refuses while a file handle is live, releases the file adapter only if it owns one, and stays idempotent/inert. |
+| Power-off | Deferred to SL's task, which may never run before the cut | `sl_cx_power_off` runs synchronously in Canon's MPU `0x5C` handler (K8/K9), storage-free, releasing the session arena. |
+| Shutter key | Fabricated `SHOOT_BEGIN`/`YIELD` | Passes to Canon and returns the screen; capture starts only from a `SHOOT_BEGIN` notification on Canon's `CaptureEventFlag`/SCap path (K10). |
+| Display authority | Policy state and GUI model each held an owner | One `sl_gui_display_t` shared by both (`sl_cx_init_with_display`, `sl_gui_coexist_init_with_display`); 128 real transitions produce exactly 128 writes. |
+| Tests | Branch-specific expectations for shutter yield and concurrent config persistence | Adapted to the audited behaviour: a shutter key never sets `shooting`; concurrent mode opens no file and writes no `SLCFG.*`. Persistence over a mounted filesystem stays covered by `test_cf` for a sequential context. All branch tests are retained and still assert their original invariants (authority sharing, revocation, cleanup, repeated sessions, key map, scope, ownership, error mapping). |
+
+No unrelated change was made to the shared checkout, and no uncommitted work there was touched.
+
+### Commands and results (WSL, host x86-64; `runtime/` unless noted)
+
+- `make clean && make test`: `test_runtime` **234**, `test_30d` **502**, `test_cf` **272**,
+  `test_integrated` **1317**, `test_input_30d` **PASS (0 failing)** — 0 failures.
+  `SL_TEST_CR2` unset, so the genuine-RAW and RAW-over-CF paths are skipped.
+- `make controls`: **11/11** runtime, **15/15** 30D adapter, **18/18** file adapter,
+  **12/12** integrated mutants rejected.
+- `make coexist`: **PASS, 0 failing**; `make coexist-controls`: **PASS** (5/5); 
+  `make coexist-arm-run`: **PASS** under `qemu-arm -cpu arm926`.
+- `make normal-input`: **PASS (0 failing)**.
+- `make demo`: **DEMO OK** — both sessions produced identical JPEGs from the persisted profile.
+- `make arm`: stack gate OK (worst frame 920 B <= 1024), libc gate OK; `libslruntime.a`
+  text **109870**, data 4, bss 5136; `runtime_demo.elf` text 156236.
+- `make arm-run`: **ARM == host** for both demo JPEGs.
+- `gui: make test`: **279 + 661 passed**, 0 failed; `gui: make controls`: **14/14** rejected;
+  `gui: make cross`: **ARM build OK**.
+- Firmware-dependent tools (`loader_check.py`, `memory_map_check.py`,
+  `normal_input_check.py`, `coexist_check.py`, `verify_native_gui.py`) **SKIP** cleanly here:
+  the git-ignored `item1_MAIN_FIRMWARE.bin` is not in this worktree. Their checks were run on
+  the source branches (see the sections above); nothing in this consolidation changes their
+  inputs. This is a gap in this environment, recorded, not a pass.
+
+Toolchain: `cc` 13.3.0 (Ubuntu 24.04), `arm-none-eabi-gcc` 13.2.1, GNU Make 4.3, `qemu-arm`.
+
+### Source and binary hashes (SHA-256, full)
+
+```
+28893d4d78da48bef086663be0b9dd3e69ca632b140948d744d8d9ccbd2f7866  runtime/sl_30d.c
+cc30cfe16a1dd4ecd0b8cfa8bebc581703afb4843cabf8e31964f1791f321f85  runtime/sl_30d.h
+5a29ef01bbdc0ae0b4144cb53b05d92c3c38a6746958310816014d1c92671854  runtime/sl_fio.c
+396a46420e85a6cfa5f8222d4b6a11786129cf2cb455e8fc0ba79ef1ad0862ed  runtime/sl_coexist.c
+647ef5d9d3a6c92ce51bdc60e1677225ce09855bb262a87fd291373446bb8d06  runtime/sl_coexist.h
+59647f99221834ffa4a4082237ca51953cc23f7ff49e4dcfe18c5e726a943eb5  runtime/sl_input_30d.c
+320b0bad4c9fa4545d6cac10a45f524971dc5f5c820b010e21b624bc6e039ec2  runtime/test_30d.c
+a0f8f142a08d2094aaf16a69f44045ee5e4fad8bf595d03dd9baf15a22a97242  runtime/test_cf.c
+08a677f97c5b10966a773f899a0cc49d35f4bc1dc5100ed376002734a4bee635  runtime/test_integrated.c
+c9b1c1d037d0fb8911be34ac79829824f0807595232474ada3f391632e146544  runtime/test_input_30d.c
+3b9941e2138c3f2cf2603357a0d896a0262bd236c97316a5f197d9a1c41b5d01  runtime/Makefile
+e7b78a57fc12ffd196d9d1756129a677b8c3b33e5c7b0466d7340f54c613fd8d  gui/sl_gui_display.c
+8b94ebc6834bb6f47c324542aabc4bd02b878f1849dca076e8ab3cf8063aff50  build/host/test_runtime
+7d46e8f34cac4dc13e7fb75d3edf1945822101dcaa435b5d8bc910ad12577e8b  build/host/test_30d
+adda625c3749b05e543650f45de8fa4b0db9a017987c43ac2c23c73ea1f72e1d  build/host/test_cf
+fc95e9281c058cca2a8fee6be9a38ab8f5996d79caa598a725e0597aea8ed8dc  build/host/test_integrated
+b76cdc65a5b90ac54575147dd5829853491f549e8abee15772f1806c1885035d  build/arm/libslruntime.a
+```
+
+Rebuild with `make clean && make test && make controls && make arm` to reproduce.
+
+### Self-review: consolidated platform branches (AGENTS.md checklist)
+
+Lead self-review; no subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Every 30D constant used by the merged code is from the 1.0.6 image, re-derived by the branch tools: `coexist_check.py` (K1–K10), `memory_map_check.py` (M1–M9), `normal_input_check.py` (F1–F4/E1–E4), `verify_native_gui.py` (E1–E10). No family or sibling value was introduced by the merge. |
+| 2 | Function identities, addresses and register meanings traced | **Pass.** The merge adds no address. It joins traces already recorded in `RESEARCH.md` §4g–§4l and re-checked by the tools above. |
+| 3 | Related-model carry-over labelled | **Pass.** The only sibling references are the 5Dc loader templates, explicitly labelled in `docs/LOADER_MECHANISMS_30D.md`; the 30D hook site is the 30D's own `CreateTask`. |
+| 4 | Performance estimates measured or labelled | **Pass.** Frame/stack numbers are the measured stack gate; task CPU costs and the 250 ms power handler remain declared placeholders in `test_coexist.c`. |
+| 5 | Reversibility / brick safety | **Pass.** Host and `qemu-arm` only; no firmware, bootflag, NVRAM, card or camera write. The loader findings are read-only and stay behind B-R1/B-R3 and M4. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real adapter, policy, runtime, GUI model, config/profile/JPEG/RAW code and the hardware-tested key decoder run against labelled emulated services and a labelled Canon model, so no tag above `[HOST]`/`[EMU]`. Negative controls exist for every merged guard; two real defects surfaced while merging (a shutter test that assumed the withdrawn key-capture path, and a capability check that read the base platform instead of the policy) and both were fixed in the tests, not masked. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open after consolidation: R-23 (no storage in a proven SL context), R-24/R-28 (no loader and no
+granted memory), R-26 (palette values and callback lifetime on hardware), R-27/R-31/R-32/R-33
+(models and integration points), R-29 (concurrent storage withheld), R-30 (CF service boundary),
+R-34 (normal-operation control names), R-14/R-20 (no MPU session resume; concurrent coexistence
+and U05 stay BLOCKED).
+

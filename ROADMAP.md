@@ -27,7 +27,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | P10 | Normal photography with Silver Lantern resident demonstrated | BLOCKED | P09 |
 | P11 | Automatic startup and stock fallback demonstrated | BLOCKED | P08/P09; no bootflag change assumed; card-removal fallback is sibling-only and observable only after a flag write (M4) |
 | P12 | Camera resource and scheduling budget measured | PLANNED | P09/P10 |
-| P13 | Normal-operation key map traced, classified and emulated | DONE | [RE][EMU] `docs/NORMAL_INPUT_30D.md`; MENU/INFO/PLAY/SET named from Canon's own map; other labels open (R-28) |
+| P13 | Normal-operation key map traced, classified and emulated | DONE | [RE][EMU] `docs/NORMAL_INPUT_30D.md`; MENU/INFO/PLAY/SET named from Canon's own map; other labels open (R-34) |
 
 ## Interface (U)
 
@@ -49,7 +49,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | S02 | Updater vs normal storage evidence and limitations documented | DONE | [DOC][RE] `593c2ce` |
 | S03 | Portable versioned settings and interrupted-save recovery tested | DONE (host) | Dual-slot CRC/sequence checks in `test_runtime`, and through the CF adapter in `test_cf`; camera write not exercised |
 | S04 | Recovery requirements and failure scenarios documented | DONE | [DOC] `74e0b46`; conclusions require review |
-| S05 | Supported read-only photograph access on camera demonstrated | BLOCKED | S02/P09; updater filesystem not established. Offline normal-operation file adapter exists (`docs/PLATFORM_ADAPTER_CF.md`, `[HOST]`), but no SL context runs beside the main firmware (R-23, R-28) |
+| S05 | Supported read-only photograph access on camera demonstrated | BLOCKED | S02/P09; updater filesystem not established. Offline normal-operation file adapter exists (`docs/PLATFORM_ADAPTER_CF.md`, `[HOST]`), but no SL context runs beside the main firmware (R-23, R-30) |
 | S06 | Safe separate output file creation and original preservation demonstrated | BLOCKED | S05 |
 | S07 | Routine CF application update and invalid-file fallback demonstrated | BLOCKED | P11/S03 |
 | S08 | Recovery and power-loss behavior independently validated within approved scope | BLOCKED | P08; no destructive hardware tests implied |

@@ -143,8 +143,9 @@ Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITE
 the integrated behaviour, its negative controls and the cleanup/repeated-session checks are
 in `docs/INTEGRATION_30D_COEXIST_GUI.md`. No camera claim: concurrent coexistence still needs
 an MPU session resume Canon does not define (R-14, R-20), there is no loader, and the task
-costs are placeholders (R-27). The integrated test's storage is a labelled in-memory graft
-because the adapter has none (R-23, R-28).
+costs are placeholders (R-27). The integrated test's storage is a labelled in-memory graft:
+the policy strips it, proving concurrent storage is withheld because no file/card interlock
+exists (R-29), not because the adapter could not serve it.
 
 ## Budgets enforced
 

@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (master consolidation integration)_
+_Last updated: 2026-12-01 (platform branch consolidation, `integration/platform-consolidate-9f21`)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -79,6 +79,31 @@ the image, so it is recorded, not proposed. The bootflag is built only by
 normal-boot candidate, still behind B-R1/B-R3 and M4. Details:
 `docs/LOADER_MECHANISMS_30D.md`; `tools/loader_check.py` (13 checks, 12/12 controls rejected).
 
+**2026-12-01, platform branch consolidation `[RE]` `[SRC]` `[HOST]` `[EMU]`:** the seven open
+platform branches (loader research, memory map/allocator, display ownership, CF adapter,
+coexistence audit, integration, normal-input map) are consolidated on
+`integration/platform-consolidate-9f21` from `604b605`, without changing the camera story.
+Reconciled into one system:
+- the 30D adapter has one interface — a per-callback display view (window, bounds, stride, live
+  16-entry palette, generation) with a per-row ownership check, plus an *optional* filesystem
+  service so the same table models the updater (no filesystem) and normal operation (mounted
+  CF);
+- the arena allocator tests the whole candidate range, so a request larger than a hole is
+  refused instead of aliasing a live grant;
+- storage is gated, not assumed: the adapter serves it when a mounted filesystem is supplied,
+  and the concurrent coexistence policy strips every file capability because no file/card
+  interlock with `SRec_Cf` exists (R-29); shutdown refuses while an arena grant or file handle
+  is live;
+- display ownership is one `sl_gui_display_t` shared by the policy and the GUI model; a
+  shutter key returns the screen and never fabricates a capture (capture is a `SHOOT_BEGIN`
+  notification, K10), and power-off cleanup runs synchronously in Canon's `0x5C` handler;
+- normal-operation keys (`sl_input_30d.c`, MENU `0xA0` etc.) and the loader-mechanism findings
+  are in the tree and documented.
+Host/emulation only: `test_runtime` 234, `test_30d` 502, `test_cf` 272, `test_integrated` 1317
+and `test_input_30d` PASS, 0 failed; all mutant sets rejected (11 + 15 + 18 + 12 + 5); GUI 279
++ 661; ARM gates and `qemu-arm` runs pass. No `[EXEC]`/`[FEAT]`/`[PHOTO]`. Details and the
+self-review: `VERIFICATION.md` "Consolidated platform branches".
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
@@ -106,7 +131,7 @@ card the runtime loads profiles and configuration from the card, saves settings 
 dual-slot protocol and writes JPEGs; genuine CR2 rows decode through the card in 4 KB windows.
 272 adapter checks, 18/18 file-adapter controls. No normal-operation SL context exists (R-23),
 and the service-status derivation, `A:/SL/` provisioning and Canon-side locking are untraced
-(R-28). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
+(R-30). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
 
 **2026-12-01, emulated GUI coexistence `[SRC]` `[HOST]`:** `gui/sl_gui_coexist.c`
 arbitrates one display owner between a stand-in stock menu/shooting state and the portable
