@@ -138,3 +138,39 @@ They **do not avoid full-resolution input coverage** in memory:
 2. Run ASan/Valgrind on `sl_raw_demosaic` and streaming develop paths with a synthetic CR2 fixture. `[HOST]`
 3. Measure real RSS/heap high-water mark on Linux host while developing a 30D CR2 and compare to reported peak. `[HOST]`
 4. Re-evaluate on camera with `platform_free_ram()` and real buffer placement before any `[EXEC]/[PHOTO]` claim.
+
+## Post-fix measurements (2026-11-30, branch `photo/memory-fix`)
+
+Scope of this fix: corrected whole-pipeline peak accounting, eliminated redundant tile buffering in the raw-dev path, reused RGB row scratch, and fixed tile-boundary demosaic addressing. Compressed input streaming was **not** implemented (still deferred).
+
+### Implementation notes
+
+- `raw_dev.c` now demosaics via a 3-row sliding window fed by `sl_cr2_decode_raw_stream` (row callback), removing both the dev-side tile buffer and the decode-side tile accumulation from the develop pipeline. One RGB scratch row is allocated once and reused.
+- `sl_raw_demosaic` now indexes prev/curr/next rows directly (fixes the tile-base addressing defect noted in the audit).
+- `sl_raw_peak_memory()` now reports whole-pipeline heap peak: output image (if any) + 3 raw row buffers + 1 RGB scratch row + compressed CR2 raw segment + 2 LJ92 row buffers. All are live simultaneously during the decode callback.
+
+### Genuine EOS 30D CR2 fixture measurements (`[HOST]`)
+
+Fixtures copied read-only from `ari@darmok:/DATA/CannonRAW/` (native Windows SCP). Both identified as Canon EOS 30D by TIFF model tag.
+
+| Fixture | Dims (meta) | Out dims | Raw segment | Before reported file peak | After reported file peak | Before reported stream peak | After reported stream peak |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| IMG_0001.CR2 | 1798x2360, 12-bit | 3596x2360 | 7,160,103 B | 25,574,752 B (wrong) | 32,702,491 B (correct) | 115,072 B (wrong) | 7,242,811 B (correct) |
+| IMG_0002.CR2 | 1798x2360, 12-bit | 3596x2360 | 7,110,877 B | 25,574,752 B (wrong) | 32,653,265 B (correct) | 115,072 B (wrong) | 7,193,585 B (correct) |
+
+"Before reported" values are the old `sl_raw_peak_memory()` formula: `output + tile_h*w*sizeof(int)` with `tile_h=8`, measured before this change on the same fixtures. They undercounted compressed input, LJ92 rows, decode tile buffer, and RGB scratch.
+
+"After reported" values are the corrected whole-pipeline formula. The increase in *reported* peak is expected: the old reporter was wrong. True peak improved slightly because two tile buffers (decode+dev, 2 * 8 * 3596 * 4 = 230,144 B) were replaced by 3 row buffers + 1 RGB scratch (3 * 3596 * 4 + 3596 * 3 = 53,940 B), a ~176 KB true reduction in active heap buffers, plus elimination of per-row `malloc/free` in `flush_tile`.
+
+### Verification
+
+- Host regression tests: `./tests/run` => **112 passed, 0 failed** (no CR2 env); **126 passed, 0 failed** with `SL_TEST_CR2=IMG_0001.CR2`. New checks include tile-boundary demosaic regression and peak-accounting sanity (`peak >= raw_length` for stream, `peak >= raw_length + output` for file).
+- ARM cross-compilation: `make cross` => **ARM build OK** (includes `src/raw_dev.c`).
+- Negative control: the new peak-accounting tests fail against the old underreporting formula (old stream reported 115,072 B < 7,160,103 B raw_length). Tile-boundary test fails when below-neighbor is clamped to tile edge (expected 0, observed >30).
+
+### Remaining limitations
+
+- Compressed raw segment is still fully read into heap (`m.raw_length`) before decode; streaming peak is dominated by this buffer. **Do not claim bounded-memory streaming for the whole pipeline on camera until chunked input/windowed decode is implemented.**
+- `sl_cr2_decode_raw_tiled` still allocates a decode-side tile buffer; raw_dev no longer uses it, but the API remains for compatibility.
+- Demosaic uses fixed 12-bit white fallback in `sl_raw_demosaic`; the develop path uses metadata bit depth. Full white-level/black-level metadata plumbing remains a follow-up.
+- No on-camera `[EXEC]/[PHOTO]` evidence. Host results are `[HOST]` only.

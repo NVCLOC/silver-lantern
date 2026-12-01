@@ -678,13 +678,18 @@ static void test_cr2_meta(void) {
     CHECK(m.ljpeg.predictor == 1, "lj92 predictor");
 }
 
+static int raw_dev_count_cb(int row, const unsigned char *rgb, int width, void *user) {
+    (void)row; (void)rgb; (void)width;
+    (*(int *)user)++;
+    return 0;
+}
+
 /* ---- RAW development pipeline (optional CR2 fixture) ---- */
 static void test_raw_dev(void) {
     const char *path = getenv("SL_TEST_CR2");
     sl_image *img = NULL;
     int *raw = NULL, w = 0, h = 0;
     printf("raw dev\n");
-    if (!path) { printf("  (skipped: SL_TEST_CR2 not set)\n"); return; }
     /* black-level correction smoke */
     {
         int px[4] = { 10, 5, 20, 0 };
@@ -699,13 +704,67 @@ static void test_raw_dev(void) {
         CHECK(o && o->w == 2 && o->h == 2, "demosaic dims");
         sl_image_free(o);
     }
-    /* full pipeline */
-    if (sl_raw_develop_file(path, &img) == 0 && img) {
-        CHECK(img->w > 0 && img->h > 0, "raw develop dims");
-        CHECK(sl_raw_peak_memory() > 0, "raw peak memory");
-        sl_image_free(img); img = NULL;
+    /* tile-boundary regression: row 7 must see row 8 as below neighbor */
+    {
+        int w = 4, h = 16, i;
+        int *raw = (int *)calloc((size_t)w * h, sizeof(int));
+        sl_image *o = NULL;
+        if (raw) {
+            /* Set row 8, col 0 (even,even = R in RGGB) high; neighbors zero.
+             * Demosaicing row 7 col 0 (odd,even = G site) computes R from
+             * (prev_row[0] + next_row[0]) / 2 = (row6[0] + row8[0]) / 2. */
+            raw[8 * w + 0] = 4095;
+            CHECK(sl_raw_demosaic(raw, w, h, 0, &o) == 0 && o != NULL, "boundary demosaic ok");
+            if (o) {
+                /* row 7, col 0, R channel should be bright (not zero) */
+                int rch = o->data[(7 * w + 0) * 3 + 0];
+                CHECK(rch > 30, "boundary uses next row below tile edge");
+                sl_image_free(o);
+            }
+            /* Also test the symmetric case: row 8 should see row 7 above. */
+            for (i = 0; i < w*h; i++) raw[i] = 0;
+            raw[7 * w + 0] = 4095; /* row 7 col 0 is G site; row 8 col 0 is R site */
+            o = NULL;
+            CHECK(sl_raw_demosaic(raw, w, h, 0, &o) == 0 && o != NULL, "boundary demosaic ok 2");
+            if (o) {
+                /* row 8, col 0 is R site: rv = curr[0]=0, but G is averaged from
+                 * above/below. row 8 col 0 (even,even)=R: gv = (horiz_avg + (prev[0]+next[0])/2)/2
+                 * prev=row7 has 4095 at col0. So G should be bright. */
+                int gch = o->data[(8 * w + 0) * 3 + 1];
+                CHECK(gch > 30, "boundary uses prev row above tile edge");
+                sl_image_free(o);
+            }
+            free(raw);
+        }
+    }
+    /* full pipeline (requires CR2 fixture) */
+    if (path) {
+        sl_cr2_meta_t meta;
+        int meta_ok = (sl_cr2_parse_metadata(path, &meta) == 0);
+        if (sl_raw_develop_file(path, &img) == 0 && img) {
+            size_t peak = sl_raw_peak_memory();
+            CHECK(img->w > 0 && img->h > 0, "raw develop dims");
+            CHECK(peak > 0, "raw peak memory");
+            if (meta_ok && meta.raw_length > 0) {
+                size_t min_peak = (size_t)img->w * img->h * 3 + (size_t)meta.raw_length;
+                CHECK(peak >= min_peak, "file peak includes compressed input + output");
+            }
+            sl_image_free(img); img = NULL;
+        } else {
+            CHECK(0, "raw develop failed");
+        }
+        {
+            int rows = 0;
+            int rc = sl_raw_develop_stream(path, raw_dev_count_cb, &rows);
+            size_t peak = sl_raw_peak_memory();
+            CHECK(rc == 0, "raw stream develop ok");
+            if (meta_ok) CHECK(rows == meta.height, "raw stream row count");
+            if (meta_ok && meta.raw_length > 0) {
+                CHECK(peak >= (size_t)meta.raw_length, "stream peak includes compressed input");
+            }
+        }
     } else {
-        CHECK(0, "raw develop failed");
+        printf("  (CR2 fixture skipped: SL_TEST_CR2 not set)\n");
     }
     (void)raw; (void)w; (void)h;
 }

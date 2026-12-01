@@ -22,14 +22,6 @@ void sl_raw_black_level(int *pixels, int n, int black) {
 }
 
 /* ---- demosaic helpers ---- */
-static int raw_at(const int *raw, int w, int h, int x, int y) {
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    if (x >= w) x = w - 1;
-    if (y >= h) y = h - 1;
-    return raw[y * w + x];
-}
-
 static fx_t raw_to_linear(int v, int black, int white) {
     int range;
     if (v < black) v = black;
@@ -39,57 +31,42 @@ static fx_t raw_to_linear(int v, int black, int white) {
     return sl_lin16_to_fx((uint16_t)(v - black), (uint16_t)range);
 }
 
-/* Bilinear RGGB demosaic of one row. row index is absolute y. */
-static void demosaic_row(const int *tile, int tile_w, int tile_h,
-                         int row_in_tile, int abs_y, int width, int height,
-                         int black, fx_t wb_r, fx_t wb_g, fx_t wb_b,
+/* Bilinear RGGB demosaic of one row. prev/curr/next are full-width row pointers
+ * (caller clamps edge rows by passing curr for prev/next at image boundaries). */
+static void demosaic_row(const int *prev_row, const int *curr_row, const int *next_row,
+                         int abs_y, int width, int height,
+                         int black, int white,
+                         fx_t wb_r, fx_t wb_g, fx_t wb_b,
                          const sl_ccm_t *ccm, unsigned char *dst) {
     int x;
-    int above_idx = (row_in_tile > 0) ? row_in_tile - 1 : 0;
-    int below_idx = (row_in_tile < tile_h - 1) ? row_in_tile + 1 : tile_h - 1;
-    const int *row_curr = tile + (size_t)row_in_tile * width;
-    const int *row_above = tile + (size_t)above_idx * width;
-    const int *row_below = tile + (size_t)below_idx * width;
-    int white = (1 << 12) - 1; /* default 12-bit; adjust below if needed */
-    /* use 12-bit white for 30D; caller may pass via black? keep simple */
     (void)height;
     for (x = 0; x < width; x++) {
         int is_even_row = (abs_y % 2 == 0);
         int is_even_col = (x % 2 == 0);
+        int xl = x > 0 ? x - 1 : 0;
+        int xr = x < width - 1 ? x + 1 : width - 1;
         fx_t r = 0, g = 0, b = 0;
         int rv, gv, bv;
         if (is_even_row && is_even_col) {
             /* R */
-            rv = row_curr[x];
-            /* G: average left/right/up/down */
-            gv = (raw_at(row_curr, width, 1, x - 1, 0) + raw_at(row_curr, width, 1, x + 1, 0)) / 2;
-            /* vertical G neighbors */
-            {
-                int g1 = (row_above[x] + row_below[x]) / 2;
-                gv = (gv + g1) / 2;
-            }
-            bv = (raw_at(row_above, width, 1, x - 1, 0) + raw_at(row_above, width, 1, x + 1, 0) +
-                  raw_at(row_below, width, 1, x - 1, 0) + raw_at(row_below, width, 1, x + 1, 0)) / 4;
+            rv = curr_row[x];
+            gv = ((curr_row[xl] + curr_row[xr]) / 2 + (prev_row[x] + next_row[x]) / 2) / 2;
+            bv = (prev_row[xl] + prev_row[xr] + next_row[xl] + next_row[xr]) / 4;
         } else if (is_even_row && !is_even_col) {
             /* G on red row */
-            gv = row_curr[x];
-            rv = (raw_at(row_curr, width, 1, x - 1, 0) + raw_at(row_curr, width, 1, x + 1, 0)) / 2;
-            bv = (row_above[x] + row_below[x]) / 2;
+            gv = curr_row[x];
+            rv = (curr_row[xl] + curr_row[xr]) / 2;
+            bv = (prev_row[x] + next_row[x]) / 2;
         } else if (!is_even_row && is_even_col) {
             /* G on blue row */
-            gv = row_curr[x];
-            bv = (raw_at(row_curr, width, 1, x - 1, 0) + raw_at(row_curr, width, 1, x + 1, 0)) / 2;
-            rv = (row_above[x] + row_below[x]) / 2;
+            gv = curr_row[x];
+            bv = (curr_row[xl] + curr_row[xr]) / 2;
+            rv = (prev_row[x] + next_row[x]) / 2;
         } else {
             /* B */
-            bv = row_curr[x];
-            gv = (raw_at(row_curr, width, 1, x - 1, 0) + raw_at(row_curr, width, 1, x + 1, 0)) / 2;
-            {
-                int g1 = (row_above[x] + row_below[x]) / 2;
-                gv = (gv + g1) / 2;
-            }
-            rv = (raw_at(row_above, width, 1, x - 1, 0) + raw_at(row_above, width, 1, x + 1, 0) +
-                  raw_at(row_below, width, 1, x - 1, 0) + raw_at(row_below, width, 1, x + 1, 0)) / 4;
+            bv = curr_row[x];
+            gv = ((curr_row[xl] + curr_row[xr]) / 2 + (prev_row[x] + next_row[x]) / 2) / 2;
+            rv = (prev_row[xl] + prev_row[xr] + next_row[xl] + next_row[xr]) / 4;
         }
         r = raw_to_linear(rv, black, white);
         g = raw_to_linear(gv, black, white);
@@ -105,30 +82,26 @@ static void demosaic_row(const int *tile, int tile_w, int tile_h,
 /* ---- demosaic full image ---- */
 int sl_raw_demosaic(const int *raw, int w, int h, int black_level, sl_image **out) {
     sl_image *img;
-    int tile_h = 8;
+    int y;
+    int blk;
+    int white;
+    fx_t wb_r = FX_ONE, wb_g = FX_ONE, wb_b = FX_ONE;
+    sl_ccm_t ccm;
     if (!raw || w <= 0 || h <= 0 || !out) return -1;
     img = sl_image_new(w, h);
     if (!img) return -1;
-    /* process in tiles of tile_h rows for bounded memory */
-    {
-        int y;
-        int blk = black_level > 0 ? black_level : 128;
-        fx_t wb_r = FX_ONE, wb_g = FX_ONE, wb_b = FX_ONE;
-        sl_ccm_t ccm;
-        int i;
-        ccm.m[0]=FX_ONE; ccm.m[1]=0; ccm.m[2]=0;
-        ccm.m[3]=0; ccm.m[4]=FX_ONE; ccm.m[5]=0;
-        ccm.m[6]=0; ccm.m[7]=0; ccm.m[8]=FX_ONE;
-        for (y = 0; y < h; y += tile_h) {
-            int th = (y + tile_h <= h) ? tile_h : (h - y);
-            int t;
-            for (t = 0; t < th; t++) {
-                demosaic_row(raw + (size_t)(y + t) * w, w, th, t, y + t, w, h,
-                            blk, wb_r, wb_g, wb_b, &ccm,
-                            img->data + (size_t)(y + t) * w * 3);
-            }
-            (void)i;
-        }
+    blk = black_level > 0 ? black_level : 128;
+    white = (1 << 12) - 1;
+    ccm.m[0]=FX_ONE; ccm.m[1]=0; ccm.m[2]=0;
+    ccm.m[3]=0; ccm.m[4]=FX_ONE; ccm.m[5]=0;
+    ccm.m[6]=0; ccm.m[7]=0; ccm.m[8]=FX_ONE;
+    for (y = 0; y < h; y++) {
+        const int *prev = raw + (size_t)(y > 0 ? y - 1 : y) * w;
+        const int *curr = raw + (size_t)y * w;
+        const int *next = raw + (size_t)(y < h - 1 ? y + 1 : y) * w;
+        demosaic_row(prev, curr, next, y, w, h, blk, white,
+                    wb_r, wb_g, wb_b, &ccm,
+                    img->data + (size_t)y * w * 3);
     }
     *out = img;
     return 0;
@@ -204,65 +177,99 @@ typedef struct {
     sl_raw_dev_opts_t opts;
     sl_cr2_meta_t meta;
     int black;
+    int white;
     int width;
     int height;
-    int rows_seen;
+    int rows_received;
     sl_image *out;
     sl_raw_rgb_row_cb cb;
     void *user;
-    /* tile accumulation */
-    int tile_h;
-    int tile_rows;
-    int *tile_buf;
-    int tile_y0;
+    /* 3-row sliding window for demosaic (no tile double-buffering) */
+    int *rowbuf[3];
+    unsigned char *rgb_scratch;
     size_t peak;
 } dev_state_t;
 
-static int flush_tile(dev_state_t *st) {
-    int t, row;
-    if (st->tile_rows <= 0) return 0;
-    for (t = 0; t < st->tile_rows; t++) {
-        row = st->tile_y0 + t;
-        if (row >= st->height) break;
-        /* demosaic this row into a temp RGB buffer */
-        unsigned char *rgb = (unsigned char *)malloc((size_t)st->width * 3);
-        if (!rgb) return -1;
-        demosaic_row(st->tile_buf, st->width, st->tile_rows, t, row, st->width, st->height,
-                    st->black, st->opts.wb_r, st->opts.wb_g, st->opts.wb_b, &st->opts.ccm, rgb);
-        if (st->out) {
-            memcpy(st->out->data + (size_t)row * st->width * 3, rgb, (size_t)st->width * 3);
-        }
-        if (st->cb) {
-            if (st->cb(row, rgb, st->width, st->user) != 0) { free(rgb); return -1; }
-        }
-        free(rgb);
+static int dev_emit_row(dev_state_t *st, int y, const int *prev, const int *curr, const int *next) {
+    if (y < 0 || y >= st->height) return 0;
+    demosaic_row(prev, curr, next, y, st->width, st->height,
+                st->black, st->white,
+                st->opts.wb_r, st->opts.wb_g, st->opts.wb_b, &st->opts.ccm,
+                st->rgb_scratch);
+    if (st->out) {
+        memcpy(st->out->data + (size_t)y * st->width * 3, st->rgb_scratch, (size_t)st->width * 3);
     }
-    st->tile_y0 += st->tile_rows;
-    st->tile_rows = 0;
+    if (st->cb) {
+        if (st->cb(y, st->rgb_scratch, st->width, st->user) != 0) return -1;
+    }
     return 0;
 }
 
-static int dev_tile_cb(int y, int th, const int *pixels, int width, void *user) {
+static int dev_row_cb(int row, const int *row_pixels, int width, void *user) {
     dev_state_t *st = (dev_state_t *)user;
-    int i;
-    /* accumulate into tile buffer with fixed tile_h */
-    for (i = 0; i < th; i++) {
-        if (st->tile_rows >= st->tile_h) {
-            if (flush_tile(st) != 0) return -1;
+    int slot = row % 3;
+    int prev_slot, curr_slot, next_slot;
+    const int *prev, *curr, *next;
+    if (row < 0 || row >= st->height) return 0;
+    if (width != st->width) return -1;
+    memcpy(st->rowbuf[slot], row_pixels, (size_t)st->width * sizeof(int));
+    st->rows_received = row + 1;
+
+    if (row == 0) return 0; /* need row 1 to demosaic row 0 */
+
+    if (row == 1) {
+        /* demosaic row 0: clamp above to row 0 */
+        prev = st->rowbuf[0];
+        curr = st->rowbuf[0];
+        next = st->rowbuf[1];
+        if (dev_emit_row(st, 0, prev, curr, next) != 0) return -1;
+        if (st->height == 2) {
+            /* only 2 rows total: demosaic row 1 now */
+            prev = st->rowbuf[0];
+            curr = st->rowbuf[1];
+            next = st->rowbuf[1];
+            if (dev_emit_row(st, 1, prev, curr, next) != 0) return -1;
         }
-        memcpy(st->tile_buf + (size_t)st->tile_rows * (size_t)width,
-               pixels + (size_t)i * (size_t)width,
-               (size_t)width * sizeof(int));
-        st->tile_rows++;
+        return 0;
     }
-    (void)y; (void)width;
+
+    /* row >= 2: demosaic row-1 with (row-2,row-1,row) */
+    prev_slot = (row - 2) % 3;
+    curr_slot = (row - 1) % 3;
+    next_slot = row % 3;
+    prev = st->rowbuf[prev_slot];
+    curr = st->rowbuf[curr_slot];
+    next = st->rowbuf[next_slot];
+    if (dev_emit_row(st, row - 1, prev, curr, next) != 0) return -1;
+
+    /* if this is the last row, also demosaic it (clamp below) */
+    if (row == st->height - 1) {
+        prev = st->rowbuf[curr_slot];
+        curr = st->rowbuf[next_slot];
+        next = st->rowbuf[next_slot];
+        if (dev_emit_row(st, row, prev, curr, next) != 0) return -1;
+    }
     return 0;
+}
+
+static size_t dev_compute_peak(const dev_state_t *st) {
+    size_t peak = 0;
+    size_t out_bytes = st->out ? (size_t)st->width * (size_t)st->height * 3 : 0;
+    size_t rowbuf_bytes = 3u * (size_t)st->width * sizeof(int);
+    size_t rgb_bytes = (size_t)st->width * 3u;
+    size_t lj92_rows = 2u * (size_t)st->width * sizeof(int);
+    size_t compressed = (size_t)st->meta.raw_length;
+    /* Whole pipeline: output + dev 3-row window + RGB scratch + compressed input
+     * + LJ92 prev/cur rows. All live simultaneously during decode callback. */
+    peak = out_bytes + rowbuf_bytes + rgb_bytes + compressed + lj92_rows;
+    return peak;
 }
 
 static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, void *user) {
     dev_state_t st;
     sl_cr2_meta_t *m = &st.meta;
     int rc;
+    int i;
     memset(&st, 0, sizeof st);
     if (!path) return -1;
     if (sl_cr2_parse_metadata(path, m) != 0) return -1;
@@ -273,46 +280,57 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
     st.height = m->height;
     sl_raw_dev_defaults(&st.opts, m);
     if (st.opts.tile_h < 1) st.opts.tile_h = 8;
-    st.tile_h = st.opts.tile_h;
     if (st.opts.black_level > 0) st.black = st.opts.black_level;
     else {
-        /* default based on bit depth */
         int bits = m->bits_per_sample > 0 ? m->bits_per_sample : 12;
         st.black = 1 << (bits > 5 ? bits - 5 : 1);
         if (st.black < 1) st.black = 1;
     }
+    st.white = (1 << (m->bits_per_sample > 0 ? m->bits_per_sample : 12)) - 1;
+    if (st.white <= st.black) st.white = st.black + 1;
     st.opts.black_level = st.black;
-    if (m->wb[1] > 0 && st.opts.wb_r == 0) {
-        /* already set in defaults */
-    }
+
     if (out) {
         st.out = sl_image_new(st.width, st.height);
         if (!st.out) return -1;
     }
     st.cb = cb;
     st.user = user;
-    st.tile_buf = (int *)malloc((size_t)st.tile_h * (size_t)st.width * sizeof(int));
-    if (!st.tile_buf) { sl_image_free(st.out); return -1; }
-    st.tile_rows = 0;
-    st.tile_y0 = 0;
-    st.peak = (out ? (size_t)st.width * st.height * 3 : 0) +
-              (size_t)st.tile_h * st.width * sizeof(int);
+    st.rgb_scratch = (unsigned char *)malloc((size_t)st.width * 3u);
+    if (!st.rgb_scratch) { sl_image_free(st.out); return -1; }
+    for (i = 0; i < 3; i++) {
+        st.rowbuf[i] = (int *)malloc((size_t)st.width * sizeof(int));
+        if (!st.rowbuf[i]) {
+            for (i--; i >= 0; i--) free(st.rowbuf[i]);
+            free(st.rgb_scratch);
+            sl_image_free(st.out);
+            return -1;
+        }
+    }
+    st.rows_received = 0;
+    st.peak = dev_compute_peak(&st);
     g_peak = st.peak;
 
-    /* run tiled decode */
-    rc = sl_cr2_decode_raw_tiled(path, st.tile_h, dev_tile_cb, &st);
+    rc = sl_cr2_decode_raw_stream(path, dev_row_cb, &st);
     if (rc != 0) {
-        free(st.tile_buf);
+        for (i = 0; i < 3; i++) free(st.rowbuf[i]);
+        free(st.rgb_scratch);
         sl_image_free(st.out);
         return -1;
     }
-    /* flush remaining tile rows */
-    if (flush_tile(&st) != 0) {
-        free(st.tile_buf);
-        sl_image_free(st.out);
-        return -1;
+    /* Handle single-row images (row 0 never demosaiced by callback). */
+    if (st.rows_received == 1) {
+        const int *r0 = st.rowbuf[0];
+        if (dev_emit_row(&st, 0, r0, r0, r0) != 0) {
+            for (i = 0; i < 3; i++) free(st.rowbuf[i]);
+            free(st.rgb_scratch);
+            sl_image_free(st.out);
+            return -1;
+        }
     }
-    free(st.tile_buf);
+
+    for (i = 0; i < 3; i++) free(st.rowbuf[i]);
+    free(st.rgb_scratch);
     if (out) *out = st.out;
     return 0;
 }
