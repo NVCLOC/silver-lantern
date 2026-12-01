@@ -8,6 +8,8 @@
 #include "sl_simpf.h"
 #include "profile_io.h"
 #include "raw_dev.h"
+#include "denoise.h"
+#include "image.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -296,7 +298,7 @@ static void test_jobs(const char *root) {
     /* never overwrite */
     CHECK(develop("CHART.PPM", "P3.JPG") == SL_ERR_EXISTS && fsize("P3.JPG") > 0);
 
-    /* budget: a 3504-wide job needs ~190 KB, more than the 64 KB budget */
+    /* budget: a 3504-wide job needs ~110 KB, more than the 64 KB budget */
     put_ppm("WIDE.PPM", "P6", 3504, 2336, 2);
     CHECK(develop("WIDE.PPM", "WIDE.JPG") == SL_ERR_NOMEM && !exists("WIDE.JPG"));
     CHECK(sl_rt_step(&rt) == SL_OK);              /* UI unaffected */
@@ -526,6 +528,82 @@ static int same_files(const char *a, const char *b) {
     return same;
 }
 
+static int file_equals(const char *name, const unsigned char *d, size_t n);
+static void reference_denoise(sl_image *img, const sl_profile_t *p, int hot_pixel);
+
+/* Reference for a P6 PPM: the engine's full-image NR filters in the runtime's gated order,
+ * then the full-image film renderer (streaming and full-image are checked equal for every
+ * profile by engine/tests/test_film_stream.c), then JPEG. */
+static unsigned char *reference_ppm_jpeg(const char *name, const sl_config_t *cfg, size_t *len) {
+    char p[512];
+    FILE *f;
+    int w = 0, h = 0, maxv = 0;
+    unsigned char *rgb = NULL, *copy = NULL;
+    sl_profile_t base, eff;
+    sl_film_t film;
+    sl_image *img = NULL;
+    sl_jpeg_encoder_t *enc = NULL;
+    const unsigned char *d;
+    size_t n;
+    hp(p, name);
+    f = fopen(p, "rb");
+    if (!f) return NULL;
+    if (fscanf(f, "P6\n%d %d\n%d\n", &w, &h, &maxv) != 3 || maxv != 255 || w <= 0 || h <= 0) goto done;
+    n = (size_t)w * (size_t)h * 3u;
+    rgb = (unsigned char *)malloc(n);
+    if (!rgb || fread(rgb, 1, n, f) != n) goto done;
+    snprintf(p, sizeof(p), "%s/%s", PROFILE_DIR, sl_rt_profile_file(cfg->profile_index));
+    if (sl_profile_load_file(&base, p) != 0) goto done;
+    sl_config_build_effective_profile(cfg, &base, &eff);
+    sl_film_compile(&film, &eff);
+    img = sl_image_new(w, h);
+    if (!img) goto done;
+    memcpy(img->data, rgb, n);
+    reference_denoise(img, &eff, cfg->hot_pixel);
+    sl_film_render_image(&film, img, SL_RT_GRAIN_SEED);
+    enc = sl_jpeg_begin(NULL, w, h, SL_RT_JPEG_QUALITY, NULL);
+    if (!enc) goto done;
+    sl_jpeg_rows(enc, img->data, w * 3, h);
+    if (!sl_jpeg_end(enc)) goto done;
+    d = sl_jpeg_data(enc, len);
+    if (d && (copy = (unsigned char *)malloc(*len))) memcpy(copy, d, *len);
+done:
+    if (f) fclose(f);
+    sl_image_free(img);
+    sl_jpeg_free(enc);
+    free(rgb);
+    return copy;
+}
+
+static void test_spatial_output(const char *root) {
+    unsigned char *ref;
+    size_t ref_len = 0;
+    sl_config_t cfg;
+    fresh_dir(root, "spatial_out");
+    put_ppm("SPAT.PPM", "P6", 96, 64, 64);
+
+    new_sim(g_dir, menu1, 1);                        /* one event syncs GUI -> config */
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    sl_gui_find_item_mut(rt.gui, "emulsion", "halation")->value_index = 1;
+    sl_gui_find_item_mut(rt.gui, "emulsion", "bloom")->value_index = 1;
+    CHECK(run_idle() >= 0 && rt.cfg.halation == 1 && rt.cfg.bloom == 1);
+    CHECK(develop("SPAT.PPM", "SPAT.JPG") == SL_OK);
+    cfg = rt.cfg;
+    rt.cfg_dirty = 0;                                /* keep the control session at defaults */
+    sl_rt_shutdown(&rt);
+
+    ref = reference_ppm_jpeg("SPAT.PPM", &cfg, &ref_len);
+    CHECK(ref != NULL);
+    CHECK(ref && file_equals("SPAT.JPG", ref, ref_len));   /* == host engine */
+    free(ref);
+
+    new_sim(g_dir, NULL, 0);                         /* control: the effects matter */
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    CHECK(develop("SPAT.PPM", "SPAT0.JPG") == SL_OK);
+    sl_rt_shutdown(&rt);
+    CHECK(!same_files("SPAT.JPG", "SPAT0.JPG"));
+}
+
 /* Develop CHART.PPM with one GUI setting moved by `step` options (defaults stay stored). */
 static int develop_with(const char *tile, const char *key, int step, const char *out) {
     sl_gui_item_t *it;
@@ -547,6 +625,7 @@ static void test_settings_output(const char *root) {
         {"develop", "contrast", 2}, {"develop", "saturation", 3}, {"develop", "white_balance", 3},
         {"develop", "tone_curve", 3}, {"emulsion", "push_pull", 1}, {"exposure", "ev_comp", 1},
         {"exposure", "highlight_tone", 1}, {"emulsion", "grain", 2},
+        {"emulsion", "halation", 1}, {"emulsion", "bloom", 1},
     };
     char out[32];
     fresh_dir(root, "settings_out");
@@ -562,6 +641,159 @@ static void test_settings_output(const char *root) {
         if (!differs) printf("  setting %s/%s did not change the JPEG\n", fx[i].tile, fx[i].key);
         CHECK(differs);
     }
+}
+
+/* ---- bounded streaming NR: equivalence, output, memory ---- */
+
+typedef struct { uint8_t *buf; int w; } eq_cap_t;
+static int eq_emit(void *u, int y, uint8_t *rgb) {
+    eq_cap_t *c = (eq_cap_t *)u;
+    memcpy(c->buf + (size_t)y * (size_t)c->w * 3u, rgb, (size_t)c->w * 3u);
+    return 0;
+}
+
+static void eq_fill(uint8_t *p, int w, int h) {
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int i = (y * w + x) * 3;
+            p[i + 0] = (uint8_t)iclamp(x * 255 / (w > 1 ? w - 1 : 1) +
+                                       (((x * 37 + y * 91 + x * y * 13) & 63) - 32), 0, 255);
+            p[i + 1] = (uint8_t)iclamp(y * 255 / (h > 1 ? h - 1 : 1) +
+                                       (((x * 53 + y * 29 + x * y * 7) & 63) - 32), 0, 255);
+            p[i + 2] = (uint8_t)iclamp(128 + (((x * 11 + y * 67 + x * y * 17) & 63) - 32), 0, 255);
+        }
+    p[(2 * w + 2) * 3] = p[(2 * w + 2) * 3 + 1] = p[(2 * w + 2) * 3 + 2] = 255;
+    p[(1 * w + 1) * 3] = p[(1 * w + 1) * 3 + 1] = p[(1 * w + 1) * 3 + 2] = 255;
+    if (w > 4 && h > 5) {
+        int i = ((h - 4) * w + (w - 3)) * 3;
+        p[i] = p[i + 1] = p[i + 2] = 255;
+    }
+}
+
+/* The streaming stage must equal the engine's full-image filters, for every gating case. */
+static void test_denoise_equivalence(void) {
+    static const int sizes[][2] = {{5, 5}, {16, 12}, {33, 21}};
+    static const fx_t strengths[] = {16384, 32768, FX_ONE};   /* 25%, 50%, 100% */
+    int cases = 0;
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        int w = sizes[s][0], h = sizes[s][1];
+        size_t n = (size_t)w * (size_t)h * 3u;
+        uint8_t *in = (uint8_t *)malloc(n), *ref = (uint8_t *)malloc(n), *got = (uint8_t *)malloc(n);
+        if (!in || !ref || !got) { free(in); free(ref); free(got); CHECK(0); continue; }
+        eq_fill(in, w, h);
+        for (int hp = 0; hp <= 1; hp++) {
+            for (int ch_on = 0; ch_on <= 1; ch_on++) {
+                for (size_t ci = 0; ci < sizeof(strengths) / sizeof(strengths[0]); ci++) {
+                    for (int lu = 0; lu <= 1; lu++) {
+                        fx_t ch = ch_on ? strengths[ci] : 0, lv = lu ? strengths[ci] : 0;
+                        size_t wk_bytes;
+                        void *wk;
+                        eq_cap_t cap;
+                        sl_denoise_stream_t *dn = NULL;
+                        sl_image img;
+                        int i, bad = 0;
+                        if (!hp && ch == 0 && lv == 0) continue;   /* inactive: runtime bypasses the stage */
+                        wk_bytes = sl_denoise_stream_workspace(w, h, hp, ch, lv);
+                        wk = wk_bytes ? malloc(wk_bytes) : NULL;
+                        memcpy(ref, in, n);
+                        img.w = w; img.h = h; img.data = ref;
+                        if (hp) sl_denoise_hotpixel(&img, 48);
+                        if (ch > 0) sl_denoise_chroma(&img, ch);
+                        if (lv > 0) sl_denoise_luma(&img, lv, 24);
+                        cap.buf = got; cap.w = w;
+                        if (wk) dn = sl_denoise_stream_init(wk, wk_bytes, w, h, hp, ch, lv, eq_emit, &cap);
+                        CHECK(dn != NULL);
+                        if (dn) {
+                            for (i = 0; i < h; i++)
+                                if (sl_denoise_stream_push(dn, i, in + (size_t)i * w * 3) != 0) break;
+                            CHECK(i == h && sl_denoise_stream_finish(dn) == 0 && sl_denoise_stream_out_rows(dn) == h);
+                        }
+                        for (i = 0; i < (int)n; i++) if (got[i] != ref[i]) { bad = 1; break; }
+                        if (bad) printf("  streaming NR differs from full image at byte %d (case %dx%d hp%d ch%d lu%d)\n",
+                                        i, w, h, hp, ch, lv);
+                        CHECK(!bad);
+                        free(wk);
+                        cases++;
+                    }
+                }
+            }
+        }
+        free(in); free(ref); free(got);
+    }
+    printf("streaming NR equivalence: %d cases\n", cases);
+}
+
+/* Deterministic noisy chart with chroma speckle and isolated hot pixels. */
+static void put_noisy_ppm(const char *name, int w, int h) {
+    char p[512];
+    FILE *f;
+    hp(p, name);
+    if (!(f = fopen(p, "wb"))) return;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int n0 = ((x * 37 + y * 91 + x * y * 13) & 63) - 32;
+            int n1 = ((x * 53 + y * 29 + x * y * 7) & 63) - 32;
+            int n2 = ((x * 11 + y * 67 + x * y * 17) & 63) - 32;
+            unsigned char px[3];
+            px[0] = (unsigned char)iclamp(x * 255 / (w > 1 ? w - 1 : 1) + n0 + ((x + y) % 5 == 0 ? 45 : 0), 0, 255);
+            px[1] = (unsigned char)iclamp(y * 255 / (h > 1 ? h - 1 : 1) + n1, 0, 255);
+            px[2] = (unsigned char)iclamp(128 + n2 + ((x + y) % 5 == 0 ? -45 : 0), 0, 255);
+            if ((x == 5 && y == 5) || (x == w / 3 && y == h / 3) || (x == w - 6 && y == h - 4))
+                px[0] = px[1] = px[2] = 255;
+            fwrite(px, 1, 3, f);
+        }
+    fclose(f);
+}
+
+static int develop_nr(const char *in, const char *out, int nr_idx, int chroma, int hp, size_t *peak) {
+    sl_gui_item_t *it;
+    int st;
+    new_sim(g_dir, menu1, 1);
+    if (sl_rt_init(&rt, &pf) != SL_OK) return -100;
+    it = sl_gui_find_item_mut(rt.gui, "low_light", "nr_strength"); if (it) it->value_index = nr_idx;
+    it = sl_gui_find_item_mut(rt.gui, "low_light", "chroma_nr"); if (it) it->value_index = chroma;
+    it = sl_gui_find_item_mut(rt.gui, "low_light", "hot_pixel"); if (it) it->value_index = hp;
+    st = run_idle() < 0 ? -101 : develop(in, out);
+    if (peak) *peak = rt.job_bytes_peak;
+    rt.cfg_dirty = 0;
+    sl_rt_shutdown(&rt);
+    return st;
+}
+
+static void test_nr_output(const char *root) {
+    fresh_dir(root, "nr_out");
+    put_noisy_ppm("NOISY.PPM", 96, 64);
+    CHECK(develop_nr("NOISY.PPM", "OFF1.JPG", 0, 0, 0, NULL) == SL_OK);
+    CHECK(develop_nr("NOISY.PPM", "OFF2.JPG", 0, 0, 0, NULL) == SL_OK);
+    CHECK(same_files("OFF1.JPG", "OFF2.JPG"));          /* control: identical settings, identical bytes */
+    CHECK(develop_nr("NOISY.PPM", "HP.JPG", 0, 0, 1, NULL) == SL_OK);   /* hot-pixel only */
+    CHECK(develop_nr("NOISY.PPM", "LUMA.JPG", 2, 0, 0, NULL) == SL_OK); /* luma only */
+    CHECK(develop_nr("NOISY.PPM", "CHROMA.JPG", 2, 1, 0, NULL) == SL_OK); /* luma + chroma */
+    CHECK(develop_nr("NOISY.PPM", "FULL.JPG", 2, 1, 1, NULL) == SL_OK);   /* default */
+    CHECK(!same_files("OFF1.JPG", "HP.JPG"));      /* hot-pixel toggle renders */
+    CHECK(!same_files("OFF1.JPG", "LUMA.JPG"));    /* luma NR renders */
+    CHECK(!same_files("LUMA.JPG", "CHROMA.JPG"));  /* chroma toggle renders */
+    CHECK(!same_files("CHROMA.JPG", "FULL.JPG"));  /* hot-pixel toggle renders with NR on */
+}
+
+static void test_nr_memory(const char *root) {
+    sl_config_t c;
+    size_t off_peak = 0, on_peak = 0, dn_bytes;
+    fresh_dir(root, "nr_mem");
+    put_noisy_ppm("NOISY.PPM", 96, 64);
+    sl_config_defaults(&c);
+    dn_bytes = sl_denoise_stream_workspace(96, 64, c.hot_pixel,
+                                           sl_config_chroma_nr(&c), sl_config_luma_nr(&c));
+    CHECK(develop_nr("NOISY.PPM", "M0.JPG", 0, 0, 0, &off_peak) == SL_OK);
+    CHECK(develop_nr("NOISY.PPM", "M1.JPG", 2, 1, 1, &on_peak) == SL_OK);
+    printf("NR memory: job arena off %lu B, on %lu B (+%lu B; streaming workspace %lu B)\n",
+           (unsigned long)off_peak, (unsigned long)on_peak,
+           (unsigned long)(on_peak - off_peak), (unsigned long)dn_bytes);
+    CHECK(dn_bytes > 0);
+    CHECK(on_peak > off_peak);
+    CHECK(on_peak - off_peak >= dn_bytes && on_peak - off_peak <= dn_bytes + 16);
+    CHECK(sim.arena_peak <= sim.ram_budget);
 }
 
 /* ---- 30D MPU key messages through the hardware-tested decoder ---- */
@@ -590,40 +822,69 @@ static void test_keys(void) {
 
 /* ---- genuine CR2 RAW jobs (SL_TEST_CR2) ---- */
 
-typedef struct { sl_film_stream_t *fs; sl_jpeg_encoder_t *enc; } ref_ctx_t;
-static int ref_emit(int y, const unsigned char *rgb, int w, void *u) {
-    (void)y;
-    sl_jpeg_rows(((ref_ctx_t *)u)->enc, rgb, w * 3, 1);
+typedef struct { uint8_t *buf; int w, h; } ref_cap_t;
+static int ref_capture(int y, const unsigned char *rgb, int w, void *u) {
+    ref_cap_t *c = (ref_cap_t *)u;
+    if (y < 0 || y >= c->h || w != c->w) return -1;
+    memcpy(c->buf + (size_t)y * w * 3, rgb, (size_t)w * 3);
     return 0;
 }
-static int ref_row(int y, const unsigned char *rgb, int w, void *u) {
-    return sl_film_stream_push(((ref_ctx_t *)u)->fs, y, rgb, w);
+static int ref_emit(int y, const unsigned char *rgb, int w, void *u) {
+    (void)y;
+    sl_jpeg_rows((sl_jpeg_encoder_t *)u, rgb, w * 3, 1);
+    return 0;
 }
 
-/* The engine's own stdio pipeline: sl_raw_develop_stream -> sl_film_stream (film + grain) ->
- * memory JPEG, with the profile file plus the cfg settings (apply 0: the bare profile). */
+/* The full-image reference for the streaming NR: the same gated sequence the runtime runs
+ * (hot-pixel if enabled, then chroma, then luma), using the engine's own filters. */
+static void reference_denoise(sl_image *img, const sl_profile_t *p, int hot_pixel) {
+    if (hot_pixel) sl_denoise_hotpixel(img, 48);
+    if (p->chroma_nr > 0) sl_denoise_chroma(img, p->chroma_nr);
+    if (p->luma_nr > 0) sl_denoise_luma(img, p->luma_nr, 24);
+}
+
+/* The engine's own stdio pipeline: sl_raw_develop_stream (captured) -> [NR] ->
+ * sl_film_stream (film + grain) -> memory JPEG, with the profile file plus the cfg
+ * settings (apply 0: the bare profile, without the config's NR). */
 static unsigned char *reference_jpeg(const char *cr2, int profile, const sl_config_t *cfg, int apply, size_t *len) {
     sl_cr2_meta_t m;
     sl_profile_t base, eff;
     sl_film_t film;
-    ref_ctx_t c;
+    sl_jpeg_encoder_t *enc = NULL;
+    sl_film_stream_t *fs = NULL;
+    unsigned char *full = NULL, *copy = NULL;
+    ref_cap_t cap;
     char p[512];
     const unsigned char *d;
-    unsigned char *copy = NULL;
-    int w;
+    int w, y;
     if (sl_cr2_parse_metadata(cr2, &m) != 0) return NULL;
     w = m.width * m.ljpeg.components;
     snprintf(p, sizeof(p), "%s/%s", PROFILE_DIR, sl_rt_profile_file(profile));
     if (sl_profile_load_file(&base, p) != 0) return NULL;
     if (apply) sl_config_build_effective_profile(cfg, &base, &eff); else eff = base;
     sl_film_compile(&film, &eff);
-    c.enc = sl_jpeg_begin(NULL, w, m.height, SL_RT_JPEG_QUALITY, NULL);
-    c.fs = sl_film_stream_new(w, m.height, &film, SL_RT_GRAIN_SEED, ref_emit, &c);
-    if (c.enc && c.fs && sl_raw_develop_stream(cr2, ref_row, &c) == 0 && sl_film_stream_finish(c.fs) == 0 &&
-        sl_jpeg_end(c.enc) && (d = sl_jpeg_data(c.enc, len)) && (copy = malloc(*len)))
-        memcpy(copy, d, *len);
-    sl_film_stream_free(c.fs);
-    sl_jpeg_free(c.enc);
+    full = (unsigned char *)malloc((size_t)w * (size_t)m.height * 3u);
+    if (!full) return NULL;
+    cap.buf = full; cap.w = w; cap.h = m.height;
+    if (sl_raw_develop_stream(cr2, ref_capture, &cap) == 0) {
+        if (apply) {
+            sl_image img;
+            img.w = w; img.h = m.height; img.data = full;
+            reference_denoise(&img, &eff, cfg->hot_pixel);
+        }
+        enc = sl_jpeg_begin(NULL, w, m.height, SL_RT_JPEG_QUALITY, NULL);
+        fs = sl_film_stream_new(w, m.height, &film, SL_RT_GRAIN_SEED, ref_emit, enc);
+        if (enc && fs) {
+            for (y = 0; y < m.height; y++)
+                if (sl_film_stream_push(fs, y, full + (size_t)y * w * 3, w) != 0) break;
+            if (y == m.height && sl_film_stream_finish(fs) == 0 && sl_jpeg_end(enc) &&
+                (d = sl_jpeg_data(enc, len)) && (copy = malloc(*len)))
+                memcpy(copy, d, *len);
+        }
+    }
+    free(full);
+    sl_film_stream_free(fs);
+    sl_jpeg_free(enc);
     return copy;
 }
 
@@ -687,6 +948,14 @@ static void test_cr2(const char *root, const char *cr2) {
     CHECK(run_idle() >= 0 && rt.last_job_id == id && rt.last_job_status == SL_OK);
     printf("CR2 job: arena %lu B, platform peak %lu B of %lu, %lu steps\n", (unsigned long)rt.job_bytes_peak,
            (unsigned long)sim.arena_peak, (unsigned long)budget, rt.steps);
+    printf("CR2 streaming NR workspace: %lu B\n",
+           (unsigned long)sl_denoise_stream_workspace(m.width * m.ljpeg.components, m.height,
+               rt.cfg.hot_pixel, sl_config_chroma_nr(&rt.cfg), sl_config_luma_nr(&rt.cfg)));
+    CHECK(sl_jpeg_footprint(m.width * m.ljpeg.components) <= 110000);
+    /* Combined memory gate: planar JPEG band (<=110 KB) + streaming NR workspace
+     * (~147.6 KB) + film stream (~11.3 KB) in the two per-job arenas. Measured 295832 B
+     * on host; the parts are additive, so a regression in any stage trips this. */
+    CHECK(rt.job_bytes_peak <= 304000);
     CHECK(sim.arena_peak <= budget && sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     sl_rt_shutdown(&rt);
 
@@ -714,9 +983,28 @@ static void test_cr2(const char *root, const char *cr2) {
     CHECK(!same_files("RAW1.JPG", "RAW2.JPG"));
     free(ref);
 
+    /* Streaming halation + bloom at full 30D dimensions: parity and bounded memory. */
+    new_sim(g_dir, NULL, 0);
+    sim.ram_budget = budget;
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    sl_config_defaults(&rt.cfg);
+    rt.cfg.halation = 1;
+    rt.cfg.bloom = 1;
+    rt.cfg_dirty = 0;
+    CHECK(develop("SAMPLE.CR2", "RAWSPAT.JPG") == SL_OK);
+    cfg = rt.cfg;
+    printf("CR2 halation+bloom: job arena %lu B, platform peak %lu B of %lu\n",
+           (unsigned long)rt.job_bytes_peak, (unsigned long)sim.arena_peak, (unsigned long)budget);
+    /* Same gate with both spatial stages: the effects arena adds O(width*radius). */
+    CHECK(rt.job_bytes_peak <= 466000);
+    CHECK(sim.arena_peak <= budget && sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     CHECK(develop("CUT.CR2", "CUT.JPG") == SL_ERR_CORRUPT && !exists("CUT.JPG"));   /* truncated RAW */
     CHECK(sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     sl_rt_shutdown(&rt);
+    ref = reference_jpeg(cr2, 0, &cfg, 1, &ref_len);
+    CHECK(ref && file_equals("RAWSPAT.JPG", ref, ref_len));   /* == engine streaming pipeline */
+    CHECK(!same_files("RAWSPAT.JPG", "RAW1.JPG"));           /* control: effects change output */
+    free(ref);
 
     new_sim(g_dir, NULL, 0);                         /* no positional reads: RAW refused, PPM still fine */
     sim.ram_budget = budget;
@@ -742,7 +1030,11 @@ int main(int argc, char **argv) {
     test_profile_table();
     test_settings_table();
     test_settings_persist(root);
+    test_spatial_output(root);
     test_settings_output(root);
+    test_denoise_equivalence();
+    test_nr_output(root);
+    test_nr_memory(root);
     test_keys();
     if (cr2 && *cr2) test_cr2(root, cr2);
     else printf("SL_TEST_CR2 not set: genuine RAW job tests skipped\n");

@@ -19,7 +19,7 @@
 #include "lj92.h"
 #include "raw_dev.h"
 
-#define SL_CR2SRC_WINDOW 4096u   /* compressed-input window, bytes */
+#define SL_CR2SRC_WINDOW 1024u   /* compressed-input window, bytes (>= REFILL_AT + 64) */
 #define SL_CR2SRC_HEADER 2048u   /* bytes of the raw segment read to find the LJ92 header */
 
 typedef struct {

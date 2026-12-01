@@ -109,10 +109,15 @@ self-review: `VERIFICATION.md` "Consolidated platform branches".
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
 - It develops genuine EOS 30D CR2s through the contract (`file_read_at`). The output is
   byte-identical to the engine's stdio pipeline.
-- It loads, shows, saves and applies the v2 configuration settings. Halation, bloom and NR are
-  saved but not yet rendered.
-- Results: 247 host checks with each of 4 CR2 fixtures, and 15/15 negative controls. The ARM
-  build under qemu-arm gives the same JPEGs as the host.
+- It loads, shows, saves and applies the v2 configuration settings. All configured effects are
+  rendered: bounded streaming luma/chroma NR and hot-pixel removal (`sl_denoise_stream`), then
+  per-pixel film, halation, bloom and grain in the arena-backed `sl_film_stream`.
+- Results: 442 host checks (473 with each of 4 CR2 fixtures), 22/22 runtime controls, and the
+  adapter's 188 checks with 12/12 controls. The ARM build under qemu-arm gives the same JPEGs as
+  the host, including a 30D RAW job with halation+bloom.
+- Memory measured: a 30D CR2 job is 296 KB (305 KB platform peak on host) with default settings
+  and 458 KB (467 KB peak) with halation+bloom. The NR workspace is 147.6 KB and the effects
+  arena 173 KB; both are O(width) / O(width * radius), never the full frame.
 - Everything runs on simulated platform services only. An offline EOS 30D adapter
   (`runtime/sl_30d.c`, `docs/PLATFORM_ADAPTER_30D.md`) now implements the v0.2 table over
   emulated display, input and memory services (storage stays disabled in the updater context;
@@ -120,7 +125,7 @@ self-review: `VERIFICATION.md` "Consolidated platform branches".
   View, RAW capture and exposure. 188 adapter checks, 12/12 adapter controls, `[HOST]` only; no
   camera adapter has run on hardware.
 
-Details: `VERIFICATION.md`, "One portable runtime".
+Details: `VERIFICATION.md`, "One portable runtime" and "Streaming halation and bloom in the runtime".
 
 **2026-12-01, CF file adapter over the evidenced FIO interface `[SRC]` `[HOST]`:** `runtime/sl_fio.c`
 implements the v0.2 file calls over the normal-operation Canon FIO shape and is wired into the

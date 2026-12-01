@@ -127,6 +127,30 @@ void sl_film_render_image(const sl_film_t *f, struct sl_image *img, uint32_t see
 
 /* ===================== streaming film renderer ===================== */
 
+#define SL_STREAM_ALIGN 8u
+
+static size_t stream_align(size_t n) {
+    return (n + (SL_STREAM_ALIGN - 1u)) & ~(size_t)(SL_STREAM_ALIGN - 1u);
+}
+
+static unsigned char *stream_align_ptr(unsigned char *p) {
+    uintptr_t v = (uintptr_t)p;
+    return (unsigned char *)((v + (SL_STREAM_ALIGN - 1u)) & ~(uintptr_t)(SL_STREAM_ALIGN - 1u));
+}
+
+static int stream_radius(int radius) {
+    return radius < 1 ? 1 : radius;
+}
+
+/* Take `bytes` from [*cursor, end), keeping the cursor 8-byte aligned. NULL when short. */
+static unsigned char *stream_take(unsigned char **cursor, unsigned char *end, size_t bytes) {
+    uintptr_t p = (uintptr_t)stream_align_ptr(*cursor);
+    uintptr_t e = (uintptr_t)end;
+    if (p > e || (size_t)(e - p) < bytes) return NULL;
+    *cursor = (unsigned char *)p + bytes;
+    return (unsigned char *)p;
+}
+
 typedef struct {
     int width, height, radius, win;
     int next_in;
@@ -159,9 +183,10 @@ struct sl_film_stream {
     int finished;
     int error;
     size_t peak;
+    unsigned char *owned;   /* non-NULL when this stream owns a heap block */
 };
 
-/* (peak accounting is tracked directly in stage_init and stream_new) */
+/* (peak accounting is the footprint computed by sl_film_stream_footprint) */
 
 static int stage_rgb_slot(sl_spatial_stage_t *st, int y) {
     int cap = st->radius + 1;
@@ -263,23 +288,24 @@ static int stage_finish(sl_spatial_stage_t *st) {
     return stage_emit_ready(st, st->height);
 }
 
-static void stage_free(sl_spatial_stage_t *st) {
-    if (!st) return;
-    free(st->rgb_ring);
-    free(st->hm_ring);
-    free(st->hm_scratch);
-    st->rgb_ring = NULL;
-    st->hm_ring = NULL;
-    st->hm_scratch = NULL;
+/* Bytes one spatial stage needs: RGB ring, horizontally-blurred mask ring and scratch. */
+static size_t stage_footprint(int width, int radius) {
+    size_t r = (size_t)stream_radius(radius);
+    size_t rgb_bytes = (r + 1u) * (size_t)width * 3u;
+    size_t hm_bytes = (2u * r + 1u) * (size_t)width;
+    return stream_align(rgb_bytes) + stream_align(hm_bytes) + stream_align((size_t)width);
 }
 
-static int stage_init(sl_spatial_stage_t *st, int width, int height, int radius,
-                      int mode, fx_t intensity, sl_film_stream_emit_fn emit, void *user) {
-    size_t rgb_bytes, hm_bytes;
+/* Carve one spatial stage from caller memory. Buffers are zeroed so a reused arena gives
+ * the same output as a fresh heap block. */
+static int stage_init_mem(sl_spatial_stage_t *st, int width, int height, int radius,
+                          int mode, fx_t intensity, sl_film_stream_emit_fn emit, void *user,
+                          unsigned char **cursor, unsigned char *end) {
+    size_t rgb_bytes, hm_bytes, scratch_bytes;
     memset(st, 0, sizeof *st);
     st->width = width;
     st->height = height;
-    st->radius = radius < 1 ? 1 : radius;
+    st->radius = stream_radius(radius);
     st->win = 2 * st->radius + 1;
     st->mode = mode;
     st->intensity = intensity;
@@ -287,14 +313,16 @@ static int stage_init(sl_spatial_stage_t *st, int width, int height, int radius,
     st->user = user;
     rgb_bytes = (size_t)(st->radius + 1) * (size_t)width * 3u;
     hm_bytes = (size_t)(2 * st->radius + 1) * (size_t)width;
-    st->rgb_ring = (unsigned char *)calloc(1, rgb_bytes);
-    st->hm_ring = (unsigned char *)calloc(1, hm_bytes);
-    st->hm_scratch = (unsigned char *)malloc((size_t)width);
-    if (!st->rgb_ring || !st->hm_ring || !st->hm_scratch) {
-        stage_free(st);
-        return -1;
-    }
-    st->peak = rgb_bytes + hm_bytes + (size_t)width;
+    scratch_bytes = (size_t)width;
+
+    st->rgb_ring = stream_take(cursor, end, rgb_bytes);
+    st->hm_ring = st->rgb_ring ? stream_take(cursor, end, hm_bytes) : NULL;
+    st->hm_scratch = st->hm_ring ? stream_take(cursor, end, scratch_bytes) : NULL;
+    if (!st->rgb_ring || !st->hm_ring || !st->hm_scratch) return -1;
+    memset(st->rgb_ring, 0, rgb_bytes);
+    memset(st->hm_ring, 0, hm_bytes);
+    memset(st->hm_scratch, 0, scratch_bytes);
+    st->peak = rgb_bytes + hm_bytes + scratch_bytes;
     return 0;
 }
 
@@ -344,29 +372,43 @@ static int hal_emit_cb(int y, const unsigned char *rgb, int width, void *user) {
     return stream_emit_final(s, y, (unsigned char *)rgb);
 }
 
+size_t sl_film_stream_footprint(int width, int height, const sl_film_t *film) {
+    size_t total;
+    (void)height;
+    if (width <= 0 || !film) return 0;
+    total = stream_align(sizeof(sl_film_stream_t));
+    total += stream_align((size_t)width * 3u);
+    if (film->p && film->p->halation_intensity > 0)
+        total += stage_footprint(width, fx_to_int(film->p->halation_radius));
+    if (film->p && film->p->bloom > 0)
+        total += stage_footprint(width, 4);
+    return total;
+}
+
 size_t sl_film_stream_peak_memory(const sl_film_stream_t *s) {
-    size_t p;
-    if (!s) return 0;
-    p = s->peak;
-    if (s->has_halation) p += s->hal.peak;
-    if (s->has_bloom) p += s->bloom.peak;
-    return p;
+    return s ? s->peak : 0;
 }
 
 void sl_film_stream_free(sl_film_stream_t *s) {
     if (!s) return;
-    if (s->has_halation) stage_free(&s->hal);
-    if (s->has_bloom) stage_free(&s->bloom);
-    free(s->row_scratch);
-    free(s);
+    if (s->owned) free(s->owned);
 }
 
-sl_film_stream_t *sl_film_stream_new(int width, int height, const sl_film_t *film,
-                                     uint32_t seed, sl_film_stream_emit_fn emit, void *user) {
+sl_film_stream_t *sl_film_stream_init(void *mem, size_t bytes, int width, int height,
+                                      const sl_film_t *film, uint32_t seed,
+                                      sl_film_stream_emit_fn emit, void *user) {
     sl_film_stream_t *s;
-    if (width <= 0 || height <= 0 || !film || !emit) return NULL;
-    s = (sl_film_stream_t *)calloc(1, sizeof *s);
-    if (!s) return NULL;
+    unsigned char *cursor, *end;
+    size_t need;
+    if (!mem || width <= 0 || height <= 0 || !film || !emit) return NULL;
+    if (((uintptr_t)mem & (SL_STREAM_ALIGN - 1u)) != 0) return NULL;
+    need = sl_film_stream_footprint(width, height, film);
+    if (need == 0 || bytes < need) return NULL;
+
+    s = (sl_film_stream_t *)mem;
+    memset(s, 0, sizeof *s);
+    cursor = (unsigned char *)mem + stream_align(sizeof *s);
+    end = (unsigned char *)mem + bytes;
     s->width = width;
     s->height = height;
     s->film = *film;
@@ -374,31 +416,39 @@ sl_film_stream_t *sl_film_stream_new(int width, int height, const sl_film_t *fil
     s->seed = seed;
     s->emit = emit;
     s->user = user;
-    s->peak = sizeof(*s);
-    s->row_scratch = (unsigned char *)malloc((size_t)width * 3u);
-    if (!s->row_scratch) { free(s); return NULL; }
-    s->peak += (size_t)width * 3u;
+    s->peak = need;
+    s->row_scratch = stream_take(&cursor, end, (size_t)width * 3u);
+    if (!s->row_scratch) return NULL;
+    memset(s->row_scratch, 0, (size_t)width * 3u);
+
     s->has_grain = (film->p && film->p->grain_intensity > 0);
     s->has_halation = (film->p && film->p->halation_intensity > 0);
     s->has_bloom = (film->p && film->p->bloom > 0);
     if (s->has_halation) {
-        int r = fx_to_int(film->p->halation_radius);
-        if (r < 1) r = 1;
-        if (stage_init(&s->hal, width, height, r, 0, film->p->halation_intensity,
-                       hal_emit_cb, s) != 0) {
-            sl_film_stream_free(s);
-            return NULL;
-        }
+        if (stage_init_mem(&s->hal, width, height, fx_to_int(film->p->halation_radius),
+                           0, film->p->halation_intensity, hal_emit_cb, s,
+                           &cursor, end) != 0) return NULL;
     }
     if (s->has_bloom) {
-        sl_film_stream_emit_fn b_emit = bloom_emit_cb;
-        void *b_user = s;
-        if (stage_init(&s->bloom, width, height, 4, 1, film->p->bloom,
-                       b_emit, b_user) != 0) {
-            sl_film_stream_free(s);
-            return NULL;
-        }
+        if (stage_init_mem(&s->bloom, width, height, 4, 1, film->p->bloom,
+                           bloom_emit_cb, s, &cursor, end) != 0) return NULL;
     }
+    return s;
+}
+
+sl_film_stream_t *sl_film_stream_new(int width, int height, const sl_film_t *film,
+                                     uint32_t seed, sl_film_stream_emit_fn emit, void *user) {
+    size_t bytes;
+    unsigned char *mem;
+    sl_film_stream_t *s;
+    if (width <= 0 || height <= 0 || !film || !emit) return NULL;
+    bytes = sl_film_stream_footprint(width, height, film);
+    if (bytes == 0) return NULL;
+    mem = (unsigned char *)malloc(bytes);
+    if (!mem) return NULL;
+    s = sl_film_stream_init(mem, bytes, width, height, film, seed, emit, user);
+    if (!s) { free(mem); return NULL; }
+    s->owned = mem;
     return s;
 }
 

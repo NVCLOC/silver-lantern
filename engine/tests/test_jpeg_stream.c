@@ -553,25 +553,19 @@ static void test_memory_consumption_by_height(void) {
         CHECK(pk == peak_after_first, "peak independent of height for same width");
         unlink(path); free(rgb);
     }
-    {
-        int mcu_w = (w + 15) & ~15;
-        size_t band = (size_t)16 * (size_t)w + 48u * (size_t)(mcu_w / 2);
-        printf("    baseline=%zu after=%zu expected~%zu\n", base, sl_jpeg_peak_memory(),
-               (size_t)(sizeof(void*)*16) + band);
-    }
+    printf("    baseline=%zu after=%zu expected~%zu\n", base, sl_jpeg_peak_memory(), sl_jpeg_footprint(w));
     CHECK(sl_jpeg_peak_memory() == peak_after_first, "peak stable across heights");
 
-    /* different width: peak tracks max(40*mcu_w band + sizeof) seen globally. */
+    /* different width: peak tracks the per-width footprint seen globally. */
     {
         size_t pk_before = sl_jpeg_peak_memory();
         int w2 = 512, h2 = 16; /* large width to exceed any prior peak in this run */
-        int mcu_w2 = (w2 + 15) & ~15;
         uint8_t *rgb=(uint8_t*)malloc((size_t)w2*h2*3);
         fill_gradient(rgb,w2,h2);
         sl_jpeg_write("/tmp/sl_jpeg_mem_wide.jpg",rgb,w2*3,w2,h2,80,NULL);
         size_t pk2 = sl_jpeg_peak_memory();
         CHECK(pk2 >= pk_before, "wider width peak >= before");
-        CHECK(pk2 >= 40u * (size_t)mcu_w2, "peak includes 16-row band for wide width");
+        CHECK(pk2 >= sl_jpeg_footprint(w2), "peak includes band for wide width");
         unlink("/tmp/sl_jpeg_mem_wide.jpg"); free(rgb);
     }
 }

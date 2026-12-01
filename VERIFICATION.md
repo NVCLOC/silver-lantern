@@ -976,6 +976,212 @@ Open items:
 - Camera-fit remains unmeasured (R-24). This change lowers the JPEG band but does not
   establish an on-camera memory budget.
 
+## Planar JPEG, streaming NR and film effects in the runtime (2026-12-01, 9fed738): host + emulation
+
+Merged from `integration/jpeg-runtime-consolidate` (9fed738). That branch updated the claims of
+"One portable runtime" in place; the earlier entries above are kept as recorded and its
+superseding claims, results and hashes are recorded here instead. Figures below are the
+branch's own run; the consolidated rerun is in "Embedded alpha architecture" at the end.
+
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| A genuine EOS 30D CR2 is developed through the contract table only. The job's JPEG is byte-identical to the engine's reference pipeline (streamed RAW -> the engine's full-image NR filters in the runtime's gated order -> `sl_film_stream` -> JPEG) with the same profile and settings, for the default settings and for Velvia 50 + contrast +2 + Filmic chosen in the GUI and persisted. Control: the bare profile without settings differs. | `[HOST]` | `make test` with `SL_TEST_CR2`: 473 checks pass for each of `IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963` (all `Canon EOS 30D`, 1798x2360 x2 components, 12 bits) |
+| RAW jobs stay cooperative and bounded. The first step develops exactly 16 rows and handles a dial event arriving during the job. The 30D frame takes 148 steps. | `[HOST]` | test_runtime `test_cr2` |
+| RAW memory comes from two platform arenas. For a 3596-wide 30D job with default settings the base arena is 284528 B (planar JPEG band ~100.6 KB + 147584 B streaming NR workspace + RAW ring + rows) and the film-stream arena is 11304 B: 295832 B job / 305496 B platform peak on host. With halation+bloom the stream arena is 173144 B: 457672 B job / 467336 B peak on host, and the ARM demo measured 457472 B / 465256 B. Under the 64 KB target the job is refused with `SL_ERR_NOMEM` and the UI keeps running. Tests and the demo grant a SIMULATED 512 KB. | `[HOST]` `[EMU]` | test_runtime `test_cr2` (memory gates 304000/466000), demo report |
+| Streaming NR (hot pixel -> chroma -> luma) uses 147584 B of the base arena at 3596 wide. It is `O(width)` (a few rows), independent of height, and its rows are byte-identical to the engine's full-image filters for every gating combination (63 cases, 3 sizes x 3 strengths). | `[HOST]` | `test_denoise_equivalence`, `test_cr2` |
+| A PPM job with halation and bloom enabled is byte-identical to the host engine's full-image render (`sl_film_render_image`) with the same effective profile, including the default Low Light trio. A genuine 30D CR2 with both enabled is byte-identical to the engine reference pipeline. Controls: enabling the effects changes the JPEG; disabling them changes it back. | `[HOST]` `[EMU]` | `test_spatial_output`, `test_cr2`; `make arm-run` compares the ARM RAW spatial JPEG byte-for-byte with the host's |
+| Without `SL_CAP_FILE_READ_AT`, RAW jobs return `SL_ERR_UNSUPPORTED` with no output, and PPM jobs still work. A CR2 cut mid-raw fails with `SL_ERR_CORRUPT`, no output, and everything released. | `[HOST]` | test_runtime `test_cr2` |
+| Each of the 14 settings matches its GUI option labels. Each survives GUI -> config -> storage -> restart -> GUI. Loading does not mark the config dirty. Control: GUI edits without a sync event save nothing. | `[HOST]` | `test_settings_table`, `test_settings_persist` |
+| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone, grain, halation and bloom; the Low Light trio (NR strength, chroma NR, hot pixel) changes it too. Control: identical settings give identical bytes. | `[HOST]` | `test_settings_output`, `test_nr_output` |
+| 30D MPU key messages (Quick Control Dial 0xAA, SET 0xA6) drive the GUI through the hardware-tested decoder, and the LCD equals a render of the model after each event. Control: an unrelayed code does nothing. | `[HOST]` | `test_keys` |
+| Negative controls: 22 of 22 runtime mutants are rejected (plus 12/12 adapter mutants). Eighteen are in the portable runtime: events/step, rows/step, job arena release, stream arena release, partial output, overwrite, live config slot, storage without caps, settings not shown, settings not saved, develop settings ignored, grain, halation/bloom, streaming NR, hot-pixel toggle, chroma NR, streaming hot-pixel threshold, streaming luma edge. Four are on the RAW path: read_at cap unchecked, input window not refilled, demosaic row below, maker-note WB. | `[HOST]` | `make controls` (18/18 without `SL_TEST_CR2`) |
+| armv5te soft-float build. No frame exceeds 1 KB of stack (worst: 920 B, GUI detail screen). `sl_runtime.o` and `sl_cr2src.o` reference no libc file I/O or allocator. Under qemu-arm the demo's three JPEGs, including the RAW one, are byte-identical to the host demo's. | `[EMU]` | `make arm`, `make arm-run`. Controls: `STACK_LIMIT=512` fails; a mutant with `fopen`/`fclose` is flagged by the libc filter |
+
+**Host verification.** Run in the isolated worktree `integration/jpeg-runtime-consolidate`,
+based on `master` `604b605`, consolidating the planar JPEG band (a66be46), streaming
+halation/bloom (8ae9f5e) and streaming NR (c2c869c) with the master runtime adapter and
+coexistence work. The main checkout's uncommitted work was excluded. Results:
+
+- engine: `tests/run` 158, `test_jpeg_stream` 654, `test_film_stream` 392, `test_film_jpeg`
+  154 and `test_jpeg_golden` 16 passed, 0 failed;
+- GUI: 636 passed;
+- runtime: 442 passed (473 with each of the 4 CR2s); `test_30d` 188 passed;
+- controls: 22/22 runtime mutants (18/18 without `SL_TEST_CR2`) and 12/12 adapter mutants;
+- coexist: 26/26 host and 26/26 armv5te under qemu-arm;
+- `make arm`: stack gate OK (worst 920 B, GUI detail screen), libc gate OK.
+
+Fixtures: `IMG_{8676,9013,9955,9963}.CR2`, kept outside Git under `artifacts/`.
+
+**Build/toolchain (reproducible):** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+under WSL (Ubuntu 24.04). `make arm`:
+
+- `libslruntime.a` `1a715d321d074daf6867f1b97042b9d18fa5bb989eb42ba9411c83a9c82d4445`
+  (text 110649 B);
+- `runtime_demo.elf` `eb2882ddf1eaba5e3fd305c7da3f00d87df6a520402286bc5b282cbc2fed8995`
+  (text 164468 B);
+- `build/arm/test_coexist.elf` `0600b850b1bdebaf2078b6c6bf112ef3af14f7dacac8cd8acc8524fae689e013`.
+
+### Self-review: imaging consolidation (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim is made. The CR2 facts (30D model tag, 1798x2360x2, 12 bits) come from the files themselves. The key decoder's dial/SET mapping is the existing hardware-tested one. The simulator's other control mapping stays labelled as a proposal. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses are used in the runtime. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Byte figures are measured on host and ARM. Step counts are counted. No timing claim is made. The 64 KB budget is the unmeasured target (R-24). |
+| 5 | Reversibility/brick safety | **Pass.** No firmware change, bootflag/NVRAM write or deployment. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Tests use real engine code, four genuine 30D CR2s, real files and real ARM binaries under qemu. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags match evidence | **Pass.** Only `[SRC]`/`[HOST]`/`[EMU]` claims are made. |
+
+### Streaming halation and bloom in the runtime (2026-12-01)
+
+**Scope.** Three streaming stages now share one job path: bounded NR/hot-pixel
+(`sl_denoise_stream`), then the engine's `sl_film_stream` (per-pixel film -> halation -> bloom ->
+grain), then the planar JPEG band. No effect was reimplemented and no photography feature was
+added.
+
+- **Engine.** `sl_film_stream_footprint()` reports the exact bytes; `sl_film_stream_init()`
+  carves the stream, row scratch and both radius rings from caller memory. `sl_film_stream_new()`
+  is a heap wrapper over the same initializer, so host and runtime run one implementation. A
+  reused arena is zeroed, so output does not depend on a previous job.
+- **Runtime.** A job uses two platform arenas: the base arena (planar JPEG band, profile, film,
+  input row, CR2 decoder, NR workspace) and a stream arena of exactly
+  `sl_film_stream_footprint()`. Raw rows enter the optional NR stage; its emitted rows enter the
+  film stream; the film stream emits JPEG rows after its radius delay. Finish runs in pipeline
+  order (NR tail, film tail, `sl_jpeg_end`). `sl_rt_step` still processes at most 16 input rows
+  per step.
+- **Configuration.** The GUI -> config -> `sl_config_build_effective_profile()` path is
+  unchanged. All configured effects are rendered; the former "saved but not rendered" log line
+  is gone because no setting is in that state.
+
+**Memory requirements (measured).**
+
+| Workload | Base arena | Stream arena | Job total | Platform peak |
+|---|---:|---:|---:|---:|
+| 30D CR2 3596x2360, default settings, host | 284528 B | 11304 B | 295832 B | 305496 B |
+| 30D CR2 3596x2360, default settings, ARM (derived) | 284448 B | 11224 B | 295672 B | 303376 B |
+| 30D CR2 3596x2360, halation+bloom (default 3 px radius), host | 284528 B | 173144 B | 457672 B | 467336 B |
+| 30D CR2 3596x2360, halation+bloom (default 3 px radius), ARM | 284408 B | 173064 B | 457472 B | 465256 B |
+
+The base arena is additive: 136944 B for the planar JPEG band/RAW path (a66be46) +
+147584 B streaming NR workspace (c2c869c) = 284528 B. The stream arena is
+`align(struct) + align(3*width) + sum(stage)`; a stage is
+`align((r+1)*3*width) + align((2r+1)*width) + align(width)`. It is independent of height, so a
+full 30D frame costs the same as a strip of the same width. A 512 KB simulated budget holds the
+spatial job; the documented 64 KB target still refuses it (R-24). The ARM default row is derived
+from the measured ARM effect row (465256 - (467336 - 305496)) and is labelled as derived.
+
+**Parity.** The runtime's PPM job with halation+bloom is byte-identical to
+`sl_film_render_image` (the engine's full-image render) for the same effective profile. The
+runtime's 30D CR2 job with both effects is byte-identical to the engine's
+`sl_raw_develop_stream -> sl_film_stream -> JPEG` pipeline. Under `qemu-arm`, `RAW_S2.JPG`
+(with halation+bloom) is byte-identical to the host demo's file. The engine test additionally
+checks heap-vs-arena equality and rejects a short or unaligned arena.
+
+**Self-review: streaming halation/bloom (2026-12-01)**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim. The 3596x2360 dimensions come from the genuine CR2 fixtures. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses touched. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Arena sizes are measured on host and ARM; no throughput claim. |
+| 5 | Reversibility/brick safety | **Pass.** Host/emulator only; no firmware, bootflag or persistent change. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Real engine code, four genuine 30D CR2s, real files, ARM binary under qemu; platform is a labelled simulation, so `[HOST]`/`[EMU]` only. |
+| 7 | Evidence tags match evidence | **Pass.** `[SRC]` `[HOST]` `[EMU]` only. |
+
+Open items:
+
+- Camera fit: a RAW job needs about 296 KB (458 KB with halation+bloom) against the unmeasured
+  64 KB target, and the library is ~111 KB of ARM text (R-24).
+- Camera storage (R-23).
+
+### RAW-to-JPEG memory reduction (2026-12-01, `perf/raw-jpeg-memory-232k`)
+
+**Scope.** One job arena, full-resolution 3596x2360 output from genuine EOS 30D CR2s. The
+target was the unmeasured 64 KB platform budget (R-24). The JPEG change is memory-only; the
+JPEG stream is byte-identical. This section measures the component in isolation; the
+consolidated job with NR and the film stream is in the table above (296 KB default,
+458 KB with halation+bloom).
+
+**What changed.**
+
+- `engine/src/jpeg.c`: the 16-row interleaved RGB band (`16 * width * 3`) became a planar
+  4:2:0 band: `Y[16*mcu_w]` + `Cb[8*cw]` + `Cr[8*cw]` as `uint8_t` with a +127 bias, plus a
+  `mcu_w*3` even-row RGB scratch, where `mcu_w = (width+15)&~15` and `cw = mcu_w/2`.
+  Total `27*mcu_w` bytes. The 8 KB output buffer became 1 KB. The chroma arithmetic, DCT,
+  quantization and Huffman path are unchanged; the bias is removed in `process_band` before
+  the DCT, so the encoded bytes are unchanged.
+- `runtime/sl_cr2src.h`: the compressed-input window is 1 KB (was 4 KB). `REFILL_AT` is 16 B
+  and one sample needs at most 8 stuffed bytes plus lookahead, so the smaller window is safe;
+  the four fixtures decode identically.
+- `runtime/sl_runtime.h`: the profile text cap is 512 B (was 2 KB); every shipped profile is
+  under 400 B.
+- `runtime/test_runtime.c`: regression gates lock the result in: `sl_jpeg_footprint(3596)` <=
+  110000 B, and after the streaming consolidation the whole 30D job <= 304000 B
+  (<= 466000 B with halation+bloom). The footprint gate fails against the old 48*width band.
+
+**Measured on genuine EOS 30D fixtures** (`[HOST]`, gcc 13.3.0 `-O2`, 64-bit):
+
+| Fixture | Job arena before | Job arena after | Platform peak before | Platform peak after |
+|---|---:|---:|---:|---:|
+| IMG_8676.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9013.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9955.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9963.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+
+ARM armv5te soft-float under qemu-arm: job arena 224032 B -> 136864 B, platform peak
+231816 B -> 144648 B. The ARM demo's three JPEGs are byte-identical to the host demo's.
+
+Breakdown of the 87,168 B reduction: band 75,408 B (172608 -> 97200), encoder header
+7,152 B (10576 -> 3424), CR2 window 3,072 B, profile text 1,536 B.
+
+**Output parity.** Before the change, the demo's `RAW_S2.JPG` for each fixture was hashed;
+after the change, the same profiles/settings produced the same bytes:
+
+| Fixture | `RAW_S2.JPG` SHA-256 (before = after) |
+|---|---|
+| IMG_8676.CR2 | `6e3b3233ec35ded6166c9013227662f7ad48251a4192762912f0918eed29ad01` |
+| IMG_9013.CR2 | `103d2d4b17ef48dbc272ecf9aa126d5437e68df21f1bcc89dbc3e364136fc42e` |
+| IMG_9955.CR2 | `5a86503fd881dafa869656db07c8da51ceaab0de6d2cc5c4c0354e10545d1e3c` |
+| IMG_9963.CR2 | `a9b6f052119a2f59888ab3c98334ee85113056d4d889c112e7ef9f6a5657a595` |
+
+A standalone old-vs-new encoder harness also produced identical JPEG files for widths
+1, 16, 17, 37, 64, 100 and 3596 with heights 1, 8, 16, 17, 21, 24, 48 and 2360, including
+the non-multiple-of-16 right edge and partial final bands. In the consolidated runtime
+`test_runtime` compares the job JPEG with the engine reference pipeline for all four
+fixtures and reports 473 checks, 0 failed (442 without a fixture). `engine/tests/test_jpeg_stream`
+is 654 passed and `test_jpeg_golden` 16/16 (odd width/height and padded MCU cases).
+
+**Why 64 KB is not reached.** Baseline JPEG with 4:2:0 needs the full 16x16 MCU in raster
+order. The byte-identical planar band alone is `24*mcu_w` = 86,400 B for Y+Cb+Cr at
+mcu_w=3600, before the even-row scratch, the 3-row 12-bit RAW ring (21,576 B), the encoder
+state (~3.4 KB), one developed RGB row (10,792 B) and the profile state. The practical
+in-memory floor for this stream is therefore about 125 KB. Reaching 64 KB requires a
+different JPEG stream (4:2:2 or multiple scans, which changes the bytes) or a
+storage-backed band; neither is part of this change. This is recorded as the R-24 floor.
+
+**Build/reproducibility.** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+8.2.2 under WSL (Ubuntu 24.04). Two clean `make arm` runs produced:
+
+- `libslruntime.a` `1a715d321d074daf6867f1b97042b9d18fa5bb989eb42ba9411c83a9c82d4445`
+  (text 110649 B, data 4 B, bss 5136 B);
+- `runtime_demo.elf` `eb2882ddf1eaba5e3fd305c7da3f00d87df6a520402286bc5b282cbc2fed8995`
+  (text 164468 B, data 2016 B, bss 237964 B).
+
+**Self-review (this change).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim; the fixture dimensions and bit depth come from the files. |
+| 2 | Function identities/addresses traced | **Pass.** No firmware address or register is used. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass.** Byte figures are measured on host and qemu-arm; no timing claim. The 64 KB target remains unmeasured on the camera. |
+| 5 | Reversibility/brick safety | **Pass.** No firmware, bootflag or persistent change. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Four genuine 30D CR2s, the engine pipeline, the real ARM binary under qemu-arm, and an old-vs-new encoder harness. The platform is still labelled SIMULATED. |
+| 7 | Evidence tags match evidence | **Pass.** `[HOST]`/`[EMU]` only. |
+
 ## Normal-boot architecture feasibility (2026-12-01, master): offline
 
 Method and evidence: `docs/NORMAL_BOOT_FEASIBILITY.md`. No camera access, no deployment, no

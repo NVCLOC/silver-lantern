@@ -321,17 +321,20 @@ Many naming aliases exist; canonical streaming path is `begin/rows|row/end`.
 Observed in `jpeg.c`:
 
 - Encoder struct allocated with `calloc(1, sizeof(*j))`.
-- Band is a 16-row **planar YCbCr 4:2:0** buffer of `16*width + 48*cw` bytes, where
-  `cw = mcu_w/2` and `mcu_w = (width + 15) & ~15`: Y `16*width` (u8), Cb and Cr
-  `8*cw` each (i16, so the full centered range −128..128 is kept), and `4*cw` i32
-  row sums used for exact 4:2:0 averaging and partial-band padding.
-- Peak tracked as `sizeof(*j) + 16*width + 48*cw`; global `g_jpeg_peak` updated on begin.
+- Band is a 16-row **planar YCbCr 4:2:0** buffer of `27*mcu_w` bytes, where
+  `mcu_w = (width + 15) & ~15` and `cw = mcu_w/2`: Y `16*mcu_w` (u8), Cb and Cr
+  `8*cw` each (u8, value +127 so the full centered range −127..128 is kept), and an
+  even-row RGB scratch of `3*mcu_w` used to form exact 4:2:0 pairs and to pad a
+  partial band from the last pixel row.
+- Peak tracked as `sizeof(*j) + 27*mcu_w` (1 KB output buffer); global `g_jpeg_peak`
+  updated on begin.
 - Output/file buffers and Huffman/DCT temporaries also exist; confirm full peak with
   allocator instrumentation on target.
 
 Rule of thumb from code shape: **O(width)**, not O(width*height). The band was
-previously 16 RGB rows (`48*width`); the planar form is 15.6% smaller end-to-end at
-3596 wide and byte-identical in output (`engine/tests/test_jpeg_golden.c`).
+previously 16 RGB rows (`48*width`); the planar form is 43.7% smaller at 3596 wide
+(172,608 → 97,200 B; footprint 183,184 → 100,624 B) and byte-identical in output
+(`engine/tests/test_jpeg_golden.c`, odd widths and partial bands included).
 
 ## 7. Configuration storage interface
 
@@ -454,7 +457,7 @@ simulator.h + preview.h + platform display/input
 | Component | Observed allocation shape | 3504-wide example | Camera implication |
 |---|---|---:|---|
 | `sl_image` RGB24 | `w*h*3` | 320x240 preview = 225 KB; 3504x2336 full = ~23.4 MB | Full-res RGB image does not fit camera RAM. |
-| JPEG encoder | `sizeof(encoder) + 16*width + 48*cw` (+ output buffers) | 3504 wide: 16*3504 + 48*1760 = ~139 KB band (was 16*3504*3 = ~164 KB) | Viable only as streaming encoder; avoid full image. |
+| JPEG encoder | `sizeof(encoder) + 27*mcu_w` (planar 4:2:0 band: Y 16*mcu_w + Cb 8*cw + Cr 8*cw + even-row RGB 3*mcu_w; 1 KB output) | mcu_w=3504: 27*3504 = ~92 KB + ~3.4 KB header | Streams one 16-row MCU band; output byte-identical to the earlier RGB band. |
 | RAW dev stream | `tile_h*width*sizeof(int)` + per-row `width*3` temp | tile_h=8: 8*3504*4 = ~110 KB + 10.3 KB row | Plausible if CR2 segment buffering is redesigned. |
 | RAW dev file | output `w*h*3` + tile buffer | ~23.4 MB + ~110 KB | Host-only/full-image path unsuitable on camera. |
 | CR2 tiled decode | `raw_length` compressed segment + `tile_h*width*sizeof(int)` | raw segment often several MB + ~110 KB | **Main blocker** for bounded on-camera decode. |
