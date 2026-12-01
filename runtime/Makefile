@@ -6,7 +6,9 @@
 #                  file adapter and arbiter objects, and the stack and libc gates
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
-#   make normal-input  normal-operation 30D key map: routing and custom-menu navigation
+#   make normal-input  normal-operation 30D key map: routing, custom-menu navigation,
+#                      MENU+SET visibility chord
+#   make normal-input-controls  mutants the chord checks must reject
 #   make interleave    Canon events injected at every SL preemption point (SL-015..018; ASan)
 #   make interleave-opt / interleave-controls / interleave-repro   the same at -O0/-O2/-O3/-Os /
 #                      its mutants / against the 4b97028 sources (must fail)
@@ -96,6 +98,9 @@ probe: $(HOST)/resource_probe
 normal-input: $(HOST)/test_input_30d
 	./$(HOST)/test_input_30d
 
+normal-input-controls: $(HOST)/test_input_30d
+	bash controls_input_30d.sh
+
 # Normal-operation lifecycle conformance: the 30D adapter (normal services, mounted emulated
 # card), the real policy and the real runtime; event ordering, hidden idle, preemption inside
 # sl_rt_init, resource ownership and synchronous termination.
@@ -163,6 +168,7 @@ controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_inp
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh
+	bash controls_input_30d.sh
 	bash controls_integrated.sh
 	bash controls_lifecycle.sh
 
@@ -226,4 +232,4 @@ clean:
 
 .PHONY: all test integrated controls demo arm arm-run coexist coexist-controls coexist-arm-run \
         interleave interleave-opt interleave-controls interleave-repro probe \
-        lifecycle lifecycle-controls clean
+        lifecycle lifecycle-controls normal-input normal-input-controls clean

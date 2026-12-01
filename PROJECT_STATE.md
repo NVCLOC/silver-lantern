@@ -76,6 +76,11 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `runtime/sl_input_30d.c` encodes the map; `tools/normal_input_check.py` re-derives it and
   rejects 7/7 mutants; `runtime/test_input_30d.c` drives the real policy and GUI from raw
   classes. Details: `docs/NORMAL_INPUT_30D.md`.
+- The MENU+SET visibility gesture is recognised in `sl_input_30d.c`: one toggle per overlap,
+  either button order, no repeat while held, re-armed by a release. Held state is a gated
+  capability (`SL_30D_KEY_STATE_UNAVAILABLE` is the 30D default) because the evidenced key
+  path has no MENU/SET release, so the camera path stays unchanged (R-56). Host tests cover
+  orders, repeats, release ordering and accidental activation; 7/7 mutants rejected.
 
 **2026-12-01, normal-boot feasibility: no supported architecture today `[RE]`, offline.**
 The startup lifecycle itself is now `[EMU]`-validated against Canon's real code, conditional

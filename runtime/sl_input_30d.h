@@ -37,4 +37,53 @@ typedef struct {
  * are passed to Canon by the caller. */
 sl_30d_key_t sl_30d_classify_key(int code, int param);
 
+/* ---- MENU+SET visibility chord ---- */
+
+#define SL_30D_CHORD_MENU 0xA0   /* MENU in normal operation: Canon's own map [RE]      */
+#define SL_30D_CHORD_SET  0xA6   /* SET: Canon's map [RE], hardware-tested in updater   */
+
+/* What the layer knows about a chord key being physically held.  The normal-operation key
+ * path delivers a class per press and no distinct release class for MENU (0xA0) or SET
+ * (0xA6): Canon's map gives each a single event, only 0xA7/0xA8 are evidenced press/release
+ * pairs, and the updater key log did not record whether SET sends one or two messages per
+ * press (docs/SL_INPUT.md H5).  A chord needs the held state, so the source is an explicit
+ * capability rather than an assumption:
+ *
+ *   UNAVAILABLE  the evidenced default.  Chord recognition is off and reports nothing.
+ *   AVAILABLE    the caller has a proven press/release source and reports transitions.
+ *
+ * Closing the gate changes no ordinary MENU, SET, dial or shutter behaviour. */
+typedef enum {
+    SL_30D_KEY_STATE_UNAVAILABLE = 0,
+    SL_30D_KEY_STATE_AVAILABLE = 1
+} sl_30d_key_state_t;
+
+typedef enum {
+    SL_30D_CHORD_NONE = 0,   /* no visibility change                                  */
+    SL_30D_CHORD_TOGGLE = 1  /* one MENU+SET overlap: toggle SL visibility exactly once */
+} sl_30d_chord_event_t;
+
+typedef struct {
+    sl_30d_key_state_t key_state;   /* gate, fixed by sl_30d_chord_init             */
+    unsigned held;                  /* chord bits currently down                    */
+    int fired;                      /* toggle already reported for this overlap     */
+} sl_30d_chord_t;
+
+/* Prepare a detector.  Pass UNAVAILABLE unless a press/release source for MENU and SET has
+ * been established in this context; UNAVAILABLE is the evidenced 30D default.  An unknown
+ * value also fails closed to UNAVAILABLE. */
+void sl_30d_chord_init(sl_30d_chord_t *c, sl_30d_key_state_t key_state);
+
+/* 1 when the detector may recognise the gesture, 0 when it is gated off (or NULL). */
+int sl_30d_chord_enabled(const sl_30d_chord_t *c);
+
+/* Report one MENU (SL_30D_CHORD_MENU) or SET (SL_30D_CHORD_SET) transition from the state
+ * source: `pressed` nonzero = now down, 0 = now up.  Returns SL_30D_CHORD_TOGGLE exactly
+ * once per overlap of the two keys, whichever went down first; auto-repeat presses while
+ * both stay down do not repeat, and only a release that ends the overlap arms the next
+ * toggle.  Any other class is ignored without touching state.  Gated off or NULL returns
+ * SL_30D_CHORD_NONE.  Ordinary key events are not consumed or altered here: the caller
+ * still routes the classified MENU/SET event as before. */
+sl_30d_chord_event_t sl_30d_chord_update(sl_30d_chord_t *c, int code, int pressed);
+
 #endif /* SL_INPUT_30D_H */

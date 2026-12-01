@@ -2786,3 +2786,58 @@ The test links the 30D adapter over the emulated LCD/keys/reserve plus the emula
 Open: no loader for a normal camera context (P09/P10/U05 remain BLOCKED); the readiness, key,
 capture and power hooks remain integration contracts (SL-019/R-32); concurrent storage stays
 withheld (R-29); the RAM/code budget is still the emulated target (R-24).
+
+## MENU+SET visibility chord (2026-12-01, `input/menu-set-chord-90f0`): offline
+
+Method and scope: `runtime/sl_input_30d.[ch]` grows a MENU+SET chord recogniser in the
+normal-operation input layer; `runtime/test_input_30d.c` drives it, the real coexist policy
+and the real GUI model; `runtime/controls_input_30d.sh` mutates the recogniser. No camera
+access, no firmware change, no deployment, no write of any kind. Everything below is
+`[SRC]`/`[HOST]`; the press/release source is a host model, not a 30D measurement.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| MENU+SET toggles SL visibility exactly once per overlap, whichever key goes down first | `runtime/test_input_30d.c`: both orders through the recogniser; `PASS: 0 failing checks` | `[SRC]` `[HOST]` |
+| Auto-repeat while both keys stay down does not toggle again; a release arms the next overlap and releases in either order are inert | 64 repeat presses counted to zero extra toggles; both release orderings and a re-press of the second key | `[SRC]` `[HOST]` |
+| A lone MENU or SET press, a dial, a button, a hardware/status or unknown class never activates the chord, and non-chord classes do not disturb an overlap | 32 lone-key cycles, six non-chord classes mid-overlap, unpaired releases | `[SRC]` `[HOST]` |
+| The chord is gated on a MENU/SET held-state source; the evidenced default is unavailable, an unknown source fails closed, and a gated detector touches no state | `SL_30D_KEY_STATE_UNAVAILABLE`, value 7 and a zeroed detector all report nothing; `c.held == 0 && c.fired == 0` | `[SRC]` `[HOST]` |
+| Ordinary MENU, SET, dial and shutter behaviour is unchanged | existing class/routing/menu checks stay green: `test_runtime` 452, `test_30d` 502, `test_cf` 542, `test_integrated` 1342, 0 failed; `test_input_30d` 259 checks, 0 failing | `[SRC]` `[HOST]` |
+| The recogniser's toggle drives the real policy: `WAIT_CANON` ignores it, `BACKGROUND`/`FOREGROUND` flip once per overlap, a half shutter returns the screen and release does not undo it | `chord_apply` calls `sl_cx_notify(SL_CX_EV_TOGGLE)`; policy state checked at each step | `[SRC]` `[HOST]` |
+| Seven chord mutants are rejected: gate ignored, first key alone, held repeat, no re-arm, MENU-first-only, unrelated class clearing the overlap, unknown source opened | `make normal-input-controls`: `7/7 mutants rejected` | `[SRC]` `[HOST]` |
+| The new code adds no ARM stack frame | `make arm`: `sl_30d_chord_init/enabled/update` 0 B; stack budget still 920 B worst case (GUI render) | `[SRC]` `[HOST]` |
+
+Commands (WSL, `runtime/` unless noted): `make normal-input` → `PASS: 0 failing checks`;
+`make normal-input-controls` → `7/7 mutants rejected`; `make test` → the four suites above;
+`make controls` → 18/18, 15/15, 34/34, 7/7 and 15/15 mutants rejected; `make coexist` → `PASS`;
+`make arm` → stack and libc gates OK, `libslruntime.a` text 119,657 B. Toolchain: gcc 13.3.0
+(Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009.
+
+Hashes (SHA-256, full):
+
+```
+a9aeea06780acd0e32277ecb647461267eab4a4a40938993dbd1019b5100df8d  runtime/sl_input_30d.c
+410b7a641e6a7a9eb1888399054b365bab6916d2f80020bc0bc0d8d2868c3c25  runtime/sl_input_30d.h
+b72a975742df4ff969c2a73f17fd380a979203f01b9b1614680c7901628c1256  runtime/test_input_30d.c
+62c507d0ddc1d45d4b0ed10bab0ca91047a93410b073c94b93104ba51a5fac56  runtime/controls_input_30d.sh
+fb56cfd07c75d4fec22d30177b9ac82e3d522058c83fd12c0712c32b5efb1540  runtime/Makefile
+4ba0343d7a6d75fdf90babacf3ba3ada6bb089fd0e02ce40b4d593760b7a0834  runtime/build/host/test_input_30d
+1eb02478a8ab3732aaea8f0ea0c70aab4e918aec0b8902675b9c6e120a386af9  runtime/build/arm/libslruntime.a
+```
+
+### Self-review: MENU+SET chord (AGENTS.md checklist)
+
+Lead self-review; no subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** MENU `0xA0` and SET `0xA6` are Canon's own normal-operation map (`[RE]`/`[EMU]`, `docs/NORMAL_INPUT_30D.md`); SET is hardware-tested in the updater. No release state is assumed: the gate is closed by default. |
+| 2 | Identities and addresses traced | **Pass.** No new address; the chord uses the already-traced classes. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing claim; ARM frames measured at 0 B. |
+| 5 | Reversibility / brick safety | **Pass.** Host and cross-compile only; no camera, card, flash, NVRAM or bootflag access. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real recogniser, policy and GUI model; the Canon side and the press/release source are labelled models. Seven mutants prove each chord guard can fail. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-56 (no evidenced MENU/SET held-state source; the chord stays gated off on the 30D),
+R-34 (normal-operation names are `[RE]`, not recorded), R-17 (MENU still unknown in the
+updater), R-14/R-20 (no loader or MPU session resume), R-24 (no RAM/stack context).

@@ -6,7 +6,7 @@ rear Quick Control Dial and SET (`docs/SL_INPUT.md` §6, §11) stays the only ha
 result.
 **Date:** 2026-12-01
 **Files:** `tools/normal_input_check.py`, `runtime/sl_input_30d.h`, `runtime/sl_input_30d.c`,
-`runtime/test_input_30d.c`, `runtime/Makefile`.
+`runtime/test_input_30d.c`, `runtime/controls_input_30d.sh`, `runtime/Makefile`.
 
 ## 1. Question and answer
 
@@ -105,6 +105,37 @@ command handler sets `2`, `4` and `1` respectively (emulated, §4).
 `0xFF822E84` before `0xFF81B8A4`; their generic-map entries (`0xA2`, `0xA5`, `0xAC`) are
 therefore not on this MainCtrl path. The tool checks both the jump table and the default.
 
+### 3.1 MENU+SET visibility chord
+
+A MENU+SET overlap is the gesture that opens or closes Silver Lantern: one toggle per
+overlap, whichever key goes down first. `sl_30d_chord_update()` owns only the recognition
+state; it never consumes or rewrites the ordinary MENU/SET event, so dials, SET, MENU and the
+shutter keep their existing routing.
+
+| Transition | Result |
+|---|---|
+| MENU down, then SET down (or SET down, then MENU down) | one `SL_30D_CHORD_TOGGLE` |
+| another MENU/SET press while both stay down (auto-repeat) | nothing |
+| release either key | nothing; the next overlap may toggle again |
+| re-press the second key while the first is still held | one toggle (a new overlap) |
+| MENU or SET alone, however many presses | nothing |
+| a dial, button, hardware/status or unknown class | ignored; an overlap in progress is unaffected |
+
+**The gate.** The MPU path delivers a class per press and **no distinct release class** for
+MENU (`0xA0`) or SET (`0xA6`): Canon's map gives each one event, only `0xA7`/`0xA8` are
+evidenced press/release pairs, and the updater log did not record whether SET sends one or
+two messages per press (`docs/SL_INPUT.md` H5). Held state is therefore not available from
+the evidenced key path, and the detector refuses to guess it:
+
+- `SL_30D_KEY_STATE_UNAVAILABLE` (the 30D default) — recognition is off, updates report
+  nothing and touch no state. Ordinary MENU, SET, dial and shutter behaviour is unchanged.
+- `SL_30D_KEY_STATE_AVAILABLE` — only for a caller that has a proven press/release source;
+  it reports each MENU/SET transition with `sl_30d_chord_update()`. Any other value fails
+  closed to `UNAVAILABLE`.
+
+The host test models that source directly. No normal-operation source has been evidenced on
+the 30D, so the live adapter must stay gated until one is (R-56).
+
 ## 4. Validation
 
 `tools/normal_input_check.py` re-derives the path and runs Canon's real code under Unicorn:
@@ -142,11 +173,20 @@ RESULT: PASS
 - the shutter always passes and moves the policy to `YIELD`;
 - the GUI opens tile 2, moves to item 1, enters the detail page, and backs out to TILE then
   HOME using only decoded `0xAA`/`0xA6`/`0xA0` events; INFO, PLAY and the 10-position
-  selector do not move it.
+  selector do not move it;
+- the chord checks cover both button orders, 64 repeat presses while held, both release
+  orderings, a re-press of the second key, lone-key and non-chord class sequences, the
+  closed gate, an unknown state source, and a real policy toggle in, out and after a shutter
+  interruption.
 
-Result: `PASS: 0 failing checks` (188 adapter checks and 224 runtime checks remain green;
-`make controls` still rejects all 12 adapter mutants; `make coexist` and
-`make coexist-arm-run` pass).
+Result: `PASS: 0 failing checks`. `make controls` rejects every mutant set
+(18 + 15 + 34 + 7 + 15); `make coexist` and `make coexist-arm-run` pass; `make arm`
+cross-compiles the new functions with 0-byte frames (stack budget unchanged).
+
+`runtime/controls_input_30d.sh` (`make normal-input-controls`) rejects seven chord mutants:
+the press-state gate ignored, the first key alone toggling, a held repeat toggling again, a
+release not re-arming, MENU-first-only, an unrelated class clearing the overlap, and an
+unknown state source opened instead of failing closed. Result: `7/7 mutants rejected`.
 
 The test also exposed a real defect in `sl_coexist.c`: the gated `poll_input_event`
 dereferenced its timestamp pointer unconditionally, unlike `sl_30d.c` and `sl_simpf.c`.
@@ -160,6 +200,7 @@ It now guards the pointer. That is the only behavioural change to existing code.
 | `0xA9` is a dial; that it is the Main Dial is inferred | A resident SL that takes `0xA9` as navigation in `FOREGROUND` mirrors Canon's own next/previous map, but the physical identity is not observed. |
 | `0xA3`'s ten positions are not identified | The 10 positions match the mode dial, but no string or hardware record names it. The repeat timer on events `0x32..0x39` is also consistent with a held navigation control. |
 | `0xA7`/`0xA8` and the guarded buttons are unlabelled | Their event numbers are evidenced; their names are not. |
+| No press/release state for MENU or SET | The chord needs a source the evidenced key path does not provide, so it is gated off by default (R-56). The host tests model the source; a camera source and overlap timing are unproven. |
 | `0xAE`/`0xAF` look like shutter/status signals but are not proven | The decoder leaves them `HARDWARE` and never maps them to `SL_INPUT_SHUTTER_*`; shutter handling in the host model is fed a logical event, as before. |
 | Emulation stubs Canon's kernel/GUI | Timing, semaphore and stack behaviour are not measured here (R-16, R-24). |
 | No loader for the concurrent context | This map is a required input to that work, not a runtime that can run on the camera (R-14, R-20). |
@@ -168,10 +209,10 @@ It now guards the pointer. That is the only behavioural change to existing code.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** All addresses are from the 30D 1.0.6 image; the Quick Control Dial and SET hardware results are the updater runs in `docs/SL_INPUT.md`; every normal-operation name is labelled `[RE]`. No family assumption is used. |
+| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** All addresses are from the 30D 1.0.6 image; the Quick Control Dial and SET hardware results are the updater runs in `docs/SL_INPUT.md`; every normal-operation name is labelled `[RE]`. No family assumption is used. The chord's press/release source is not assumed: it is explicitly unavailable unless a proven source is supplied. |
 | 2 | Identities, addresses and register meanings traced | **Pass.** `tools/normal_input_check.py` re-derives each table, handler, event, command and mode string from the image on every run. |
 | 3 | Related-model carry-over labelled | **Pass.** No other body is used. |
-| 4 | Performance estimates measured or labelled | **Pass.** No performance claim. |
+| 4 | Performance estimates measured or labelled | **Pass.** No performance claim; `make arm` shows 0-byte frames for the chord functions. |
 | 5 | Reversibility / brick safety | **Pass.** Host and Unicorn only; nothing is written to a camera, card, flash or NVRAM. |
 | 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon code under Unicorn, real policy and GUI model; the Canon side of the host test is the labelled model. No tag above `[HOST]`/`[EMU]`. |
 | 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[HOST]` only; no `[EXEC]`/`[FEAT]` for this context. |
@@ -180,7 +221,7 @@ It now guards the pointer. That is the only behavioural change to existing code.
 
 ```sh
 python3 tools/normal_input_check.py <item1_MAIN_FIRMWARE.bin>
-cd runtime && make normal-input
+cd runtime && make normal-input normal-input-controls
 cd runtime && make test controls coexist coexist-arm-run arm
 ```
 

@@ -8,7 +8,9 @@
  *   2. QCD/SET/MENU navigation reaches the GUI in the right order;
  *   3. MENU, INFO, PLAY, the Main Dial, hardware/status classes and unknown classes are
  *      left to Canon when Canon owns the screen, and the shutter always yields;
- *   4. the custom menu opens, moves, enters a detail page and backs out on those events.
+ *   4. the custom menu opens, moves, enters a detail page and backs out on those events;
+ *   5. the MENU+SET visibility chord fires once per overlap in either order, not on
+ *      repeats or releases, and never when its press/release source is gated off.
  *
  * Host only: the "Canon side" here is the policy model, not a camera.  GPLv2.
  */
@@ -224,10 +226,228 @@ static void test_menu(void) {
     CHECK(app.screen == SL_GUI_SCREEN_HOME && app.home_focus == 2);
 }
 
+/* ---- 4. MENU+SET visibility chord ---- */
+
+static int chord(sl_30d_chord_t *c, int code, int pressed) {
+    return sl_30d_chord_update(c, code, pressed) == SL_30D_CHORD_TOGGLE;
+}
+
+/* One visibility toggle per overlap, whichever key went down first, and none on release. */
+static void test_chord_orders(void) {
+    sl_30d_chord_t c;
+
+    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
+    CHECK(sl_30d_chord_enabled(&c));
+
+    /* MENU first. */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));       /* repeat while both stay down */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));       /* second key released first */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(c.held == 0 && c.fired == 0);
+
+    /* SET first. */
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));      /* first key released first */
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(c.held == 0 && c.fired == 0);
+}
+
+/* Auto-repeat does not re-fire; releasing the overlap arms exactly one more toggle. */
+static void test_chord_repeats(void) {
+    sl_30d_chord_t c;
+    int i, n = 0;
+
+    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
+
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
+    for (i = 0; i < 64; i++)
+        n += chord(&c, SL_30D_CHORD_MENU, 1) + chord(&c, SL_30D_CHORD_SET, 1);
+    CHECK(n == 0);
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+
+    /* Both release orderings, each followed by a fresh overlap that must fire once. */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+
+    /* A deliberate second press of the second key, while the first is still held, is a
+     * new overlap and toggles again; a stray release is not a gesture. */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));      /* already up */
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));       /* already up */
+}
+
+/* A lone MENU or SET, a dial, a button or a hardware class is not a chord. */
+static void test_chord_accidents(void) {
+    sl_30d_chord_t c;
+    int i, n = 0;
+
+    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
+
+    for (i = 0; i < 32; i++) {
+        n += chord(&c, SL_30D_CHORD_MENU, 1);
+        n += chord(&c, SL_30D_CHORD_MENU, 0);
+        n += chord(&c, SL_30D_CHORD_SET, 1);
+        n += chord(&c, SL_30D_CHORD_SET, 0);
+    }
+    CHECK(n == 0);
+    CHECK(c.held == 0 && c.fired == 0);
+
+    /* Other classes neither toggle nor disturb an overlap in progress. */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    n = 0;
+    n += chord(&c, 0xA9, 1);                      /* Main Dial */
+    n += chord(&c, 0xAA, 1);                      /* Quick Control Dial */
+    n += chord(&c, 0xA7, 1);                      /* momentary button */
+    n += chord(&c, 0xA8, 1);
+    n += chord(&c, 0xAE, 1);                      /* hardware/status class */
+    n += chord(&c, 0xB1, 1);                      /* unmapped class */
+    n += chord(&c, 0x00, 1);
+    CHECK(n == 0);
+    CHECK(chord(&c, SL_30D_CHORD_SET, 1));        /* MENU was still held */
+    CHECK(!chord(&c, 0xAA, 0));                   /* non-chord release is inert */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+
+    /* A release without a press does not arm anything. */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));       /* SET was not down */
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(c.held == 0 && c.fired == 0);
+}
+
+/* The state source is a capability: closed means no recognition and no state change. */
+static void test_chord_gate(void) {
+    sl_30d_chord_t c;
+
+    sl_30d_chord_init(&c, SL_30D_KEY_STATE_UNAVAILABLE);
+    CHECK(!sl_30d_chord_enabled(&c));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));       /* both "held", still gated */
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
+    CHECK(c.held == 0 && c.fired == 0);
+    CHECK(sl_30d_chord_update(NULL, SL_30D_CHORD_SET, 1) == SL_30D_CHORD_NONE);
+
+    sl_30d_chord_init(&c, (sl_30d_key_state_t)7);  /* no such source: fail closed */
+    CHECK(!sl_30d_chord_enabled(&c));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+
+    memset(&c, 0, sizeof(c));                     /* an unprepared detector is gated too */
+    CHECK(!sl_30d_chord_enabled(&c));
+    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
+    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+}
+
+/* The recogniser drives the real policy's existing visibility gesture. */
+static int chord_apply(sl_cx_t *cx, sl_30d_chord_t *c, int code, int pressed) {
+    if (sl_30d_chord_update(c, code, pressed) != SL_30D_CHORD_TOGGLE) return 0;
+    sl_cx_notify(cx, SL_CX_EV_TOGGLE);
+    return 1;
+}
+
+static void test_chord_visibility(void) {
+    sl_cx_t cx;
+    sl_platform_t pf;
+    sl_30d_chord_t c;
+    int i, n = 0;
+
+    memset(&pf, 0, sizeof(pf));
+    sl_cx_init(&cx, &pf);
+    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
+    CHECK(cx.state == SL_CX_WAIT_CANON);
+
+    /* Recognised, but the policy ignores a gesture before Canon is ready. */
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
+    CHECK(cx.state == SL_CX_WAIT_CANON);
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
+
+    sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
+    CHECK(cx.state == SL_CX_BACKGROUND);
+
+    /* MENU then SET opens; repeats and releases do nothing. */
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
+    CHECK(cx.state == SL_CX_FOREGROUND);
+    for (i = 0; i < 16; i++)
+        n += chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1) +
+             chord_apply(&cx, &c, SL_30D_CHORD_SET, 1);
+    CHECK(n == 0);
+    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
+    CHECK(cx.state == SL_CX_FOREGROUND);
+
+    /* Ordinary dial and SET still behave while not in a chord. */
+    CHECK(feed(&cx, 0xAA, 2) == 2);
+    CHECK(feed(&cx, 0xA6, 0) == 1);
+
+    /* SET then MENU closes exactly once. */
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
+    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
+    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
+    CHECK(cx.state == SL_CX_BACKGROUND);
+
+    /* In BACKGROUND, ordinary MENU, SET and dials are Canon's. */
+    CHECK(feed(&cx, 0xA0, 1) == 0);
+    CHECK(feed(&cx, 0xA6, 0) == 0);
+    CHECK(feed(&cx, 0xAA, 2) == 0);
+    CHECK(cx.state == SL_CX_BACKGROUND);
+
+    /* A shutter press during an overlap takes the screen and is not undone on release. */
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
+    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
+    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_HALF) == 0);
+    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
+    CHECK(cx.state == SL_CX_BACKGROUND);
+
+    /* A new overlap after the interruption toggles back on. */
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
+    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
+    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
+    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
+    CHECK(cx.state == SL_CX_FOREGROUND);
+}
+
 int main(void) {
     test_map();
     test_routing();
     test_menu();
+    test_chord_orders();
+    test_chord_repeats();
+    test_chord_accidents();
+    test_chord_gate();
+    test_chord_visibility();
     printf("%s: %d failing checks\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }
