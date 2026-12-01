@@ -1,4 +1,4 @@
-﻿# VERIFICATION
+# VERIFICATION
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
@@ -1169,3 +1169,68 @@ from (as in `release/host/`) and `source_tree_sha256` names the exact inputs.
 Open: R-23 (no storage in any SL camera context), R-24 (no proven camera RAM/code/stack
 context; this image is not sized for the 8 KiB reserve), R-26 (the packed 4bpp nibble-to-colour
 mapping is still an unverified adapter convention).
+## Embedded alpha integration build (2026-12-01): offline executable target
+
+Method and scope: `runtime/alpha_integration.c` links the portable runtime, the EOS 30D
+Platform Contract v0.2 adapter (`runtime/sl_30d.c`), the portable GUI, the hardware-tested
+MPU key decoder and the **SIMULATED** service body (`runtime/sl_30d_emu.c`) into one
+acceptance executable. `tools/alpha_integration.py` runs the gates;
+`docs/ALPHA_INTEGRATION.md` is the inventory, service ledger and acceptance checklist.
+Photography is frozen by `docs/PHOTOGRAPHY_FREEZE.sha256` (35 files). No camera, FIR/BIN,
+bootflag, flash or card write path is present. Everything below is `[SRC]` `[HOST]` `[EMU]`.
+
+Recorded build: branch `integration/embedded-alpha-e7b3`, commit
+`b154f1919e1ac7a7bb0a8433e834844e1e91c03d` (clean tracked tree), source date epoch
+`1796150107`. Manifest: `release/alpha/v0.1.0-alpha-embedded/ALPHA_MANIFEST.json`.
+Toolchain: gcc 13.3.0 (Ubuntu 24.04), arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2,
+Python 3.12.3.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The alpha target builds and runs on the host | `make -C runtime alpha`: 48 gate checks, 0 failed | `[SRC]` `[HOST]` |
+| The same source builds armv5te and runs under qemu-arm | `make -C runtime alpha-arm`: 48 gate checks, 0 failed; ELF text 159196, data 2016, bss 380764 | `[SRC]` `[EMU]` |
+| The linked image is fully resolved and carries no process/persistence symbol | `make -C runtime alpha-symbols`: zero undefined; forbidden-symbol grep empty; core objects contract/libc only; `sl_gui_render_ppm` absent | `[SRC]` `[HOST]` |
+| The seven 30D services are supplied only by the emulated body; no camera body exists; all 15 contract entries are assigned | `tools/alpha_integration.py` A4: 7/7 emulated, 0 camera, 15/15 assigned | `[SRC]` `[HOST]` |
+| An incomplete service table is refused, and a short/absent reserve is reported honestly | Executable `FAIL-CLOSED`: `SL_ERR_INVALID_ARG`, `SL_ERR_NOMEM`, `SL_ALLOC_NONE`, no leaked grant; display outside a draw context returns `SL_ERR_BUSY` with no lock | `[SRC]` `[HOST]` |
+| Photography is frozen and not exercised | A3: 35/35 hashes match; `PHOTO-FROZEN`: develop refused, zero file calls, no further card access | `[SRC]` `[HOST]` |
+| No flash/bootflag/file path in camera-facing code | A5: 7 sources clear; A8: no process/persistence symbol | `[SRC]` `[HOST]` |
+| Existing regression suites and negative controls are unchanged | `make -C runtime test`: 224 runtime + 188 adapter checks, 0 failed; `make -C runtime controls`: 11/11 runtime and 12/12 adapter mutants rejected | `[HOST]` |
+
+Artifact and freeze hashes (SHA-256):
+
+- host `alpha_integration`: `15b80f614cdbcdf9fb4bcd817fa82c9da39dbd9881747c95f755cc09cb2c6177`
+- armv5te `alpha_integration.elf`: `236092b25f4f7464c50559d89048e3d4063c051e39175927286bc2af25efd4ca`
+- photography freeze manifest: `90e398f9bda922f172891d53acf9716221ddfc36b96934e8846d0b9c94ddf3c2`
+
+Commands (WSL, worktree root; the clean run is the recorded one):
+
+```
+python3 tools/alpha_integration.py --require-clean   # A1-A8 PASS
+make -C runtime test                                 # 224 + 188, 0 failed
+make -C runtime controls                             # 11/11 + 12/12 mutants rejected
+make -C runtime alpha                                # host, 48/48
+make -C runtime alpha-arm                            # armv5te/qemu, 48/48
+make -C runtime alpha-symbols                        # 4 symbol checks OK
+```
+
+Provenance note: the shared repository's `.git/packed-refs` is accepted by native
+`git.exe` but not by the Linux git build in WSL. `tools/alpha_integration.py` therefore
+prefers native git for read-only provenance and fails closed if resolution fails. No shared
+git metadata was modified.
+
+### Self-review: embedded alpha integration (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The display/input/storage facts are the adapter's existing 30D evidence; this target runs none of them on hardware. |
+| 2 | Addresses/register meanings traced | **Pass.** No new address or ROM access; the target consumes the adapter table only. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** The 64 KB reserve is labelled the unmeasured target; the gate reports only the emulated size. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; no firmware, bootflag, NVRAM, flash or card write path. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real runtime, GUI, adapter, key decoder and engine objects; the service body is an explicitly labelled emulator. No tag above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-17 (MENU code unknown), R-23 (no CF file access), R-24 (no measured camera
+RAM/code/stack context), R-26 (nibble-to-colour mapping / GUI context lifetime), R-27
+(coexistence scheduler is a model), R-28/R-29/R-30 (installer confusion, freeze bypass,
+emulated body mistaken for camera code).

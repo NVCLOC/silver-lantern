@@ -7,6 +7,9 @@ Cross-thread coordination. Changes to the shared contract require review by both
 - [ ] Platform: `DRAW=0` isolation test (distinguish Canon freeze vs. our band write).
 - [ ] Platform: provide `platform_free_ram()` measurement on hardware.
 - [ ] Platform: provide `platform_frame_available()` decision (likely 0 on 30D).
+- [ ] Platform: implement the seven 30D services (`display_begin/end`, `input_pop`,
+      `reserve_base/size`, `card_present`, `log`) in a camera body; only `sl_30d_emu.c`
+      exists today (R-30, R-24).
 - [x] Photography: host simulator and 320x240 preview renderer scaffolding (84 host tests, ARM OK).
 - [x] Photography: tiled processing, calibration, enhanced denoise, improved downscaling, benchmark, interactive simulator.
 - [x] Photography: bounded-memory RAW development pipeline (black-level, bilinear demosaic, WB, color conversion) integrating streaming CR2 decoder; validated on EOS 30D fixture.
@@ -14,6 +17,8 @@ Cross-thread coordination. Changes to the shared contract require review by both
 - [ ] Both: review platform contract v0.1; bump version on breaking changes.
 
 ## Completed (M3)
+- [x] Platform: offline embedded alpha integration target + acceptance checklist
+      (`docs/ALPHA_INTEGRATION.md`, `tools/alpha_integration.py`); photography frozen.
 - [x] Runtime failure diagnosis: `docs/RUNTIME_FAILURE_DIAGNOSIS.md`.
 - [x] Evidence matrix (8+1 candidate causes ranked).
 - [x] Memory reconciliation: VxWorks pool ≈1.39 MB.
