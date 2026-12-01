@@ -44,16 +44,17 @@ make -C arm_alpha check CR2=<path to a 30D .CR2>     # optional RAW job
 
 | Group | text | data | bss |
 |---|---:|---:|---:|
-| product (PORTABLE + product instances) | 93,174 | 0 | 12,640 |
+| product (PORTABLE + product instances) | 92,286 | 0 | 12,640 |
 | emulated platform (+ `g_emu` 142,752, `g_cf`, `g_stock`, `g_co`) | 8,100 | 0 | 148,384 |
 | application harness | 9,737 | 4 | 44,140 |
-| C library | 66,193 | 1,720 | 952 |
+| C library | 66,153 | 1,720 | 952 |
 | unattributed (alignment, veneers, merged rodata) | 17,088 | 300 | 32 |
 
 The groups plus the residual equal the section totals (gated). Emulated device state is
 simulator memory and never ships. **Product closure** (PORTABLE objects alone from the product
-entry points, no library): 104,568 B text, 0 B data, 5,132 B bss, with the external symbols in
-`docs/EMBEDDED_ARCHITECTURE.md` §4. Measured job arenas (A7 RAW job, IMG_9955): 303,416 B
+entry points, no library): 103,680 B text, 0 B data, 5,132 B bss, with the external symbols in
+`docs/EMBEDDED_ARCHITECTURE.md` §4 (compiler runtime, libc memory/string and format, libm `pow`;
+no host stdio or allocator, R-41). Measured job arenas (A7 RAW job, IMG_9955): 303,416 B
 under qemu-arm, 305,496 B on host, inside a SIMULATED 512 KB reserve. None of these is a camera
 fit claim (R-24, R-28).
 
@@ -64,7 +65,7 @@ fit claim (R-24, R-28).
 | `make -C arm_alpha check` | ARM (qemu-arm) and host: 82 checks, 0 failures each; artifacts identical |
 | `make -C arm_alpha check CR2=IMG_9955.CR2` | 89 checks, 0 failures each; `ALPHA_RAW.JPG` identical |
 | `tools/arm_alpha_build.py --require-clean` | all ELF, budget, stack, memory, inventory, freeze, service, persistence, core-dependency and product-closure gates pass; two identical emulated runs; ARM == host |
-| `make -C arm_alpha controls` | 17/17 rejected: text budget, stack, static link, reproducibility, memory split, freeze, inventory, persistence, core dependency, closure-emulator, closure-libc, service boundary, and behavioural mutants of the storage gate (A1), display gate (A4), power-off display (A6), session-lifetime owner (A6, crashes), Canon's INFO key (A2/A3) |
+| `make -C arm_alpha controls` | 19/19 rejected: text budget, stack, static link, reproducibility, memory split, freeze, inventory, persistence, core dependency, closure-emulator, closure-libc, closure-host-stdio, closure-without-profile, service boundary, and behavioural mutants of the storage gate (A1), display gate (A4), power-off display (A6), session-lifetime owner (A6, crashes), Canon's INFO key (A2/A3) |
 
 ## 5. What this is not
 

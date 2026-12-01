@@ -2109,7 +2109,60 @@ evidence):
 | 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code end to end over labelled emulations; every new gate has a failing control, including behavioural mutants. |
 | 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` (and existing `[RE]`); no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
 
-Open: R-41 (host stdio in the frozen engine's closure), R-24/R-28 (no granted memory; 305 KB
-per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40
-(no loader; FIR withheld).
+Open at that record: R-41 (host stdio in the frozen engine's closure; **closed below**), R-24/R-28
+(no granted memory; 305 KB per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the
+one-row window), R-36/R-40 (no loader; FIR withheld).
+
+## R-41 product closure (2026-12-01, integration/product-dep-closure-6728): offline
+
+**Scope.** Close R-41: remove the unnecessary FILE, host stdio and host allocator symbols from
+the portable product closure while preserving the desktop engine, with no new feature and no
+deployable firmware. Branch `integration/product-dep-closure-6728`, an isolated worktree from
+`6728c57`; lead only, no subagent.
+
+**Change.** One build profile and two guarded shared functions, no arithmetic, table, band
+layout or emitted byte changed:
+
+| File | Change |
+|---|---|
+| `arm_alpha/Makefile` | `PRODUCT_DEFINES := -DSL_ENGINE_NO_HOST_IO` for the alpha's objects (ARM and host comparison); documented inline and in `docs/EMBEDDED_ARCHITECTURE.md` §4 |
+| `engine/src/jpeg.c` | the FILE branch and the heap-buffer branch of `jpeg_flush`, and the FILE close/fflush block of `sl_jpeg_end`, are compiled only without the profile; the sink path returns first, and a product build with no sink fails closed (`j->ok = 0`) |
+| `engine/src/lj92.c` | `bs_ensure_byte` refills from a FILE only without the profile; the product bitstream is memory mode only |
+| `docs/PHOTOGRAPHY_FREEZE.sha256` | re-frozen for exactly `jpeg.c` and `lj92.c` (37 files), rationale in `docs/PHOTOGRAPHY_STATE.md` and `docs/EMBEDDED_ARCHITECTURE.md` §7 |
+| `tools/arm_alpha_build.py` | host stdio/allocator symbols are no longer a product class; they fail as host-IO dependencies, and the closure gate states "needs no host stdio or allocator". New controls: a synthetic `fwrite`/`realloc`/`malloc` closure and an engine build without `SL_ENGINE_NO_HOST_IO` must both be rejected |
+
+The desktop engine is untouched by behaviour: `engine/Makefile`, `host_alpha/Makefile` and the
+engine tests do not define the macro, so every FILE and heap mode still compiles and runs.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1, gcc 13.3.0, qemu-arm 8.2.2, Python
+3.12.3).**
+
+| Check | Result |
+|---|---|
+| product closure, before | 104,568 B text, 0 B data, 5,132 B bss; `fclose fflush fread fseek fwrite realloc` (`host-stdio-alloc 6`) |
+| product closure, after | **103,680 B text, 0 B data, 5,132 B bss**; `compiler-runtime 12`, `libc-memory-string 8`, `libc-format 2`, `libm 1` (`pow`); **0 host stdio/allocator** |
+| `tools/arm_alpha_build.py --no-release-copy` | all ELF, budget, stack, memory, inventory, freeze, service, persistence, core-dependency and closure gates pass; two independent ARM builds byte-identical (`sl_alpha.elf` `cdc19f24df5bb4c1258551b7f3225a147e3d970914edf91a264fc388afa36b03`); two identical emulated runs; ARM == host artifacts; 82 checks, 0 failures each |
+| photographic identity | `ALPHA_CHART.JPG` `bc7a4af20b9919930dd0b9cc92e3102d571022703663b59a28a2573935b51ba8` and `ALPHA_30D_LCD.PPM` `ae54b8282801b024b66730d3a625f2fdf786e729c035da39ce89cd157fae3c71` — **identical to the pre-change build of `6728c57`** (hashes captured before the edit); ARM and host equal; the optional CR2 job was not run, no CR2 fixture is present in this checkout |
+| `arm_alpha` image | text 193,364 B (was 194,292), the 928 B being the removed FILE/heap branches and the newlib allocation support they pulled in; budgets still pass (196,608 B ceiling); memory attribution reconciles |
+| `make -C arm_alpha controls` | **19/19 rejected**, including closure-host-stdio and closure-without-profile |
+| engine `make test` | 158, 654, 392, 154, 16 passed, 0 failed; the JPEG golden binary is byte-identical ("legacy-identical bytes") |
+| GUI `make test` / `controls` | 661 passed, 0 failed; 14/14 mutants rejected |
+| runtime `make test` | test_runtime 452, test_30d 502, test_cf 396, test_integrated 1342 passed, 0 failed; test_input_30d PASS |
+| runtime `controls` / `coexist` / `coexist-controls` / `normal-input` / `arm` | 18/18, 15/15, 26/26, 15/15 rejected; PASS / PASS / PASS; stack gate OK |
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No hardware assumption added; the change is a build profile and two compile-time guards. |
+| 2 | Identities and addresses traced | **Pass.** No address or register touched. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass.** Closure and image sizes are measured on this build; the 928 B reduction is a measurement, not an estimate of camera performance. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; nothing written to a camera, card, flash or NVRAM; no firmware produced or packaged. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real ARM and host binaries, real artifacts compared byte for byte against the pre-change build, real desktop engine suites; the platform and Canon's side remain labelled emulations. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Open after this record.** R-24/R-28 (no granted memory; 305 KB per RAW job), R-29/R-35
+(storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40 (no loader; FIR withheld).
+`pow` remains the one libm dependency of the closure; the camera target must supply it.
 

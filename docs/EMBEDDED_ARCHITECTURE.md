@@ -7,7 +7,8 @@ installs, flashes or writes a camera, card, bootflag or NVRAM.
 **Date:** 2026-12-01. **Baseline:** master `604b605` plus the accepted branches `4b97028`
 (platform consolidation), `9fed738` (imaging), `b2f22cb` (storage arbitration), `1dffbcf`
 (normal-startup lifecycle), `e8c015d` (ARM alpha build), `3f84941` (FIR pipeline), integrated
-on `integration/alpha-architecture-d41c`.
+on `integration/alpha-architecture-d41c` (`6728c57`), and `integration/product-dep-closure-6728`
+(R-41: the product closure needs no host stdio or allocator).
 **Authority:** where this document and the build disagree, the build wins and this document is
 corrected. The build is `arm_alpha/Makefile` (link lists), `arm_alpha/sl_alpha.c` (gates in the
 executable) and `tools/arm_alpha_build.py` (build, dependency and release gates). The module
@@ -113,7 +114,7 @@ Each linked translation unit belongs to exactly one list in `arm_alpha/Makefile`
 | `sl_gui_render.c` | portable-runtime | RGB renderer, one present per row |
 | `sl_gui_display.c` | portable-runtime | the display-ownership authority |
 | `jpeg.c` `film.c` `color.c` `grain.c` `profile_io.c` `config.c` | portable-runtime | engine (photography frozen; `config.c` is settings) |
-| `raw_dev.c` `cr2_decode.c` `cr2_meta.c` `lj92.c` `image.c` | portable-runtime | RAW decode; the stdio developer is linked but unreachable |
+| `raw_dev.c` `cr2_decode.c` `cr2_meta.c` `lj92.c` `image.c` | portable-runtime | RAW decode; the file-based developer is linked but unreachable, and the engine's FILE/heap output modes are host-only (section 4) |
 | `sl_30d_emu.c` | emulated-platform | SIMULATED 30D services |
 | `sl_cf_emu.c` | emulated-platform | SIMULATED CF volume (host `malloc`/stdio for fixtures) |
 | `sl_gui_coexist.c` | emulated-platform | SIMULATED Canon stock menu and shutter |
@@ -123,11 +124,12 @@ The memory report charges the harness-declared device state (`g_emu`, `g_cf`, `g
 `g_co`) to the emulated platform and the product instances (`g_ad`, `g_pf`, `g_cx`, `g_rt`) to
 the product, so emulator memory is never read as a product requirement.
 
-## 4. Dependencies: semihosting, host libc, simulated services
+## 4. Dependencies: no host stdio in the product, semihosting only in the harness
 
 **Product closure** (PORTABLE objects, product entry points as the only roots, no library):
-104,568 B text, 0 B data, 5,132 B bss on armv5te. Its undefined symbols, gated by class in
-`tools/arm_alpha_build.py` (`PRODUCT_EXTERNAL`; an unclassified or emulator symbol fails):
+103,680 B text, 0 B data, 5,132 B bss on armv5te. Its undefined symbols, gated by class in
+`tools/arm_alpha_build.py` (`PRODUCT_EXTERNAL`; an unclassified, host stdio/allocator or emulator
+symbol fails):
 
 | Class | Symbols | Reached from |
 |---|---|---|
@@ -135,18 +137,22 @@ the product, so emulator memory is never read as a product requirement.
 | libc memory/string | `memcpy memmove memset strchr strcmp strlen strncpy strpbrk` | throughout |
 | libc format | `snprintf vsnprintf` | runtime log/paths, GUI text |
 | libm | `pow` | `color:sl_color_init`, `film:sl_film_compile` |
-| **host stdio / allocator** | `fwrite realloc` / `fclose fflush` / `fread fseek` | `jpeg:jpeg_flush` / `jpeg:sl_jpeg_end` / `lj92:bs_file_fill` |
 
-The last row is a real target dependency of the frozen engine: the JPEG encoder's FILE sink and
-the LJ92 FILE bitstream share functions with the streaming paths the runtime uses, so the linker
-keeps the calls although the runtime never passes a FILE. A camera link must provide these
-symbols (stubs that fail) or compile those modes out; that is a photography-module change and
-needs a re-freeze (R-41).
+The closure has no host stdio and no host allocator (R-41, closed). The alpha builds the frozen
+engine with `SL_ENGINE_NO_HOST_IO` (`arm_alpha/Makefile`): the JPEG encoder writes through the
+caller's sink only and the LJ92 bitstream reads caller memory only, so the FILE sink, the
+heap-buffer encoder and the file-backed bitstream are compiled out of the code the product
+reaches. A FILE or heap-buffer encoder selected in a product build fails closed at
+`sl_jpeg_end`; it is never written. The desktop engine (`engine/Makefile`, `host_alpha`, the
+engine tests) does not define the macro and keeps every mode, and the product's photographic
+output is byte-identical across the change (`VERIFICATION.md`). The symbol gate is the
+regression control: any host stdio/allocator symbol in the closure fails the build, and a build
+without the profile is a negative control that must be rejected.
 
 **Semihosting:** only through newlib `rdimon` in the alpha image. The harness's stdio
-(transcript, PPM/JPEG artifacts, CR2 and profile loading) uses it directly; the product's host
-stdio symbols above resolve to the same newlib calls in this image but are not called on any
-product path. A camera image has no semihosting.
+(transcript, PPM/JPEG artifacts, CR2 and profile loading) uses it directly; the product closure
+contains no host stdio symbol, so no product path can reach semihosting. A camera image has no
+semihosting.
 
 **Host libc in emulator code:** `sl_cf_emu.c` uses `malloc`/`free` and stdio to load fixtures;
 `sl_30d_emu.c` uses `printf` when verbose. Neither is linked into a camera build.
@@ -192,10 +198,13 @@ asserts it). Each line is an integration point with its evidence and the open ri
 
 `docs/PHOTOGRAPHY_FREEZE.sha256` (37 files) freezes the film, colour, grain, JPEG and RAW
 modules, `sl_cr2src`, the streaming NR stage and the 13 `.film` profiles; the gate hashes each
-with CRLF folded to LF. Re-frozen on this branch for one reason only: the accepted imaging
-consolidation `9fed738` (planar JPEG band, streaming NR, film stream) changed `film.c/.h`,
-`jpeg.c` and `sl_cr2src.h` and added `sl_denoise_stream.c/.h`. No other photography change is
-made. `python3 tools/arm_alpha_build.py --refreeze-photography` records a re-freeze; it must be
+with CRLF folded to LF. Re-frozen twice, each with a recorded rationale: on
+`integration/alpha-architecture-d41c` the accepted imaging consolidation `9fed738` (planar JPEG
+band, streaming NR, film stream) changed `film.c/.h`, `jpeg.c` and `sl_cr2src.h` and added
+`sl_denoise_stream.c/.h`; on `integration/product-dep-closure-6728` the R-41 fix adds
+`#if !defined(SL_ENGINE_NO_HOST_IO)` around the JPEG encoder's FILE/heap output branches and the
+LJ92 file-bitstream refill, with no other change to either file (arithmetic, tables, band
+layout and emitted bytes are untouched, and the desktop engine compiles the unguarded code). `python3 tools/arm_alpha_build.py --refreeze-photography` records a re-freeze; it must be
 committed with its rationale and never used to silence a failure.
 
 ## 8. Acceptance gates
@@ -218,11 +227,14 @@ ELF (static ET_EXEC, EABI5 soft-float, no relocation/undefined/dynamic, one plat
 simulated platform, no process/persistence symbol), budgets (`arm_alpha/budgets.json`), stack
 (1 KB/frame), memory attribution (groups + residual = section totals), inventory (section 3),
 freeze (section 7), service boundary (no camera body), persistence-free product sources,
-contract-only core objects, product closure (section 4), two byte-identical builds, two
-identical emulated runs, ARM == host artifacts. `--controls` runs 17 negative controls:
-twelve against the build gates and five behavioural mutants of the product (storage gate,
-display gate, power-off display, session-lifetime owner, Canon's INFO key), each of which must
-make the executable's own gate fail.
+contract-only core objects, product closure (section 4: by class, and explicitly no host
+stdio/allocator), two byte-identical builds, two identical emulated runs, ARM == host
+artifacts. `--controls` runs 19 negative controls: fourteen against the build gates and five
+behavioural mutants of the product (storage gate, display gate, power-off display,
+session-lifetime owner, Canon's INFO key), each of which must make the executable's own gate
+fail. Two of the build controls cover the closure: a synthetic `fwrite`/`realloc`/`malloc`
+dependency must be rejected, and an engine build without `SL_ENGINE_NO_HOST_IO` must fail the
+same gate.
 
 ### 8.3 Suites that must stay green
 `make -C engine test`, `make -C gui test`, `make -C runtime test controls coexist

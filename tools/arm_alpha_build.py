@@ -155,12 +155,13 @@ PRODUCT_EXTERNAL = {
                                      r"strncpy|strpbrk)$"),
     "libc-format": re.compile(r"^v?snprintf$"),
     "libm": re.compile(r"^pow$"),
-    # Reachable by linkage only: the frozen JPEG encoder's FILE sink (jpeg_flush,
-    # sl_jpeg_end) and the LJ92 FILE bitstream (bs_file_fill) share functions with the
-    # streaming paths the runtime uses.  The runtime never passes a FILE; on the alpha image
-    # these resolve to newlib stdio over rdimon semihosting.
-    "host-stdio-alloc": re.compile(r"^(fclose|fflush|fread|fseek|fwrite|realloc)$"),
 }
+# Host stdio and the host allocator are not a product dependency (R-41): the alpha builds the
+# frozen engine with SL_ENGINE_NO_HOST_IO (arm_alpha/Makefile), which compiles the JPEG
+# encoder's FILE/heap output modes and the LJ92 file bitstream out of the paths the product
+# reaches.  A symbol in this set fails the gate as a host stdio/allocator dependency.
+HOST_IO_RE = re.compile(r"^(fopen|fclose|fflush|fread|fwrite|fseek|ftell|ferror|"
+                        r"malloc|calloc|realloc|free)$")
 # Symbols that belong to emulator infrastructure or the harness: the product must not need any.
 NON_PRODUCT_SYMBOL_RE = re.compile(r"^(sl_30d_emu_|sl_cf_emu_|sl_gui_coexist_|sl_gui_platform_|"
                                    r"sl_simpf|g_emu$|g_cf$|g_stock$|g_co$)")
@@ -868,10 +869,13 @@ def callers_of(build_dir: Path, objects: list[str], kept: set[str],
 
 def check_product_closure(undefined: list[str]) -> tuple[bool, str, dict]:
     classes: dict[str, list[str]] = {k: [] for k in PRODUCT_EXTERNAL}
-    unknown, foreign = [], []
+    unknown, foreign, host_io = [], [], []
     for sym in sorted(set(undefined)):
         if NON_PRODUCT_SYMBOL_RE.match(sym):
             foreign.append(sym)
+            continue
+        if HOST_IO_RE.match(sym):
+            host_io.append(sym)
             continue
         for cls, pat in PRODUCT_EXTERNAL.items():
             if pat.match(sym):
@@ -881,6 +885,8 @@ def check_product_closure(undefined: list[str]) -> tuple[bool, str, dict]:
             unknown.append(sym)
     if foreign:
         return False, "product needs emulator/harness symbols: " + ", ".join(foreign), classes
+    if host_io:
+        return False, "product needs host stdio/allocator symbols: " + ", ".join(host_io), classes
     if unknown:
         return False, "unclassified product dependency: " + ", ".join(unknown), classes
     return True, "; ".join(f"{k} {len(v)}" for k, v in classes.items()), classes
@@ -910,9 +916,12 @@ def product_closure_gate(build_dir: Path, gate: Gate) -> dict:
     gate.check(roots_kept, "every product entry point is in the closure")
     ok, detail, classes = check_product_closure(undefined)
     gate.check(ok, "product external dependencies are classified", detail)
-    host = classes.get("host-stdio-alloc", []) + classes.get("libm", [])
-    who = callers_of(build_dir, objects, kept, set(host))
-    for sym in host:
+    host_io = sorted({s for s in undefined if HOST_IO_RE.match(s)})
+    gate.check(not host_io, "product closure needs no host stdio or allocator",
+               ", ".join(host_io))
+    libm = classes.get("libm", [])
+    who = callers_of(build_dir, objects, kept, set(libm))
+    for sym in libm:
         print(f"    {sym:8s} <- {', '.join(who.get(sym, [])) or '?'}")
     size = read([SIZE, out]).splitlines()[-1].split()
     return {"objects": objects, "roots": list(PRODUCT_ROOTS),
@@ -1397,8 +1406,22 @@ def flow_controls(args):
         return not ok
 
     def closure_unclassified():
-        ok, _, _ = check_product_closure(["memcpy", "malloc"])
+        ok, _, _ = check_product_closure(["memcpy", "qsort"])
         return not ok
+
+    def closure_host_io():
+        ok, _, _ = check_product_closure(["memcpy", "fwrite", "realloc", "malloc"])
+        return not ok
+
+    def closure_profile():
+        """The product profile must be load-bearing: without it the FILE modes come back."""
+        ctrl = args.build + "_noprofile"
+        shutil.rmtree(ARM_DIR / ctrl, ignore_errors=True)
+        build(args, ctrl, extra=["PRODUCT_DEFINES="])
+        gate = Gate()
+        with contextlib.redirect_stdout(io.StringIO()):
+            product_closure_gate(ARM_DIR / ctrl, gate)
+        return gate.failures > 0
 
     # Behaviour controls: the executable's own acceptance gates (A1..A7) must fail when the
     # product loses the property they check.  Each mutant edits one product source in a
@@ -1459,7 +1482,11 @@ def flow_controls(args):
     control("product closure: emulator", closure_foreign,
             "a product dependency on an emulator symbol must fail")
     control("product closure: new libc", closure_unclassified,
-            "an unclassified dependency (malloc) must fail")
+            "an unclassified dependency (qsort) must fail")
+    control("product closure: host stdio", closure_host_io,
+            "a host stdio/allocator dependency (fwrite/realloc/malloc) must fail")
+    control("product closure: profile", closure_profile,
+            "an engine build without SL_ENGINE_NO_HOST_IO must fail the closure gate")
     control("service boundary", service_gap, "a missing service assignment must be rejected")
     control("A1 storage withheld", behaviour(
         "runtime/sl_coexist.c", "    o->max_path_bytes = 0;\n}", "}",

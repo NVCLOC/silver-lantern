@@ -10,6 +10,9 @@ This is the single integrated executable of the embedded application. It links t
 key decoders, GUI, engine), the emulator infrastructure (`EMULATED`: SIMULATED 30D services,
 SIMULATED CF volume, SIMULATED Canon stock menu/shutter) and the harness (`APP`:
 `sl_alpha.c`). There is one platform (the 30D adapter) and one runtime, under the policy.
+The build defines `SL_ENGINE_NO_HOST_IO` for the frozen engine: the product's JPEG encoder is
+sink-only and its LJ92 bitstream is memory-only, so the product closure needs no host stdio or
+allocator (`docs/EMBEDDED_ARCHITECTURE.md`, section 4). The desktop engine keeps every mode.
 
 ## Build and run (WSL/Linux)
 
@@ -18,7 +21,7 @@ make -C arm_alpha                 # build/sl_alpha.elf
 make -C arm_alpha host            # build-host/sl_alpha_host, same sources
 make -C arm_alpha check           # run both; every artifact must match byte for byte
 make -C arm_alpha gate            # ELF, budget, stack, memory, dependency, closure gates
-make -C arm_alpha controls        # 17 negative controls; each must be rejected
+make -C arm_alpha controls        # 19 negative controls; each must be rejected
 python3 tools/arm_alpha_build.py --require-clean   # release flow: two builds, all gates, records
 ```
 

@@ -103,11 +103,18 @@ static void jpeg_note_peak(struct sl_jpeg_encoder *j, size_t bytes) {
     if (j->peak > g_jpeg_peak) g_jpeg_peak = j->peak;
 }
 
+/* Output mode.  The embedded product build (SL_ENGINE_NO_HOST_IO) has no host stdio and no
+ * host heap, so it writes through the caller's sink only; the FILE and memory-buffer modes
+ * belong to the desktop engine, which does not define that macro. */
 static void jpeg_flush(struct sl_jpeg_encoder *j) {
     if (!j || j->outn <= 0) return;
     if (j->sink) {
         if (j->sink(j->sink_user, j->outbuf, (size_t)j->outn) != 0) j->ok = 0;
-    } else if (j->f) {
+        j->outn = 0;
+        return;
+    }
+#if !defined(SL_ENGINE_NO_HOST_IO)
+    if (j->f) {
         size_t want = (size_t)j->outn;
         size_t got = fwrite(j->outbuf, 1, want, j->f);
         if (got != want || ferror(j->f)) j->ok = 0;
@@ -128,8 +135,10 @@ static void jpeg_flush(struct sl_jpeg_encoder *j) {
         }
         memcpy(j->membuf + j->memlen, j->outbuf, (size_t)j->outn);
         j->memlen = need;
-    } else {
-        j->ok = 0;
+    } else
+#endif
+    {
+        j->ok = 0;          /* no output mode was selected: fail closed */
     }
     j->outn = 0;
 }
@@ -547,12 +556,14 @@ int sl_jpeg_end(sl_jpeg_encoder_t *j) {
     }
     jpeg_flush(j);
 
+#if !defined(SL_ENGINE_NO_HOST_IO)
     if (j->f) {
         if (fflush(j->f) != 0) j->ok = 0;
         if (ferror(j->f)) j->ok = 0;
         if (fclose(j->f) != 0) j->ok = 0;
         j->f = NULL;
     }
+#endif
 
     j->finalized = 1;
     return (j->ok && j->y >= j->height) ? 1 : 0;

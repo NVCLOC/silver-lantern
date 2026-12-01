@@ -21,7 +21,11 @@ RUNTIME := ../runtime
 GUI     := ../gui
 ENGINE  := ../engine/src
 INPUT   := ../payload/text
-CPPFLAGS := -I. -I$(RUNTIME) -I$(GUI) -I$(ENGINE) -I../engine -I$(INPUT)
+# Product profile (docs/EMBEDDED_ARCHITECTURE.md, section 4): the frozen engine compiles out
+# its host FILE and host-heap output modes, so the product closure needs neither stdio nor a
+# host allocator.  The desktop engine (engine/Makefile, host_alpha) does not define it.
+PRODUCT_DEFINES := -DSL_ENGINE_NO_HOST_IO
+CPPFLAGS := $(PRODUCT_DEFINES) -I. -I$(RUNTIME) -I$(GUI) -I$(ENGINE) -I../engine -I$(INPUT)
 vpath %.c . $(RUNTIME) $(GUI) $(ENGINE) $(INPUT)
 
 # The link set, grouped by what the code is (docs/EMBEDDED_ARCHITECTURE.md).
