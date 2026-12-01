@@ -33,6 +33,11 @@
   for implementation. If the full assignment cannot be completed, implement and verify the
   largest independently functional portion and state exactly what remains.
 - **Commit**: commit completed, verified changes before finishing.
+- **Search scope**: never perform unrestricted recursive filesystem searches. Restrict
+  searches to relevant project directories and known dataset locations. Use metadata-aware
+  tools for identifying RAW camera models.
+- **Process cleanup**: terminate all outstanding commands started by your own session before
+  reporting task completion. Do not terminate commands belonging to other agents.
 
 ## Hardware input model (EOS 30D)
 
