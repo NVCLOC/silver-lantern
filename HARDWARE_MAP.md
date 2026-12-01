@@ -65,8 +65,8 @@ Confirmed by decrypting and dissecting `30d00106.fir`:
   no `tShell`/`usrShell`/`cmdExec`/`Shell` string exists in the image. The first (and only
   `usrRoot`) task is **`Startup`**, created by
   `CreateTask("Startup", prio 0x19, stack 0x2000, entry 0xFF810F9C)` at **`0xFF811328`**. The
-  hook runs in the root task after the heap exists and before the flash/ROM-manager install;
-  Canon's GUI/input/FS/MPU services are not up. A `bl` from the site reaches `0x00800000`
+  hook runs in the root task after the heap exists and before the `Startup` task's
+  flash/ROM-manager install; no Canon driver or service installed by `Startup` can be assumed. A `bl` from the site reaches `0x00800000`
   through the 32-bit wrap, so the transfer needs no trampoline.
   *Not closed:* the 30D has Canon's c9 lockdown sequence (`0xFF81017C`), but only in the
   uncalled warm-reset block, and no evidenced way to make a fetch at a ROM address return new

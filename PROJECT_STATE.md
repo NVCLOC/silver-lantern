@@ -38,7 +38,8 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 **2026-12-01, normal-startup loader mechanisms audited `[RE]`:** the first-task hook is pinned
 on the 30D itself: `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
-`0xFF811328`, in the root task after the heap exists and before Canon's flash/GUI/MPU bring-up.
+`0xFF811328`, in the root task after the heap exists and before the `Startup` task that
+installs the flash device and creates Canon's main tasks.
 The 30D has no VxWorks shell task, so the 5Dc `create_task_cmd_shell` hijack has no
 name-identifiable counterpart; `Startup` is the only `usrRoot` task. A `bl` from the site
 reaches `0x00800000` through the 32-bit wrap, so the branch needs no trampoline. Canon's c9

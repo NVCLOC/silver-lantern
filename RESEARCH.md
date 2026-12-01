@@ -226,7 +226,8 @@ Reviewed 2026-12-01 (`docs/LOADER_MECHANISMS_30D.md`, checked by `tools/loader_c
 `kernelInit(usrRoot 0xFF810A10, stack 0x4000)` -> `usrRoot` -> `0xFF8112E4` (heap
 `[0x200000,0x800000)`) -> `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
 `0xFF811328`. `Startup` then installs the flash at `0xF8000000` and creates `ShootMain` and
-`MainCtrl`. The hook therefore runs in the root task before Canon's drivers and services.
+`MainCtrl`. The hook therefore runs in the root task before `Startup` installs the flash device
+and creates Canon's main tasks.
 
 **Blocker closures.** The 30D has no VxWorks shell task; `Startup` is the only `usrRoot` task,
 so the 5Dc `create_task_cmd_shell` hijack has no name-identifiable 30D counterpart. A `bl` at

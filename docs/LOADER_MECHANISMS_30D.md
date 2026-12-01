@@ -42,15 +42,16 @@ now pinned, because every hook design depends on where in it the hook runs.
 | Canon cold start | `0xFF81008C` | `.data` copy and `usrInit` entry (unchanged, P8) | doc P8 |
 | `usrInit` | `0xFF810B6C` | memory init, then `kernelInit(usrRoot=0xFF810A10, stack 0x4000, pool 0x2CE70, int stack 0xC00)` at `0xFF810C28` | L2 |
 | `usrRoot` | `0xFF810A10` | library/driver init; at `0xFF810B40` calls `0xFF8104B0`, which tail-branches to `0xFF8112E4` | L3 |
-| Pre-task setup | `0xFF8112E4` | initialises the VxWorks heap `[0x200000,0x800000)` and the clock block, then creates the first task | L4 |
+| Pre-task setup | `0xFF8112E4` | initialises the VxWorks heap `[0x200000,0x800000)`, writes one MMIO register, then creates the first task | L4 |
 | First task creation | `0xFF811328` | `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` | L5, L6 |
 | `Startup` body | `0xFF810F9C` | installs the flash device at `0xF8000000` (`0xFF810FB8` -> `0xFFB28A5C`), then at `0xFF81109C` creates `ShootMain` and at `0xFF8110A8` `MainCtrl` | L7 |
 
 What follows from this, for any hook at `0xFF811328`:
 
-- It runs in the **root task**, after the kernel and heap exist, but **before** Canon's flash
-  device, ROM manager, GUI, input, file system and MPU intercom are up. Calling any of those
-  from the hook is out of contract.
+- It runs in the **root task**, after the kernel and heap exist, but **before** the `Startup`
+  task begins. Nothing `Startup` installs — the flash device, the ROM manager, and the tasks it
+  creates — can be assumed present. Calling a Canon driver or service from the hook body is out
+  of contract.
 - `usrRoot` returns immediately after `CreateTask`; the `Startup` task then runs at priority
   25. A guest task created at priority 25 is queued beside it, not after it. A hook that must
   run after Canon's drivers are up has to use a lower priority (higher number) or wait on a

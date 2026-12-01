@@ -25,8 +25,8 @@ let Canon boot normally and hook the first task instead of restarting it (status
 - Hook address: **0xFF811328** (the `bl CreateTask` instruction).
 - Context: the hook runs in the **root task**, after the kernel and heap
   (`[0x200000,0x800000)`) exist and **before** the `Startup` task installs the flash device.
-  Canon's GUI, input, file system and MPU services are not up yet; do not call them from the
-  hook body.
+  No Canon driver or service installed by `Startup` (flash, ROM manager, the tasks it creates)
+  is up yet; do not call one from the hook body.
 - `usrRoot` returns right after `CreateTask`, and `Startup` runs at priority 25. A guest task
   at priority 25 is queued beside `Startup`, not after it; use a lower priority (higher
   number) or a signal if the guest must run after Canon's bring-up.
