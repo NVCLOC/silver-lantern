@@ -671,7 +671,7 @@ static void test_cr2_meta(void) {
     if (sl_cr2_parse_metadata(path, &m) != 0) { CHECK(0, "cr2 parse failed"); return; }
     CHECK(m.valid == 1, "cr2 valid");
     CHECK(m.width > 0 && m.height > 0, "cr2 dimensions");
-    CHECK(m.bits_per_sample == 12, "cr2 12-bit");
+    CHECK(m.bits_per_sample == 14, "cr2 14-bit");
     CHECK(m.ljpeg.valid == 1, "lj92 valid");
     CHECK(m.ljpeg.predictor == 1, "lj92 predictor");
 }

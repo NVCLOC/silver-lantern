@@ -49,8 +49,8 @@ static int parse_buffer(const uint8_t *hdr, size_t n, sl_lj92_header_t *out) {
             if (len < 6 || len < 6 + 2 * s[0]) return -1;
             int psv = s[1 + s[0] * 2];
             int bits = s[3 + s[0] * 2] & 15;
-            (void)bits;
             if (!have_sof || !ntab) return -1;
+            out->bits -= bits;
             if (out->components < 1 || out->components > 4) return -1;
             if (out->bits < 8 || out->bits > 16) return -1;
             if (psv != 1) return -1; /* predictor selection */
