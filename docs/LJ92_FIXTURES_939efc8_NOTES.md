@@ -19,3 +19,17 @@ Expected outputs must be computed independently.
 ## Genuine fixtures from "Darmok" - documented procedures and outcome
 - Searched for "Darmok", "genuine fixture", "documented procedures" retrieval steps in repo/worktrees: none found.
 - Result: No documented procedure and no discoverable "Darmok" location in workspace. Could not retrieve genuine fixtures. No production code modified.
+
+
+## Genuine fixtures retrieved from Darmok (this follow-up)
+- Source: ri@darmok:/DATA/CannonRAW/ (accessed via native Windows ssh.exe/scp.exe, not WSL SSH).
+- Retrieved into private temp dir (outside Git): C:\Users\Ari\AppData\Local\Temp\opencode\darmok_fixtures_939efc8\
+  - IMG_0001.CR2 (7944133 bytes)
+  - IMG_0002.CR2 (7884018 bytes)
+  - IMG_9678.CR2 (6984870 bytes)
+- Not found on Darmok: SAMPLE.CR2 (EOS M 14-bit sample referenced in audit claim) — documented absence.
+
+## Regression check with genuine CR2 (host)
+- In worktree lj92-fixtures-939efc8, engine tests:
+  - SL_TEST_CR2=/mnt/c/Users/Ari/AppData/Local/Temp/opencode/darmok_fixtures_939efc8/IMG_0001.CR2 make test (WSL)
+  - Result: 	ests/run **147 passed, 0 failed** (includes CR2-dependent bounded raw input checks); 	ests/test_jpeg_stream **610 passed, 0 failed**. [HOST]
