@@ -1,4 +1,0 @@
-sl_text.c:21:6:sl_text_line	56	static
-sl_text.c:34:7:sl_str	0	static
-sl_text.c:42:7:sl_hex	8	static
-sl_text.c:53:6:sl_draw	32	static
