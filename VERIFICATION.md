@@ -441,3 +441,47 @@ Regression and controls (unchanged since `a4b8a5c`): `tools/sl_input_fir.py` pas
 Build (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4, capstone 5.0.7): a clean rebuild
 gives blob `ac54f16a…f6d54` (1,272 B) and FIR `d4c272eb…85411` (1,068,792 B), byte-identical
 (`cmp`) to the candidate copy and to the FIR that ran.
+
+## Volatile coexistence and the failed runtime transitions (2026-11-30): offline
+
+Method and evidence: `docs/VOLATILE_COEXISTENCE.md`. Checked by `tools/transition_audit.py`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The firmware-update menu sends intercom `{0x61, 0}` to the MPU (`StartFirmup` `0xFF81E144`); the MPU's `0x61` reply runs the power-off settings save `0xFF820AE0` and `SelfReset` `0xFFB289A0`, a watchdog reset (`0xC0410000`) | P1–P3: instruction words and branch targets; one negative control each | `[RE]` |
+| The main firmware has no literal into the bootloader region; the FIR is loaded after the reset by code outside our images | P4: literal scan, 0 hits; control | `[RE]` |
+| Canon's flasher error path sends `{0x61, 1}` and waits for the MPU's ack; MPU `TERMINATE` (`0x5C`) leads to `COM_CMD_SHUT_DOWN` (`0x52`) to the MPU; the flasher never refers to the main firmware's boot path | P5–P7; P9 runs `0x805EBC` and the message task's dispatch in Unicorn (kernel calls stubbed); controls | `[RE]` `[EMU]` |
+| Canon's cold path to `usrInit` has no CP15 operation; `0xFF81017C` has no caller | P8; control | `[RE]` |
+| The intercom programs MPU/LPU ROM (`0xC6`) and EEPROM (`0xCB`) | P10; control | `[RE]` |
+| Cause of the failed warm restarts A, A2, S-DRAW0: they replaced the flasher and started the main firmware inside the open update session | the protocol above, plus the audit of DRAW=0 `361de548…`: rule S, and rule H (enters `0xFF8100BC` after 2007 emulated steps). A and A2 binaries were not preserved; their `entry.S`/`boot.c` path is the same | `[RE]` `[EMU]`; MPU behaviour inferred |
+| The resident build `e6a382d8…` stores to `0xFF81018C`, `0xFF810190`, `0xFF811328`, `0xFF81132C`, and enters `0xFF810000` with `c1 = 0x1004` | emulated from `0x800030` with CP15 `c1` tracked | `[EMU]` |
+| Every preserved FIR gets the verdict its hardware record implies: replacements fail S (and H when they enter Canon's boot); hosted builds pass S, H, F, M | `transition_audit.py`, 11 FIRs, verdicts asserted by hash | `[EMU]` |
+
+Not proven: how the MPU behaves in the session (its firmware is not available), and that the
+power switch ends a hosted SL session without a battery pull (predicted by P6/P9; not recorded on
+hardware).
+
+### Self-review: volatile coexistence investigation (2026-11-30)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used, per the user's directive.
+No hardware was touched; nothing was deployed.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Every protocol fact is read from the 30D 1.0.6 main firmware and flasher. The MPU's side is inferred from the ICU code and the hardware record, and is labelled as such. |
+| 2 | Addresses traced | **Pass.** P1–P10 cite each address; the checker re-derives them. `HARDWARE_MAP.md` and `RESEARCH.md` §4c are updated. |
+| 3 | No carry-over from related models | **Pass.** No sibling address is used. D4 (a data store cannot change instruction fetch) is general ARM9 cache behaviour, tagged `[DOC]` and not load-bearing. |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** Offline only. The architecture writes nothing persistent, and rules F and M forbid flash-space stores and MPU messages from SL (R-20, R-21). No MPU experiment is proposed. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The audit runs the real historical binaries, the ones that ran on the camera, and Canon's real handler code (P9). Stubs: MMIO as memory, CP15 other than `c1` skipped, kernel calls in P9. |
+| 7 | Tags | **Pass.** `[RE]` and `[EMU]` only. No new `[EXEC]`/`[FEAT]`. |
+
+Regression and controls (WSL, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7):
+`tools/transition_audit.py <30d00106.fir> <30d106.dec> <item1_MAIN_FIRMWARE.bin> <11 FIRs>` gives
+`RESULT: PASS`: P1–P10 ok; 10/10 fact controls rejected (the P6 mutation is also caught by P9,
+a declared overlap); 10/10 synthetic audit controls give their expected verdicts; 11/11 historical
+FIRs match. `tools/m3_checks.py`: all passed. No payload source changed, so the SL baselines
+(`77debf11…73c3`, `ac54f16a…f6d54`) are untouched. Nothing is built, so there is no build hash.
+
+Open: the hardware observation in `docs/VOLATILE_COEXISTENCE.md` §8 (power-switch exit), and
+concurrent coexistence, which is blocked (R-14, R-20).

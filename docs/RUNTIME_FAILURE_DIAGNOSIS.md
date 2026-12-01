@@ -58,6 +58,12 @@ The 8 KB reserve removes 0.6% of the pool. The 64 KB reserve removed 4.6%. Pool 
 
 ## 6. Evidence matrix — possible causes of failed startup
 
+> **Superseded 2026-11-30 by `docs/VOLATILE_COEXISTENCE.md` §3.** The cause is established at the
+> protocol level `[RE]`: every transition replaced Canon's flasher and started the main firmware
+> inside the MPU's open update session, from which Canon's code has no exit but power-off.
+> Hypothesis 2 is now the established cause, though the MPU's internals are still unobserved;
+> 1 is secondary at most; 3 is not needed; 9 stays ruled out. The matrix below is kept as written.
+
 Note (Skeptic M3): hypothesis 2 (sub-MCU) is labelled "Unsupported (no evidence)" here; the
 earlier "Leading hypothesis (unverified)" wording in VERIFICATION M2 was speculative and is
 not substantiated. Hypothesis 7's "not causal" conclusion is withdrawn pending the isolation

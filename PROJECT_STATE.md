@@ -24,6 +24,15 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-11-30, volatile coexistence: cause of the failed runtime transitions established `[RE]`
+`[EMU]`.** A firmware update is an MPU-supervised session: the menu sends `{0x61,0}`, the main CPU
+saves settings and resets itself by watchdog, and Canon's code ends the session only by an MPU
+power-off. The warm restarts (A, A2, S-DRAW0) and the resident build replaced Canon's flasher and
+started the main firmware inside that open session. Sequential coexistence (SL session, then
+stock photography after the power switch) works through Canon's own exit; concurrent coexistence
+has no Canon-defined path and is blocked. The rules are enforced by `tools/transition_audit.py`.
+Details: `docs/VOLATILE_COEXISTENCE.md`.
+
 **2026-11-30, display PoC: PASSED `[FEAT]`.** "CFW" was shown on the 30D LCD by a write-free FIR
 that reuses Canon's own flasher GUI and forces its error dialog (photo:
 `docs/evidence/cfw_lcd_2026-11-30.jpg`; method: `docs/CFW_DISPLAY_POC.md`). Also: the FIR loads
@@ -115,16 +124,20 @@ exposure, and low-light remain the primary objectives.
       `create_task_cmd_shell`) on a ROM dump; replace sibling-body constants in `bl_match`.
 - [ ] Make the emulator claim reproducible: commit `tools/emu_boot.py`, automate clone-vs-ROM
       check, add image-size guard to `build.sh` (done).
-- [ ] Instrument the warm-restart path to report pool free and last successful stage, so the
-      cause of the frozen startup is measured, not hypothesized.
-- [ ] Re-run the warm restart only after the cause is identified and the Skeptic signs off;
-      acceptance = camera boots and shoots normally after our code runs (R-01, M4).
+- [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started
+      inside the MPU's open update session (`docs/VOLATILE_COEXISTENCE.md` §3). No warm restart
+      or other handover is to be re-run: Canon defines no session resume (R-14, R-20).
+- [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record
+      whether the camera powers off without a battery pull (`docs/VOLATILE_COEXISTENCE.md` §8).
+- [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
 
 ## What is explicitly NOT done / NOT claimed
 
 - `[EXEC]` is established **only for the volatile diagnostic payload** (2026-11-30). The resident
-  runtime is **not** functional: two warm-restart tests failed to bring the camera to normal
-  operation (menu frozen / black LCD; no shooting, no capture files).
+  runtime is **not** functional: three warm-restart tests and the resident build failed to bring
+  the camera to normal operation (menu frozen / black LCD / crash; no shooting, no capture files).
+- SL cannot run alongside Canon's shooting application: that needs the MPU to leave the update
+  session without a power cut, which Canon's code never does (`docs/VOLATILE_COEXISTENCE.md` §6).
 - No `[FEAT]` or `[PHOTO]` claim exists. Film profiles are *inspired approximations*, uncalibrated.
 - Live View is **not** declared working; only its underlying ROM path is proven to exist (no
   hardware measurement of readout window, fps, or thermal limit).

@@ -123,6 +123,17 @@ official FIR does not clear the flag in any traced step. The first 64 KB of flas
 board adjustment data (`0xF8002000`) and ROM-manager regions (`0xF8004000`, `0xF8008000`).
 Working route: the Firmware-update menu each session (nothing persistent).
 
+## 4c. Coexistence with Canon photography after a FIR launch `[RE]` `[EMU]`
+
+Reviewed 2026-11-30 (`docs/VOLATILE_COEXISTENCE.md`, checked by `tools/transition_audit.py`).
+The Firmware-update menu does not load the FIR itself: it sends `{0x61,0}` to the MPU, and on the
+MPU's reply saves settings and resets the main CPU by watchdog. Canon's flasher then reports
+`{0x61,1}` and handles the MPU's `TERMINATE` by sending `COM_CMD_SHUT_DOWN`. It never returns to
+the main firmware. All our warm-restart and resident payloads replaced the flasher and started
+the main firmware inside this open session, which is the established cause of their failures.
+SL can coexist with photography only sequentially: an SL session, then the power switch. The
+intercom that would be needed to probe an MPU resume also writes the MPU's ROM and EEPROM.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

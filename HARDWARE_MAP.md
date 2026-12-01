@@ -175,7 +175,25 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
   run (2026-11-30) gave the same result: Quick Control Dial and SET work, the Main Dial does
   not.
 
+## Firmware-update session (ICU ↔ MPU) `[RE]` + `[EMU]`
+Canon names the main CPU "ICU" and the control microcontroller "MPU" (flasher `0x8061E8`).
+Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COEXISTENCE.md` §2.
+- Intercom send: main `0xFFA66A18 → 0xFFB08EF8`, flasher `0x8B9B84 → 0x8B9EB8`; packet
+  `[len+2, class, data…]`. Receive dispatch: main `0xFFA6684C`, flasher `0x8B99B8`.
+- Main firmware MPU command table `0xFF823E98` (classes `0x50–0x62`); `0x61` → `0xFF8244D0`
+  (settings save `0xFF820AE0`, sends `0x75`, then `SelfReset 0xFFB289A0`, watchdog `0xC0410000`).
+- `StartFirmup` `0xFF81E144` sends `{0x61, 0}`. Flasher: `{0x61,1}` on the error path (`0x8013AC`,
+  ack on `*0x1C2C`), `{0x61,2}`/`{0x61,3}` around a real update (`0x806330..0x8063B4`).
+- Flasher MPU command handler `0x805EBC` (slot `0x4530`): `0x52` SHUT_DOWN (MPU→ICU, msg 6),
+  `0x5B` CANCEL_TERMINATE, `0x5C` TERMINATE (msg 5); `0x61` acks. Message-task case 5
+  (`0x8063CC`) sends `COM_CMD_SHUT_DOWN` `0x52` ICU→MPU.
+- Intercom classes `0xC6` (MPU/LPU ROM) and `0xCB` (EEPROM) are used by the flasher's update writes.
+- `[0x180000, 0x200000)` is not free: `0xFF811158` passes `0x180000`, `0x40000`, `0x1C0000` to
+  `0xFFB1F238` (debug-log setup). Canon heap `[0x200000, 0x800000)` (`0xFF8112E4`).
+
 ## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
+> Superseded as an approach (2026-11-30): this restart runs inside the open update session and
+> cannot reach normal operation (`docs/VOLATILE_COEXISTENCE.md` §3). Kept as a record.
 - Warm-reset block `0xFF81017C–0xFF810244` (caches/MPU off, INTC `0xC0200000` all-masked,
   clocks) → cold-boot `.data` copy `0xFF8100BC(0xFFB58FD0→0x1900, 0xD5F0 B)` →
   `usrInit 0xFF810B6C(2)` → `kernelInit(usrRoot 0xFF810A10, 0x4000, 0x2CE70, sysMemTop())`.
