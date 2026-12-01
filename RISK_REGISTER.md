@@ -83,7 +83,7 @@ bare number is never ambiguous.
 
 | Prefix | Namespace | Authority |
 |---|---|---|
-| `R-nn` | project risks (this register, R-01–R-49) | `RISK_REGISTER.md` |
+| `R-nn` | project risks (this register, R-01–R-50) | `RISK_REGISTER.md` |
 | `Rnn` (no hyphen) | roadmap milestones, e.g. R04, R07 | `ROADMAP.md` |
 | `Pnn`, `Unn`, `Snn`, `Fnn`, `Enn`, `Nnn`, `Xnn`, `Lnn` | roadmap platform, interface, storage, film, exposure, low-light, fusion, Live View milestones | `ROADMAP.md` |
 | `B-Rn` | boot and recovery evidence blockers | `docs/NORMAL_BOOT_FEASIBILITY.md`, `docs/FIRMWARE_RECOVERY_ASSESSMENT.md` |
@@ -96,3 +96,5 @@ change in the table above; a milestone never carries a hyphen, so `R-07` (risk) 
 `334ce91` used `R-41`/`R-42` for its two lifetime residuals, hence the shift to R-42/R-43.
 | `test/alpha-acceptance-sl024-025` | R-42 | R-48 | GUI capability flags are product-local |
 | `test/alpha-acceptance-sl024-025` | R-43 | R-49 | no physical exit control in the integrated path |
+| `research/30d-cf-startup-assess-a91e` | R-28 | R-50 | bootloader dump has no output channel |
+| R-50 | **The bootloader dump has no output channel.** B-R1, B-R3 and B2 are all to be closed by a read-only dump FIR that writes "to the card". A FIR runs in the flasher, which has no CF driver, FAT or `A:` (`[RE]`, R-23). So the step on the critical path cannot be implemented as written. | 🟧 | Before the dump FIR goes to M1, choose its channel: an SL-owned ATA/FAT writer (a card write, so a larger M1 item), LCD hash or hex output through the `[FEAT]` SL text path, or another traced channel (`docs/CF_STARTUP_ASSESSMENT.md` §3, N1). | open. Canonical ID R-50 after the SL-005 renumbering (was R-28 on `research/30d-cf-startup-assess-a91e`). |
