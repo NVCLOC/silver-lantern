@@ -24,6 +24,9 @@ sl: cli.c $(OBJ)
 tests/run: tests/run.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ tests/run.c $(OBJ) $(LDLIBS)
 
+tests/test_jpeg_stream: tests/test_jpeg_stream.c $(OBJ)
+	$(CC) $(CFLAGS) -o $@ tests/test_jpeg_stream.c $(OBJ) $(LDLIBS)
+
 slsim: sim_cli.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ sim_cli.c $(OBJ) $(LDLIBS)
 
@@ -33,8 +36,9 @@ bench: bench.c $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-test: tests/run
+test: tests/run tests/test_jpeg_stream
 	./tests/run
+	./tests/test_jpeg_stream
 
 # ARM cross sanity: proves every engine source compiles for armv5te soft-float
 # (the DIGIC II target). PPM file I/O (image.c) is host-only; on the camera it is
@@ -48,6 +52,6 @@ cross:
 	echo "ARM build OK"
 
 clean:
-	rm -f sl slsim bench tests/run $(OBJ) tests/*.o
+	rm -f sl slsim bench tests/run tests/test_jpeg_stream $(OBJ) tests/*.o
 
 .PHONY: all test cross clean
