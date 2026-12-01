@@ -300,12 +300,11 @@ static int stage_init(sl_spatial_stage_t *st, int width, int height, int radius,
 
 /* ---- stream ---- */
 
-static void stream_apply_grain_row(sl_film_stream_t *s, int y, unsigned char *px) {
-    int x, gs, w = s->width;
-    fx_t intensity = s->film.p->grain_intensity;
-    uint32_t seed = s->seed;
+void sl_film_grain_row(const sl_profile_t *p, int y, unsigned char *px, int w, uint32_t seed) {
+    int x, gs;
+    fx_t intensity = p->grain_intensity;
     if (intensity <= 0) return;
-    gs = fx_to_int(s->film.p->grain_size);
+    gs = fx_to_int(p->grain_size);
     if (gs < 1) gs = 1;
     for (x = 0; x < w; x++) {
         int i = x;
@@ -326,7 +325,7 @@ static void stream_apply_grain_row(sl_film_stream_t *s, int y, unsigned char *px
 }
 
 static int stream_emit_final(sl_film_stream_t *s, int y, unsigned char *rgb) {
-    if (s->has_grain) stream_apply_grain_row(s, y, rgb);
+    if (s->has_grain) sl_film_grain_row(s->film.p, y, rgb, s->width, s->seed);
     if (s->emit(y, rgb, s->width, s->user) != 0) { s->error = 1; return -1; }
     return 0;
 }

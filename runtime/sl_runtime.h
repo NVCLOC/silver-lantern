@@ -1,126 +1,127 @@
-/* sl_runtime.h -- portable Silver Lantern runtime: lifecycle and platform adapter interface.
+/* sl_runtime.h -- the Silver Lantern portable runtime over Platform Contract v0.2.
  *
- * The runtime owns the session lifecycle (init -> step* -> shutdown) and connects
- *   logical input   (adapter input service, InputEvent from engine/src/platform.h)
- *   GUI rendering   (gui/sl_gui.h model, drawn through the adapter's sl_gui_backend_t)
- *   configuration   (engine/src/config.h, persisted only when the adapter grants storage)
- *   photography     (RAW -> film -> JPEG jobs, engine/src/film_jpeg.h)
- * It never touches Canon addresses or a C library allocator/file API itself: every resource
- * comes from the adapter, and the adapter reports what is unavailable (contract v0.2 §4.1).
+ * One session (init -> step* -> shutdown) connects
+ *   logical input   platform poll_input_event -> GUI model (gui/sl_gui.h)
+ *   display         GUI render callbacks -> platform display_present_rect, one row at a time
+ *   configuration   engine/src/config.h v2 records in two contract-file slots (v0.2 S7.3
+ *                   step 5); every GUI item with a config field is persisted (SETTINGS table)
+ *   photography     genuine CR2 RAW (sl_cr2src.h) or a developed RGB PPM -> film profile with
+ *                   the configured develop settings (sl_config_build_effective_profile) ->
+ *                   grain -> streaming JPEG (engine film.h, jpeg.h)
+ * Every byte of runtime memory comes from platform arenas, so the platform's RAM budget
+ * bounds the runtime; every file access goes through the contract. No libc allocator or
+ * file I/O is used here.
  *
- * Status: [SRC][HOST] only. The only adapter is the simulated one (sl_psim.h); no camera
- * adapter exists, and nothing here is evidence of camera behaviour.
- * GPLv2. Part of Silver Lantern.
+ * Cooperative scheduling: each step handles at most SL_RT_EVENTS_PER_STEP input events and
+ * SL_RT_ROWS_PER_STEP job rows, so neither a stuck control nor a long job starves the other.
+ * Other bounds: SL_RT_QUEUE queued jobs, SL_RT_PROFILE_MAX profile bytes, SL_CONFIG_MAX_BYTES
+ * config bytes per file, SL_RT_MAX_DIM pixels per side.
+ *
+ * Status: [SRC][HOST][EMU]. Only the simulated platform (sl_simpf.h) exists; nothing here is
+ * evidence of camera behaviour. GPLv2. Part of Silver Lantern.
  */
 #ifndef SL_RUNTIME_H
 #define SL_RUNTIME_H
 
-#include <stddef.h>
-#include <stdint.h>
-#include "platform.h"   /* InputEvent: the logical input events */
+#include "sl_contract.h"
+#include "sl_cr2src.h"
 #include "sl_gui.h"
 #include "config.h"
+#include "film.h"
+#include "jpeg.h"
 
-/* Status codes: the contract v0.2 §6.3 names. */
-enum {
-    SL_OK = 0,
-    SL_ERR_UNSUPPORTED = -1,
-    SL_ERR_INVALID_ARG = -2,
-    SL_ERR_NOT_FOUND = -3,
-    SL_ERR_IO = -4,
-    SL_ERR_NOMEM = -5,
-    SL_ERR_BUSY = -9
-};
-
-/* Contract version this runtime speaks (v0.2 §3). */
-#define SL_CONTRACT_MAJOR 0
-#define SL_CONTRACT_MINOR 2
-
-/* Capability flags (v0.2 §4.2). Unknown or absent means unavailable. */
-#define SL_CAP_DISPLAY    0x0001u
-#define SL_CAP_INPUT      0x0002u
-#define SL_CAP_FILE_READ  0x0010u
-#define SL_CAP_FILE_WRITE 0x0020u
-
-/* Platform adapter: one per platform (camera, simulator). ctx is passed back unchanged.
- * Every function pointer is required; a service the platform lacks is reported through
- * caps, and its functions then return SL_ERR_UNSUPPORTED. */
-typedef struct {
-    void *ctx;
-    uint16_t contract_major, contract_minor;
-    uint32_t caps;                                   /* SL_CAP_* available now */
-
-    /* Memory for runtime-owned state; NULL when exhausted. */
-    void *(*alloc)(void *ctx, size_t n);
-    void  (*release)(void *ctx, void *p);
-
-    /* Display: open fills *out with clipped drawing callbacks; present shows what was drawn. */
-    int  (*display_open)(void *ctx, sl_gui_backend_t *out);
-    int  (*display_present)(void *ctx);
-    void (*display_close)(void *ctx);
-
-    /* Input: non-blocking; INPUT_NONE when no event is pending. */
-    int  (*input_open)(void *ctx);
-    InputEvent (*input_poll)(void *ctx);
-    void (*input_close)(void *ctx);
-
-    /* Storage: map an SL-owned file name to a platform path the engine file code can open. */
-    int  (*storage_path)(void *ctx, const char *name, char *out, size_t cap);
-
-    void (*log)(void *ctx, const char *msg);
-} sl_platform_adapter_t;
-
-typedef enum { SL_RT_STOPPED = 0, SL_RT_RUNNING = 1 } sl_rt_state_t;
-
-#define SL_RT_MAX_JOBS     4
-#define SL_RT_NAME_MAX     64
-#define SL_RT_PATH_MAX     256
-#define SL_RT_EVENTS_STEP  16    /* input events handled per step, so a stuck key cannot starve jobs */
-#define SL_RT_CONFIG_NAME  "SLCONFIG.BIN"
-#define SL_RT_JPEG_QUALITY 90
+#define SL_RT_EVENTS_PER_STEP 8
+#define SL_RT_ROWS_PER_STEP   16
+#define SL_RT_QUEUE           4
+#define SL_RT_NAME_MAX        32
+#define SL_RT_PROFILE_MAX     2048
+#define SL_RT_MAX_DIM         8192
+#define SL_RT_JPEG_QUALITY    90
+#define SL_RT_GRAIN_SEED      0x5177A1u   /* fixed: the same file and settings give the same JPEG */
 
 typedef struct {
     int  id;
-    char raw[SL_RT_NAME_MAX];    /* SL-owned storage names, resolved by storage_path */
-    char jpeg[SL_RT_NAME_MAX];
+    char in[SL_RT_NAME_MAX];
+    char out[SL_RT_NAME_MAX];
+} sl_rt_req_t;
+
+typedef struct {
+    sl_rt_req_t req;
+    int active, out_opened, is_cr2, y, w, h;
+    sl_file_t in, out;
+    sl_status_t io_err;          /* first output write error, reported by the JPEG sink */
+    sl_jpeg_encoder_t *enc;
+    sl_profile_t *profile;       /* effective profile: base + configured develop settings */
+    sl_film_t *film;
+    uint8_t *row;
+    sl_cr2src_t cr2;
 } sl_rt_job_t;
 
-/* Caller-owned (static on the camera); fields are private to sl_runtime.c. */
+/* Caller-owned; fields are read-only outside sl_runtime.c. */
 typedef struct {
-    sl_rt_state_t state;
-    const sl_platform_adapter_t *pf;
-    unsigned held;               /* resources acquired, for unwinding */
-    sl_gui_backend_t display;
-    sl_gui_app_t *gui;           /* from pf->alloc */
-    sl_config_t config;
-    int config_dirty;
+    const sl_platform_t *pf;
+    SlCapabilitySet caps;
+    int running;
+    SlArena session;             /* GUI, display row, scratch: whole session */
+    SlArena job_mem;             /* encoder, film, rows, RAW decoder: one job, sized to its image */
+    sl_gui_app_t *gui;
+    uint8_t *disp_row;
+    uint8_t *scratch;            /* SL_CONFIG_MAX_BYTES: config records, then CR2 headers */
+    sl_status_t disp_err;
+    sl_config_t cfg;
+    int cfg_dirty, cfg_slot;     /* slot holding cfg on storage, -1 = none */
     int redraw;
-    sl_rt_job_t jobs[SL_RT_MAX_JOBS];
-    int job_head, job_count, next_job_id;
-    int last_job_id, last_job_status;
+    sl_rt_req_t queue[SL_RT_QUEUE];
+    int q_head, q_count, next_id;
+    sl_rt_job_t job;
+    int last_job_id;
+    sl_status_t last_job_status;
+    unsigned long steps, events, frames;
+    size_t session_bytes, job_bytes_peak;
 } sl_runtime_t;
 
-/* Start a session. On failure every resource acquired so far is released, the runtime stays
- * SL_RT_STOPPED, and the error is returned: SL_ERR_INVALID_ARG (bad adapter),
- * SL_ERR_UNSUPPORTED (contract version or a required display/input capability missing),
- * SL_ERR_NOMEM, or the failing service's own status. Missing or unreadable storage is not a
- * failure: the runtime starts with default configuration. */
-int sl_rt_init(sl_runtime_t *rt, const sl_platform_adapter_t *pf);
+/* Start a session. On failure everything acquired is released, running stays 0 and the
+ * error is returned: SL_ERR_INVALID_ARG (NULL or incomplete platform), SL_ERR_UNSUPPORTED
+ * (contract version, display/input capability or display format), SL_ERR_NOMEM (budget
+ * unknown or too small). Missing, unreadable or corrupt configuration is not a failure:
+ * defaults are used. */
+sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf);
 
-/* One cooperative iteration: handle up to SL_RT_EVENTS_STEP input events, run at most one
- * queued job, and redraw if anything changed. Returns SL_OK or the present error. */
-int sl_rt_step(sl_runtime_t *rt);
+/* One cooperative iteration: input, at most SL_RT_ROWS_PER_STEP job rows, redraw.
+ * Returns SL_OK, the input error, or the display error. */
+sl_status_t sl_rt_step(sl_runtime_t *rt);
 
-/* Queue a RAW -> film -> JPEG job using the configured film profile. Returns the job id
- * (> 0), SL_ERR_UNSUPPORTED without read+write storage, SL_ERR_BUSY when the queue is full. */
-int sl_rt_submit_develop(sl_runtime_t *rt, const char *raw_name, const char *jpeg_name);
+/* Queue a develop job (SL-owned storage names). The input is a CR2 (needs SL_CAP_FILE_READ_AT)
+ * or a P6 PPM, told apart by its first bytes. Returns the job id (> 0),
+ * SL_ERR_UNSUPPORTED without read+write storage, SL_ERR_INVALID_ARG, SL_ERR_BUSY. The job's
+ * outcome is last_job_id / last_job_status once it finishes. */
+int sl_rt_submit_develop(sl_runtime_t *rt, const char *in_name, const char *out_name);
 
-/* Film profile file for a GUI Emulsion > Profile option index, or NULL out of range. */
+/* 1 when no job is running or queued. */
+int sl_rt_idle(const sl_runtime_t *rt);
+
+/* End the session: abort the running job (its partial output is removed), drop the queue,
+ * save configuration if it changed, release all memory. Returns the save status (SL_OK if
+ * nothing to save; SL_ERR_UNSUPPORTED without writable storage). Safe when not running. */
+sl_status_t sl_rt_shutdown(sl_runtime_t *rt);
+
+/* Portable arena bookkeeping over platform-granted memory. */
+void *sl_arena_alloc(SlArena *a, size_t bytes, size_t align);
+void  sl_arena_reset(SlArena *a);
+
+/* Film profile file for a GUI profile index (gui OPT_PROFILES order); NULL if out of range. */
 const char *sl_rt_profile_file(int index);
 
-/* End the session: drop queued jobs, save configuration if it changed and storage allows,
- * close input and display, release memory. Always releases everything; returns the save
- * status (SL_OK when there was nothing to save). Safe on a stopped runtime. */
-int sl_rt_shutdown(sl_runtime_t *rt);
+/* Persisted GUI settings: the config field behind GUI item tile/key, as option index ->
+ * value. Exposed for tests; the runtime uses it to load, show and save every setting. */
+typedef struct {
+    const char *tile, *key;
+    size_t offset;               /* int32_t / fx_t field in sl_config_t */
+    int bias;                    /* value = index + bias, when lut is NULL */
+    const int32_t *lut;          /* else value = lut[index] */
+    int lut_n;
+} sl_rt_setting_t;
+extern const sl_rt_setting_t sl_rt_settings[];
+extern const int sl_rt_setting_count;
 
-#endif
+#endif /* SL_RUNTIME_H */

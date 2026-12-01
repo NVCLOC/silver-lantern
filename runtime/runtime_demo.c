@@ -1,15 +1,16 @@
-/* alpha_demo.c -- host demonstration of the alpha runtime on the SIMULATED v0.2 platform.
+/* runtime_demo.c -- demonstration of the portable runtime on the SIMULATED v0.2 platform.
  *
  * Session 1: simulated Quick Control Dial / SET / MENU input picks the Portra 400 profile
  * in the GUI, a develop job turns SIMULATED_CHART.PPM into a JPEG, and shutdown persists
  * the configuration. Session 2 starts fresh, loads that configuration, and develops the
  * chart again; identical JPEGs show the setting travelled GUI -> config -> storage ->
- * photography. Everything is simulated: no camera, no firmware.
+ * photography. Given a CR2 in the storage dir, session 2 also develops it (genuine RAW through
+ * the contract) under a SIMULATED 512 KB budget. Everything is simulated: no camera, no firmware.
  *
- * usage: alpha_demo <storage-dir>   (the dir must exist and hold the engine/profiles .film files)
+ * usage: runtime_demo <storage-dir> [cr2-name]   (the dir must hold the engine/profiles .film files)
  * GPLv2. Part of Silver Lantern.
  */
-#include "sl_alpha.h"
+#include "sl_runtime.h"
 #include "sl_simpf.h"
 
 #include <stdio.h>
@@ -78,12 +79,12 @@ static int same_file(const char *a, const char *b) {
     return same;
 }
 
-static void run_until_idle(sl_alpha_t *rt, sl_simpf_t *s) {
-    for (int i = 0; i < 10000 && (s->script_pos < s->script_len || !sl_alpha_idle(rt)); i++)
-        if (sl_alpha_step(rt) != SL_OK) { check(0, "step returned an error"); return; }
+static void run_until_idle(sl_runtime_t *rt, sl_simpf_t *s) {
+    for (int i = 0; i < 10000 && (s->script_pos < s->script_len || !sl_rt_idle(rt)); i++)
+        if (sl_rt_step(rt) != SL_OK) { check(0, "step returned an error"); return; }
 }
 
-static void report(const char *tag, const sl_alpha_t *rt, const sl_simpf_t *s) {
+static void report(const char *tag, const sl_runtime_t *rt, const sl_simpf_t *s) {
     printf("  %s: steps %lu, events %lu, frames %lu, present %lu (rejected %lu)\n", tag,
            rt->steps, rt->events, rt->frames, s->present_calls, s->present_rejects);
     printf("  %s: RAM budget %lu B, session arena %lu B, job arena peak %lu B, platform peak %lu B\n",
@@ -93,7 +94,7 @@ static void report(const char *tag, const sl_alpha_t *rt, const sl_simpf_t *s) {
 
 int main(int argc, char **argv) {
     static sl_simpf_t sim;   /* holds the 225 KB simulated LCD: keep it off the stack */
-    static sl_alpha_t rt;
+    static sl_runtime_t rt;
     static const sl_sim_control_t script[] = {
         SIM_SET,                            /* open Emulsion */
         SIM_SET,                            /* open Profile */
@@ -101,18 +102,19 @@ int main(int argc, char **argv) {
         SIM_MENU, SIM_MENU,                 /* back to home */
         SIM_JUMP                            /* unmapped control: ignored */
     };
-    static const char *const cleanup[] = {"SLCFG.A", "SLCFG.B", "SIMULATED_CHART_S1.JPG", "SIMULATED_CHART_S2.JPG"};
+    static const char *const cleanup[] = {"SLCFG.A", "SLCFG.B", "SIMULATED_CHART_S1.JPG", "SIMULATED_CHART_S2.JPG", "RAW_S2.JPG"};
     sl_platform_t pf;
     unsigned char head[2];
     char p[512];
     sl_status_t st;
     int id;
 
-    g_dir = argc > 1 ? argv[1] : "alpha_storage";
+    const char *cr2 = argc > 2 ? argv[2] : NULL;
+    g_dir = argc > 1 ? argv[1] : "runtime_storage";
     for (size_t i = 0; i < sizeof(cleanup) / sizeof(cleanup[0]); i++) { host_path(p, sizeof(p), cleanup[i]); remove(p); }
     if (write_chart() != 0) { fprintf(stderr, "cannot write chart into %s\n", g_dir); return 2; }
 
-    printf("Silver Lantern alpha runtime demo -- SIMULATED platform, contract v%d.%d\n",
+    printf("Silver Lantern runtime demo -- SIMULATED platform, contract v%d.%d\n",
            SL_CONTRACT_MAJOR, SL_CONTRACT_MINOR);
 
     printf("session 1\n");
@@ -122,16 +124,16 @@ int main(int argc, char **argv) {
     sim.script_len = (int)(sizeof(script) / sizeof(script[0]));
     sim.verbose = 1;
     pf = sl_simpf_platform(&sim);
-    check(sl_alpha_init(&rt, &pf) == SL_OK, "init on a fresh card: default configuration");
+    check(sl_rt_init(&rt, &pf) == SL_OK, "init on a fresh card: default configuration");
     run_until_idle(&rt, &sim);
     check(rt.cfg.profile_index == 3 && rt.cfg_dirty, "dial input selected Portra 400");
-    id = sl_alpha_submit_develop(&rt, "SIMULATED_CHART.PPM", "SIMULATED_CHART_S1.JPG");
+    id = sl_rt_submit_develop(&rt, "SIMULATED_CHART.PPM", "SIMULATED_CHART_S1.JPG");
     run_until_idle(&rt, &sim);
     check(id > 0 && rt.last_job_id == id && rt.last_job_status == SL_OK, "develop job 1 completed");
     host_path(p, sizeof(p), "SIMULATED_GUI.ppm");
     check(sl_simpf_write_ppm(&sim, p) == 0, "simulated LCD saved as SIMULATED_GUI.ppm");
     report("session 1", &rt, &sim);
-    st = sl_alpha_shutdown(&rt);
+    st = sl_rt_shutdown(&rt);
     check(st == SL_OK && sim.arenas_live == 0 && sl_simpf_open_files(&sim) == 0,
           "shutdown saved config, released all arenas and files");
 
@@ -139,13 +141,20 @@ int main(int argc, char **argv) {
     sl_simpf_init(&sim);
     sim.storage_dir = g_dir;
     sim.verbose = 1;
+    if (cr2) sim.ram_budget = 512u * 1024u;   /* a RAW job does not fit the 64 KB target (R-24) */
     pf = sl_simpf_platform(&sim);
-    check(sl_alpha_init(&rt, &pf) == SL_OK && rt.cfg.profile_index == 3, "restart loaded Portra 400 from storage");
-    id = sl_alpha_submit_develop(&rt, "SIMULATED_CHART.PPM", "SIMULATED_CHART_S2.JPG");
+    check(sl_rt_init(&rt, &pf) == SL_OK && rt.cfg.profile_index == 3, "restart loaded Portra 400 from storage");
+    id = sl_rt_submit_develop(&rt, "SIMULATED_CHART.PPM", "SIMULATED_CHART_S2.JPG");
     run_until_idle(&rt, &sim);
     check(rt.last_job_id == id && rt.last_job_status == SL_OK, "develop job 2 completed");
+    if (cr2) {
+        id = sl_rt_submit_develop(&rt, cr2, "RAW_S2.JPG");
+        run_until_idle(&rt, &sim);
+        check(rt.last_job_id == id && rt.last_job_status == SL_OK, "RAW job: CR2 -> Portra 400 -> RAW_S2.JPG");
+        check(file_size("RAW_S2.JPG", head) > 100000 && head[0] == 0xFF && head[1] == 0xD8, "RAW_S2.JPG is a JPEG");
+    }
     report("session 2", &rt, &sim);
-    check(sl_alpha_shutdown(&rt) == SL_OK && sim.arenas_live == 0 && sl_simpf_open_files(&sim) == 0,
+    check(sl_rt_shutdown(&rt) == SL_OK && sim.arenas_live == 0 && sl_simpf_open_files(&sim) == 0,
           "shutdown released everything");
 
     printf("results\n");

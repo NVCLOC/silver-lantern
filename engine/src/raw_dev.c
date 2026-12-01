@@ -34,13 +34,12 @@ static fx_t raw_to_linear(int v, int black, int white) {
 
 /* Bilinear RGGB demosaic of one row. prev/curr/next are full-width row pointers
  * (caller clamps edge rows by passing curr for prev/next at image boundaries). */
-static void demosaic_row(const uint16_t *prev_row, const uint16_t *curr_row, const uint16_t *next_row,
-                         int abs_y, int width, int height,
+void sl_raw_demosaic_row(const uint16_t *prev_row, const uint16_t *curr_row, const uint16_t *next_row,
+                         int abs_y, int width,
                          int black, int white,
                          fx_t wb_r, fx_t wb_g, fx_t wb_b,
                          const sl_ccm_t *ccm, unsigned char *dst) {
     int x;
-    (void)height;
     for (x = 0; x < width; x++) {
         int is_even_row = (abs_y % 2 == 0);
         int is_even_col = (x % 2 == 0);
@@ -100,7 +99,7 @@ int sl_raw_demosaic(const uint16_t *raw, int w, int h, int black_level, sl_image
         const uint16_t *prev = raw + (size_t)(y > 0 ? y - 1 : y) * w;
         const uint16_t *curr = raw + (size_t)y * w;
         const uint16_t *next = raw + (size_t)(y < h - 1 ? y + 1 : y) * w;
-        demosaic_row(prev, curr, next, y, w, h, blk, white,
+        sl_raw_demosaic_row(prev, curr, next, y, w, blk, white,
                     wb_r, wb_g, wb_b, &ccm,
                     img->data + (size_t)y * w * 3);
     }
@@ -173,6 +172,13 @@ void sl_raw_dev_defaults(sl_raw_dev_opts_t *o, const sl_cr2_meta_t *m) {
     (void)bits;
 }
 
+void sl_raw_levels(const sl_cr2_meta_t *m, int *black, int *white) {
+    int bits = m && m->bits_per_sample > 0 ? m->bits_per_sample : 12;
+    *black = 1 << (bits > 5 ? bits - 5 : 1);
+    *white = (1 << bits) - 1;
+    if (*white <= *black) *white = *black + 1;
+}
+
 /* ---- streaming develop internals ---- */
 typedef struct {
     sl_raw_dev_opts_t opts;
@@ -193,7 +199,7 @@ typedef struct {
 
 static int dev_emit_row(dev_state_t *st, int y, const uint16_t *prev, const uint16_t *curr, const uint16_t *next) {
     if (y < 0 || y >= st->height) return 0;
-    demosaic_row(prev, curr, next, y, st->width, st->height,
+    sl_raw_demosaic_row(prev, curr, next, y, st->width,
                 st->black, st->white,
                 st->opts.wb_r, st->opts.wb_g, st->opts.wb_b, &st->opts.ccm,
                 st->rgb_scratch);
@@ -289,14 +295,7 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
     st.height = m->height;
     sl_raw_dev_defaults(&st.opts, m);
     if (st.opts.tile_h < 1) st.opts.tile_h = 8;
-    if (st.opts.black_level > 0) st.black = st.opts.black_level;
-    else {
-        int bits = m->bits_per_sample > 0 ? m->bits_per_sample : 12;
-        st.black = 1 << (bits > 5 ? bits - 5 : 1);
-        if (st.black < 1) st.black = 1;
-    }
-    st.white = (1 << (m->bits_per_sample > 0 ? m->bits_per_sample : 12)) - 1;
-    if (st.white <= st.black) st.white = st.black + 1;
+    sl_raw_levels(m, &st.black, &st.white);   /* opts.black_level is always 0 (auto) here */
     st.opts.black_level = st.black;
 
     if (out) {

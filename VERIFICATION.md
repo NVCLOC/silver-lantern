@@ -773,7 +773,90 @@ camera task.
 | 7 | Evidence tags match evidence | **Pass.** `[SRC]` `[HOST]` only. |
 
 **Build/toolchain:** gcc 13.3.0 (Ubuntu 24.04, WSL), arm-none-eabi-gcc 13.2.1 20231009.
-<<<<<<< HEAD
-=======
 
->>>>>>> cc9d202 (runtime: portable lifecycle and platform adapter on simulated services)
+## One portable runtime: alpha/ and runtime/ consolidated (2026-12-01, master): host + emulation
+
+**Scope.** `alpha/` and the earlier `runtime/` lifecycle adapter are merged into one
+authoritative runtime in `runtime/`. Both old trees are removed.
+
+What it keeps from alpha:
+
+- the v0.2 contract table (`sl_contract.h`);
+- platform arenas for all memory;
+- the cooperative step: at most 8 events and 16 job rows per step;
+- dual-slot configuration;
+- the SIMULATED platform (`sl_simpf.c`).
+
+The API is renamed from `sl_alpha_*` to `sl_rt_*`. What it adds:
+
+- **Genuine RAW through the contract.** `sl_cr2src.c` is a resumable CR2 row source.
+  - It reads only through `file_read_at`, which is new in the table (`SL_CAP_FILE_READ_AT`,
+    v0.2 §6/§13 gates 1 and 6), using a 4 KB compressed-input window.
+  - Its memory is carved from the job arena.
+  - It reuses the engine's LJ92 Huffman decoder, TIFF/maker-note parser and demosaic/WB.
+- **Current configuration settings.** The `sl_rt_settings` table maps 14 GUI items to their
+  `sl_config_t` v2 fields. Together with the profile, every one is loaded into the GUI,
+  synced back on GUI events, and saved.
+- **Settings in jobs.** Jobs apply `sl_config_build_effective_profile` (the engine function
+  host_alpha uses) and grain.
+- **30D MPU key input.** `sl_simpf_key` feeds 30D MPU key messages through the hardware-tested
+  `payload/text/sl_input.c`. This was the earlier `runtime/` simulator's input path.
+
+**Engine changes (no behaviour change):** three internal helpers are now public, so the runtime
+reuses one implementation of each instead of copying it:
+
+- `cr2_meta.c`: `sl_cr2_parse_tiff(read_fn, user, out)`. `sl_cr2_parse_metadata` is now a stdio
+  wrapper around it.
+- `raw_dev.c`: `sl_raw_demosaic_row` and `sl_raw_levels`, both used by the streaming developer.
+- `film.c`: `sl_film_grain_row`, used by `sl_film_stream`.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| A genuine EOS 30D CR2 is developed through the contract table only. The job's JPEG is byte-identical to the engine's stdio pipeline (`sl_raw_develop_stream` -> `sl_film_stream` -> JPEG) with the same profile and settings, for the default settings and for Velvia 50 + contrast +2 + Filmic chosen in the GUI and persisted. Control: the bare profile without settings differs. | `[HOST]` | `make test` with `SL_TEST_CR2`: 247 checks pass for each of `IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963` (all `Canon EOS 30D`, 1798x2360 x2 components, 12 bits) |
+| RAW jobs stay cooperative and bounded. The first step develops exactly 16 rows and handles a dial event arriving during the job. The 30D frame takes 148 steps. | `[HOST]` | test_runtime `test_cr2` |
+| RAW memory comes from one job arena. On host (64-bit) it is 224112 B, with a platform peak of 233776 B. On ARM it is 224032 B, with a peak of 231816 B. Under the 64 KB target the job is refused with `SL_ERR_NOMEM` and the UI keeps running. Tests and the demo grant a SIMULATED 512 KB. | `[HOST]` `[EMU]` | test_runtime, demo report |
+| Without `SL_CAP_FILE_READ_AT`, RAW jobs return `SL_ERR_UNSUPPORTED` with no output, and PPM jobs still work. A CR2 cut mid-raw fails with `SL_ERR_CORRUPT`, no output, and everything released. | `[HOST]` | test_runtime `test_cr2` |
+| Each of the 14 settings matches its GUI option labels. Each survives GUI -> config -> storage -> restart -> GUI. Loading does not mark the config dirty. Control: GUI edits without a sync event save nothing. | `[HOST]` | `test_settings_table`, `test_settings_persist` |
+| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone and grain. Control: identical settings give identical bytes. Halation, bloom, NR and hot pixel are saved but not rendered, and a job logs this. | `[HOST]` | `test_settings_output` |
+| 30D MPU key messages (Quick Control Dial 0xAA, SET 0xA6) drive the GUI through the hardware-tested decoder, and the LCD equals a render of the model after each event. Control: an unrelayed code does nothing. | `[HOST]` | `test_keys` |
+| Negative controls: 15 of 15 mutants are rejected. Eleven are in the runtime: events/step, rows/step, job arena release, partial output, overwrite, live config slot, storage without caps, settings not shown, settings not saved, develop settings ignored, grain. Four are on the RAW path: read_at cap unchecked, input window not refilled, demosaic row below, maker-note WB. | `[HOST]` | `make controls` (11/11 without `SL_TEST_CR2`) |
+| armv5te soft-float build. No frame exceeds 1 KB of stack (worst: 920 B, GUI detail screen). `sl_runtime.o` and `sl_cr2src.o` reference no libc file I/O or allocator. Under qemu-arm the demo's three JPEGs, including the RAW one, are byte-identical to the host demo's. | `[EMU]` | `make arm`, `make arm-run`. Controls: `STACK_LIMIT=512` fails; a mutant with `fopen`/`fclose` is flagged by the libc filter |
+
+**Host verification.** Run on a clean export of `HEAD` `76193f3` plus only this change. The
+shared checkout had another session's uncommitted `engine/src/jpeg.c` and
+`engine/tests/test_jpeg_stream.c` work in progress, which was excluded from the build and from
+the commit. Results:
+
+- engine: `tests/run` 157 (190 with `SL_TEST_CR2`), `test_jpeg_stream` 654, `test_film_stream`
+  317 and `test_film_jpeg` 154 passed, 0 failed; `make cross` OK;
+- GUI: 279 passed;
+- runtime: 224 passed (247 with each of the 4 CR2s);
+- controls: 15/15.
+
+Fixture: `IMG_9955.CR2`, SHA-256 `faf0a01b...deda9c9609`, kept outside Git under `artifacts/`.
+
+**Build/toolchain (reproducible):** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+8.2.2, under WSL (Ubuntu 24.04). Two clean `make arm` runs gave identical hashes:
+
+- `libslruntime.a` `1decd5b64bb04ff18b5f9a8089364b7b2ac1d45df561f2162c48532c211234fc`
+  (text 102965 B);
+- `runtime_demo.elf` `d692640ca7dd7ab11b0d872ec76cf4b3818305bdd2954217e71396268bdb25ee`.
+
+### Self-review: consolidated runtime (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim is made. The CR2 facts (30D model tag, 1798x2360x2, 12 bits) come from the files themselves. The key decoder's dial/SET mapping is the existing hardware-tested one. The simulator's other control mapping stays labelled as a proposal. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses are used in the runtime. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Byte figures are measured on host and ARM. Step counts are counted. No timing claim is made. The 64 KB budget is the unmeasured target (R-24). |
+| 5 | Reversibility/brick safety | **Pass.** No firmware change, bootflag/NVRAM write or deployment. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Tests use real engine code, four genuine 30D CR2s, real files and real ARM binaries under qemu. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags match evidence | **Pass.** Only `[SRC]`/`[HOST]`/`[EMU]` claims are made. |
+
+Open items:
+
+- Halation, bloom and NR in jobs need arena-backed multi-row buffers.
+- Camera fit: a RAW job needs about 232 KB against the unmeasured 64 KB target, and the
+  library is ~103 KB of text (R-24).
+- Camera storage (R-23).

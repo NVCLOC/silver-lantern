@@ -1,0 +1,45 @@
+#!/bin/bash
+# Negative controls for the portable runtime: each mutant removes one behaviour from
+# sl_runtime.c or sl_cr2src.c, and test_runtime must then FAIL. Run via `make controls`
+# (WSL/Linux; needs the host objects from `make test`). With SL_TEST_CR2 set to a genuine
+# 30D CR2, the RAW-path mutants run too. Builds only inside a temp dir. GPLv2.
+set -e
+cd "$(dirname "$0")"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+CPP="-I. -I../engine/src -I../gui -I../payload/text"
+OBJS=$(ls build/host/*.o)
+n=0
+
+mutant() {   # name, file, sed expression
+    tr -d '\r' < "$2" > "$T/orig.c"   # CRLF checkouts: the expressions match LF text
+    sed "$3" "$T/orig.c" > "$T/$2"
+    if cmp -s "$T/orig.c" "$T/$2"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
+    gcc -O2 -std=c99 -w $CPP -DPROFILE_DIR="\"$PWD/../engine/profiles\"" -o "$T/t" \
+        test_runtime.c "$T/$2" $(echo "$OBJS" | grep -v "/${2%.c}\.o$") -lm
+    if timeout 600 "$T/t" "$T/store" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
+    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
+    n=$((n + 1))
+}
+
+R=sl_runtime.c
+mutant "input events per step unbounded" $R 's/i < SL_RT_EVENTS_PER_STEP/1/'
+mutant "job rows per step unbounded"     $R 's/k < SL_RT_ROWS_PER_STEP \&\& //'
+mutant "job arena not released"          $R 's/if (rt->job_mem.base) pf->arena_release(pf->ctx, &rt->job_mem);/;/'
+mutant "partial JPEG kept"               $R 's/if (st != SL_OK \&\& job->out_opened) pf->file_remove(pf->ctx, job->req.out);/;/'
+mutant "existing output overwritten"     $R 's/if (st == SL_OK) return SL_ERR_EXISTS;/;/'
+mutant "live config slot overwritten"    $R 's/slot = rt->cfg_slot == 0 ? 1 : 0;/slot = 0;/'
+mutant "storage touched without caps"    $R 's/if (!storage_ok(rt, 0)) {/if (0) {/'
+mutant "saved settings not shown"        $R 's/it->value_index = setting_index(s, setting_options(it, s), \*setting_field(&rt->cfg, s));/;/'
+mutant "GUI settings not saved"          $R 's/\*f = setting_value(s, it->value_index);/;/'
+mutant "develop settings ignored"        $R 's/sl_config_build_effective_profile(&rt->cfg, &base, rt->job.profile);/*rt->job.profile = base;/'
+mutant "grain not rendered"              $R 's/sl_film_grain_row(job->profile, job->y, job->row, job->w, SL_RT_GRAIN_SEED);/;/'
+if [ -n "$SL_TEST_CR2" ]; then
+    C=sl_cr2src.c
+    mutant "RAW read without read_at cap" $R 's/if (!(rt->caps.flags \& SL_CAP_FILE_READ_AT)) return SL_ERR_UNSUPPORTED;/;/'
+    mutant "CR2 input window not refilled" $C 's/if (keep >= REFILL_AT || s->next_off >= s->end_off) return SL_OK;/return SL_OK;/'
+    mutant "CR2 demosaic loses row below"  $C 's/s->ring\[next % 3\]/s->ring[y % 3]/'
+    mutant "CR2 maker-note WB ignored"     $C 's/sl_raw_dev_defaults(&s->opts, &s->meta);/sl_raw_dev_defaults(\&s->opts, NULL);/'
+else
+    echo "skip RAW-path controls: SL_TEST_CR2 not set"
+fi
+echo "controls: $n/$n mutants rejected"

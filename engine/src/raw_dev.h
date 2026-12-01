@@ -33,6 +33,15 @@ void sl_raw_white_balance(sl_image *img, fx_t gr, fx_t gg, fx_t gb);
 /* Color conversion (CCM) an RGB image in linear light. */
 void sl_raw_color_convert(sl_image *img, const sl_ccm_t *ccm);
 
+/* Auto black and white levels from the sample depth (what the streaming developer uses). */
+void sl_raw_levels(const sl_cr2_meta_t *m, int *black, int *white);
+
+/* Bilinear RGGB demosaic + WB + CCM of row abs_y into dst (width*3 sRGB bytes). prev/next
+ * are the neighbouring raw rows; at the image edges pass curr instead. */
+void sl_raw_demosaic_row(const uint16_t *prev_row, const uint16_t *curr_row, const uint16_t *next_row,
+                         int abs_y, int width, int black, int white,
+                         fx_t wb_r, fx_t wb_g, fx_t wb_b, const sl_ccm_t *ccm, unsigned char *dst);
+
 /* RGB row callback used by the streaming developer. */
 typedef int (*sl_raw_rgb_row_cb)(int row, const unsigned char *rgb, int width, void *user);
 

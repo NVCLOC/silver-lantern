@@ -1,13 +1,13 @@
 /* sl_contract.h -- Platform Contract v0.2 (docs/handover/PLATFORM_CONTRACT_V2.md) as the
- * function table the portable alpha runtime is linked against.
+ * function table the portable runtime (sl_runtime.h) is linked against.
  *
  * Names and values follow the v0.2 proposal. A platform is a table of function pointers
  * plus an opaque ctx, so a camera adapter and the simulated platform (sl_simpf.h) are
- * interchangeable and the simulator can inject faults. Only the services the alpha runtime
- * uses are in the table; frame acquisition, RAW capture, seek/read_at, rename and exposure
+ * interchangeable and the simulator can inject faults. Only the services the runtime
+ * uses are in the table; frame acquisition, RAW capture, seek/tell/size, rename and exposure
  * info are not used yet and are left out rather than stubbed.
  *
- * Arena bookkeeping (sl_arena_alloc/reset) is portable code in sl_alpha.c; the platform
+ * Arena bookkeeping (sl_arena_alloc/reset) is portable code in sl_runtime.c; the platform
  * only grants and reclaims arena memory, which is where the RAM budget is enforced.
  *
  * Status: [SRC][HOST]. No camera implementation of this table exists.
@@ -151,6 +151,9 @@ typedef struct {
     sl_status_t (*file_close)(void *ctx, sl_file_t fd);
     sl_status_t (*file_read)(void *ctx, sl_file_t fd, void *buf, size_t len, size_t *out_read);
     sl_status_t (*file_write)(void *ctx, sl_file_t fd, const void *buf, size_t len, size_t *out_written);
+    /* Positional read (SL_CAP_FILE_READ_AT, v0.2 S6): bounded CR2 parsing needs random access.
+     * Reading at or past EOF is SL_OK with *out_read 0. */
+    sl_status_t (*file_read_at)(void *ctx, sl_file_t fd, uint64_t offset, void *buf, size_t len, size_t *out_read);
     sl_status_t (*file_sync)(void *ctx, sl_file_t fd);
     sl_status_t (*file_exists)(void *ctx, const char *path);
     sl_status_t (*file_remove)(void *ctx, const char *path);

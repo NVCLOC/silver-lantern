@@ -1,8 +1,12 @@
 /* sl_simpf.c -- SIMULATED Platform Contract v0.2. See sl_simpf.h. GPLv2. */
 #include "sl_simpf.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "sl_input.h"   /* payload/text: 30D MPU key decode */
+#include "sl_menu.h"    /* SL_BTN_* */
 
 #define SIM_PATH_MAX 64
 
@@ -26,7 +30,7 @@ static void sim_caps(void *ctx, SlCapabilitySet *out) {
     out->display_can_present_partial = 1;
     out->has_live_view = 0;            /* the 30D has none proven; the simulator does not fake it */
     if (s->storage_dir) {
-        out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SYNC;
+        out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC;
         out->has_cf = 1;
         out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_WRITE_SAFE;
         out->max_path_bytes = SIM_PATH_MAX;
@@ -100,6 +104,10 @@ static sl_status_t sim_poll(void *ctx, SlInputEvent *out, uint32_t *ts) {
     if (!out) return SL_ERR_INVALID_ARG;
     *out = SL_INPUT_NONE;
     if (ts) *ts = (uint32_t)s->script_pos * 20u;
+    if (s->keyq_pos < s->keyq_len) {
+        *out = s->keyq[s->keyq_pos++];
+        return SL_OK;
+    }
     if (s->script && s->script_pos < s->script_len) {
         sl_sim_control_t c = s->script[s->script_pos++];
         if ((unsigned)c < sizeof(map) / sizeof(map[0])) *out = map[c];
@@ -156,6 +164,21 @@ static sl_status_t sim_read(void *ctx, sl_file_t fd, void *buf, size_t len, size
     if (!f || !buf || !got) return SL_ERR_INVALID_ARG;
     *got = fread(buf, 1, len, f);
     return ferror(f) ? SL_ERR_IO : SL_OK;
+}
+
+/* pread semantics: the sequential position is unchanged. */
+static sl_status_t sim_read_at(void *ctx, sl_file_t fd, uint64_t off, void *buf, size_t len, size_t *got) {
+    sl_simpf_t *s = (sl_simpf_t *)ctx;
+    FILE *f = sim_fd(s, fd);
+    long pos;
+    s->file_calls++;
+    if (got) *got = 0;
+    if (!f || !buf || !got || off > (uint64_t)LONG_MAX) return SL_ERR_INVALID_ARG;
+    pos = ftell(f);
+    if (pos < 0 || fseek(f, (long)off, SEEK_SET) != 0) return SL_ERR_IO;
+    *got = fread(buf, 1, len, f);
+    if (ferror(f) || fseek(f, pos, SEEK_SET) != 0) return SL_ERR_IO;
+    return SL_OK;
 }
 
 static sl_status_t sim_write(void *ctx, sl_file_t fd, const void *buf, size_t len, size_t *put) {
@@ -228,6 +251,7 @@ sl_platform_t sl_simpf_platform(sl_simpf_t *s) {
     p.file_close = sim_close;
     p.file_read = sim_read;
     p.file_write = sim_write;
+    p.file_read_at = sim_read_at;
     p.file_sync = sim_sync;
     p.file_exists = sim_exists;
     p.file_remove = sim_remove;
@@ -239,6 +263,24 @@ int sl_simpf_open_files(const sl_simpf_t *s) {
     int n = 0;
     for (int i = 0; i < SIM_MAX_FILES; i++) n += s->files[i] != NULL;
     return n;
+}
+
+/* sl_input_key reports through the global sl_input_event callback, so the target is global. */
+static sl_simpf_t *key_target;
+
+void sl_input_event(int btn) {
+    static const SlInputEvent map[] = {
+        [SL_BTN_UP] = SL_INPUT_UP, [SL_BTN_DOWN] = SL_INPUT_DOWN,
+        [SL_BTN_SET] = SL_INPUT_SET, [SL_BTN_BACK] = SL_INPUT_MENU,
+    };
+    if (key_target && btn >= 0 && btn < (int)(sizeof(map) / sizeof(map[0])) && key_target->keyq_len < SIM_KEYQ)
+        key_target->keyq[key_target->keyq_len++] = map[btn];
+}
+
+void sl_simpf_key(sl_simpf_t *s, int code, int param) {
+    key_target = s;
+    sl_input_key(code, param);
+    key_target = NULL;
 }
 
 int sl_simpf_write_ppm(const sl_simpf_t *s, const char *host_path) {

@@ -24,11 +24,18 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
-**2026-12-01, portable runtime `[SRC]` `[HOST]`:** `runtime/` adds the session lifecycle
-(init/step/shutdown) and the platform adapter interface, connecting logical input, the GUI
-model and renderer, configuration and RAW -> film -> JPEG jobs on simulated platform services.
-Init failures unwind every acquired resource; 194 host checks and 18/18 negative controls pass.
-No camera adapter exists. Details: `VERIFICATION.md`, "Portable runtime lifecycle".
+**2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
+`alpha/` and the earlier lifecycle adapter are merged into it.
+- It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
+- It develops genuine EOS 30D CR2s through the contract (`file_read_at`). The output is
+  byte-identical to the engine's stdio pipeline.
+- It loads, shows, saves and applies the v2 configuration settings. Halation, bloom and NR are
+  saved but not yet rendered.
+- Results: 247 host checks with each of 4 CR2 fixtures, and 15/15 negative controls. The ARM
+  build under qemu-arm gives the same JPEGs as the host.
+- Everything runs on simulated platform services only. No camera adapter exists.
+
+Details: `VERIFICATION.md`, "One portable runtime".
 
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native

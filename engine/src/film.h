@@ -69,6 +69,10 @@ void sl_film_pixel(const sl_film_t *f, fx_t *r, fx_t *g, fx_t *b);
 struct sl_image; /* fwd */
 void sl_film_render_image(const sl_film_t *f, struct sl_image *img, uint32_t seed);
 
+/* Grain for one encoded sRGB row (width*3 bytes) in place, deterministic from (x, y, seed):
+ * the grain stage of the streaming renderer, usable without its buffers. */
+void sl_film_grain_row(const sl_profile_t *p, int y, unsigned char *px, int width, uint32_t seed);
+
 /* ---- Bounded-memory streaming film renderer ----
  * Applies the same film pipeline as sl_film_render_image to a row stream:
  *   per-pixel film -> halation -> bloom -> grain.

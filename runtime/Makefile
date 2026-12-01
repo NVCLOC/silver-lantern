@@ -1,0 +1,108 @@
+# Silver Lantern portable runtime (Platform Contract v0.2). Run under WSL/Linux. GPLv2.
+#   make test      host regression tests (SIMULATED platform); SL_TEST_CR2=<30D .CR2> adds RAW jobs
+#   make controls  negative controls: mutants of the runtime that `make test` must reject
+#   make demo      host demonstration; output in build/demo_storage (SL_TEST_CR2 adds a RAW job)
+#   make arm       armv5te soft-float build: libslruntime.a (portable runtime) and
+#                  runtime_demo.elf (+ SIMULATED platform, newlib semihosting), stack and libc gates
+#   make arm-run   runtime_demo.elf under qemu-arm user mode; its JPEGs must equal the host demo's
+#                  (emulation, not camera evidence)
+
+ENGINE := ../engine/src
+GUI    := ../gui
+INPUT  := ../payload/text
+vpath %.c . $(ENGINE) $(GUI) $(INPUT)
+
+CC       ?= cc
+CFLAGS   ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
+CPPFLAGS := -I. -I$(ENGINE) -I$(GUI) -I$(INPUT)
+
+# The portable runtime and the engine/GUI code it links. cr2_decode and image come in with
+# raw_dev's stdio developer, which the runtime never calls (dropped by --gc-sections on ARM).
+PORTABLE := sl_runtime.c sl_cr2src.c sl_gui_model.c sl_gui_render.c jpeg.c film.c color.c grain.c \
+            profile_io.c config.c raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
+# The SIMULATED platform and the 30D MPU key decoder it feeds (host and ARM demo only).
+SIM      := sl_simpf.c sl_input.c
+
+HOST := build/host
+ARM  := build/arm
+CROSS ?= arm-none-eabi-
+H_OBJ := $(addprefix $(HOST)/,$(PORTABLE:.c=.o) $(SIM:.c=.o))
+
+all: $(HOST)/test_runtime $(HOST)/runtime_demo
+
+$(HOST)/%.o: %.c | $(HOST)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+
+$(HOST)/test_runtime: test_runtime.c $(H_OBJ)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DPROFILE_DIR='"$(abspath ../engine/profiles)"' -o $@ $^ -lm
+
+$(HOST)/runtime_demo: runtime_demo.c $(H_OBJ)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
+$(HOST) $(ARM):
+	mkdir -p $@
+
+test: $(HOST)/test_runtime
+	./$(HOST)/test_runtime build/test_storage
+
+controls: $(HOST)/test_runtime
+	bash controls.sh
+
+# Demo storage: the profiles, plus the CR2 named by SL_TEST_CR2 (private files stay outside Git).
+DEMO_CR2 := $(if $(SL_TEST_CR2),SAMPLE.CR2)
+define stage_storage
+	rm -rf $(1) && mkdir -p $(1) && cp ../engine/profiles/*.film $(1)/
+	$(if $(SL_TEST_CR2),cp '$(SL_TEST_CR2)' $(1)/SAMPLE.CR2)
+endef
+
+DEMO_DIR := build/demo_storage
+demo: $(HOST)/runtime_demo
+	$(call stage_storage,$(DEMO_DIR))
+	./$(HOST)/runtime_demo $(DEMO_DIR) $(DEMO_CR2)
+
+# ---- ARM (the DIGIC II toolchain flags used across the repo) ----
+ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter \
+             -ffunction-sections -fdata-sections -fstack-usage
+STACK_LIMIT ?= 1024
+A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
+
+$(H_OBJ) $(A_OBJ) $(ARM)/sl_simpf.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h
+
+$(ARM)/%.o: %.c | $(ARM)
+	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) -c -o $@ $<
+
+$(ARM)/libslruntime.a: $(A_OBJ)
+	rm -f $@ && $(CROSS)ar rcs $@ $^
+
+$(ARM)/runtime_demo.elf: runtime_demo.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(ARM)/libslruntime.a
+	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) --specs=rdimon.specs -Wl,--gc-sections -o $@ $^ -lm
+
+# Stack gate: fails when any function on the runtime's paths (runtime, CR2 source, GUI, film,
+# JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
+# (host-only screenshot helper holding a whole framebuffer) is never called and is excluded.
+# 1 KB matches the GUI's per-frame target; the camera task stack size is not yet known.
+STACK_SU := sl_runtime sl_cr2src sl_gui_model sl_gui_render jpeg film color config profile_io raw_dev cr2_meta lj92
+# Libc gate: the runtime's own objects call no file I/O or allocator (only the contract).
+LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
+arm: $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf
+	@cat $(addprefix $(ARM)/,$(STACK_SU:=.su)) \
+	  | sort -t'	' -k2 -n -r | awk -F'\t' -v lim=$(STACK_LIMIT) \
+	  '$$1 ~ /:sl_gui_render_ppm$$/ { next } ++n<=5 { print "  stack", $$2, $$1 } $$2+0 > lim { bad=1; print "  OVER LIMIT", $$2, $$1 } END { if (bad) exit 1; print "stack budget OK (<=", lim, "bytes per frame)" }'
+	@bad=$$($(CROSS)nm -u $(ARM)/sl_runtime.o $(ARM)/sl_cr2src.o | awk 'NF==2 {print $$2}' | sort -u | grep -vE '$(LIBC_OK)' || true); \
+	  if [ -n "$$bad" ]; then echo "  libc gate FAILED: $$bad"; exit 1; fi; echo "libc gate OK (runtime objects: contract only, no file I/O or allocator)"
+	@$(CROSS)size -t $(ARM)/libslruntime.a | tail -1 | awk '{ print "libslruntime.a text", $$1, "data", $$2, "bss", $$3 }'
+	@$(CROSS)size $(ARM)/runtime_demo.elf | tail -1 | awk '{ print "runtime_demo.elf text", $$1, "data", $$2, "bss", $$3 }'
+	@sha256sum $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf
+	@$(CROSS)gcc --version | head -1
+
+ARM_DEMO_DIR := build/arm_storage
+arm-run: $(ARM)/runtime_demo.elf demo
+	$(call stage_storage,$(ARM_DEMO_DIR))
+	qemu-arm -cpu arm926 $(ARM)/runtime_demo.elf $(ARM_DEMO_DIR) $(DEMO_CR2)
+	@for f in $(DEMO_DIR)/*.JPG; do cmp "$$f" "$(ARM_DEMO_DIR)/$${f##*/}" || exit 1; \
+	  echo "  ARM == host: $${f##*/} $$(sha256sum < "$$f" | cut -c1-16)"; done
+
+clean:
+	rm -rf build
+
+.PHONY: all test controls demo arm arm-run clean
