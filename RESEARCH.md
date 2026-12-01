@@ -213,9 +213,38 @@ traced above.
   is checked against Canon's own relay for all 32 key codes, and advertises only UP/DOWN/SET.
 - **Storage.** The updater context has no filesystem (R-23, §4b'), so the adapter advertises
   no file capability and refuses every file call. `has_cf` reflects the physical slot only.
+  In normal operation the evidenced FIO shape is available; the adapter serves it through
+  `sl_fio` when the service supplies it (§4g).
 
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
+
+## 4g. File interface for the normal-operation CF adapter `[RE]` `[SRC]`
+
+Traced 2026-12-01 for `runtime/sl_fio.c` (`docs/PLATFORM_ADAPTER_CF.md`). No new address is
+used; the shape is the `FIO_*` set already traced in §4b'.
+
+- **Calls.** `FIO_OpenFile(path, 0)` for a read-only open, `FIO_CreateFile` for a
+  create/truncate write open, `FIO_ReadFile`, `FIO_WriteFile`, `FIO_SeekFile` (used as seek
+  and as tell), `FIO_CloseFile`, `FIO_GetFileSize` for existence/size, and `FIO_RemoveFile`.
+  The contract's `read_at` is `lseek(SET) + read + lseek(SET, saved)` because the evidence
+  contains no `pread`. `file_sync` stays unsupported: the evidence has no sync wrapper.
+- **Return conventions.** fd/bytes/0 or −1. The contract needs `SL_ERR_NOT_FOUND`,
+  `SL_ERR_NO_SPACE`, `SL_ERR_EXISTS` and `SL_ERR_IO` to be distinguishable, which a bare −1
+  cannot carry. The service boundary therefore adds an SL status beside each call — an SL
+  design decision, not a Canon fact. Deriving that status on a real body (errno or `DrvMgr`
+  state) is untraced (R-28).
+- **Concurrency.** The wrappers take no lock (§2.1). The adapter keeps one Canon fd per SL
+  handle and never shares one, so no two callers can interleave a position. Whether a foreign
+  task's `FIO_*` call is safe while Canon's `FR_*`/`FW_*` jobs run (blocker B5) is still
+  untraced.
+- **Scope.** SL names are flat and mapped under a service-supplied root. A bare `A:/` root is
+  refused, so SL code cannot address Canon's own card files; the directory's existence and
+  the card's case/length rules are the service body's responsibility and are untraced.
+- **Offsets.** The evidenced `lseek` is 32-bit, so the adapter refuses offsets above
+  `0x7FFFFFFF` even though FAT32 allows larger files.
+
+The adapter and its emulated card are `[SRC]`/`[HOST]`; no camera call has been made.
 
 ## 5. Open research threads
 
