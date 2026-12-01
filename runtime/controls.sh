@@ -25,6 +25,7 @@ R=sl_runtime.c
 mutant "input events per step unbounded" $R 's/i < SL_RT_EVENTS_PER_STEP/1/'
 mutant "job rows per step unbounded"     $R 's/k < SL_RT_ROWS_PER_STEP \&\& //'
 mutant "job arena not released"          $R 's/if (rt->job_mem.base) pf->arena_release(pf->ctx, &rt->job_mem);/;/'
+mutant "stream arena not released"       $R 's/if (rt->job_aux.base) pf->arena_release(pf->ctx, &rt->job_aux);/;/'
 mutant "partial JPEG kept"               $R 's/if (st != SL_OK \&\& job->out_opened) pf->file_remove(pf->ctx, job->req.out);/;/'
 mutant "existing output overwritten"     $R 's/if (st == SL_OK) return SL_ERR_EXISTS;/;/'
 mutant "live config slot overwritten"    $R 's/slot = rt->cfg_slot == 0 ? 1 : 0;/slot = 0;/'
@@ -32,7 +33,8 @@ mutant "storage touched without caps"    $R 's/if (!storage_ok(rt, 0)) {/if (0) 
 mutant "saved settings not shown"        $R 's/it->value_index = setting_index(s, setting_options(it, s), \*setting_field(&rt->cfg, s));/;/'
 mutant "GUI settings not saved"          $R 's/\*f = setting_value(s, it->value_index);/;/'
 mutant "develop settings ignored"        $R 's/sl_config_build_effective_profile(&rt->cfg, &base, rt->job.profile);/*rt->job.profile = base;/'
-mutant "grain not rendered"              $R 's/sl_film_grain_row(job->profile, job->y, job->row, job->w, SL_RT_GRAIN_SEED);/;/'
+mutant "grain not rendered"              $R 's/sl_film_compile(rt->job.film, rt->job.profile);/rt->job.profile->grain_intensity = 0; sl_film_compile(rt->job.film, rt->job.profile);/'
+mutant "halation/bloom not rendered"     $R 's/sl_film_compile(rt->job.film, rt->job.profile);/rt->job.profile->halation_intensity = 0; rt->job.profile->bloom = 0; sl_film_compile(rt->job.film, rt->job.profile);/'
 if [ -n "$SL_TEST_CR2" ]; then
     C=sl_cr2src.c
     mutant "RAW read without read_at cap" $R 's/if (!(rt->caps.flags \& SL_CAP_FILE_READ_AT)) return SL_ERR_UNSUPPORTED;/;/'

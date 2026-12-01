@@ -53,6 +53,7 @@ typedef struct {
     sl_jpeg_encoder_t *enc;
     sl_profile_t *profile;       /* effective profile: base + configured develop settings */
     sl_film_t *film;
+    sl_film_stream_t *stream;    /* arena-backed per-pixel + halation/bloom/grain pipeline */
     uint8_t *row;
     sl_cr2src_t cr2;
 } sl_rt_job_t;
@@ -64,6 +65,7 @@ typedef struct {
     int running;
     SlArena session;             /* GUI, display row, scratch: whole session */
     SlArena job_mem;             /* encoder, film, rows, RAW decoder: one job, sized to its image */
+    SlArena job_aux;             /* streaming halation/bloom/grain buffers: O(width * radius) */
     sl_gui_app_t *gui;
     uint8_t *disp_row;
     uint8_t *scratch;            /* SL_CONFIG_MAX_BYTES: config records, then CR2 headers */

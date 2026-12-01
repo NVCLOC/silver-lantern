@@ -148,9 +148,14 @@ int main(int argc, char **argv) {
     run_until_idle(&rt, &sim);
     check(rt.last_job_id == id && rt.last_job_status == SL_OK, "develop job 2 completed");
     if (cr2) {
+        /* The GUI toggle path is covered by test_runtime; this shortcut exercises the same
+         * config -> effective profile -> streaming halation/bloom path at full RAW size. */
+        rt.cfg.halation = 1;
+        rt.cfg.bloom = 1;
         id = sl_rt_submit_develop(&rt, cr2, "RAW_S2.JPG");
         run_until_idle(&rt, &sim);
-        check(rt.last_job_id == id && rt.last_job_status == SL_OK, "RAW job: CR2 -> Portra 400 -> RAW_S2.JPG");
+        check(rt.last_job_id == id && rt.last_job_status == SL_OK,
+              "RAW job: CR2 -> Portra 400 + halation/bloom -> RAW_S2.JPG");
         check(file_size("RAW_S2.JPG", head) > 100000 && head[0] == 0xFF && head[1] == 0xD8, "RAW_S2.JPG is a JPEG");
     }
     report("session 2", &rt, &sim);

@@ -29,10 +29,14 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
 - It develops genuine EOS 30D CR2s through the contract (`file_read_at`). The output is
   byte-identical to the engine's stdio pipeline.
-- It loads, shows, saves and applies the v2 configuration settings. Halation, bloom and NR are
-  saved but not yet rendered.
-- Results: 247 host checks with each of 4 CR2 fixtures, and 15/15 negative controls. The ARM
-  build under qemu-arm gives the same JPEGs as the host.
+- It loads, shows, saves and applies the v2 configuration settings. Halation and bloom are now
+  rendered by the bounded streaming film pipeline (`sl_film_stream`, arena-backed); NR and hot
+  pixel remain saved but not rendered.
+- Results: 264 host checks with each of 4 CR2 fixtures, and 17/17 negative controls. The ARM
+  build under qemu-arm gives the same JPEGs as the host, including a 30D RAW job with
+  halation+bloom.
+- Memory measured: a 30D CR2 job is 235 KB (243 KB platform peak on ARM) with the effects off
+  and 397 KB (405 KB peak) with halation+bloom; the effects arena is O(width * radius).
 - Everything runs on simulated platform services only. No camera adapter exists.
 
 Details: `VERIFICATION.md`, "One portable runtime".

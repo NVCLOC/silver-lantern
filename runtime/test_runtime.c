@@ -8,6 +8,7 @@
 #include "sl_simpf.h"
 #include "profile_io.h"
 #include "raw_dev.h"
+#include "image.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -498,6 +499,79 @@ static int same_files(const char *a, const char *b) {
     return same;
 }
 
+static int file_equals(const char *name, const unsigned char *d, size_t n);
+
+/* Reference for a P6 PPM: the engine's full-image film renderer (streaming and full-image
+ * are checked equal for every profile by engine/tests/test_film_stream.c), then JPEG. */
+static unsigned char *reference_ppm_jpeg(const char *name, const sl_config_t *cfg, size_t *len) {
+    char p[512];
+    FILE *f;
+    int w = 0, h = 0, maxv = 0;
+    unsigned char *rgb = NULL, *copy = NULL;
+    sl_profile_t base, eff;
+    sl_film_t film;
+    sl_image *img = NULL;
+    sl_jpeg_encoder_t *enc = NULL;
+    const unsigned char *d;
+    size_t n;
+    hp(p, name);
+    f = fopen(p, "rb");
+    if (!f) return NULL;
+    if (fscanf(f, "P6\n%d %d\n%d\n", &w, &h, &maxv) != 3 || maxv != 255 || w <= 0 || h <= 0) goto done;
+    n = (size_t)w * (size_t)h * 3u;
+    rgb = (unsigned char *)malloc(n);
+    if (!rgb || fread(rgb, 1, n, f) != n) goto done;
+    snprintf(p, sizeof(p), "%s/%s", PROFILE_DIR, sl_rt_profile_file(cfg->profile_index));
+    if (sl_profile_load_file(&base, p) != 0) goto done;
+    sl_config_build_effective_profile(cfg, &base, &eff);
+    sl_film_compile(&film, &eff);
+    img = sl_image_new(w, h);
+    if (!img) goto done;
+    memcpy(img->data, rgb, n);
+    sl_film_render_image(&film, img, SL_RT_GRAIN_SEED);
+    enc = sl_jpeg_begin(NULL, w, h, SL_RT_JPEG_QUALITY, NULL);
+    if (!enc) goto done;
+    sl_jpeg_rows(enc, img->data, w * 3, h);
+    if (!sl_jpeg_end(enc)) goto done;
+    d = sl_jpeg_data(enc, len);
+    if (d && (copy = (unsigned char *)malloc(*len))) memcpy(copy, d, *len);
+done:
+    if (f) fclose(f);
+    sl_image_free(img);
+    sl_jpeg_free(enc);
+    free(rgb);
+    return copy;
+}
+
+static void test_spatial_output(const char *root) {
+    unsigned char *ref;
+    size_t ref_len = 0;
+    sl_config_t cfg;
+    fresh_dir(root, "spatial_out");
+    put_ppm("SPAT.PPM", "P6", 96, 64, 64);
+
+    new_sim(g_dir, menu1, 1);                        /* one event syncs GUI -> config */
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    sl_gui_find_item_mut(rt.gui, "emulsion", "halation")->value_index = 1;
+    sl_gui_find_item_mut(rt.gui, "emulsion", "bloom")->value_index = 1;
+    CHECK(run_idle() >= 0 && rt.cfg.halation == 1 && rt.cfg.bloom == 1);
+    CHECK(develop("SPAT.PPM", "SPAT.JPG") == SL_OK);
+    cfg = rt.cfg;
+    rt.cfg_dirty = 0;                                /* keep the control session at defaults */
+    sl_rt_shutdown(&rt);
+
+    ref = reference_ppm_jpeg("SPAT.PPM", &cfg, &ref_len);
+    CHECK(ref != NULL);
+    CHECK(ref && file_equals("SPAT.JPG", ref, ref_len));   /* == host engine */
+    free(ref);
+
+    new_sim(g_dir, NULL, 0);                         /* control: the effects matter */
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    CHECK(develop("SPAT.PPM", "SPAT0.JPG") == SL_OK);
+    sl_rt_shutdown(&rt);
+    CHECK(!same_files("SPAT.JPG", "SPAT0.JPG"));
+}
+
 /* Develop CHART.PPM with one GUI setting moved by `step` options (defaults stay stored). */
 static int develop_with(const char *tile, const char *key, int step, const char *out) {
     sl_gui_item_t *it;
@@ -519,6 +593,7 @@ static void test_settings_output(const char *root) {
         {"develop", "contrast", 2}, {"develop", "saturation", 3}, {"develop", "white_balance", 3},
         {"develop", "tone_curve", 3}, {"emulsion", "push_pull", 1}, {"exposure", "ev_comp", 1},
         {"exposure", "highlight_tone", 1}, {"emulsion", "grain", 2},
+        {"emulsion", "halation", 1}, {"emulsion", "bloom", 1},
     };
     char out[32];
     fresh_dir(root, "settings_out");
@@ -686,9 +761,26 @@ static void test_cr2(const char *root, const char *cr2) {
     CHECK(!same_files("RAW1.JPG", "RAW2.JPG"));
     free(ref);
 
+    /* Streaming halation + bloom at full 30D dimensions: parity and bounded memory. */
+    new_sim(g_dir, NULL, 0);
+    sim.ram_budget = budget;
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    sl_config_defaults(&rt.cfg);
+    rt.cfg.halation = 1;
+    rt.cfg.bloom = 1;
+    rt.cfg_dirty = 0;
+    CHECK(develop("SAMPLE.CR2", "RAWSPAT.JPG") == SL_OK);
+    cfg = rt.cfg;
+    printf("CR2 halation+bloom: job arena %lu B, platform peak %lu B of %lu\n",
+           (unsigned long)rt.job_bytes_peak, (unsigned long)sim.arena_peak, (unsigned long)budget);
+    CHECK(sim.arena_peak <= budget && sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     CHECK(develop("CUT.CR2", "CUT.JPG") == SL_ERR_CORRUPT && !exists("CUT.JPG"));   /* truncated RAW */
     CHECK(sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     sl_rt_shutdown(&rt);
+    ref = reference_jpeg(cr2, 0, &cfg, 1, &ref_len);
+    CHECK(ref && file_equals("RAWSPAT.JPG", ref, ref_len));   /* == engine streaming pipeline */
+    CHECK(!same_files("RAWSPAT.JPG", "RAW1.JPG"));           /* control: effects change output */
+    free(ref);
 
     new_sim(g_dir, NULL, 0);                         /* no positional reads: RAW refused, PPM still fine */
     sim.ram_budget = budget;
@@ -713,6 +805,7 @@ int main(int argc, char **argv) {
     test_profile_table();
     test_settings_table();
     test_settings_persist(root);
+    test_spatial_output(root);
     test_settings_output(root);
     test_keys();
     if (cr2 && *cr2) test_cr2(root, cr2);
