@@ -86,7 +86,7 @@ static sl_status_t cx_present(void *c, const SlFrame *f, int x, int y, int w, in
 /* SL's runtime sees only the keys MainCtrl handed over (sl_cx_filter_key). */
 static sl_status_t cx_poll(void *c, SlInputEvent *out, uint32_t *ts) {
     sl_cx_t *cx = (sl_cx_t *)c;
-    *ts = 0;
+    if (ts) *ts = 0;
     if (cx->keyq_tail == cx->keyq_head) { *out = SL_INPUT_NONE; return SL_OK; }
     *out = cx->keyq[cx->keyq_tail % SL_CX_KEYQ];
     cx->keyq_tail++;

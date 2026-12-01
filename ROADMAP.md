@@ -27,6 +27,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | P10 | Normal photography with Silver Lantern resident demonstrated | BLOCKED | P09 |
 | P11 | Automatic startup and stock fallback demonstrated | BLOCKED | P08/P09; no bootflag change assumed; card-removal fallback is sibling-only and observable only after a flag write (M4) |
 | P12 | Camera resource and scheduling budget measured | PLANNED | P09/P10 |
+| P13 | Normal-operation key map traced, classified and emulated | DONE | [RE][EMU] `docs/NORMAL_INPUT_30D.md`; MENU/INFO/PLAY/SET named from Canon's own map; other labels open (R-28) |
 
 ## Interface (U)
 

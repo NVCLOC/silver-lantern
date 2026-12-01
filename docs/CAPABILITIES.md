@@ -50,7 +50,7 @@ marketed or documented as camera-ready.
 | Camera film simulation UI/runtime | Unverified | `[HOST]` engine only | Host math does not prove on-camera integration/performance/UI. |
 | Camera multiple exposure / low-light / Fusion features | Unverified | `[HOST]`/`[SRC]` foundations | No end-to-end camera capture/develop workflow. |
 | Automatic CF startup loading | Unverified / unsupported | `[RE]` research | No established normal-startup CF autoload path without protected internal changes. |
-| Reliable camera input across all controls | Partial / unverified | `[FEAT]` scoped | Rear Quick Control Dial and SET demonstrated in updater context; Main Dial/MENU not established; stack headroom/soak open. |
+| Reliable camera input across all controls | Partial / unverified | `[FEAT]` scoped + `[RE]`/`[EMU]` map | Rear Quick Control Dial and SET demonstrated in updater context; the normal-operation map names MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA`, with other controls unlabelled (`docs/NORMAL_INPUT_30D.md`); no normal-operation hardware key log; stack headroom/soak open. |
 | Updater-context display/input as general runtime | Scoped only | `[EXEC]`/`[FEAT]` volatile experiments | Demonstrations occurred in Canon updater/diagnostic contexts, not normal shooting runtime. |
 | Photographic quality / color calibration | Unverified | `[HOST]` only | Profiles are uncalibrated approximations; no `[PHOTO]` validation. |
 | Safe recovery from arbitrary firmware/install failures | Not claimed | `[DOC]` risk register | Recovery matrix is incomplete; do not assume official updater can repair all states. |

@@ -10,6 +10,7 @@
 #                  (emulation, not camera evidence)
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
+#   make normal-input  normal-operation 30D key map: routing and custom-menu navigation
 
 ENGINE := ../engine/src
 GUI    := ../gui
@@ -22,7 +23,7 @@ CPPFLAGS := -I. -I$(ENGINE) -I$(GUI) -I$(INPUT)
 
 # The portable runtime and the engine/GUI code it links. cr2_decode and image come in with
 # raw_dev's stdio developer, which the runtime never calls (dropped by --gc-sections on ARM).
-PORTABLE := sl_runtime.c sl_coexist.c sl_cr2src.c sl_fio.c sl_gui_model.c sl_gui_render.c sl_gui_display.c jpeg.c film.c color.c grain.c \
+PORTABLE := sl_runtime.c sl_coexist.c sl_input_30d.c sl_cr2src.c sl_fio.c sl_gui_model.c sl_gui_render.c sl_gui_display.c jpeg.c film.c color.c grain.c \
             profile_io.c config.c raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
 # The SIMULATED platform and the 30D MPU key decoder it feeds (host and ARM demo only).
 SIM      := sl_simpf.c sl_input.c
@@ -35,7 +36,7 @@ H_SIM      := $(addprefix $(HOST)/,$(SIM:.c=.o))
 H_ADAPTER  := $(addprefix $(HOST)/,sl_30d.o sl_30d_emu.o sl_cf_emu.o)
 H_OBJ      := $(H_PORTABLE) $(H_SIM)
 
-all: $(HOST)/test_runtime $(HOST)/runtime_demo $(HOST)/test_30d $(HOST)/test_cf
+all: $(HOST)/test_runtime $(HOST)/runtime_demo $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d
 
 $(HOST)/%.o: %.c | $(HOST)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -74,19 +75,27 @@ $(HOST)/test_cf: test_cf.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o \
 $(HOST)/test_integrated: test_integrated.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_gui_coexist.o $(HOST)/sl_input.o
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
+# Normal-operation key map: real coexist policy + real GUI model, fed raw MPU classes.
+$(HOST)/test_input_30d: test_input_30d.c $(H_OBJ)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
+normal-input: $(HOST)/test_input_30d
+	./$(HOST)/test_input_30d
+
 $(HOST) $(ARM):
 	mkdir -p $@
 
-test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_integrated
+test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d $(HOST)/test_integrated
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
 	./$(HOST)/test_cf
+	./$(HOST)/test_input_30d
 	./$(HOST)/test_integrated
 
 integrated: $(HOST)/test_integrated
 	./$(HOST)/test_integrated
 
-controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_integrated
+controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d $(HOST)/test_integrated
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh
@@ -114,6 +123,7 @@ $(H_OBJ) $(A_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST
 $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o: sl_30d.h sl_30d_emu.h sl_fio.h
 $(HOST)/sl_cf_emu.o: sl_cf_emu.h
 $(HOST)/sl_gui_coexist.o: $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h
+$(HOST)/sl_input_30d.o $(ARM)/sl_input_30d.o: sl_input_30d.h
 $(HOST)/test_30d: sl_30d.h sl_30d_emu.h sl_fio.h
 $(HOST)/test_cf: sl_30d.h sl_30d_emu.h sl_cf_emu.h sl_fio.h
 # Order-only: headers must exist but are not link inputs ($^ stays object files).
@@ -132,7 +142,7 @@ $(ARM)/runtime_demo.elf: runtime_demo.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(AR
 # JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
 # (host-only screenshot helper holding a whole framebuffer) is never called and is excluded.
 # 1 KB matches the GUI's per-frame target; the camera task stack size is not yet known.
-STACK_SU := sl_runtime sl_coexist sl_cr2src sl_gui_model sl_gui_render sl_gui_display jpeg film color config profile_io raw_dev cr2_meta lj92 sl_30d sl_fio
+STACK_SU := sl_runtime sl_coexist sl_input_30d sl_cr2src sl_gui_model sl_gui_render sl_gui_display jpeg film color config profile_io raw_dev cr2_meta lj92 sl_30d sl_fio
 # Libc gate: the runtime's own objects call no file I/O or allocator (only the contract).
 LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
 # sl_30d.c and sl_fio.c are compiled for the target too: the adapters must stay libc-free

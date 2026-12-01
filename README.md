@@ -37,7 +37,7 @@ Progress is calculated from the non-overlapping acceptance milestones in [ROADMA
 |---|---|
 | Volatile custom execution | Physical LED diagnostic demonstrated `[EXEC]` |
 | LCD rendering | Static and runtime-generated text displayed `[FEAT]` |
-| Physical input | Rear Quick Control Dial and SET work in updater `[FEAT]`; top Main Dial and MENU not established |
+| Physical input | Rear Quick Control Dial and SET work in updater `[FEAT]`; normal-operation map names MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA` `[RE]`; top Main Dial identity inferred; no normal-operation hardware key log |
 | Task-context redraw | One reported clean hardware run; sustained stability and stack headroom remain open |
 | CR2 decoding | Genuine 12-bit EOS 30D and 14-bit EOS M fixtures; reference pixel comparison reported `[HOST]` |
 | RAW development | Black-level correction, bilinear Bayer demosaicing, white balance and color correction `[HOST][SRC]` |
@@ -144,7 +144,7 @@ The design is a high-contrast charcoal, silver and warm amber six-tile interface
 └──────────────────────────────────────┘
 ```
 
-This is a design concept, not a screenshot or working firmware. Rear wheel and SET are already demonstrated in the updater. The MENU exit and page/arrow-button shortcut are intended mappings that need hardware identification and validation. Live View must display unavailable until a real sensor feed is established. A normal shooting session should allow the menu to open, close and reopen without requiring a power cycle, once integration is proven.
+This is a design concept, not a screenshot or working firmware. Rear wheel and SET are already demonstrated in the updater. The normal-operation map names MENU as `0xA0` `[RE]`, but the physical MENU exit and the page/arrow-button shortcut still need hardware validation. Live View must display unavailable until a real sensor feed is established. A normal shooting session should allow the menu to open, close and reopen without requiring a power cycle, once integration is proven.
 
 ## Planned photographic features
 

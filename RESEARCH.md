@@ -336,6 +336,34 @@ Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run b
 - **Storage.** `SRec_Cf` (priority 25) writes the card; no shared file/card lock between it and
   a guest is visible. Concurrent storage is withheld (R-29), as in the updater context (R-23).
 
+## 4k. Normal-operation button input (trace) `[RE]` `[EMU]`
+
+Traced 2026-12-01 on the 1.0.6 main firmware, because the updater path above sees only the
+keys Canon's flasher relay forwards. Normal operation has a full map: MPU dispatcher
+`0xFFA6684C` → callback `0xFF81DA68` → `{2, class, param}` ring `0xFA20` → `MainMessQueue`
+`*0x2AF20` → MainCtrl `0xFF81B470` (priority 21), type 2 → `0xFF823010` → `0xFF822E84`
+(class switch `0xA2..0xB7`, table `0xFF822EBC`) → `0xFF81B8A4` (GUI table `0xFF81B904`) →
+event sink `0xFF82A954` → GUI queue `*0x2A000` → `0xFF8252C8` (event table `0xFF825368`)
+→ command `0xFF90F0F4` → `0xFF8249E8` → mode `0xFF825930`.
+
+Canon's own strings name four controls: `0xA0` → event 4 → command `0x80F` → MENU mode 2
+(`[GUI] request MENU mode`), `0xA1` → event 6 → `0x829` → INFO mode 4, `0xA4` → event
+`0x0A` → `0x10000000` → PLAY mode 1, and `0xA6` → event 2 (SET). `0xA9`/`0xAA` are dials
+(next/previous by detent count), `0xA3` is a 10-position selector (events `0x30..0x39`),
+`0xA7`/`0xA8` are press/release buttons (`0x20/21`, `0x22/23`), and `0xB0`/`0xB5`/`0xB8` are
+guarded single buttons. `0xA2`, `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are
+intercepted as status/MPU signals before the GUI map; `0xAD`, `0xB1..0xB4`, `0xB9..0xBF`
+produce no GUI event. Physical labels beyond MENU/INFO/PLAY/SET and the dials are not
+established; `0xA9` is the Main Dial only by elimination.
+
+`tools/normal_input_check.py` re-derives every table and runs the real callback, type-2
+dispatch, event handler and command handler under Unicorn (64 class/parameter cases, 16
+event → command, 6 command → mode; 7/7 one-word controls rejected). `runtime/test_input_30d.c`
+drives the real coexist policy and GUI model from raw classes. Details:
+`docs/NORMAL_INPUT_30D.md`. No normal-operation hardware key log exists, so this stays
+`[RE]`/`[EMU]`; MENU is still unknown in the updater (R-17), and a resident context still
+needs its loader (R-14, R-20).
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

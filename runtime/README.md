@@ -67,7 +67,7 @@ host stdio. It is the same adapter a camera build would link; only the service b
 | Service | 30D adapter |
 |---|---|
 | Display | 320x240 RGB888 in, packed 4bpp out inside a normal-operation `gui_redraw` callback: window, bounds, stride, live 16-entry palette and ownership are supplied per frame. The rect is clipped to the window, RGB maps to the nearest palette entry, ownership is re-checked per row, and the lock is always released. A lost window returns `SL_ERR_BUSY` and Canon's next redraw restores its own screen. |
-| Input | MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in this context (R-17). |
+| Input | Updater: MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in that context (R-17). Normal operation: `sl_input_30d.c` encodes Canon's own map (MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA`; others unlabelled), `[RE]`/`[EMU]`. |
 | Memory | Arenas granted inside the service's static reserve; the reported budget is exactly that reserve, or 0. |
 | Storage (updater) | No filesystem service: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
 | Storage (normal operation) | Optional `sl_fio` service: all eight file calls go to `sl_fio`, SL names map into an SL-only root (`A:/SL/`), handles are owned, reads/writes are bounded to 4 KB, and read_at keeps the sequential position. No sync or rename is claimed. See `docs/PLATFORM_ADAPTER_CF.md`. |
@@ -81,8 +81,9 @@ stride, reserve size and card state. `sl_cf_emu.c` is the emulated card used by 
 labelled SIMULATED and are host only.
 
 ```
-make test       # test_runtime + test_30d + test_cf checks (counts in ../VERIFICATION.md)
-make controls   # runtime + 30D adapter + file adapter mutants
+make test       # test_runtime + test_30d + test_cf + test_input_30d checks
+make controls   # runtime + 30D adapter + file adapter + integrated mutants
+make normal-input  # normal-operation key map, routing and custom-menu navigation
 make arm        # the adapters are also cross-compiled and gated (stack <= 1 KB, contract only)
 ```
 
@@ -184,9 +185,10 @@ outside Git (under `artifacts/`).
 
 `sl_simpf.c` is the simulated platform. Its log lines and demo files are labelled `SIMULATED`.
 It maps the 30D controls (Quick Control Dial -> DOWN/UP, Main Dial -> RIGHT/LEFT, SET, MENU,
-INFO; JUMP is unmapped). This mapping is a proposal and has not been verified on hardware.
-`sl_simpf_key` feeds 30D MPU key messages through `payload/text/sl_input.c`, whose dial and SET
-decoding is hardware-tested.
+INFO; JUMP is unmapped). The LEFT/RIGHT part remains a proposal and has not been verified on
+hardware; the normal-operation map (`docs/NORMAL_INPUT_30D.md`) evidences both dials as
+next/previous (`UP`/`DOWN`) and MENU as `0xA0`. `sl_simpf_key` feeds 30D MPU key messages
+through `payload/text/sl_input.c`, whose dial and SET decoding is hardware-tested.
 
 ## Not done yet
 
