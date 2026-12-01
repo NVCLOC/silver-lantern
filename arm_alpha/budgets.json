@@ -1,0 +1,27 @@
+{
+  "schema": "silver-lantern.arm-alpha-budgets.v1",
+  "product": "silver-lantern",
+  "target": "armv5te-soft-float (offline emulation image, not firmware)",
+  "measured_at": "2026-12-01",
+  "basis": [
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals.",
+    "Ceilings are regression gates with about 10% headroom over the figures measured when the alpha executable was introduced. They are not a hardware claim and not a camera fit budget.",
+    "bss is dominated by the two emulated devices the alpha must carry: the 38,400 B packed 4bpp LCD, the 65,536 B adapter reserve and the 230,400 B simulated RGB LCD = 334,336 B.",
+    "The camera-side image reserve from docs/PLATFORM_RESOURCE_BUDGET.md (8 KiB code+data+bss) is reported for comparison only. This executable is explicitly not sized for it and is not deployable."
+  ],
+  "limits": {
+    "text_bytes": 180224,
+    "data_bytes": 4096,
+    "bss_bytes": 360448,
+    "static_total_bytes": 540672,
+    "stack_frame_bytes": 1024,
+    "undefined_symbols": 0,
+    "dynamic_relocations": 0
+  },
+  "reference": {
+    "camera_image_reserve_bytes": 8192,
+    "adapter_reserve_bytes": 65536,
+    "lcd_framebuffer_bytes": 38400,
+    "simulated_framebuffer_bytes": 230400
+  }
+}
