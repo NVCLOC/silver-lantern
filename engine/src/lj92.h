@@ -52,6 +52,9 @@ int sl_lj92_huff_build(sl_lj92_huff_t *h, const uint8_t bits[16],
  * (init_file/init_fp) for incremental compressed input reading. */
 #define SL_LJ92_DEFAULT_INPUT_BUF ((size_t)65536u)
 #define SL_LJ92_MIN_INPUT_BUF     ((size_t)4096u)
+/* Explicitly budgeted scratch storage for incremental header/marker scanning.
+ * Moved off the task stack; callers account it in peak memory. */
+#define SL_LJ92_SCAN_BUF          ((size_t)4096u)
 
 typedef struct {
     const uint8_t *data;

@@ -51,11 +51,16 @@ tests/config_test: tests/config_test.c src/config.c src/config_file.c src/film.c
 # replaced by Canon FIO_*, so it is excluded here.
 CROSS ?= arm-none-eabi-gcc
 CROSS_SRC := src/color.c src/film.c src/grain.c src/expo.c src/denoise.c src/profile_io.c src/preview.c src/simulator.c src/tile.c src/calib.c src/lut3d.c src/align.c src/cr2_meta.c src/lj92.c src/raw_dev.c src/jpeg.c src/config.c src/config_apply.c
+CROSS_OUT ?= /tmp/sl_cross
 cross:
+	@mkdir -p $(CROSS_OUT)
 	@ok=0; for f in $(CROSS_SRC); do \
-	  $(CROSS) -march=armv5te -mfloat-abi=soft -std=c99 -Wall -c $$f -I src -o /tmp/$$(basename $$f .c).arm.o \
+	  $(CROSS) -march=armv5te -mfloat-abi=soft -std=c99 -Wall -fstack-usage -c $$f -I src -o $(CROSS_OUT)/$$(basename $$f .c).arm.o \
 	    && echo "  $$f OK" || { echo "  $$f FAIL"; exit 1; }; done; \
 	echo "ARM build OK"
+	@echo "--- lj92 stack usage ---"
+	@cat $(CROSS_OUT)/lj92.arm.su
+	@awk -F'[	 ]+' '$$1 ~ /:scan_jpeg_file$$/ { if ($$2+0 >= 1024) { print "scan_jpeg_file stack too large:", $$2; exit 1 } else { print "scan_jpeg_file stack OK:", $$2 } found=1 } END { if (!found) { print "scan_jpeg_file not found in .su"; exit 1 } }' $(CROSS_OUT)/lj92.arm.su
 
 clean:
 	rm -f sl slsim bench tests/run tests/test_jpeg_stream tests/config_test $(OBJ) tests/*.o

@@ -143,17 +143,20 @@ static int scan_u16(lj92_scan_t *s, unsigned pos, uint16_t *v) {
 
 /* Parse JPEG headers incrementally from file. If tables/ntables non-NULL,
  * DHT tables are collected and entropy_off/entropy_len64 are set on SOS.
- * If only header info is needed, pass tables=NULL. */
+ * If only header info is needed, pass tables=NULL.
+ * Scan scratch is explicitly budgeted heap storage (SL_LJ92_SCAN_BUF), not
+ * task-stack storage. */
 static int scan_jpeg_file(FILE *f, unsigned offset, unsigned length,
                           sl_lj92_header_t *out,
                           sl_lj92_huff_t *tables, int *ntables,
                           uint64_t *entropy_off, uint64_t *entropy_len64) {
     lj92_scan_t sc;
-    unsigned char scan_buf[LJ92_SCAN_BUF];
+    unsigned char *scan_buf = NULL;
     unsigned p;
     int have_sof = 0, ntab = 0, defined = 0;
     int restart = 0;
     int i;
+    int rc = -1;
 
     if (!f || !out) return -1;
     memset(out, 0, sizeof *out);
@@ -164,20 +167,23 @@ static int scan_jpeg_file(FILE *f, unsigned offset, unsigned length,
     if (entropy_off) *entropy_off = 0;
     if (entropy_len64) *entropy_len64 = 0;
 
+    scan_buf = (unsigned char *)malloc(SL_LJ92_SCAN_BUF);
+    if (!scan_buf) return -1;
+    lj92_note_peak(SL_LJ92_SCAN_BUF);
+
     sc.f = f;
     sc.base = offset;
     sc.length = length;
     sc.buf = scan_buf;
-    sc.buf_cap = sizeof scan_buf;
+    sc.buf_cap = SL_LJ92_SCAN_BUF;
     sc.buf_len = 0;
     sc.buf_base = 0;
-    lj92_note_peak(sizeof scan_buf);
 
-    if (length < 4) return -1;
+    if (length < 4) goto out;
     {
         uint8_t soi[2];
-        if (scan_read(&sc, 0, soi, 2) != 0) return -1;
-        if (soi[0] != 0xFF || soi[1] != 0xD8) return -1;
+        if (scan_read(&sc, 0, soi, 2) != 0) goto out;
+        if (soi[0] != 0xFF || soi[1] != 0xD8) goto out;
     }
     p = 2;
     while (p + 4 <= length) {
@@ -186,37 +192,37 @@ static int scan_jpeg_file(FILE *f, unsigned offset, unsigned length,
         unsigned seglen;
         unsigned payload;
         unsigned payload_len;
-        if (scan_read(&sc, p, marker, 2) != 0) return -1;
+        if (scan_read(&sc, p, marker, 2) != 0) goto out;
         if (marker[0] != 0xFF) {
             /* try to resync? no - malformed */
-            return -1;
+            goto out;
         }
         /* skip fill bytes */
         if (marker[1] == 0xFF) { p++; continue; }
-        if (marker[1] == 0x00) return -1;
+        if (marker[1] == 0x00) goto out;
         /* standalone markers without length */
         if (marker[1] == 0xD8 || marker[1] == 0xD9 || (marker[1] >= 0xD0 && marker[1] <= 0xD7)) {
             if (marker[1] == 0xD9) break;
             p += 2;
             continue;
         }
-        if (scan_u16(&sc, p + 2, &seglen_u16) != 0) return -1;
+        if (scan_u16(&sc, p + 2, &seglen_u16) != 0) goto out;
         seglen = seglen_u16;
-        if (seglen < 2) return -1;
-        if (p + 2 + seglen > length) return -1;
+        if (seglen < 2) goto out;
+        if (p + 2 + seglen > length) goto out;
         payload = p + 4;
         payload_len = seglen - 2;
 
         if (marker[1] == 0xC3) { /* SOF3 */
             unsigned char sof[11];
-            if (payload_len < 6) return -1;
-            if (scan_read(&sc, payload, sof, payload_len < sizeof sof ? payload_len : sizeof sof) != 0) return -1;
+            if (payload_len < 6) goto out;
+            if (scan_read(&sc, payload, sof, payload_len < sizeof sof ? payload_len : sizeof sof) != 0) goto out;
             out->bits = sof[0];
             out->height = (sof[1] << 8) | sof[2];
             out->width = (sof[3] << 8) | sof[4];
             out->components = sof[5];
             if (payload_len >= 8) {
-                if (((sof[7] >> 4) * (sof[7] & 15) - 1) & 3) return -1;
+                if (((sof[7] >> 4) * (sof[7] & 15) - 1) & 3) goto out;
             }
             have_sof = 1;
         } else if (marker[1] == 0xC4) { /* DHT */
@@ -227,19 +233,19 @@ static int scan_jpeg_file(FILE *f, unsigned offset, unsigned length,
                 uint8_t bits[16];
                 int total = 0;
                 int j;
-                if (endq - q < 17) return -1;
-                if (scan_u8(&sc, q, &id) != 0) return -1;
+                if (endq - q < 17) goto out;
+                if (scan_u8(&sc, q, &id) != 0) goto out;
                 q++;
-                if (id & ~3) return -1;
-                if (scan_read(&sc, q, bits, 16) != 0) return -1;
+                if (id & ~3) goto out;
+                if (scan_read(&sc, q, bits, 16) != 0) goto out;
                 q += 16;
                 for (j = 0; j < 16; j++) total += bits[j];
-                if (endq - q < (unsigned)total) return -1;
-                if (total < 1 || total > 256) return -1;
+                if (endq - q < (unsigned)total) goto out;
+                if (total < 1 || total > 256) goto out;
                 if (tables) {
                     unsigned char vals[256];
-                    if (scan_read(&sc, q, vals, (size_t)total) != 0) return -1;
-                    if (sl_lj92_huff_build(&tables[id & 3], bits, vals, total) != 0) return -1;
+                    if (scan_read(&sc, q, vals, (size_t)total) != 0) goto out;
+                    if (sl_lj92_huff_build(&tables[id & 3], bits, vals, total) != 0) goto out;
                 }
                 defined |= 1 << (id & 3);
                 if ((int)(id & 3) + 1 > ntab) ntab = (int)(id & 3) + 1;
@@ -247,47 +253,38 @@ static int scan_jpeg_file(FILE *f, unsigned offset, unsigned length,
             }
         } else if (marker[1] == 0xDD) { /* DRI */
             unsigned char dri[2];
-            if (payload_len < 2) return -1;
-            if (scan_read(&sc, payload, dri, 2) != 0) return -1;
+            if (payload_len < 2) goto out;
+            if (scan_read(&sc, payload, dri, 2) != 0) goto out;
             restart = (dri[0] << 8) | dri[1];
         } else if (marker[1] == 0xDA) { /* SOS */
             unsigned char sos_hdr[32];
-            unsigned char *sp;
             unsigned need;
             int ns, psv, bits_sel;
             int ci;
-            if (payload_len < 6) return -1;
-            sp = sos_hdr;
-            need = payload_len < sizeof sos_hdr ? payload_len : sizeof sos_hdr;
-            if (scan_read(&sc, payload, sp, need) != 0) return -1;
-            ns = sp[0];
-            if (ns < 1 || ns > 4) return -1;
-            if (payload_len < (unsigned)(1 + ns * 2 + 3)) return -1;
-            /* read full SOS header if larger than stack buf */
-            if (payload_len > sizeof sos_hdr) {
-                unsigned char *dyn = (unsigned char *)malloc(payload_len);
-                if (!dyn) return -1;
-                lj92_note_peak(payload_len);
-                if (scan_read(&sc, payload, dyn, payload_len) != 0) { free(dyn); return -1; }
-                sp = dyn;
-            }
-            psv = sp[1 + ns * 2];
-            bits_sel = sp[3 + ns * 2] & 15;
-            if (!have_sof) { if (sp != sos_hdr) free(sp); return -1; }
-            if (tables && ntab == 0) { if (sp != sos_hdr) free(sp); return -1; }
-            if (!tables && !ntab) { if (sp != sos_hdr) free(sp); return -1; }
+            if (payload_len < 6) goto out;
+            /* Reject invalid oversized SOS headers without dynamic allocation. */
+            if (payload_len > sizeof sos_hdr) goto out;
+            need = payload_len;
+            if (scan_read(&sc, payload, sos_hdr, need) != 0) goto out;
+            ns = sos_hdr[0];
+            if (ns < 1 || ns > 4) goto out;
+            if (payload_len < (unsigned)(1 + ns * 2 + 3)) goto out;
+            psv = sos_hdr[1 + ns * 2];
+            bits_sel = sos_hdr[3 + ns * 2] & 15;
+            if (!have_sof) goto out;
+            if (tables && ntab == 0) goto out;
+            if (!tables && !ntab) goto out;
             out->bits -= bits_sel;
-            if (out->components < 1 || out->components > 4) { if (sp != sos_hdr) free(sp); return -1; }
-            if (out->bits < 8 || out->bits > 16) { if (sp != sos_hdr) free(sp); return -1; }
-            if (psv != 1) { if (sp != sos_hdr) free(sp); return -1; }
+            if (out->components < 1 || out->components > 4) goto out;
+            if (out->bits < 8 || out->bits > 16) goto out;
+            if (psv != 1) goto out;
             out->predictor = psv;
             out->restart_interval = restart;
             out->huffman_tables = ntab;
             for (ci = 0; ci < out->components; ci++) {
                 int t = ci < ntab ? ci : ntab - 1;
-                if (!(defined >> t & 1)) { if (sp != sos_hdr) free(sp); return -1; }
+                if (!(defined >> t & 1)) goto out;
             }
-            if (sp != sos_hdr) free(sp);
             out->valid = 1;
             if (ntables) *ntables = ntab;
             if (entropy_off) *entropy_off = (uint64_t)offset + (uint64_t)p + 2u + (uint64_t)seglen;
@@ -296,11 +293,14 @@ static int scan_jpeg_file(FILE *f, unsigned offset, unsigned length,
                 uint64_t end64 = (uint64_t)offset + (uint64_t)length;
                 *entropy_len64 = end64 > eoff ? end64 - eoff : 0;
             }
-            return 0;
+            rc = 0;
+            goto out;
         }
         p += 2 + seglen;
     }
-    return -1;
+out:
+    free(scan_buf);
+    return rc;
 }
 
 int sl_lj92_parse_file(const char *path, unsigned offset, unsigned length, sl_lj92_header_t *out) {
@@ -316,7 +316,6 @@ int sl_lj92_parse_file(const char *path, unsigned offset, unsigned length, sl_lj
         if (sz < 0 || (unsigned)sz <= offset) { fclose(f); return -1; }
         length = (unsigned)(sz - offset);
     }
-    lj92_note_peak(LJ92_SCAN_BUF);
     rc = scan_jpeg_file(f, offset, length, out, NULL, NULL, NULL, NULL);
     fclose(f);
     return rc;
@@ -741,12 +740,13 @@ int sl_lj92_decoder_init_file(sl_lj92_decoder_t *dec, const char *path,
         buf_size = (size_t)dec->entropy_len64;
     if (buf_size < 4) buf_size = 4;
 
-    /* Peak accounting: scan buffer + entropy input buffer overlap during init. */
-    lj92_note_peak(LJ92_SCAN_BUF + buf_size);
+    /* Peak accounting: scan scratch is freed before entropy input buffer is
+     * allocated, so their lifetimes do not overlap. Account the input buffer
+     * allocation explicitly. */
     dec->input_buf = (unsigned char *)malloc(buf_size);
     if (!dec->input_buf) { fclose(fp); memset(dec, 0, sizeof *dec); return -1; }
     dec->input_buf_size = buf_size;
-    lj92_note_peak(LJ92_SCAN_BUF + dec->input_buf_size);
+    lj92_note_peak(dec->input_buf_size);
     return 0;
 }
 

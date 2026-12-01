@@ -853,6 +853,113 @@ static void test_lj92_incremental_parse(void) {
         }
     }
 
+    /* 6) Oversized SOS header rejected without dynamic allocation */
+    {
+        unsigned char m[128];
+        size_t n = build_min_lj92(m, sizeof m, 1, 1, 1);
+        sl_lj92_header_t h;
+        int rc;
+        /* build_min_lj92: ... SOS at n-6? Find SOS marker 0xFF 0xDA */
+        size_t sos = 0;
+        size_t i;
+        for (i = 0; i + 1 < n; i++) {
+            if (m[i] == 0xFF && m[i+1] == 0xDA) { sos = i; break; }
+        }
+        CHECK(sos != 0, "found SOS in min lj92");
+        if (sos != 0) {
+            /* Rebuild with oversized SOS payload_len = 64 (> 32). Valid Ns=1 but
+             * segment is oversized/invalid for bounded parser; must reject without
+             * dynamic allocation. */
+            unsigned char big[256];
+            size_t p = 0;
+            /* copy up to SOS */
+            memcpy(big, m, sos); p = sos;
+            big[p++] = 0xFF; big[p++] = 0xDA;
+            big[p++] = 0x00; big[p++] = 66; /* seglen = 2 + 64 */
+            big[p++] = 0x01; /* ns */
+            big[p++] = 0x01; big[p++] = 0x00; /* comp */
+            big[p++] = 0x01; /* psv */
+            big[p++] = 0x00; /* se */
+            big[p++] = 0x00; /* ah/al */
+            /* pad to 64 bytes payload */
+            while (p < sos + 2 + 66) big[p++] = 0x00;
+            big[p++] = 0x00; /* entropy */
+            big[p++] = 0xFF; big[p++] = 0xD9;
+            sl_lj92_reset_peak_memory();
+            rc = sl_lj92_parse_buffer(big, p, &h);
+            /* parse_buffer is in-memory; oversize rejection applies to incremental scanner. */
+            (void)rc;
+            CHECK(write_bytes_file("/tmp/sl_lj92_big_sos.jpg", big, p) == 0, "write big sos");
+            sl_lj92_reset_peak_memory();
+            memset(&h, 0, sizeof h);
+            rc = sl_lj92_parse_file("/tmp/sl_lj92_big_sos.jpg", 0, (unsigned)p, &h);
+            CHECK(rc != 0, "oversized SOS parse_file rejected");
+            /* No dynamic allocation for oversized SOS: peak should be only scan scratch. */
+            CHECK(sl_lj92_peak_memory() <= SL_LJ92_SCAN_BUF, "oversized SOS no dyn alloc");
+
+            sl_lj92_reset_peak_memory();
+            {
+                sl_lj92_decoder_t dec;
+                rc = sl_lj92_decoder_init_file(&dec, "/tmp/sl_lj92_big_sos.jpg", 0, (unsigned)p, 4096);
+                CHECK(rc != 0, "oversized SOS decoder_init_file rejected");
+                CHECK(sl_lj92_peak_memory() <= SL_LJ92_SCAN_BUF, "oversized SOS init no dyn alloc");
+                sl_lj92_decoder_close(&dec);
+            }
+        }
+    }
+
+    /* 7) Allocation-lifetime peak accounting: scan scratch does not overlap input buf */
+    {
+        unsigned char *buf;
+        size_t cap = 70000u, p = 0;
+        size_t app_payload = 65533u;
+        buf = (unsigned char *)malloc(cap);
+        CHECK(buf != NULL, "alloc peak acct buf");
+        if (buf) {
+            unsigned char tail[64]; size_t tail_n; sl_lj92_header_t h; int rc;
+            buf[p++]=0xFF; buf[p++]=0xD8;
+            buf[p++]=0xFF; buf[p++]=0xE1;
+            buf[p++]=(unsigned char)(((app_payload+2)>>8)&0xFF);
+            buf[p++]=(unsigned char)((app_payload+2)&0xFF);
+            memset(buf+p, 0x41, app_payload); p += app_payload;
+            tail_n = build_min_lj92(tail, sizeof tail, 2, 2, 1);
+            memcpy(buf+p, tail+2, tail_n-2); p += tail_n-2;
+            CHECK(write_bytes_file("/tmp/sl_lj92_peakacct.jpg", buf, p) == 0, "write peakacct");
+
+            sl_lj92_reset_peak_memory();
+            memset(&h, 0, sizeof h);
+            rc = sl_lj92_parse_file("/tmp/sl_lj92_peakacct.jpg", 0, (unsigned)p, &h);
+            CHECK(rc == 0, "peakacct parse_file ok");
+            CHECK(sl_lj92_peak_memory() == SL_LJ92_SCAN_BUF, "parse_file peak == scan scratch");
+
+            {
+                sl_lj92_decoder_t dec;
+                sl_lj92_reset_peak_memory();
+                rc = sl_lj92_decoder_init_file(&dec, "/tmp/sl_lj92_peakacct.jpg", 0, (unsigned)p, 4096);
+                CHECK(rc == 0, "peakacct decoder_init_file ok");
+                /* scan scratch freed before input_buf alloc: peak is max(scan, input), not sum */
+                CHECK(sl_lj92_peak_memory() == (SL_LJ92_SCAN_BUF > 4096u ? SL_LJ92_SCAN_BUF : 4096u),
+                      "decoder init peak no overlap");
+                CHECK(sl_lj92_peak_memory() < SL_LJ92_SCAN_BUF + 4096u, "decoder init peak not sum");
+                sl_lj92_decoder_close(&dec);
+            }
+            {
+                sl_lj92_decoder_t dec;
+                sl_lj92_reset_peak_memory();
+                rc = sl_lj92_decoder_init_file(&dec, "/tmp/sl_lj92_peakacct.jpg", 0, (unsigned)p, 8192);
+                CHECK(rc == 0, "peakacct decoder_init_file 8k ok");
+                {
+                    size_t expect = SL_LJ92_SCAN_BUF > sl_lj92_decoder_input_buf_size(&dec)
+                                  ? SL_LJ92_SCAN_BUF : sl_lj92_decoder_input_buf_size(&dec);
+                    CHECK(sl_lj92_peak_memory() == expect, "decoder init peak == max(scan,input)");
+                }
+                CHECK(sl_lj92_peak_memory() < SL_LJ92_SCAN_BUF + 8192u, "decoder init peak not sum (8k)");
+                sl_lj92_decoder_close(&dec);
+            }
+            free(buf);
+        }
+    }
+
     /* 5) Genuine RAW fixtures (when available) */
     {
         const char *p14 = getenv("SL_TEST_CR2_14BIT");
