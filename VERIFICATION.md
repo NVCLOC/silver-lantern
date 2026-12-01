@@ -654,16 +654,16 @@ Open: R-23 (blockers B1, B2, B4 and B5 in `docs/CF_READONLY_ACCESS.md` §5).
 paths; engine RAW/CR2 cases remained skipped (`SL_TEST_CR2`/env not set). Tracked as unresolved.
 
 **Unresolved / tracked work (not silently discarded):**
-- `test/lj92-restart-stuffing-boundary` contains useful LJ92 restart/FF00 stuffing buffer-boundary
-  regression tests; not merged due run.c base divergence with integrated engine. Needs selective
-  port.
-- `audit/bounded-raw-56f4d91`, `audit/lj92-fixtures-939efc8` contain audit/fixture notes not yet
-  merged into this integration branch.
+- `test/lj92-restart-stuffing-boundary` LJ92 restart/FF00 stuffing buffer-boundary regression
+  tests: **reconciled and merged** in this follow-up integration (see "LJ92/research/lifecycle
+  reconciliation" below).
+- `audit/lj92-fixtures-939efc8` audit/fixture notes: **merged** in this follow-up integration.
+- `audit/bounded-raw-56f4d91` audit notes remain on their branch (not requested by this task).
 - Branch-specific doc/test deltas remain for `photo/film-row-adapter` and
   `photography/streaming-spatial-film` beyond selectively integrated source/tests.
 - RISK_REGISTER duplicate ID reconciliation performed for CF-readonly/recovery collision (R-23
-  assigned to CF-readonly); full cross-branch risk/doc reconciliation still needed before
-  declaring documentation closed.
+  assigned to CF-readonly; recovery-blockers flasher-verification risk renumbered to R-24);
+  full cross-branch risk/doc reconciliation still needed before declaring documentation closed.
 
 ### Self-review: Master consolidation integration (2026-12-01)
 
@@ -725,3 +725,62 @@ Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_ch
 1.0.6 and 1.0.5 gives `positive: PASS` for both and rejects **18/18** negative controls.
 `tools/cf_startup_check.py` gives `positive: PASS` and rejects 4/4. No payload source changed
 and nothing is built, so there is no build hash.
+
+## LJ92/research/lifecycle reconciliation (2026-12-01, integration/lj92-reconcile)
+
+**Scope.** Worktree from `origin/master` (09d1983) at
+`C:\Users\Ari\.t3\worktrees\silver-lantern\integration-lj92-reconcile`. No camera access, no
+deployment, no subagents.
+
+**Integrated branches:**
+- `test/lj92-restart-stuffing-boundary` (reconciled into current `engine/tests/run.c`; conflict
+  resolved by keeping both `test_lj92_incremental_parse()` and
+  `test_lj92_restart_and_stuffing_boundaries()`).
+- `audit/lj92-fixtures-939efc8` (fixture/retrieval notes).
+- `platform/persistent-cfw` (synthetic lifecycle model; R-18 conflict merged with existing
+  correction and lifecycle mitigation note).
+- `research/firmware-recovery-blockers` (recovery architecture/checker; RISK_REGISTER conflict
+  resolved; duplicate R-23 renumbered to R-24 for flasher-verification risk, preserving CF
+  file-access R-23).
+
+**Doc/risk reconciliation:**
+- RISK_REGISTER IDs are unique R-01..R-24 with no duplicate definitions.
+- R-23 refs in recovery docs updated to R-24 where they meant flasher verification.
+- VERIFICATION conflicts merged preserving both CF-readonly and recovery-blockers records.
+
+**Host verification (`[HOST]`, WSL Linux, 2026-12-01):**
+- Engine clean regressions (`make clean && make -j4 test`, `engine/`): `tests/run` 197 passed, 0
+  failed; `tests/test_jpeg_stream` 654 passed, 0 failed; `tests/test_film_stream` 317 passed, 0
+  failed; `tests/test_film_jpeg` 154 passed, 0 failed. Total 1322 passed, 0 failed.
+- With genuine CR2 (`SL_TEST_CR2=/mnt/c/Users/Ari/AppData/Local/Temp/opencode/darmok_cr2/IMG_0001.CR2`):
+  `tests/run` 230 passed, 0 failed (CR2-dependent cases ran; 14-bit fixture still skipped:
+  `SL_TEST_CR2_14BIT` not set). `[HOST]` (genuine 30D CR2 fixture).
+
+**Tool/check regressions (`[HOST]`/`[RE]`/`[EMU]` as applicable, WSL Python 3.12.3):**
+- `tools/m3_checks.py`: All M3 checks passed (ROM checks skipped: MAIN_FIRMWARE.bin not present).
+- `tools/cf_startup_check.py <fw_dl/30d106>`: positive PASS, 4/4 negative controls rejected.
+- `tools/cf_readonly_check.py <fw_dl/30d106>`: positive PASS, 6/6 negative controls rejected.
+- `tools/recovery_check.py <fw_dl/30d106.dec>`: positive PASS, negative controls rejected.
+- `tools/test_lifecycle_model.py`: 24 tests, OK.
+- `tools/test_sl_text_fir.py` with rebuilt blob `77debf11686ea1e939ec489e97eeebbc4b72a79e97ae7c150fa71b7c02ce73c3`: 7/7 negative controls rejected.
+- `tools/test_sl_input_fir.py` with rebuilt blob `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321`: 17/17 negative controls rejected.
+- `tools/transition_audit.py` (30d00106.fir, 30d106.dec, item1_MAIN_FIRMWARE.bin, 11 candidate FIRs): RESULT PASS; facts/controls/synthetic controls pass; historical FIR verdicts as expected.
+
+**Genuine CR2 fixtures:** retrieved via native Windows `scp.exe` from
+`ari@darmok:/DATA/CannonRAW/` to `C:\Users\Ari\AppData\Local\Temp\opencode\darmok_cr2\`
+(1347 files). Not committed (private photographs; outside repo).
+
+### Self-review: LJ92/research/lifecycle reconciliation (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim. Genuine CR2 is a 30D fixture used only for host decode/regression; no camera behavior claim added. |
+| 2 | Addresses/registers traced | **Pass.** No new firmware address claims introduced; merged research docs retain existing traces. |
+| 3 | Related-model carry-over labeled | **Pass.** No new related-model carry-over introduced. |
+| 4 | Performance estimates backed/labeled | **Pass.** No new performance claim. |
+| 5 | Reversibility/brick safety | **Pass.** No flash/bootflag/NVRAM/MPU writes, no camera deploy. SCP retrieval read-only. |
+| 6 | Tests exercise real behavior; mocks labeled | **Pass.** Engine tests ran on real compiled binaries; CR2-dependent cases ran with genuine 30D CR2. Tool checkers ran on canonical artifacts and rejected negative controls. |
+| 7 | Evidence tags match evidence | **Pass.** Results recorded as `[HOST]`/`[RE]`/`[EMU]`/`[SRC]` as applicable; no new `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+**Build/toolchain:** gcc (WSL) for engine; arm-none-eabi-gcc 13.2.1 (WSL) for payload blobs;
+Python 3.12.3 (WSL) for check scripts; native Windows `scp.exe` for CR2 retrieval.
