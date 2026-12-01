@@ -170,6 +170,8 @@ make cross
 
 For fixture-based verification, use the repository's documented `SL_TEST_CR2` test configuration with a genuine EOS 30D file. Verify the independent reference decoder, dimensions, output and memory scope. Build success is not a deployment procedure. Firmware experiments and their evidence are documented separately; consult the actual manifest and risk register before treating any artifact as usable.
 
+The portable runtime is checked with `cd runtime && make test controls arm coexist`. The normal-startup lifecycle is checked by executing Canon's real 1.0.6 startup code: `ROM=/path/to/item1_MAIN_FIRMWARE.bin bash payload/startup/check.sh`. That is `[EMU]` only and needs the git-ignored firmware item; the loader is still absent, so it is not a camera result.
+
 ## Repository layout
 
 ```text

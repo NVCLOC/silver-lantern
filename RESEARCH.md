@@ -397,6 +397,36 @@ nothing in the image provides. Route B (bootloader transfer + replay Canon's col
 the only normal-boot candidate, still behind B-R1/B-R3 and M4. The `0x00800000`+`0x30` base is
 FIR-only and does not evidence the `AUTOEXEC.BIN` base.
 
+## 4m. Normal-startup lifecycle against Canon's real code `[SRC]` `[EMU]`
+
+Reviewed 2026-12-01 (`docs/NORMAL_STARTUP_ALPHA.md`, checked by
+`tools/startup_lifecycle_emu.py`; payload `payload/startup/`). This adds an execution-level
+check of Canon's 1.0.6 code instead of relying only on a scheduler model:
+
+- The payload's cold-start replay runs at the FIR-observed layout (`0x00800000` + `0x30`),
+  copies Canon's `.data`, clones `usrInit` with its two documented changes, and reaches
+  `kernelInit` with `memPoolEnd = 0x0017E000` (8 KB reserve).
+- Canon's real `usrRoot` reaches `0xFF810B40 -> 0xFF8104B0 -> 0xFF8112E4`, and its own
+  instructions call `CreateTask("Startup", 25, 0x2000, 0xFF810F9C)`.
+- The payload creates `SilverLantern` at priority 30 with a 4 KB stack. Canon's real
+  `CreateTask` accepts it and rejects priority 0/33 and entry 0.
+- Canon's real `Startup` body reaches its wrappers and its own instructions call
+  `CreateTask("ShootMain", 21, ...)` and `CreateTask("MainCtrl", 21, 0x4000, ...)`, with the
+  same trace before and after the payload ran.
+- The real coexistence policy's first step is `WAIT_CANON`, with zero platform calls and a
+  100 ms delay. The payload makes zero writes to ROM or flash.
+- 14 checks; 7/7 controls rejected (SL priority 20, Startup priority 24, corrupted root
+  literal, missing reserve, wrong SL name, missing Canon first task, broken payload entry).
+
+This does **not** change the loader verdict. The only normal-boot candidate that could
+become supportable is route B
+(bootflag + bootloader + `AUTOEXEC.BIN`), and the bootloader is not in any image the project
+holds (`docs/CF_STARTUP_LOADING.md`, `docs/NORMAL_BOOT_FEASIBILITY.md`). The cache-fake hook
+is a sibling mechanism whose only 30D run crashed undiagnosed (`docs/SKEPTIC_REVIEW_RESIDENT.md`,
+`docs/RUNTIME_FAILURE_DIAGNOSIS.md` §9a2), so it is not an evidenced install path. The
+normal-context adapter, the readiness/key-filter wiring and the runtime's 105 KB text against
+the 8 KB reserve remain open (R-23, R-24, R-26). Everything here is `[EMU]`; no `[EXEC]`.
+
 ## 5. Open research threads
 
 - Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the
