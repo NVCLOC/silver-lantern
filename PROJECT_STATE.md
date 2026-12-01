@@ -36,6 +36,21 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
 
+**2026-12-01, platform research consolidated `[RE]`, offline.** One authoritative statement of what
+the 30D can do for Silver Lantern: `docs/PLATFORM_CAPABILITY_MATRIX.md`.
+- It merges `341d22a` (master), `38ad36c` (recovery blockers) and `3c01c8b` (lifecycle model), and
+  supersedes conflicting lines in the older platform docs.
+- Evidence register is now R1–R15, one numbering, re-derived by `tools/recovery_check.py`:
+  `positive: PASS`, 22/22 controls rejected.
+- Corrections: the update session opens with `{0x61,1}` before the dialog, not `{0x61,2}` (R15);
+  a flash fault in the main image is **not** reported as an error, so the marker is cleared anyway
+  (R13) — this widens B-R5; the "look for a 1.0.5 FIR with a bootloader item" route is closed.
+- Resource ownership and filesystem availability are stated per execution context. Silver Lantern
+  owns no memory, device or filesystem in any proven context; the only device it provably drives is
+  the LCD, through Canon's own dialog callback.
+- New blocker recorded: the recovery evidence plan needs a card **write** from the updater, which no
+  document designs and no evidence supports (matrix G-8, P1-1).
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
@@ -178,6 +193,11 @@ exposure, and low-light remain the primary objectives.
 - [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record
       whether the camera powers off without a battery pull (`docs/VOLATILE_COEXISTENCE.md` §8).
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
+- [ ] Platform research P0 (offline, no gate): re-derive R16/R17 when a 1.0.5 image is available;
+      finish the ROM-manager store-maintenance trace; pin the bootloader alias/range; port the
+      route-B lifecycle model or retire it (`docs/PLATFORM_CAPABILITY_MATRIX.md` §9).
+- [ ] Platform research P1 (M1 design): an exfiltration design over a proven channel, because the
+      bootloader dump currently assumes a card write the updater cannot perform (matrix G-8).
 
 ## What is explicitly NOT done / NOT claimed
 

@@ -35,7 +35,8 @@ SECTOR0_TORN = S([
     ("power on: bootloader ignores sector 0, boots main fw", "FLAGGED_STOCK", "UNKNOWN"),
     ("power on: nothing boots", "DEAD", "UNKNOWN")], cold="SECTOR0_TORN")
 BL_UPDATE = S([
-    ("MPU acks {0x61,2}; 1.0.6 re-flash completes, flag copied (R1, R2)", "FLAGGED_STOCK", "UNKNOWN"),
+    ("MPU acks {0x61,1} and {0x61,2}; 1.0.6 re-flash completes, flag copied (R1, R2, R15)",
+     "FLAGGED_STOCK", "UNKNOWN"),
     ("MPU never acks; untimed wait (R6)", "HUNG_UPDATE", "RE")], cold="SECTOR0_TORN")
 
 CANDIDATES = {

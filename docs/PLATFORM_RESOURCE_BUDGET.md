@@ -1,5 +1,13 @@
 # Platform Resource Budget — Silver Lantern (Thread A)
 
+> **Context note, 2026-12-01.** Two different load contexts appear in this document and must not be
+> quoted as one budget. The 8 KB reserve at `[0x0017E000, 0x00180000)` belongs to the **abandoned
+> resident (cache-hook) build**, subtracted from the VxWorks pool top for route D. The **only
+> working context** is route A, where the bootloader loads the whole FIR at `0x00800000` and
+> Silver Lantern's code runs from `0x00800030` inside Canon's flasher image. Neither context has a
+> proven allocator, and the portable runtime needs ~232 KB for a RAW job (R-24).
+> See `docs/PLATFORM_CAPABILITY_MATRIX.md` §3.1.
+
 Baseline: bd432e2 / ce2d1c8. All values from `docs/RUNTIME_FAILURE_DIAGNOSIS.md` §4.
 
 ## Memory regions (EOS 30D, fw 1.0.6)

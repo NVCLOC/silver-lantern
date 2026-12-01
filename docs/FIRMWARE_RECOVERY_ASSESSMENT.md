@@ -22,7 +22,7 @@ firmware is invalid. The MPU's acknowledgement is also needed and is also unobse
 |---|---|---|
 | Main firmware boots (any state Route A can leave) | **Yes.** Battery pull; then re-flash Canon's 1.0.6 FIR from the menu | `[EXEC]` 2026-11-30 |
 | Official 1.0.6 update interrupted while it writes the bind resource, the main firmware or the resources | **Plausible, unverified.** Bootloader and MPU are intact by construction (R3, R8) and the marker reads "armed" (R1). Whether the bootloader then loads a FIR from the card is unknown | `[RE]` preconditions; consumer of the marker not in our images |
-| Official update interrupted inside one of its two marker-block rewrites | **Same as above for the main firmware.** Any other data in that block is lost (§4). Canon's FIR cannot restore it | `[RE]` R1, R2; block size unknown |
+| Official update interrupted inside one of its two marker-block rewrites | **Same as above for the main firmware.** Any other data in that block is lost (§4). Canon's FIR cannot restore it | `[RE]` R1, R2; the block is sector 0, 8 KB (R9) |
 | Main firmware written successfully but does not boot (for example a modified image) | **No known mechanism.** The marker is cleared on success (R1), so it does not help. A second bootloader trigger (an image check or a key combination) would be needed. None is evidenced | `[RE]` R1; bootloader not in our images |
 | Bootloader (`0xF87F0000`) damaged | **No.** No in-repo tool, and no traced Canon path, rewrites it without a running flasher | 1.0.6 cannot cause this (R8) |
 | MPU/LPU ROM or EEPROM damaged | **No.** Not in the FIR, and no tool here | 1.0.6 cannot cause this (R8) |
@@ -39,11 +39,14 @@ MPU, saves settings on the MPU's reply and resets by watchdog. The main firmware
 reader. So the code that loads the FIR to `0x800000` runs without the main firmware. **New in
 this assessment (flasher, valid-file path, `0x806330..0x8063B4`, R1):**
 
-1. Send `{0x61,2}` to the MPU and wait for its acknowledgement. The wait has **no timeout** (R6).
-2. Set flash word `0xF8000000` to `0xFFFFFFFF`, the **update marker** (R1). This is done by the
+1. Send `{0x61,1}` to the MPU and wait for its acknowledgement (R15, `0x806290`). The wait has
+   **no timeout** (R6). This is the first exchange on every entry path, including a bad file
+   (R12). The update dialog and the FIR/body `ModelID` comparison follow it.
+2. Send `{0x61,2}` to the MPU and wait for its acknowledgement, again with no timeout (R1).
+3. Set flash word `0xF8000000` to `0xFFFFFFFF`, the **update marker** (R1). This is done by the
    block read-modify-write `0x8022A8` (R2): find the block, copy it to RAM, change the word,
    erase the whole block, program it back.
-3. Run the item driver `0x8042C8`. It dispatches each directory item on its type (R3):
+4. Run the item driver `0x8042C8`. It dispatches each directory item on its type (R3):
 
    | Type | Handler | Writes |
    |---|---|---|
@@ -54,8 +57,13 @@ this assessment (flasher, valid-file path, `0x806330..0x8063B4`, R1):**
    | 9–12 | `0x8030E4` | over the intercom (classes `0xC6`, `0xC8`, `0xCB`; P10 attributes `0xC6` to MPU/LPU ROM and `0xCB` to EEPROM), plus patch. Type 9 also clears the marker first and ends in a white-balance adjust loop, a factory path |
    | 0–2, 6, 7 | none | — |
 
-4. If the driver reports an error, show the error dialog and **leave the marker armed**. Only on
-   success is `0xF8000000` set to `0`, again by block read-modify-write (R1).
+4. If the driver **reports** an error, show the error dialog and **leave the marker armed**. Only on
+   a reported success is `0xF8000000` set to `0`, again by block read-modify-write (R1).
+   *Corrected 2026-12-01 (R13; `38ad36c` `docs/RECOVERY_ARCHITECTURE.md` R12, not on master):* the
+   main-firmware handler
+   ignores erase and program status and returns 0 (`0x802D84` → `mov r0, #0`), and nothing reads
+   the flash back. A flash fault in the main image is therefore reported as success and the marker
+   **is** cleared. "Reports an error" does not cover a failed or partial write (FM9).
 5. Send `{0x61,3}` and wait for the acknowledgement, again with no timeout.
 
 **What 1.0.6 actually contains (R8):** item types 8 (`BIND_RESOURCE`), 3 (`MAIN_FIRMWARE`) and
@@ -68,7 +76,7 @@ kernel, GUI, ROM manager, MTD driver (`../MTD/mbm29lv2mx16`) and multilingual up
 None of its literal pools points into the main firmware or the bootloader (`0xFF810000`–
 `0xFFFFFFFF`). The only literal in that range, `0xFFE00000` at `0x8D8BD8`, is a floating-point
 exponent mask. Once loaded, a re-flash needs nothing from the main firmware. It does need the
-MPU's acknowledgements (step 1).
+MPU's acknowledgements (steps 1 and 2).
 
 ## 3. Recovery mechanisms: verified vs assumed
 
@@ -142,8 +150,8 @@ firmware unbootable.
 
 | # | Blocker | Why it blocks | How to close it without a persistent write |
 |---|---|---|---|
-| B-R1 | **Bootloader behaviour at power-on is unknown.** Does it read the marker? Does it check the main image? Is there a forced update mode? | The only route to a re-flash on an unbootable body. Without it, every non-booting modification is a brick | Read-only dump of `0xFFFF0000`–`0xFFFFFFFF` by a hosted FIR (design + M1, `CF_STARTUP_LOADING.md` §7). Alternatively, look offline for a Canon 30D FIR (1.0.4/1.0.5) that carries a type-5 bootloader item: `tools/recovery_check.py` shows the type, and 1.0.6 has none |
-| B-R2 | **MPU behaviour in a bootloader-started update is unknown.** The flasher's `{0x61,2}` wait has no timeout | If the MPU does not acknowledge, recovery stalls before it writes anything. That is safe but not a recovery | Inferred only. Any probe is an intercom experiment (R-20, M4). Observing a real interrupted update is the only non-intercom evidence, and it is a brick-risk test (not authorized) |
+| B-R1 | **Bootloader behaviour at power-on is unknown.** Does it read the marker? Does it check the main image? Is there a forced update mode? | The only route to a re-flash on an unbootable body. Without it, every non-booting modification is a brick | Read-only dump of `0xF87F0000–0xF87FFFFF` and `0xFFFF0000–0xFFFFFFFF` by a hosted FIR (design + M1, `CF_STARTUP_LOADING.md` §7). *Answered 2026-12-01:* looking for an older 30D FIR with a type-5 bootloader item is not a route — 1.0.5 is local, carries no type-5 item, and its flasher is byte-identical to 1.0.6's (see `docs/PLATFORM_CAPABILITY_MATRIX.md` §6, R16) |
+| B-R2 | **MPU behaviour in a bootloader-started update is unknown.** The flasher's `{0x61,1}` and `{0x61,2}` waits have no timeout (R6, R15) | If the MPU does not acknowledge, recovery stalls before it writes anything. That is safe but not a recovery | Inferred only. Any probe is an intercom experiment (R-20, M4). Observing a real interrupted update is the only non-intercom evidence, and it is a brick-risk test (not authorized) |
 | B-R3 | **No backup of the per-body data in §4** | Loss in a marker-block rewrite, or by any modification, is unrecoverable. A restore tool would itself be an M4 write | Read-only dump to the card of `0xF8000000`–`0xF800FFFF` and `0xF8620000`–`0xF87EFFFF`, kept off-camera with hashes, before any persistent step |
 | B-R4 | ~~Erase-block geometry at `0xF8000000` is unknown~~ **Closed 2026-12-01 (R9)** | The marker/bootflag rewrite covers sector 0 only (8 KB) | — |
 | B-R5 | **The success-cleared marker does not cover "written but unbootable"** | A modified image that installs cleanly and then crashes leaves no armed marker | Only B-R1 can show whether a second trigger exists. Until then, never write a modified main image |
@@ -161,6 +169,10 @@ blockers in `docs/NORMAL_BOOT_FEASIBILITY.md` (`tools/lifecycle_check.py`).
   1.0.6); resources remain (B-R6).
 - `RISK_REGISTER.md`: R-18 corrected; R-22 added.
 - `ROADMAP.md` P08 stays BLOCKED, now on B-R1/B-R2 specifically.
+- *2026-12-01 consolidation:* the session handshake in §2 was incomplete (the `{0x61,1}` opening
+  exchange was missing) and §2 step 4 over-read R1 (a flash fault does **not** leave the marker
+  armed). Both are corrected above from R15 and R13. Facts R12–R15 are now numbered and checked in
+  the consolidated register, `docs/PLATFORM_CAPABILITY_MATRIX.md` §6.
 
 ## 8. Reproduce
 
@@ -178,6 +190,11 @@ remains true as code, but the scope of its conclusion is corrected above.
 *2026-12-01 follow-up:* R9–R11 (flash geometry, ROM-manager stores, type-4 target) were added
 with five more controls. The run gives `positive: PASS` and rejects 13/13 controls
 (`docs/NORMAL_BOOT_FEASIBILITY.md` §6).
+
+*2026-12-01 consolidation:* R12–R15 were merged in from `38ad36c`
+(`docs/RECOVERY_ARCHITECTURE.md` there, which is not on this branch) and nine controls added. The
+consolidated run gives `positive: PASS` and rejects **22/22** controls
+(`docs/PLATFORM_CAPABILITY_MATRIX.md` §10).
 
 Limits: static analysis of Canon's flasher, plus the decrypted item directory. Nothing is
 emulated. The bootloader, the MPU firmware and the run-time block list are not available. The

@@ -167,7 +167,8 @@ its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, 
 | `0xF8630000`–`0xF87EFFFF` | ROM-manager `ProductParameter` (two banks; FIR type-4 items) |
 | `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB) |
 
-Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
+Checked by `tools/recovery_check.py`: R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2) and R12–R15
+(`docs/PLATFORM_CAPABILITY_MATRIX.md` §6). The consolidated numbering is R1–R15.
 
 ## Flasher key input (flasher RAM, 1.0.6) `[RE]` + `[EMU]`
 - Runs in the SIO3 interrupt: `SIO3_ISR` `0x8BBD98` (interrupt `0x36`) → byte handler
@@ -200,8 +201,9 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
   `[len+2, class, data…]`. Receive dispatch: main `0xFFA6684C`, flasher `0x8B99B8`.
 - Main firmware MPU command table `0xFF823E98` (classes `0x50–0x62`); `0x61` → `0xFF8244D0`
   (settings save `0xFF820AE0`, sends `0x75`, then `SelfReset 0xFFB289A0`, watchdog `0xC0410000`).
-- `StartFirmup` `0xFF81E144` sends `{0x61, 0}`. Flasher: `{0x61,1}` on the error path (`0x8013AC`,
-  ack on `*0x1C2C`), `{0x61,2}`/`{0x61,3}` around a real update (`0x806330..0x8063B4`).
+- `StartFirmup` `0xFF81E144` sends `{0x61, 0}`. Flasher: `{0x61,1}` at session open (`0x806290`)
+  and on the error path (`0x8013AC`, ack on `*0x1C2C`), then `{0x61,2}`/`{0x61,3}` around a real
+  update (`0x806330..0x8063B4`). Every one of those waits is untimed (R6, R15).
 - Flasher MPU command handler `0x805EBC` (slot `0x4530`): `0x52` SHUT_DOWN (MPU→ICU, msg 6),
   `0x5B` CANCEL_TERMINATE, `0x5C` TERMINATE (msg 5); `0x61` acks. Message-task case 5
   (`0x8063CC`) sends `COM_CMD_SHUT_DOWN` `0x52` ICU→MPU.

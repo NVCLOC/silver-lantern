@@ -122,7 +122,8 @@ flasher erases the main firmware from `0xF8010000`. It rewrites the flag's block
 its update marker, keeping the flag, so an official FIR does not clear the flag. *Corrected
 2026-12-01, §4d:* 1.0.6 does not erase the bootloader. The first 64 KB of flash also holds
 board adjustment data (`0xF8002000`) and ROM-manager regions (`0xF8004000`, `0xF8008000`).
-Working route: the Firmware-update menu each session (nothing persistent).
+Working route: the Firmware-update menu each session (nothing persistent). The bootflag block is
+sector 0, 8 KB, so the board-adjustment and user-setting regions are outside it (§4e).
 
 ## 4b'. CF read-only file access, normal firmware vs updater `[RE]`
 
@@ -158,7 +159,8 @@ intercom that would be needed to probe an MPU resume also writes the MPU's ROM a
 
 Assessed 2026-12-01 (`docs/FIRMWARE_RECOVERY_ASSESSMENT.md`, checked by
 `tools/recovery_check.py`). **Not established.** Canon's flasher arms an update marker
-(`0xF8000000 := 0xFFFFFFFF`) before writing and clears it only after every item succeeds. It
+(`0xF8000000 := 0xFFFFFFFF`) before writing and clears it after the item driver *reports* success —
+not after it verifies the write (R13). It
 dispatches items by type: 3 main firmware, 4 resource, 5 bootloader, 8 bind resource, 9–12 MPU/LPU
 ROM, EEPROM and patch over the intercom. `30d00106.fir` carries only types 8, 3 and 4. So an
 interrupted 1.0.6 update leaves the bootloader and the MPU intact, and the flasher needs nothing
@@ -188,6 +190,35 @@ Public documentation on bootloader update mode exists only for other generations
 Lifecycle check: route A is the only candidate that recovers on `[EXEC]` edges, and it is not a
 normal-boot mode. The bootflag route passes only if recovery is assumed. A modified main image
 has a dead end at any evidence level. **No supported normal-boot architecture today.**
+
+## 4f. Consolidated platform capability record `[RE]`
+
+Consolidated 2026-12-01 from `341d22a` (master), `38ad36c` (`research/firmware-recovery-blockers`)
+and `3c01c8b` (`platform/persistent-cfw`). The single authoritative statement of platform
+capability — startup, resource ownership, filesystem availability and independent recovery — is
+`docs/PLATFORM_CAPABILITY_MATRIX.md`. It supersedes any conflicting line in §4b–§4e.
+
+What the consolidation added to the facts already recorded here:
+
+- **The update session opens with `{0x61,1}`, not `{0x61,2}`** (`0x806290`, untimed wait, then the
+  dialog and the `ModelID` comparison; `{0x61,2}` follows at `0x806330`). §4d and
+  `FIRMWARE_RECOVERY_ASSESSMENT.md` §2 named only `{0x61,2}`, while §4c and `HARDWARE_MAP.md`
+  named `{0x61,1}` for the error path. Both exchanges exist, in that order (R15).
+- **A flash fault in the main image is not an error to the flasher.** The main-firmware handler
+  ignores erase and program status and returns 0 (`0x802D84`), and nothing reads the flash back,
+  so the marker is cleared anyway (R13). This widens B-R5: even an *official* update that faults
+  can leave a non-booting body with no armed marker.
+- **The flasher gates on the FIR data checksum before any write**; a bad file sends `{0x61,1}` and
+  returns (R12, matching the `[EXEC]` CFW error-path run).
+- **The main firmware's direct flash-erase sites are exactly the bootflag pair, board adjustment
+  and the ROM manager** — nine `BL` sites, none of which writes the marker (R14, direct `BL`s only).
+- **No ordering removes the armed window** around a sector-0 rewrite. Programming the marker word
+  first shrinks the torn window from 32 program steps to 1, but an erase stopped after
+  preprogramming defeats both entry paths. 45 host tests over five bootloader variants
+  (`3c01c8b`; not on `master`, see the matrix §9 P0-4).
+- **The largest unrecorded dependency in the record**: the recovery evidence plan says "dump the
+  bootloader to the card", but the updater has no filesystem (§4b') and only a *read-only* SL card
+  stack is planned. A card *write* from the updater is undesigned and unevidenced (matrix G-8).
 
 ## 5. Open research threads
 

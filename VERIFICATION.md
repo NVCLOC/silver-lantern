@@ -1018,3 +1018,70 @@ Nothing is built, so there is no build hash. Tool hashes are recorded in the com
 
 Open: B-R1, B-R2 and B-R3 (R-22). The internals of the ProductParameter property store were not
 traced.
+
+## Consolidated platform capability record (2026-12-01, master): offline
+
+**Scope.** Branch `platform/research-consolidation`, isolated worktree from `master` `341d22a`. It
+consolidates the platform research on `341d22a` (master), `38ad36c`
+(`research/firmware-recovery-blockers`) and `3c01c8b` (`platform/persistent-cfw`). No camera access,
+no deployment, no firmware change; nothing was written to a camera, card, flash, NVRAM or MPU. No
+subagent was used.
+
+**Deliverable.** `docs/PLATFORM_CAPABILITY_MATRIX.md` — one authoritative capability matrix over
+startup, resource ownership, filesystem availability and independent recovery, plus a prioritized
+list of unresolved implementation requirements (§9, P0-1…P3-4) and a missing-evidence register
+(§8, G-1…G-12).
+
+**Tool consolidation.** `tools/recovery_check.py` now covers one register, R1–R15, instead of two
+competing numberings. R12–R15 were merged from `38ad36c` (where they are R9–R14) and renumbered;
+R9–R11 gained the master-side device-list and sector-geometry assertions. Nine controls were added
+to the thirteen original (one of which was retargeted to `UserSetting` naming).
+
+| Claim | How verified | Tag |
+|---|---|---|
+| R1–R11 as previously recorded (R9/R10 checks unified across the two research lines; same facts) | `recovery_check`; 13 controls | `[RE]` |
+| The flasher gates on the FIR data checksum (`~bytesum`) before any write; a bad file sends `{0x61,1}`, waits untimed and returns | `recovery_check` R12; 2 controls; earlier `[EXEC]` CFW error path | `[RE]` |
+| The main-firmware handler ignores erase/program status and returns 0, so the marker is cleared after a faulty write; no read-back | `recovery_check` R13; disassembly of `0x802C50`/`0x802D24`/`0x802D84`; 1 control | `[RE]` |
+| Main-firmware direct flash-erase sites are the bootflag pair, board adjustment and the ROM manager; none writes the marker | `recovery_check` R14 (`bl_callers`, 9 sites); 1 control; direct `BL`s only | `[RE]`, scoped |
+| The update session opens with `{0x61,1}` before the dialog and ModelID check, then `{0x61,2}` | `recovery_check` R15; 1 control; disassembly at `0x806290` and `0x806330` | `[RE]` |
+| 1.0.5 carries types 8/3/4 only and has an identical flasher | **Not re-derived here** — no 1.0.5 image in the workspace. Carried from `38ad36c` as R16, labelled CARRIED | carried |
+| No ordering removes the armed window; an erase stopped after preprogramming defeats both entry paths | route-B model at `3c01c8b`, 45 tests, run in this pass from its branch blob | `[HOST]` over mocks; not on `master` |
+
+### Self-review: consolidated platform capability record (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** R12–R15 are read from the 30D 1.0.6 flasher and main firmware, each with an address. Bootloader, MPU and the fitted flash part stay UNKNOWN and are named as gaps G-1/G-2/G-4. |
+| 2 | Addresses traced | **Pass.** Every new fact cites an address and is re-derived by the checker; the two handshake blocks are disassembled in the matrix §2.1 and the unconditional `mov r0, #0` return at `0x802D84` is the direct evidence for R13. |
+| 3 | No carry-over from related models | **Pass.** The Magic Lantern `MAIN_FIRMWARE` flag name, the `{0x61,1}` semantics read from it, and the card-removal fallback remain labelled `[SIBLING]`/`[COMMUNITY]` and support no 30D claim. R16 is labelled CARRIED, not evidence. |
+| 4 | Performance estimates | n/a — no timing claim. The 232 KB / 103 KB runtime figures are the previously measured `[EMU]`/`[HOST]` ones, re-reported and explicitly not measured in the updater context (G-9). |
+| 5 | Reversibility | **Pass.** Offline only. P0/P1 are read-only or host-only; P1-1 is a design; every write, intercom probe and autoload step stays at P3 behind M4 and is marked not authorized. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** All four checkers run on Canon's real 1.0.6 image. The route-B model is labelled `[HOST]` over mocks and supports no camera claim; its location outside `master` is recorded as requirement P0-4. |
+| 7 | Tags | **Pass.** `[RE]` for new firmware facts, `[HOST]` for the model, CARRIED for the two facts not re-derived. No `[EXEC]`/`[FEAT]`/`[PHOTO]` added. |
+
+Regression and controls (WSL, Python 3.12.3, capstone 5.0.7), input
+`artifacts/recovery/30d106.dec` sha256 `2f6c14d6…591a5f`:
+
+- `python3 tools/recovery_check.py <30d106.dec>`: `positive [30d106.dec 1.0.6]: PASS`, and **all
+  22 controls rejected** — 21 mutants plus the checksum flip. The 13 master controls survive (type
+  4 → UserSetting is now "resources go to UserSetting", same target). Nine are new in this pass:
+  the checksum flip; data checksum not compared; bad file falls through to the update; first sector
+  table run 16 × 8 KB; main fw sector table differs; stores built from swapped regions; main fw
+  write checks program status; main fw erases flash from a new site; session starts with `{0x61,2}`.
+- `python3 tools/cf_startup_check.py <dir>`: `positive: PASS`, 4/4 rejected.
+- `python3 -I tools/cf_readonly_check.py <dir>`: `positive: PASS`, 6/6 rejected.
+- `python3 -I tools/lifecycle_check.py`: `positive: PASS`, 5/5 controls behave as required. Its
+  blocked-edge label changed from "MPU acks `{0x61,2}`" to "`{0x61,1}` and `{0x61,2}`"; the result
+  is unchanged.
+- Route-B model (`3c01c8b` blobs, run in a scratch directory): `Ran 45 tests … OK`, 12.4 s.
+
+The `<dir>` for the two `cf_*` tools was derived in this pass from the same decrypted FIR:
+`flasher.bin` = file bytes `[0x30, data_offset)` and `item1_MAIN_FIRMWARE.bin` = item 1. Nothing is
+built, so there is no build hash.
+
+Tool hashes (SHA-256):
+`tools/recovery_check.py` `ba5e354cf0749bfd2cdb716df525b0b6e89980b27c7856948992c23e8980da58`;
+`tools/lifecycle_check.py` `79198eaf8d18603ac6ec0274e8ab86eba5d39115ea78acca6a733569ca277772`.
+
+Open: G-1…G-12 (matrix §8), and requirements P0-1…P3-4 (matrix §9). B-R1/B-R2/B-R3 remain open;
+B-R5 is widened; B-R4/B-R6 stay closed.

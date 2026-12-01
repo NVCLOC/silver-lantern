@@ -1,5 +1,11 @@
 # Platform State — Silver Lantern (Thread A)
 
+> **Superseded, 2026-12-01.** This is a 2026-11-30 snapshot (baseline `97e3c68`). Its "strategic
+> pivot: abandon warm-restart, adopt cache_hack" plan is **withdrawn**: route D failed on hardware
+> three times and route E inherits it, so normal-boot integration has a recorded no-go. For current
+> platform capability and ownership, use `docs/PLATFORM_CAPABILITY_MATRIX.md`; for the normal-boot
+> verdict, `docs/NORMAL_BOOT_FEASIBILITY.md`. Kept as a record of the 11-30 state.
+
 ## Status (2026-11-30, baseline 97e3c68)
 - `[EXEC]` established **only** for the volatile diagnostic payload (`30D00107.FIR`).
 - Warm-restart approach: tested 3 times (A, A2, S-DRAW0); **all failed** (frozen menu / black LCD). DRAW=0 ruled out our band drawing as cause.

@@ -80,6 +80,13 @@ The diagram shows the target integration, not current on-camera functionality. T
 
 ### Camera platform and recovery
 
+**Start here:** [docs/PLATFORM_CAPABILITY_MATRIX.md](docs/PLATFORM_CAPABILITY_MATRIX.md) is the
+single authoritative statement of what the 30D platform can and cannot do for Silver Lantern —
+startup, resource ownership, filesystem availability and independent recovery — with the evidence
+register (R1–R15), the missing-evidence register and the prioritized implementation requirements.
+It consolidates the recovery-blocker and lifecycle-model research lines and supersedes conflicting
+lines in the older platform documents.
+
 Current physically demonstrated builds run as guests of Canon's updater. Previous attempts to return directly to the normal camera runtime failed. Research at `501a929` identified an MPU-supervised update session, incorrect resident-runtime assumptions and additional defects in earlier candidates. See [docs/VOLATILE_COEXISTENCE.md](docs/VOLATILE_COEXISTENCE.md).
 
 Automatic CF loading without internal changes has no established route. The bootloader and MPU behavior have not been fully verified. Current updater storage access is also unresolved; the normal firmware's filesystem APIs must not be assumed to exist in the updater.
