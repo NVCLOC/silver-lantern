@@ -18,15 +18,18 @@ CPPFLAGS := -I. -I$(ENGINE) -I$(GUI) -I$(INPUT)
 
 # The portable runtime and the engine/GUI code it links. cr2_decode and image come in with
 # raw_dev's stdio developer, which the runtime never calls (dropped by --gc-sections on ARM).
-PORTABLE := sl_runtime.c sl_cr2src.c sl_gui_model.c sl_gui_render.c jpeg.c film.c color.c grain.c \
+PORTABLE := sl_runtime.c sl_cr2src.c sl_denoise_stream.c sl_gui_model.c sl_gui_render.c jpeg.c film.c color.c grain.c \
             profile_io.c config.c raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
 # The SIMULATED platform and the 30D MPU key decoder it feeds (host and ARM demo only).
 SIM      := sl_simpf.c sl_input.c
+# Host tests use the engine's full-image denoise as an independent reference for the
+# streaming stage. It is host-only (it uses malloc) and never linked into the ARM library.
+HOST_REF := denoise.c
 
 HOST := build/host
 ARM  := build/arm
 CROSS ?= arm-none-eabi-
-H_OBJ := $(addprefix $(HOST)/,$(PORTABLE:.c=.o) $(SIM:.c=.o))
+H_OBJ := $(addprefix $(HOST)/,$(PORTABLE:.c=.o) $(SIM:.c=.o) $(HOST_REF:.c=.o))
 
 all: $(HOST)/test_runtime $(HOST)/runtime_demo
 
@@ -81,7 +84,7 @@ $(ARM)/runtime_demo.elf: runtime_demo.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(AR
 # JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
 # (host-only screenshot helper holding a whole framebuffer) is never called and is excluded.
 # 1 KB matches the GUI's per-frame target; the camera task stack size is not yet known.
-STACK_SU := sl_runtime sl_cr2src sl_gui_model sl_gui_render jpeg film color config profile_io raw_dev cr2_meta lj92
+STACK_SU := sl_runtime sl_cr2src sl_denoise_stream sl_gui_model sl_gui_render jpeg film color config profile_io raw_dev cr2_meta lj92
 # Libc gate: the runtime's own objects call no file I/O or allocator (only the contract).
 LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
 arm: $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf

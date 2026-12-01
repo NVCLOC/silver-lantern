@@ -159,6 +159,12 @@ void sl_config_set_custom_recipe(sl_config_t *c, const sl_profile_t *recipe);
  * highlight tone and NR fields. out must be non-NULL. base may be NULL (defaults). */
 void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t *base, sl_profile_t *out);
 
+/* Effective noise-reduction strengths derived from the config. The film profile and the
+ * streaming runtime both use these, so they cannot disagree. chroma respects the toggle;
+ * luma is slightly milder than the requested strength (matches the host pipeline). */
+fx_t sl_config_chroma_nr(const sl_config_t *c);
+fx_t sl_config_luma_nr(const sl_config_t *c);
+
 /* ---- Apply to simulator / preview ---- */
 
 /* Apply persistent config to simulator state. Does not touch transient menu cursor/open

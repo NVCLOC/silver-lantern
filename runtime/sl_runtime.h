@@ -25,6 +25,7 @@
 
 #include "sl_contract.h"
 #include "sl_cr2src.h"
+#include "sl_denoise_stream.h"
 #include "sl_gui.h"
 #include "config.h"
 #include "film.h"
@@ -54,6 +55,8 @@ typedef struct {
     sl_profile_t *profile;       /* effective profile: base + configured develop settings */
     sl_film_t *film;
     uint8_t *row;
+    sl_denoise_stream_t *dn;     /* bounded streaming NR; NULL when all three filters are off */
+    int dn_flushed;
     sl_cr2src_t cr2;
 } sl_rt_job_t;
 

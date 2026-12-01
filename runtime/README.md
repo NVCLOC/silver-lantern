@@ -18,8 +18,8 @@ table in `sl_contract.h` (from `docs/handover/PLATFORM_CONTRACT_V2.md`):
 | Logical input | `poll_input_event` -> GUI model (`gui/sl_gui.h`). UP/DOWN/SET/MENU map to UP/DOWN/SET/BACK. Other events are ignored. |
 | Display | GUI render callbacks -> `display_present_rect`, one row at a time. Needs RGB888 and partial present. There is no framebuffer. |
 | Configuration | `engine/src/config.h` v2 records in two slots, `SLCFG.A` and `SLCFG.B` (v0.2 §7.3 step 5). The live slot is never overwritten. Corrupt or torn records fall back to the other slot or to defaults. Every GUI item with a config field is loaded, shown and saved. |
-| Photography | CR2 (genuine RAW, `sl_cr2src.c`) or P6 PPM -> film profile + develop settings -> grain -> streaming JPEG through `sl_jpeg_begin_sink`. Output is written through the contract and never overwrites a file. A partial output is removed. |
-| Memory | Every runtime buffer comes from platform arenas: a session arena (~7.8 KB on ARM) and one per-job arena sized to the image. |
+| Photography | CR2 (genuine RAW, `sl_cr2src.c`) or P6 PPM -> bounded streaming NR (hot pixel, chroma, luma) -> film profile + develop settings -> grain -> streaming JPEG through `sl_jpeg_begin_sink`. Output is written through the contract and never overwrites a file. A partial output is removed. |
+| Memory | Every runtime buffer comes from platform arenas: a session arena (~7.8 KB on ARM) and one per-job arena sized to the image rows and the bounded NR window (a few rows, never the full image). |
 
 ### RAW input
 
@@ -51,10 +51,31 @@ Jobs build the effective profile with `sl_config_build_effective_profile` (the e
 host_alpha uses). The rendering status of each setting:
 
 - **Rendered:** profile (or the custom recipe), WB preset, contrast, saturation, tone curve,
-  push/pull, EV compensation, highlight tone, and grain (`sl_film_grain_row`, fixed seed).
-- **Saved but not rendered:** halation, bloom, NR and hot pixel. They need multi-row buffers
-  (film stream, denoise) that are not arena-backed yet. A job logs this when they are set.
+  push/pull, EV compensation, highlight tone, grain (`sl_film_grain_row`, fixed seed), and the
+  Low Light trio (NR strength, chroma NR, hot pixel) through the bounded streaming denoise stage.
+- **Saved but not rendered:** halation and bloom. They need the film stream's spatial buffers,
+  which are not arena-backed yet. A job logs this when they are set.
 - **Display only:** zebra.
+
+### Bounded streaming NR
+
+`sl_denoise_stream.c` applies the config's Low Light settings a row at a time, in the engine's
+order: hot-pixel removal (`hot_pixel`), chroma NR (`chroma_nr` + `nr_strength`), then
+edge-preserving luma NR (`nr_strength`). It keeps only the rows each filter needs:
+
+- 3 original rows for the hot-pixel median;
+- `r+1` hot-pixel rows and `2r+1` chroma rows for the `R-Y`/`B-Y` box blur (radius `r` = 1..4,
+  from the NR strength);
+- 3 luma rows and one output row.
+
+Memory is therefore `O(width)` with a small radius-dependent constant, not `O(width*height)`.
+The filters and boundaries match `engine/src/denoise.c` exactly: the streaming rows are
+byte-identical to the engine's full-image filters applied in the same gated order for every
+gating combination (`test_denoise_equivalence`). When all three are Off the stage is skipped
+entirely and the row goes straight to the film pipeline.
+
+The engine's full-image hot-pixel filter had an off-by-one in its row window that skipped row 2;
+it is corrected in `denoise.c`, with a regression check in `engine/tests/run.c`.
 
 ## Budgets enforced
 
@@ -62,24 +83,28 @@ host_alpha uses). The rendering status of each setting:
   - The simulator defaults to 64 KB. This is the documented target and has not been measured on
     the camera.
   - A job that does not fit fails with `SL_ERR_NOMEM` and leaves the UI running.
-  - A 30D CR2 (3596 x 2360 samples) needs a 224 KB job arena (232 KB platform peak on ARM), so it
-    is refused at 64 KB. The tests and the demo grant a SIMULATED 512 KB for it.
+  - A 30D CR2 (3596 x 2360 samples) needs a 371 KB job arena (379 KB platform peak on ARM), so it
+    is refused at 64 KB. The tests and the demo grant a SIMULATED 512 KB for it. The streaming NR
+    window is 147 KB of that (the rest is the RAW decoder, read window and JPEG encoder); the
+    stage stays at `O(width)` and never allocates the 25 MB frame.
 - **CPU:** at most 8 input events and 16 job rows per step. A RAW row decodes at most 2 raw rows.
+  The NR stage adds a small fixed flush of its delayed rows (at most radius+2) when the last input
+  row arrives.
 - **Queue and input sizes:** a 4-job queue, profiles up to 2 KB, config up to 4 KB, and at most
   8192 px per side.
 - **Stack:** `make arm` fails if any frame on the runtime's paths exceeds 1 KB. The worst today is
-  920 B (the GUI detail screen).
+  920 B (the GUI detail screen); the streaming NR frames are well below it.
 - **libc:** `make arm` fails if `sl_runtime.o` or `sl_cr2src.o` references anything beyond
   `sl_*`, `mem*`, `strlen/strcmp`, `(v)snprintf` and compiler helpers. This means no file I/O and
-  no allocator.
+  no allocator; the NR stage takes its workspace from the job arena.
 - **Storage:** when the storage capabilities are clear (the updater context, R-23), the runtime
   makes no file calls. Configuration falls back to defaults, and save and jobs return
   `SL_ERR_UNSUPPORTED`.
 
 ## Build and run (WSL)
 
-    make test       # 224 host checks (247 with SL_TEST_CR2=<30D .CR2>); each with a control
-    make controls   # 11 mutants of the runtime must fail `test` (15 with SL_TEST_CR2)
+    make test       # 430 host checks (453 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make controls   # 16 mutants of the runtime must fail `test` (20 with SL_TEST_CR2)
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
     make arm        # libslruntime.a + runtime_demo.elf (armv5te soft-float), stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
@@ -95,9 +120,9 @@ decoding is hardware-tested.
 
 ## Not done yet
 
-- **Spatial effects and NR in jobs:** halation, bloom, luma/chroma NR and hot-pixel removal are
-  saved but not rendered (see Settings).
-- **Camera fit:** the runtime library is about 103 KB of ARM text against an 8 KB image reserve.
-  The 64 KB RAM figure is a target, not a measurement, and a RAW job needs about 232 KB (R-24).
+- **Spatial effects in jobs:** halation and bloom are saved but not rendered (see Settings). The
+  Low Light trio is rendered.
+- **Camera fit:** the runtime library is about 108 KB of ARM text against an 8 KB image reserve.
+  The 64 KB RAM figure is a target, not a measurement, and a RAW job needs about 371 KB (R-24).
 - **Camera storage:** no SL context has a filesystem yet (R-23). A camera adapter must leave the
   `SL_CAP_FILE_*` flags clear.

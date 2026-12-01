@@ -24,18 +24,21 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
-**2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
-`alpha/` and the earlier lifecycle adapter are merged into it.
+**2026-12-01, streaming NR in the portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now
+the only runtime. `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
 - It develops genuine EOS 30D CR2s through the contract (`file_read_at`). The output is
-  byte-identical to the engine's stdio pipeline.
-- It loads, shows, saves and applies the v2 configuration settings. Halation, bloom and NR are
-  saved but not yet rendered.
-- Results: 247 host checks with each of 4 CR2 fixtures, and 15/15 negative controls. The ARM
-  build under qemu-arm gives the same JPEGs as the host.
+  byte-identical to the engine's stdio pipeline, including bounded streaming luma NR, chroma NR
+  and hot-pixel removal driven by the Low Light settings.
+- It loads, shows, saves and applies the v2 configuration settings. Halation and bloom are saved
+  but not yet rendered; the Low Light trio is now rendered.
+- Results: 453 host checks with each of 4 CR2 fixtures (430 without a fixture), and 20/20 negative
+  controls. The ARM build under qemu-arm gives the same JPEGs as the host, including the RAW job.
+- A 30D RAW job needs a 371 KB job arena (379 KB platform peak on ARM); the streaming NR window is
+  147 KB of that and stays O(width), never allocating the 25 MB frame.
 - Everything runs on simulated platform services only. No camera adapter exists.
 
-Details: `VERIFICATION.md`, "One portable runtime".
+Details: `VERIFICATION.md`, "One portable runtime" and "Streaming NR and hot-pixel".
 
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native

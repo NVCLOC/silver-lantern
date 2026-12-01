@@ -369,21 +369,45 @@ static sl_status_t job_profile(sl_runtime_t *rt, char *text) {
     }
     sl_config_build_effective_profile(&rt->cfg, &base, rt->job.profile);
     sl_film_compile(rt->job.film, rt->job.profile);
-    /* shortcut: halation, bloom and NR need multi-row buffers (film stream, denoise) that are
-     * not arena-backed yet; they are saved and shown but not rendered by jobs. */
-    if (rt->cfg.halation || rt->cfg.bloom || rt->cfg.nr_strength > 0 || rt->cfg.hot_pixel)
-        logf_(rt, "job %d: halation/bloom/NR/hot-pixel settings saved, not rendered", rt->job.req.id);
+    /* Halation and bloom still need the film stream's spatial buffers; NR and hot-pixel
+     * are rendered by the bounded streaming denoise stage. */
+    if (rt->cfg.halation || rt->cfg.bloom)
+        logf_(rt, "job %d: halation/bloom saved, not rendered", rt->job.req.id);
     return SL_OK;
+}
+
+/* One denoised 8-bit sRGB row through the film pipeline, grain and the streaming JPEG. */
+static int job_emit_row(void *user, int y, uint8_t *rgb) {
+    sl_runtime_t *rt = (sl_runtime_t *)user;
+    sl_rt_job_t *job = &rt->job;
+    uint8_t *p = rgb;
+    for (int x = 0; x < job->w; x++, p += 3) {
+        fx_t r = sl_srgb8_to_linear(p[0]), g = sl_srgb8_to_linear(p[1]), b = sl_srgb8_to_linear(p[2]);
+        sl_film_pixel(job->film, &r, &g, &b);
+        p[0] = sl_linear_to_srgb8(r);
+        p[1] = sl_linear_to_srgb8(g);
+        p[2] = sl_linear_to_srgb8(b);
+    }
+    sl_film_grain_row(job->profile, y, rgb, job->w, SL_RT_GRAIN_SEED);
+    sl_jpeg_row(job->enc, rgb);
+    if (!sl_jpeg_ok(job->enc)) {
+        if (job->io_err == SL_OK) job->io_err = SL_ERR_IO;
+        return -1;
+    }
+    return 0;
 }
 
 static sl_status_t job_start(sl_runtime_t *rt) {
     const sl_platform_t *pf = rt->pf;
     sl_rt_job_t *job = &rt->job;
-    size_t enc_bytes, need, hdr_len = 0;
-    void *enc_mem;
+    size_t enc_bytes, need, dn_bytes, hdr_len = 0;
+    void *enc_mem, *dn_mem;
     char *text;
     sl_status_t st;
     int c0 = -1, c1 = -1, w = 0, h = 0;
+    int nr_hp = rt->cfg.hot_pixel;
+    fx_t nr_ch = sl_config_chroma_nr(&rt->cfg);
+    fx_t nr_lu = sl_config_luma_nr(&rt->cfg);
 
     memset(job, 0, sizeof(*job));
     job->in = job->out = -1;
@@ -411,8 +435,9 @@ static sl_status_t job_start(sl_runtime_t *rt) {
 
     /* Budget: the job's whole footprint is one arena the platform must grant up front. */
     enc_bytes = sl_jpeg_footprint(w);
+    dn_bytes = sl_denoise_stream_workspace(w, h, nr_hp, nr_ch, nr_lu);
     need = ALIGN8(enc_bytes) + ALIGN8(sizeof(sl_film_t)) + ALIGN8(sizeof(sl_profile_t)) +
-           ALIGN8((size_t)w * 3u) + ALIGN8(SL_RT_PROFILE_MAX + 1) +
+           ALIGN8((size_t)w * 3u) + ALIGN8(SL_RT_PROFILE_MAX + 1) + ALIGN8(dn_bytes) +
            (job->is_cr2 ? sl_cr2src_footprint(w) : 0) + ARENA_SLACK;
     if ((st = pf->arena_init(pf->ctx, &rt->job_mem, need, SL_ALLOC_CLASS_ARENA)) != SL_OK) {
         logf_(rt, "job %d needs %lu bytes: refused (%d)", job->req.id, (unsigned long)need, (int)st);
@@ -424,10 +449,17 @@ static sl_status_t job_start(sl_runtime_t *rt) {
     job->profile = (sl_profile_t *)sl_arena_alloc(&rt->job_mem, sizeof(sl_profile_t), 8);
     job->row = (uint8_t *)sl_arena_alloc(&rt->job_mem, (size_t)w * 3u, 8);
     text = (char *)sl_arena_alloc(&rt->job_mem, SL_RT_PROFILE_MAX + 1, 1);
-    if (!enc_mem || !job->film || !job->profile || !job->row || !text) return SL_ERR_NOMEM;
+    dn_mem = dn_bytes ? sl_arena_alloc(&rt->job_mem, dn_bytes, 8) : NULL;
+    if (!enc_mem || !job->film || !job->profile || !job->row || !text || (dn_bytes && !dn_mem))
+        return SL_ERR_NOMEM;
     if (job->is_cr2 && (st = sl_cr2src_start(&job->cr2, &rt->job_mem, rt->scratch, hdr_len)) != SL_OK) return st;
 
     if ((st = job_profile(rt, text)) != SL_OK) return st;
+    if (dn_bytes) {
+        job->dn = sl_denoise_stream_init(dn_mem, dn_bytes, w, h, nr_hp, nr_ch, nr_lu,
+                                         job_emit_row, rt);
+        if (!job->dn) return SL_ERR_NOMEM;
+    }
 
     st = pf->file_exists(pf->ctx, job->req.out);
     if (st == SL_OK) return SL_ERR_EXISTS;   /* never overwrite */
@@ -453,20 +485,26 @@ static void job_step(sl_runtime_t *rt) {
         uint8_t *p = job->row;
         st = job->is_cr2 ? sl_cr2src_row(&job->cr2, p) : read_full(rt, job->in, p, (size_t)job->w * 3u);
         if (st != SL_OK) break;
-        for (int x = 0; x < job->w; x++, p += 3) {
-            fx_t r = sl_srgb8_to_linear(p[0]), g = sl_srgb8_to_linear(p[1]), b = sl_srgb8_to_linear(p[2]);
-            sl_film_pixel(job->film, &r, &g, &b);
-            p[0] = sl_linear_to_srgb8(r);
-            p[1] = sl_linear_to_srgb8(g);
-            p[2] = sl_linear_to_srgb8(b);
+        if (job->dn) {
+            if (sl_denoise_stream_push(job->dn, job->y, p) != 0) {
+                st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
+                break;
+            }
+        } else if (job_emit_row(rt, job->y, p) != 0) {
+            st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
+            break;
         }
-        sl_film_grain_row(job->profile, job->y, job->row, job->w, SL_RT_GRAIN_SEED);
-        sl_jpeg_row(job->enc, job->row);
-        if (!sl_jpeg_ok(job->enc)) { st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO; break; }
         job->y++;
     }
-    if (st == SL_OK && job->y == job->h && !sl_jpeg_end(job->enc))
-        st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
+    if (st == SL_OK && job->y == job->h) {
+        if (job->dn && !job->dn_flushed) {
+            if (sl_denoise_stream_finish(job->dn) != 0)
+                st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
+            job->dn_flushed = 1;
+        }
+        if (st == SL_OK && !sl_jpeg_end(job->enc))
+            st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
+    }
     if (st != SL_OK || job->y == job->h) job_finish(rt, st);
 }
 

@@ -32,7 +32,13 @@ mutant "storage touched without caps"    $R 's/if (!storage_ok(rt, 0)) {/if (0) 
 mutant "saved settings not shown"        $R 's/it->value_index = setting_index(s, setting_options(it, s), \*setting_field(&rt->cfg, s));/;/'
 mutant "GUI settings not saved"          $R 's/\*f = setting_value(s, it->value_index);/;/'
 mutant "develop settings ignored"        $R 's/sl_config_build_effective_profile(&rt->cfg, &base, rt->job.profile);/*rt->job.profile = base;/'
-mutant "grain not rendered"              $R 's/sl_film_grain_row(job->profile, job->y, job->row, job->w, SL_RT_GRAIN_SEED);/;/'
+mutant "grain not rendered"              $R 's/sl_film_grain_row(job->profile, y, rgb, job->w, SL_RT_GRAIN_SEED);/;/'
+mutant "streaming NR not rendered"       $R 's/job->dn = sl_denoise_stream_init(/job->dn = NULL; if (0) sl_denoise_stream_init(/'
+mutant "hot-pixel toggle ignored"        $R 's/int nr_hp = rt->cfg.hot_pixel;/int nr_hp = 1;/'
+mutant "chroma NR not applied"           $R 's/fx_t nr_ch = sl_config_chroma_nr(&rt->cfg);/fx_t nr_ch = 0;/'
+D=sl_denoise_stream.c
+mutant "streaming hot-pixel threshold ignored" $D 's/#define DN_HP_THRESH 48/#define DN_HP_THRESH 0/'
+mutant "streaming luma edge not gated"   $D 's/#define DN_LUMA_EDGE 24/#define DN_LUMA_EDGE 255/'
 if [ -n "$SL_TEST_CR2" ]; then
     C=sl_cr2src.c
     mutant "RAW read without read_at cap" $R 's/if (!(rt->caps.flags \& SL_CAP_FILE_READ_AT)) return SL_ERR_UNSUPPORTED;/;/'

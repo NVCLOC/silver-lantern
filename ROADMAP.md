@@ -93,6 +93,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | ID | Milestone / acceptance condition | Status | Evidence / dependency |
 |---|---|---|---|
 | N01 | Portable denoise, banding and hot-pixel correction foundations | DONE | [HOST] reported existing engine |
+| N01a | Streaming NR (luma, chroma, hot pixel) in the unified runtime, driven by the Low Light settings | DONE | [HOST]/[EMU]; `VERIFICATION.md` "Streaming NR and hot-pixel" |
 | N02 | Portable multi-frame merge foundations | DONE | [HOST] existing stationary/aligned modes; quality not established |
 | N03 | Real 30D sensor/noise characterization and quality benchmarks | PLANNED | R09 |
 | N04 | On-camera low-light output and performance validated | BLOCKED | N03/R10/S06/P10 |

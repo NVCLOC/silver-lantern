@@ -817,7 +817,7 @@ reuses one implementation of each instead of copying it:
 | RAW memory comes from one job arena. On host (64-bit) it is 224112 B, with a platform peak of 233776 B. On ARM it is 224032 B, with a peak of 231816 B. Under the 64 KB target the job is refused with `SL_ERR_NOMEM` and the UI keeps running. Tests and the demo grant a SIMULATED 512 KB. | `[HOST]` `[EMU]` | test_runtime, demo report |
 | Without `SL_CAP_FILE_READ_AT`, RAW jobs return `SL_ERR_UNSUPPORTED` with no output, and PPM jobs still work. A CR2 cut mid-raw fails with `SL_ERR_CORRUPT`, no output, and everything released. | `[HOST]` | test_runtime `test_cr2` |
 | Each of the 14 settings matches its GUI option labels. Each survives GUI -> config -> storage -> restart -> GUI. Loading does not mark the config dirty. Control: GUI edits without a sync event save nothing. | `[HOST]` | `test_settings_table`, `test_settings_persist` |
-| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone and grain. Control: identical settings give identical bytes. Halation, bloom, NR and hot pixel are saved but not rendered, and a job logs this. | `[HOST]` | `test_settings_output` |
+| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone and grain. Control: identical settings give identical bytes. Halation, bloom, NR and hot pixel are saved but not rendered, and a job logs this. (Superseded for NR/hot pixel and peak memory by "Streaming NR and hot-pixel" below.) | `[HOST]` | `test_settings_output` |
 | 30D MPU key messages (Quick Control Dial 0xAA, SET 0xA6) drive the GUI through the hardware-tested decoder, and the LCD equals a render of the model after each event. Control: an unrelayed code does nothing. | `[HOST]` | `test_keys` |
 | Negative controls: 15 of 15 mutants are rejected. Eleven are in the runtime: events/step, rows/step, job arena release, partial output, overwrite, live config slot, storage without caps, settings not shown, settings not saved, develop settings ignored, grain. Four are on the RAW path: read_at cap unchecked, input window not refilled, demosaic row below, maker-note WB. | `[HOST]` | `make controls` (11/11 without `SL_TEST_CR2`) |
 | armv5te soft-float build. No frame exceeds 1 KB of stack (worst: 920 B, GUI detail screen). `sl_runtime.o` and `sl_cr2src.o` reference no libc file I/O or allocator. Under qemu-arm the demo's three JPEGs, including the RAW one, are byte-identical to the host demo's. | `[EMU]` | `make arm`, `make arm-run`. Controls: `STACK_LIMIT=512` fails; a mutant with `fopen`/`fclose` is flagged by the libc filter |
@@ -859,4 +859,61 @@ Open items:
 - Halation, bloom and NR in jobs need arena-backed multi-row buffers.
 - Camera fit: a RAW job needs about 232 KB against the unmeasured 64 KB target, and the
   library is ~103 KB of text (R-24).
+- Camera storage (R-23).
+
+### Streaming NR and hot-pixel (2026-12-01, follow-up to `6c6d2a8`)
+
+The Low Light settings now drive actual processing in the unified runtime. `sl_denoise_stream.c`
+applies the engine's single-frame order (hot-pixel -> chroma -> luma) over an in-order row stream,
+using only job-arena workspace. The stage is skipped entirely when all three are Off. The
+full-image engine hot-pixel window had an off-by-one that skipped row 2; it is corrected in
+`engine/src/denoise.c`, with a regression check in `engine/tests/run.c`. This supersedes the
+"NR and hot pixel are saved but not rendered" row and the old peak-memory figures above.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| The runtime's streaming NR is byte-identical to the full-image engine filters for every gating combination (hot-pixel on/off, chroma on/off, luma 0/25/50/100%), at 5x5, 16x12 and 33x21, including hot pixels in rows 1 and 2. | `[HOST]` | `test_denoise_equivalence`: 63 cases, 0 fail |
+| The Low Light settings change the developed JPEG: hot-pixel-only, luma-only, luma+chroma and the default all differ, and the chroma and hot-pixel toggles each change the result with NR on. Control: identical settings give identical bytes. | `[HOST]` | `test_nr_output` |
+| Genuine 30D CR2 jobs with the default settings (NR Medium, chroma on, hot pixel on) are byte-identical to the independent full-image reference (`sl_raw_develop_stream` capture -> gated hot-pixel/chroma/luma -> `sl_film_stream` -> JPEG), and to the same job with Velvia 50 + contrast +2 + Filmic persisted through the GUI. Control: the bare profile without config settings differs. | `[HOST]` | `make test` with `SL_TEST_CR2`: 453 checks pass for each of `IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963` |
+| Memory: the streaming window is exactly the measured arena delta. Host: job arena 371696 B (platform peak 381360 B of a SIMULATED 524288 B), up from 224112 B; the NR workspace is 147580 B (147584 B after arena alignment). ARM: 371576 B (peak 379360 B), up from 224032 B. The stage is `O(width)` with a radius-dependent constant and never allocates the 25 MB frame. A 96x64 chart measures a 4080 B delta, exactly `sl_denoise_stream_workspace`. | `[HOST]` `[EMU]` | `test_nr_memory`, demo report, `make arm` |
+| RAW jobs stay cooperative: the first step reads exactly 16 input rows (the 30D frame takes 148 steps) and a dial event arriving during the job is handled. The NR flush is a fixed tail of at most radius+2 rows. | `[HOST]` | `test_cr2` |
+| Negative controls: 20 of 20 mutants are rejected. Sixteen are in the runtime, including the five new NR controls: streaming NR not rendered, hot-pixel toggle ignored, chroma NR not applied, streaming hot-pixel threshold ignored, streaming luma edge not gated. Four are on the RAW path. | `[HOST]` | `make controls` (16/16 without `SL_TEST_CR2`) |
+| armv5te soft-float build. No frame exceeds 1 KB (worst: 920 B, GUI detail screen); the NR frames are below it. `sl_runtime.o` and `sl_cr2src.o` still reference no libc file I/O or allocator. Under qemu-arm the demo JPEGs, including the genuine CR2 with NR active, are byte-identical to the host demo's. | `[EMU]` | `make arm`, `make arm-run` |
+
+**Host verification.** Branch `runtime/streaming-nr-hotpixel` from `6c6d2a8`, built and run under
+WSL. Results:
+
+- engine: `tests/run` 158, `test_jpeg_stream` 654, `test_film_stream` 317, `test_film_jpeg` 154,
+  `tests/config_test` 110 passed, 0 failed; `make cross` OK;
+- runtime: 430 passed (453 with each of the 4 genuine 30D CR2 fixtures);
+- controls: 16/16 (20/20 with `SL_TEST_CR2`);
+- ARM: `make arm` stack and libc gates OK; `make arm-run` matches the host for `SIMULATED_CHART_S1`,
+  `SIMULATED_CHART_S2` and `RAW_S2` (genuine `IMG_9955`).
+
+Fixture: `IMG_9955.CR2` (and the other three) under `artifacts/fixtures/canonraw/`, outside Git.
+
+**Build/toolchain (reproducible):** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+8.2.2, under WSL (Ubuntu 24.04). This run:
+
+- `libslruntime.a` `6f132d19cae5f233274c6ab4743bbd59ceb3c81d1a685d404168216270f910fe`
+  (text 108235 B);
+- `runtime_demo.elf` `48323d791fa69810d2d8c65801599def70c83256465b6a40f5f034572bf36487`.
+
+### Self-review: streaming NR (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim. The four fixtures identify themselves as `Canon EOS 30D`, 1798x2360x2, 12 bits. |
+| 2 | Addresses/registers traced | **Pass.** The runtime uses no firmware addresses. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass.** Memory is measured on host and ARM; step counts are counted. The cooperative flush bound (radius+2) is derived from the radius cap of 4. No timing claim. |
+| 5 | Reversibility/brick safety | **Pass.** No firmware change, bootflag/NVRAM write or deployment. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** The equivalence test exercises the engine's real full-image filters; the CR2 test uses four genuine 30D files; the ARM test runs the real binary under qemu. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags match evidence | **Pass.** Only `[SRC]`/`[HOST]`/`[EMU]` claims are made. |
+
+Open items:
+
+- Halation and bloom in jobs still need arena-backed spatial buffers.
+- Camera fit: a RAW job now needs about 371 KB against the unmeasured 64 KB target, and the
+  library is ~108 KB of text (R-24).
 - Camera storage (R-23).
