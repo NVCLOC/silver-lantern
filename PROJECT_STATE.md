@@ -75,6 +75,20 @@ it. Stock input/state and shooting state are compared across sessions. 636 check
 negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
 BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
 
+**2026-12-01, normal-operation GUI services `[RE]` `[HOST]` `[EMU]`:** Canon's 1.0.6
+`MAIN_FIRMWARE` contains the same GUI core as the flasher with application globals: magic
+`0x5C18`, ctx `0x5C34`, window `0x5C58`, GUI task `0x5C5C`. `gui_redraw 0xFF9309BC`
+publishes window/task, clips to the dirty rectangle, calls the window callback and clears
+both globals to 7; `box_fill 0xFF9303A4` returns `0xD` outside that callback. The 4-bit
+pixel is an index into a live 16-entry palette, not luma: the fast fill indexes `0x1B908`
+by `colour&0xF`, and Canon programs it through `SetYUVPaletteToDisplayDevice 0xFFA1173C` /
+`SetRGBPaletteToDisplayDevice 0xFFA119B0`. The 30D adapter now takes a per-callback view
+(window, bounds, live palette), clips to the window, maps RGB to the nearest palette entry,
+re-checks ownership per row and returns `SL_ERR_BUSY` on loss; Canon's next stock redraw
+restores the screen. `tools/verify_native_gui.py` 19 checks / 11 controls; adapter
+`test_30d` 234 checks, 15/15 mutants; host and ARM. No camera claim (R-26).
+Details: `docs/handover/NATIVE_GUI_NORMAL.md`.
+
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
 GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch
@@ -153,7 +167,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` normal-operation draw context, live 16-entry palette and window ownership traced; adapter clips to the window, re-checks ownership per row and leaves stock restoration to Canon's redraw (`docs/handover/NATIVE_GUI_NORMAL.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)

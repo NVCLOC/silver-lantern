@@ -64,26 +64,27 @@ host stdio. It is the same adapter a camera build would link; only the service b
 
 | Service | 30D adapter |
 |---|---|
-| Display | 320x240 RGB888 in, packed 4bpp out through the GUI draw context (GUI_CTX buffer, stride, lock). Bounds, stride, format and context are validated; the lock is always released. |
+| Display | 320x240 RGB888 in, packed 4bpp out inside a normal-operation `gui_redraw` callback: window, bounds, stride, live 16-entry palette and ownership are supplied per frame. The rect is clipped to the window, RGB maps to the nearest palette entry, ownership is re-checked per row, and the lock is always released. A lost window returns `SL_ERR_BUSY` and Canon's next redraw restores its own screen. |
 | Input | MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in this context (R-17). |
 | Memory | Arenas granted inside the service's static reserve; the reported budget is exactly that reserve, or 0. |
 | Storage | Disabled: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
 | Disabled | Live View, full-field preview, RAW capture, exposure info, timing. |
 
-`sl_30d_emu.c` is the emulated body used by `test_30d`: packed 4bpp LCD, MPU queue, 64 KB
-reserve (the documented, unmeasured target), CF presence flag, and fault injection for draw
-context, stride, reserve size and card state. It is labelled SIMULATED and is host only.
+`sl_30d_emu.c` is the emulated body used by `test_30d`: packed 4bpp LCD, current draw window,
+live 16-entry palette, per-row ownership loss, stock redraw, MPU queue, 64 KB reserve (the
+documented, unmeasured target), CF presence flag, and fault injection for draw context,
+stride, reserve size and card state. It is labelled SIMULATED and is host only.
 
 ```
-make test       # test_runtime 224 + test_30d 188 checks
-make controls   # 11 runtime mutants + 12 adapter mutants
+make test       # test_runtime 224 + test_30d 234 checks
+make controls   # 11 runtime mutants + 15 adapter mutants
 make arm        # adapter is also cross-compiled and gated (stack <= 1 KB, contract only)
 ```
 
 Evidence, per-fact sources, the disabled list and the self-review are in
-`docs/PLATFORM_ADAPTER_30D.md`. No camera claim: the packed-nibble palette mapping,
-the GUI context's callable lifetime on hardware and any on-camera RAM budget remain open
-(R-24, R-26).
+`docs/PLATFORM_ADAPTER_30D.md`; the normal-operation GUI trace is
+`docs/handover/NATIVE_GUI_NORMAL.md`. No camera claim: the palette's real values, the
+callback's on-camera task/stack and any measured RAM budget remain open (R-24, R-26).
 
 ## Coexistence policy (offline)
 

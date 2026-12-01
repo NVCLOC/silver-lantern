@@ -1176,3 +1176,69 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 
 Open: R-28 (no granted region; Canon heap occupancy unmeasured), R-24 (no loader context; RAM,
 code and stack unmeasured on hardware), R-16 (stack depth).
+
+## Normal-operation GUI services (2026-12-01)
+
+**Question.** When Canon's application is running normally, what display context exists,
+how long does it live, what does a 4-bit pixel mean, and what must a guest do to draw
+without owning the screen?
+
+**Evidence base.** Canon's 1.0.6 `MAIN_FIRMWARE` (ROM `0xFF810000`), 3,499,456 B,
+SHA-256 `0eb3bf7f…88e3`. The GUI core is the flasher's code linked into the application;
+the application globals are different: magic `*0x5C18`, flag `*0x5C2C`, ctx `*0x5C34`,
+window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw 0xFF9309BC`
+publishes window/task, clips to the dirty rect, calls `win->draw` at `win+0x20`, then
+clears both globals to 7 and restores the clip. `box_fill 0xFF9303A4` returns `0xD` outside
+that context. The 4-bit pixel is an index into a live 16-entry palette (`colour&0xF`,
+`0x1B908`), programmed as YUV or RGB by `0xFFA1173C` / `0xFFA119B0`, not a luma level.
+Full trace: `docs/handover/NATIVE_GUI_NORMAL.md`.
+
+| Claim | Evidence | Tag |
+|---|---|---|
+| The normal-operation draw context is published only around the window callback and cleared to 7 after it | `gui_redraw` E1: callback got window-local `(10,10,50,15)`, globals were window/0x99 during it and 7/7 after, clip restored | `[RE]` `[EMU]` |
+| A guarded primitive refuses after the callback with `0xD` and draws nothing | E2; restoring the two globals makes the identical call draw (paired control) | `[RE]` `[EMU]` |
+| `box_fill` translates window-local coordinates and checks task + window | E3: `(3,4)` in window `(20,10)` reached the low fill as `(23,14)`; wrong task/window each returned `0xD` | `[RE]` `[EMU]` |
+| The raw fast fill is packed 4bpp, row pitch `stride>>1`, even=low/odd=high, RMW at edges | E5/E6: geometry, stride mutation, `0x35`/`0xA1` nibble preservation | `[RE]` `[EMU]` |
+| The nibble selects a palette entry, not a luminance | E7: entry 5 vs 3 produced different paths; the uniform-table control removed the difference | `[RE]` `[EMU]` |
+| The palette is 16 × 4 B, YUV/RGB, converted with BT.601 | E9/E10: black/white/red/green/blue round-trip within ±3; the forced-U control makes E10 fail | `[RE]` `[EMU]` |
+| A raw fast fill does not clip and faults past the buffer | E8: in-bounds write passes, `y=100` on a one-page mapping faults, same call on a 64 KB mapping passes | `[RE]` `[EMU]` |
+| The adapter clips to the window, re-checks ownership per row, refuses on loss, and leaves stock restoration to Canon | `test_30d`: clipping, fully-clipped, edge, loss after 2 rows, take-display, stock redraw byte-for-byte, each with a control | `[SRC]` `[HOST]` |
+| The adapter reports the live palette and maps RGB to the nearest entry | `test_display_palette`: red/green/blue/white select entries 1–4; grey-ramp control moves red to 4 | `[SRC]` `[HOST]` |
+
+**Commands and results** (WSL, from `runtime/`; Python from the repository root):
+
+- `make test` — `test_runtime: 224 passed, 0 failed`; `test_30d: 234 passed, 0 failed`.
+- `make controls` — `controls: 11/11 mutants rejected`; `controls_30d: 15/15 mutants
+  rejected` (new: window clipping ignored, per-row ownership not rechecked, live palette
+  ignored).
+- `make arm` — armv5te soft-float; stack gate OK (worst frame 920 B ≤ 1024), libc gate OK;
+  `libslruntime.a` text 105390, data 4, bss 5136; hashes below.
+- `make arm-run` — `ARM == host` for both demo JPEGs.
+- `make coexist` and `make coexist-arm-run` — PASS, 0 failing checks (unchanged).
+- `python3 tools/verify_native_gui.py <item1_MAIN_FIRMWARE.bin>` — **RESULT: PASS (19/19
+  checks, 11/11 controls rejected)**.
+- `python3 tools/verify_native_display.py <30d106.dec>` — **PASS: 26 checks** (flasher
+  regression, unchanged).
+
+**Hashes.** `tools/verify_native_gui.py` `abc7e7f9…dadc`; `runtime/sl_30d.c`
+`e8be6029…d062`; `runtime/sl_30d.h` `45856f8d…ecc3`; `runtime/sl_30d_emu.c`
+`7a87b44b…4538`; `runtime/sl_30d_emu.h` `0c4401a4…5073`; `runtime/test_30d.c`
+`5d1ca296…ea32`; `docs/handover/NATIVE_GUI_NORMAL.md` `0ac6f722…4d5d`;
+`build/arm/libslruntime.a` `647b5a6d…0270`; `build/arm/runtime_demo.elf`
+`a3a88940…7b6c`. Toolchain: `cc` 13.3.0 (Ubuntu 24.04), `arm-none-eabi-gcc` 13.2.1,
+`qemu-arm`; `unicorn` 2.1.4, `capstone` 5.0.7.
+
+### Self-review: normal-operation GUI services (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every address/global is in the 30D 1.0.6 main image; palette conversion and pixel path are real code under Unicorn. |
+| 2 | Identities, addresses and meanings traced | **Pass.** Re-derived by `tools/verify_native_gui.py` on each run; one-word mutations fail the matching check. |
+| 3 | Related-model carry-over labelled | **Pass.** No other body used; the flasher comparison is the same 30D image and only corroborates the shared GUI core. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** Nearest-entry mapping is per-pixel, with no frame-rate or timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host/RAM emulation only; no camera, flash, card or NVRAM write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real main-firmware code and the real adapter/runtime; the emulated window/palette/stock screen is labelled, so no tag above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]`/`[EMU]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-26 (the real palette values and on-camera callback/task/stack are unverified), R-24
+(no loader or measured RAM), R-27 (preemption/redraw cadence is modelled).
