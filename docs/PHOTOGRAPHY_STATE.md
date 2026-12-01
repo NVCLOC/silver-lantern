@@ -10,6 +10,15 @@
 > with no storage capability, develop jobs are refused. Existing host results below remain
 > the evidence baseline; they are not advanced by the alpha build.
 
+> **Re-freeze 2026-12-01 (R-41).** `integration/product-dep-closure-6728` adds
+> `#if !defined(SL_ENGINE_NO_HOST_IO)` guards around the JPEG encoder's FILE and heap-buffer
+> output branches (`engine/src/jpeg.c`) and the LJ92 file-bitstream refill
+> (`engine/src/lj92.c`), so a product build needs no host stdio or allocator. No arithmetic,
+> table, band layout or emitted byte changed: the desktop engine compiles the unguarded code,
+> and the alpha's `ALPHA_CHART.JPG` is byte-identical. The manifest is
+> `docs/PHOTOGRAPHY_FREEZE.sha256` (37 files); the rationale is in `VERIFICATION.md` and
+> `docs/EMBEDDED_ARCHITECTURE.md` §7.
+
 ## Status (2026-11-30, photography/integration eb3c5c8 + config backend)
 - Portable film engine: 13 profiles, host regression suite **112 passed, 0 failed** (`[HOST]`).
 - JPEG streaming encoder tests: **587 passed, 0 failed** (`[HOST]`).

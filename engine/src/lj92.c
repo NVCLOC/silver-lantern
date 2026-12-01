@@ -497,9 +497,15 @@ size_t sl_lj92_bitstream_input_buf_size(const sl_lj92_bitstream_t *bs) {
 
 static int bs_ensure_byte(sl_lj92_bitstream_t *bs) {
     if (bs->pos < bs->len) return 1;
+#if !defined(SL_ENGINE_NO_HOST_IO)
     if (!bs->fp) return 0;
     if (bs_file_fill(bs) <= 0) return 0;
     return bs->pos < bs->len;
+#else
+    /* Embedded product build: the bitstream is memory mode only.  The file-backed reader
+     * (bs_file_fill and the init_file/init_fp entry points) is the desktop engine's. */
+    return 0;
+#endif
 }
 
 static void bs_fill(sl_lj92_bitstream_t *bs) {

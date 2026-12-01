@@ -164,7 +164,7 @@ Recovery-gated normal integration is one path, not a claim that modified firmwar
 
 | Release | Acceptance |
 |---|---|
-| Engineering preview (current) | Historical artifacts, source, evidence and offline tests archived; not a consumer installation release. One integrated offline alpha executable of the embedded application with gates A0–A7 (`docs/EMBEDDED_ARCHITECTURE.md`, `docs/ARM_ALPHA.md`: PASS, host + qemu-arm, 82 checks, 17/17 controls, no camera claim). |
+| Engineering preview (current) | Historical artifacts, source, evidence and offline tests archived; not a consumer installation release. One integrated offline alpha executable of the embedded application with gates A0–A7 (`docs/EMBEDDED_ARCHITECTURE.md`, `docs/ARM_ALPHA.md`: PASS, host + qemu-arm, 82 checks, 19/19 controls, no camera claim). |
 | FIR alpha v0.1.0-alpha (current) | Offline pipeline verifies the stock container, compatibility, artifact integrity and reproducibility; publication requires a `DEPLOYABLE` verdict, i.e. an evidenced normal-operation loading route and the alpha payload in a loader form. **Withheld** (`release/fir/v0.1.0-alpha/GATE.json`, R-40) |
 | Desktop photographic alpha | R07-R09, F03-F04 complete; reproducible genuine 30D RAW output, measured memory and reference comparisons |
 | Camera alpha | P08-P12 (or verified alternative), U04-U07, S05-S08, R10, F06 complete; normal capture and reopenable menu; original images preserved |
