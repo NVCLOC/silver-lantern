@@ -171,6 +171,15 @@ from `sl_30d_emu.c`/`sl_cf_emu.c`; Canon's stock menu and shutter come from `sl_
 Canon's notifications and hooks are called by the harness. Section 5 lists what is missing for
 each on a camera.
 
+**Freestanding runtime image (2026-12-01):** `arm_alpha/freestanding/` links the same product
+and canonical GUI **without** newlib, `rdimon`, semihosting, libc or libm: `_start`, a target
+support layer for `mem*`/`str*`/format/`pow` and two verification syscalls, plus the emulated
+platform. It is the direct answer to the offline part of SL-034. Its dependency closure,
+memory, stack chain and reproducibility gates are `tools/freestanding_check.py`; the report is
+`docs/FREESTANDING_RUNTIME.md`. It has no CF backend and no card, so storage, Live View and
+Fusion are disabled by construction, not only by the policy. The rdimon alpha above remains the
+behavioural gate harness.
+
 ## 5. Physical platform services: unavailable
 
 No camera-side implementation of any service exists in this repository (`check_services`

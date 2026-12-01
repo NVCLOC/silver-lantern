@@ -17,3 +17,8 @@ release/fir/** text eol=lf
 tools/fir_release.py text eol=lf
 tools/test_fir_release.py text eol=lf
 docs/FIR_RELEASE.md text eol=lf
+
+# Freestanding runtime sources and its build driver are hashed build inputs.
+arm_alpha/freestanding/* text eol=lf
+tools/freestanding_check.py text eol=lf
+docs/FREESTANDING_RUNTIME.md text eol=lf

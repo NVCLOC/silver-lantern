@@ -82,3 +82,12 @@ make -C arm_alpha accept-controls   # 12 behavioural mutants; each must be rejec
 The suite writes no file and touches no card, camera or flash. Its results are `[SRC]`
 `[HOST]` `[EMU]` only; it does not claim that a camera provides any service. Evidence:
 `docs/ARM_ALPHA.md` §7 and `VERIFICATION.md`, "Minimal-alpha acceptance suite".
+
+## Freestanding runtime (no libc, no semihosting)
+
+`arm_alpha/freestanding/` builds the second, freestanding image of the same product and
+canonical GUI: `-nostdlib`, no newlib/`rdimon`/semihosting/libc/libm, with its own target
+support and entry. It is the SL-034 offline build and is gated by
+`tools/freestanding_check.py` (complete closure, memory, stack chains, reproducible builds,
+11/11 controls). It is not a replacement for the alpha harness above and is not deployable;
+see `docs/FREESTANDING_RUNTIME.md`.

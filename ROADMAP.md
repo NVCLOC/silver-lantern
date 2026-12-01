@@ -20,6 +20,13 @@ own driver and LCD oracle: 172 checks, identical host/qemu-arm transcripts, 12/1
 `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED. Details:
 `docs/EMBEDDED_ARCHITECTURE.md`, `docs/ARM_ALPHA.md`.
 
+**2026-12-01, freestanding ARM runtime (offline):** `arm_alpha/freestanding/` builds one
+`-nostdlib` armv5te ELF with the canonical GUI and no crt0/libc/libm/rdimon/semihosting;
+storage is not simulated, so unsupported features stay disabled. `tools/freestanding_check.py`
+gates the complete dependency closure (only `libgcc.a`), memory, stack chains and reproducible
+builds, with 11/11 controls. It resolves the offline part of SL-034 and adds no camera claim
+(R-51–R-54); the camera milestones and the FIR release gate are unchanged.
+
 ## Status and scoring
 
 - **DONE:** the stated acceptance condition has been reported met.

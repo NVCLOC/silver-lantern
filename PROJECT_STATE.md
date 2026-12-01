@@ -35,6 +35,22 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
 - Project control (2026-12-01, `audit/pending-issues-20261201`): every assignment runs in its own fresh worktree and branch (SL-002); one canonical contract v0.2 (`runtime/sl_contract.h`, SL-004); risk IDs unique with separate namespaces, R-01–R-43 (SL-005); and this page, `ROADMAP.md`, `VERIFICATION.md`, the photography-freeze manifest and the ARM release records reconciled with `6728c57` (SL-003, SL-006). SL-015–SL-018 carry the resolutions imported from `334ce91`.
 
+**2026-12-01, freestanding ARM runtime: one `-nostdlib` image with the canonical GUI `[SRC]` `[HOST]` `[EMU]`, offline.**
+- `arm_alpha/freestanding/` links the same product and canonical GUI **without** newlib,
+  `rdimon`, semihosting, libc or libm. Target support is `ft_libc.c` (mem/str/format),
+  `ft_math.c` (pow), `ft_console.c` (two verification syscalls) and `start.S`; the only
+  archive is `libgcc.a`. The image is 128,568 B text, 4 B data, 197,400 B bss, 8,192 B
+  stack (separate); the product closure is 106,656 B text.
+- There is no CF backend and no card in this image: storage, Live View and Fusion are
+  disabled by construction, not only by policy. No updater-specific GUI and no new
+  photography feature. The canonical LCD frame equals the accepted alpha's
+  `ALPHA_30D_LCD.PPM` byte for byte.
+- `tools/freestanding_check.py` gates the ELF, complete closure, memory, worst linked frame,
+  direct-call stack chains and two byte-identical builds, and runs 11/11 negative controls.
+  Reproducible hash `927bfaa6…e7848c`; 49 checks, host and qemu-arm identical. Records:
+  `release/arm-freestanding/v0.1.0-alpha/`. Still no loader or camera service body (R-54);
+  SL-034 is resolved for the offline build.
+
 **2026-12-01, offline resource budget: SL-020–SL-023 offline portions resolved `[SRC]` `[HOST]`, no camera claim.**
 - `tools/resource_report.py` measures the portable application from the ARM objects and a
   `-fno-inline` analysis build: linked product closure 104,568 B text, 5,132 B closure bss plus

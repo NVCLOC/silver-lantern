@@ -14,6 +14,10 @@ from a firmware update the operator legally owns.
 
 ## Our own code
 `engine/`, `payload/`, `tools/fw_analyze.py`, `firmware/stubs/` (derived address data) — GPLv2.
+The freestanding target support (`arm_alpha/freestanding/ft_libc.c`, `ft_math.c`,
+`ft_console.c`, `start.S`) is original Silver Lantern code; no third-party source is
+vendored. The ARM image links the toolchain's `libgcc.a` under the GCC Runtime Library
+Exception, and no host libc/libm is redistributed.
 
 ## Not redistributed
 Canon EOS 30D/20D/20Da firmware updates and their decrypted images. These stay on the

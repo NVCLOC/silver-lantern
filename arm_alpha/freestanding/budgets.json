@@ -1,0 +1,38 @@
+{
+  "schema": "silver-lantern.arm-freestanding-budgets.v1",
+  "product": "silver-lantern",
+  "target": "armv5te-soft-float freestanding ELF (offline verification image, not firmware)",
+  "measured_at": "2026-12-01",
+  "basis": [
+    "One -nostdlib image: no crt0, no libc, no libm, no semihosting.  Target support is arm_alpha/freestanding/ft_libc.c (mem/str/format), ft_math.c (pow), ft_console.c (verification write/exit) and start.S.",
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf); .stack and .stack_guard are reported separately and are not counted in the static total.",
+    "bss includes the emulated 30D device state (g_emu: packed LCD, stock screen and the 64 KiB reserve) and the harness's packed expected frame; both are simulator/harness bytes and never ship on a camera.",
+    "The 8 KiB stack is the runtime's declared static stack (link.ld).  The stack gate is a static call-chain lower bound: it follows direct calls from _start and the product entry points; indirect service-table calls and interrupt nesting are not counted, so it is not a physical camera stack claim.",
+    "Ceilings are regression gates for this image, not a camera fit budget.  64 KiB is the SIMULATED reserve the emulated 30D grants; the image itself is not sized for the 8 KiB camera reserve."
+  ],
+  "limits": {
+    "text_bytes": 140000,
+    "data_bytes": 4096,
+    "bss_bytes": 212992,
+    "static_total_bytes": 360000,
+    "stack_bytes": 8192,
+    "stack_frame_bytes": 1024,
+    "stack_chain_bytes": 4096,
+    "undefined_symbols": 0,
+    "allocated_reserve_bytes": 65536
+  },
+  "report": {
+    "link_groups": ["product", "emulated-platform", "target-support", "application-entry"],
+    "docker": "no",
+    "always_forbidden_symbols": [
+      "fopen", "fclose", "fread", "fwrite", "fseek", "ftell", "malloc", "calloc",
+      "realloc", "free", "_sbrk", "_impure_ptr", "__errno", "errno", "environ",
+      "system", "popen", "execve", "mount", "_write", "_read", "_open", "_close",
+      "_lseek", "_unlink", "_rename"
+    ],
+    "allowed_archives": ["libgcc.a"],
+    "forbidden_archives": ["libc.a", "libm.a", "rdimon.specs", "crt0.o", "crti.o", "crtn.o"],
+    "target_support_objects": ["ft_libc.o", "ft_math.o", "ft_console.o"],
+    "verification_console": ["sl_ft_console_write", "sl_ft_console_str", "sl_ft_exit"]
+  }
+}

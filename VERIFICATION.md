@@ -2562,3 +2562,65 @@ FIR `1108426e…3722`, decryption `2f6c14d6…1a5f`.
 
 Open: R-40 (FIR loading gate), R-24, R-22. SL-001/SL-040 (no consolidated baseline). SL-035 (host alpha record).
 SL-036 (14-bit untested). SL-037 (no tracked eol rule for C sources).
+## Freestanding ARM runtime (2026-12-01, `platform/freestanding-arm-runtime-7d2c`): `[SRC]` `[HOST]` `[EMU]`
+
+**Scope.** One isolated worktree and branch from `47bde7f`, consolidating the accepted
+`d14546c` baseline (SL-015..SL-018 concurrency, R-41 dependency closure, SL-020..SL-023
+offline resources, SL-024/SL-025 acceptance, the CF-startup assessment and the release-
+readiness corrections), then one freestanding ARM runtime that links the canonical Silver
+Lantern GUI with unsupported features disabled. Offline only; no camera, card, flash, NVRAM
+or MPU access; no subagent, no deployment. The accepted alpha image and the FIR records are
+unchanged.
+
+**What was built.** `arm_alpha/freestanding/` builds `sl_rt_ft.elf` with `-nostdlib`: no
+crt0, libc, libm, `rdimon`, semihosting or dynamic linking. The image is the portable
+product (policy, runtime, 30D adapter, file adapter/arbiter, key decoders, canonical GUI,
+frozen engine) over the emulated 30D service body, plus a target-support layer
+(`ft_libc.c`, `ft_math.c`, `ft_console.c`, `start.S`) and a verification entry. There is no
+CF backend and no card, so storage is not simulated; the policy clears every file
+capability and Live View/Fusion stay disabled in the canonical GUI. No updater-specific GUI
+and no photography feature was added. Full write-up: `docs/FREESTANDING_RUNTIME.md`.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1, cc 13.3.0, qemu-arm 8.2.2,
+Python 3.12.3).**
+
+| Gate | Result |
+|---|---|
+| ELF | ELF32 ARM ET_EXEC, EABI5 soft-float, `_start` entry, no dynamic section/interpreter/relocations, v5TE, no `__libc_init_array` |
+| Dependency closure | `nm -u` empty; only `libgcc.a`; no libc/libm/rdimon/semihosting/stdout/allocator symbol; support ownership per object; product closure (PORTABLE objects only) 106,656 B text / 0 B data / 5,132 B bss, external classes only compiler runtime, memory/string, format, `abs`, `pow`; never reaches the console |
+| Memory | text 128,568 B, data 4 B, bss 197,400 B, static total 325,972 B, stack 8,192 B + 64 B guard; no allocator; `g_emu` 142,752 B (device state), `g_expect` 38,400 B (harness); 64 KiB SIMULATED reserve |
+| Stack | worst linked frame 912 B (`draw_detail_screen`); direct-call chains: `_start` 2,152 B, `sl_rt_step` 1,688 B, `sl_cx_iterate` 1,712 B, chain + 256 B margin ≤ 4,096 B and ≤ 8,192 B; guard canary intact |
+| Behaviour | 49 checks, 0 failures on qemu-arm and host; transcript and frame byte-identical; frame `ae54b828…fae3c71` equals the accepted `ALPHA_30D_LCD.PPM`; two emulated runs identical |
+| Unsupported features | no `sl_cf_emu_*`, no card, no file capability, no `sl_alpha`/`accept_minimal`, no `sl_gui_render_ppm`; Live View and Fusion disabled with a reason; canonical GUI linked |
+| Reproducibility | two builds in separate directories byte-identical: `sl_rt_ft.elf` `927bfaa6fb90f71bf0294e3494b12c155b0ff8b325fbdba903024edf79e7848c` |
+| Negative controls | 11/11 rejected: hosted allocator, libc/rdimon link, product closure reaching the console, text budget, 64 B frame ceiling, 512 B chain ceiling, changed image, card present, corrupted LCD, Live View advertised, Fusion advertised |
+
+**Product closure** is the same accepted gate over PORTABLE objects alone (§4 of
+`docs/EMBEDDED_ARCHITECTURE.md`). Its only new classification is `abs`; `pow` remains the
+one math dependency and is now supplied by `ft_math.c` rather than libm. The colour and
+film table digests of the ARM image and the host reference (which uses the platform's libm)
+are identical for the measured inputs.
+
+**Toolchain and commands.**
+
+```
+python3 tools/freestanding_check.py --gate-only
+python3 tools/freestanding_check.py --controls
+make -C arm_alpha/freestanding check
+```
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new hardware assumption; every service is emulated and listed unavailable. |
+| 2 | Identities/addresses traced | **Pass.** None added; the image uses the contract only. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** Section sizes, frames, chains and reproducibility are measured; the chain is labelled a direct-call lower bound; timing and physical headroom are unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code through its entry points over labelled emulations; 11/11 mutants rejected. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no camera claim. |
+
+Residuals: R-51 (target `pow` accuracy measured, not proven for every input), R-52 (direct-
+call stack lower bound; indirect/platform frames and interrupt nesting excluded), R-53 (the
+console is a qemu-only verification channel), R-54 (no loader/service body; not deployable).

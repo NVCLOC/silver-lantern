@@ -86,7 +86,7 @@ lands, the residual row window on this baseline is R-33 plus R-42.
 
 | ID | Priority / state | Finding | Acceptance |
 |---|---|---|---|
-| SL-034 | P0 CONFIRMED | e8c015d uses newlib rdimon semihosting and two emulated stations; not a camera executable; based on pre-consolidation master. | Canonical offline build from accepted baseline; separate harness from portable core and enumerate dependencies. |
+| SL-034 | P0 **RESOLVED for the offline build** | e8c015d used newlib rdimon semihosting and two emulated stations; not a camera executable; based on pre-consolidation master. | **Fixed offline:** `arm_alpha/freestanding/` builds one `-nostdlib` armv5te ELF from the accepted baseline with no crt0/libc/libm/rdimon/semihosting, the canonical GUI, and the product separated from the harness. `tools/freestanding_check.py` enumerates the complete closure (only `libgcc.a`), memory, stack chains and reproducible builds; 11/11 controls. A camera loader and service body remain unavailable (R-54); no deployment claim. |
 | SL-035 | P1 CONFIRMED | Host alpha BUILD_INFO references 09d1983 with tests skipped. | Clean rebuild, test-enabled manifest and hashes; record skips separately. |
 | SL-036 | P1 CONFIRMED | Prior verification passed 12-bit 30D fixture as 14-bit input (docs/BUILD_EVIDENCE_2026-12-01-host-alpha.md). | Genuine verified 14-bit fixture or explicitly not tested. |
 | SL-037 | P1 CONFIRMED | Prior runtime verification used temporary CRLF workaround. | Clean-checkout reproducibility with tracked normalization. |

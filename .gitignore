@@ -42,3 +42,8 @@ docs/samples/*.ppm
 
 # Recovered research artifacts: Canon firmware, keys, RE dumps (never commit)
 artifacts/
+
+# freestanding ARM runtime build outputs
+arm_alpha/freestanding/build*/
+*.su
+*.map
