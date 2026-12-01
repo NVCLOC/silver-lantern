@@ -97,6 +97,15 @@ static sl_cf_handle_t *handle_of(sl_cf_emu_t *e, int32_t fd) {
     return e->handles[fd].live ? &e->handles[fd] : NULL;
 }
 
+/* Canon's recording task owns the card. The model is deliberately blunt: while it runs, every
+ * file call is refused before it touches the volume, and the refusal is counted, so a test can
+ * prove an SL path made no card call at all. */
+static int card_taken(sl_cf_emu_t *e) {
+    if (!e->capture) return 0;
+    e->blocked++;
+    return 1;
+}
+
 static int32_t handle_alloc(sl_cf_emu_t *e, int file, int wronly) {
     for (int i = 0; i < SL_CF_MAX_OPEN; i++) {
         if (e->handles[i].live) continue;
@@ -117,6 +126,7 @@ static sl_status_t emu_open(void *ctx, const char *path, int32_t *out_fd) {
     if (!e || !out_fd) return SL_ERR_INVALID_ARG;
     *out_fd = -1;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!path_ok(path)) return SL_ERR_INVALID_ARG;
     if ((idx = find_file(e, path)) < 0) { e->opens++; return SL_ERR_NOT_FOUND; }
     if ((slot = handle_alloc(e, idx, 0)) < 0) { e->opens++; return SL_ERR_BUSY; }
@@ -131,6 +141,7 @@ static sl_status_t emu_create(void *ctx, const char *path, int32_t *out_fd) {
     if (!e || !out_fd) return SL_ERR_INVALID_ARG;
     *out_fd = -1;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!path_ok(path)) return SL_ERR_INVALID_ARG;
     idx = find_file(e, path);
     if (idx < 0) {
@@ -158,6 +169,7 @@ static sl_status_t emu_read(void *ctx, int32_t fd, void *buf, size_t len, size_t
     *out_read = 0;
     if (!buf) return SL_ERR_INVALID_ARG;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!(h = handle_of(e, fd))) return SL_ERR_INVALID_ARG;
     if (h->wronly) return SL_ERR_INVALID_ARG;
     f = &e->files[h->file];
@@ -196,6 +208,7 @@ static sl_status_t emu_write(void *ctx, int32_t fd, const void *buf, size_t len,
     *out_written = 0;
     if (!buf) return SL_ERR_INVALID_ARG;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!(h = handle_of(e, fd))) return SL_ERR_INVALID_ARG;
     if (!h->wronly) return SL_ERR_INVALID_ARG;
     f = &e->files[h->file];
@@ -246,6 +259,7 @@ static sl_status_t emu_seek(void *ctx, int32_t fd, int32_t offset, int whence, u
     if (!e || !out_pos) return SL_ERR_INVALID_ARG;
     *out_pos = 0;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!(h = handle_of(e, fd))) return SL_ERR_INVALID_ARG;
     f = &e->files[h->file];
     switch (whence) {
@@ -266,6 +280,7 @@ static sl_status_t emu_close(void *ctx, int32_t fd) {
     sl_cf_emu_t *e = (sl_cf_emu_t *)ctx;
     sl_cf_handle_t *h;
     if (!e) return SL_ERR_INVALID_ARG;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!(h = handle_of(e, fd))) { e->rejects++; return SL_ERR_INVALID_ARG; }
     h->live = 0;
     e->closes++;
@@ -278,6 +293,7 @@ static sl_status_t emu_size(void *ctx, const char *path, uint32_t *out_size) {
     if (!e || !out_size) return SL_ERR_INVALID_ARG;
     *out_size = 0;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!path_ok(path)) return SL_ERR_INVALID_ARG;
     e->sizes++;
     if ((idx = find_file(e, path)) < 0) return SL_ERR_NOT_FOUND;
@@ -290,6 +306,7 @@ static sl_status_t emu_remove(void *ctx, const char *path) {
     int idx;
     if (!e) return SL_ERR_INVALID_ARG;
     if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
     if (!path_ok(path)) return SL_ERR_INVALID_ARG;
     e->removes++;
     if ((idx = find_file(e, path)) < 0) return SL_ERR_NOT_FOUND;

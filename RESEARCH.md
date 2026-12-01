@@ -238,6 +238,11 @@ used; the shape is the `FIO_*` set already traced in §4b'.
   handle and never shares one, so no two callers can interleave a position. Whether a foreign
   task's `FIO_*` call is safe while Canon's `FR_*`/`FW_*` jobs run (blocker B5) is still
   untraced.
+- **Arbitration.** `runtime/sl_store.c` adds SL-side serialisation against Canon's capture
+  path: a capture signal blocks every card call, writes are queued whole (4 KB) and drained
+  in order. That is an SL design, not a Canon fact: nothing in the image shows `SRec_Cf` (25)
+  yielding to or locking with a guest (R-29), and the hook that would raise the signal is
+  untraced (R-30). It is tested in simulation only; the policy still withholds storage.
 - **Scope.** SL names are flat and mapped under a service-supplied root. A bare `A:/` root is
   refused, so SL code cannot address Canon's own card files; the directory's existence and
   the card's case/length rules are the service body's responsibility and are untraced.

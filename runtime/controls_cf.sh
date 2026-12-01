@@ -44,7 +44,18 @@ A=sl_30d.c
 mutant "filesystem claimed without a mounted card"    $A 's/if (a->has_fs) {/if (fio_present(\&a->svc.fio)) {/'
 mutant "updater context reported with a filesystem"   $A 's/out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE | SL_STORAGE_WRITE_SAFE;/out->storage_flags = SL_STORAGE_UPDATER_CONTEXT;/'
 mutant "sync advertised without a sync call"          $A 's/out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK | SL_CAP_FILE_READ_AT;/out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK | SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC;/'
-mutant "shutdown ignores open files"                  $A 's/if (a->has_fs \&\& sl_fio_files_live(\&a->fs) > 0)/if (0)/'
+mutant "shutdown bypasses the storage arbiter"        $A 's@sl_status_t fsst = sl_store_shutdown(\&a->store);@sl_status_t fsst = SL_OK;@'
 mutant "filesystem mounted with no card"              $A 's/if (fio_present(\&svc->fio) \&\& a->has_cf)/if (fio_present(\&svc->fio))/'
+mutant "capture signal ignored by the adapter"        $A 's@sl_store_set_capture(\&a->store, active);      /\* O(1): a word store, no card call \*/@(void)active;@'
+
+# Storage arbitration (sl_store.c): the rules that keep Canon's card out of SL's hands.
+S=sl_store.c
+mutant "deferred write ignores the handle direction"   $S 's@if (!handle_write_ok(s, fd)) {@if (!handle_live(s, fd)) {@'
+mutant "queue overflow reported as accepted"           $S 's@if (!queue_write(s, fd, buf, len)) {@if (queue_write(s, fd, buf, len), 0) {@'
+mutant "deferred write drops the per-call bound"       $S 's@        if (len > SL_FIO_MAX_IO) len = SL_FIO_MAX_IO;    /\* the adapter.s per-call bound \*/@        if (0) len = len;@'
+mutant "queued bytes skipped by the next call"         $S 's@if (s->pending_bytes > 0) return sl_store_drain(s);@if (0) return sl_store_drain(s);@'
+mutant "drain writes while Canon records"              $S 's@if (s->capture) return SL_ERR_BUSY;         /\* a shot started between two calls \*/@if (0) return SL_ERR_BUSY;@'
+mutant "shutdown ignores buffered bytes"               $S 's@if (s->pending_bytes > 0) return st != SL_OK ? st : SL_ERR_BUSY;@if (0) return st != SL_OK ? st : SL_ERR_BUSY;@'
+mutant "shutdown while Canon records"                  $S 's@if (s->capture) return SL_ERR_BUSY;             /\* do not touch the card Canon is writing \*/@if (0) return SL_ERR_BUSY;@'
 
 echo "controls_cf: $n/$n mutants rejected"

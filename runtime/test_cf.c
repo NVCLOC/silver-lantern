@@ -19,6 +19,7 @@
 #include "sl_30d.h"
 #include "sl_30d_emu.h"
 #include "sl_cf_emu.h"
+#include "sl_store.h"
 #include "sl_runtime.h"
 #include "sl_cr2src.h"
 #include "config.h"
@@ -650,6 +651,335 @@ static void test_raw_over_cf(const char *host_cr2) {
     CHECK(sl_cf_emu_open_handles(&cf) == 0);
 }
 
+/* ---- storage arbitration: Canon's capture path owns the card ---- */
+
+static sl_store_t store;
+
+static void store_setup(uint32_t blocks) {
+    fio_setup(blocks);
+    memset(&store, 0, sizeof(store));
+    if (sl_store_init(&store, &fio) != SL_OK) {
+        printf("store init failed\n");
+        exit(2);
+    }
+}
+
+/* A shot starts: the arbiter is told, and the card service refuses too, so a call that leaks
+ * past the arbiter is counted instead of being quietly served. */
+static void capture_on(void) {
+    sl_store_set_capture(&store, 1);
+    cf.capture = 1;
+    cf.blocked = 0;
+}
+
+static void capture_off(void) {
+    sl_store_set_capture(&store, 0);
+    cf.capture = 0;
+}
+
+/* A service wrapper that starts a shot after the N-th byte landed, i.e. Canon preempts SL
+ * between two FIO calls in the middle of a drain. */
+static sl_fio_services_t base_svc;
+static long g_shot_after = -1;
+
+static sl_status_t hook_write(void *ctx, int32_t fd, const void *buf, size_t len, size_t *out) {
+    sl_status_t st = base_svc.write(ctx, fd, buf, len, out);
+    if (st == SL_OK && g_shot_after >= 0 && cf.written >= g_shot_after) {
+        g_shot_after = -1;
+        sl_store_set_capture(&store, 1);
+        cf.capture = 1;
+    }
+    return st;
+}
+
+static sl_fio_services_t hooked_services(void) {
+    sl_fio_services_t s = sl_cf_emu_services(&cf);
+    base_svc = s;
+    s.write = hook_write;
+    return s;
+}
+
+static void test_store_lifecycle(void) {
+    sl_store_t s;
+    size_t n = 7;
+    uint8_t b[4] = {0};
+    unsigned long calls;
+
+    CHECK(sl_store_init(NULL, &fio) == SL_ERR_INVALID_ARG);
+    CHECK(sl_store_init(&s, NULL) == SL_ERR_INVALID_ARG);
+
+    fio_setup(64);
+    calls = cf.opens + cf.creates + cf.reads + cf.writes + cf.seeks + cf.sizes + cf.removes;
+    memset(&s, 0, sizeof(s));
+    {   /* a file adapter that is not running is not a service to arbitrate */
+        sl_fio_t dead;
+        memset(&dead, 0, sizeof(dead));
+        CHECK(sl_store_init(&s, &dead) == SL_ERR_INVALID_ARG);
+    }
+    CHECK(sl_store_init(&s, &fio) == SL_OK);
+    CHECK(sl_store_init(&s, &fio) == SL_ERR_BUSY);
+    CHECK(sl_cf_emu_open_handles(&cf) == 0 && sl_store_files_live(&s) == 0);
+    CHECK(cf.opens + cf.creates + cf.reads + cf.writes + cf.seeks + cf.sizes + cf.removes == calls);
+    sl_store_set_capture(&s, 1);
+    CHECK(sl_store_shutdown(&s) == SL_ERR_BUSY && s.running);  /* no card call while Canon records */
+    sl_store_set_capture(&s, 0);
+    CHECK(sl_store_file_open(&s, "NONE.BIN", SL_FILE_READ) == SL_ERR_NOT_FOUND);
+
+    CHECK(sl_store_shutdown(&s) == SL_OK);
+    CHECK(sl_store_shutdown(&s) == SL_OK);                     /* idempotent */
+    CHECK(!s.running && !fio.running);
+    CHECK(sl_store_file_open(&s, "NONE.BIN", SL_FILE_READ) == SL_ERR_UNSUPPORTED);
+    CHECK(sl_store_file_write(&s, 0, b, sizeof(b), &n) == SL_ERR_UNSUPPORTED && n == 0);
+    CHECK(sl_store_file_exists(&s, "NONE.BIN") == SL_ERR_UNSUPPORTED);
+    CHECK(sl_store_drain(&s) == SL_ERR_UNSUPPORTED);
+    sl_store_set_capture(&s, 1);                               /* ignored: not running */
+    CHECK(!sl_store_capture_active(&s) && sl_store_pending_bytes(&s) == 0);
+    CHECK(sl_store_abandon(&s) == 0);
+}
+
+/* The core rule: while Canon records, the arbiter makes no card call, and a write is queued
+ * whole and applied in order once the shot is over. */
+static void test_store_capture(void) {
+    sl_file_t fd;
+    size_t n = 0, got = 0;
+    uint8_t w1[1000], w2[3000], out[4096];
+    unsigned long opens, reads, sizes, removes, closes, writes;
+
+    store_setup(512);
+    fill(w1, sizeof(w1), 3);
+    fill(w2, sizeof(w2), 9);
+
+    fd = sl_store_file_open(&store, "CAP.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0 && sl_store_files_live(&store) == 1);
+    CHECK(sl_store_file_write(&store, fd, w1, sizeof(w1), &n) == SL_OK && n == sizeof(w1));
+    CHECK(store.deferred == 0 && cf.writes == 1 && sl_store_pending_bytes(&store) == 0);
+
+    capture_on();
+    writes = cf.writes; opens = cf.opens; reads = cf.reads;
+    sizes = cf.sizes; removes = cf.removes; closes = cf.closes;
+
+    CHECK(sl_store_file_write(&store, fd, w2, sizeof(w2), &n) == SL_OK && n == sizeof(w2));
+    CHECK(store.deferred == 1 && sl_store_pending_bytes(&store) == sizeof(w2));
+    CHECK(cf.blocked == 0 && cf.writes == writes);             /* queued, card untouched */
+
+    CHECK(sl_store_file_read(&store, fd, out, 16, &n) == SL_ERR_BUSY && n == 0);
+    CHECK(sl_store_file_read_at(&store, fd, 0, out, 16, &n) == SL_ERR_BUSY && n == 0);
+    CHECK(sl_store_file_exists(&store, "CAP.BIN") == SL_ERR_BUSY);
+    CHECK(sl_store_file_remove(&store, "CAP.BIN") == SL_ERR_BUSY);
+    CHECK(sl_store_file_open(&store, "OTHER.BIN", SL_FILE_WRITE) == SL_ERR_BUSY);
+    CHECK(sl_store_file_close(&store, fd) == SL_ERR_BUSY);     /* queued bytes must land first */
+    CHECK(sl_store_drain(&store) == SL_ERR_BUSY);              /* no drain while Canon records */
+    CHECK(sl_store_shutdown(&store) == SL_ERR_BUSY);
+    CHECK(store.running && sl_store_files_live(&store) == 1);
+    CHECK(cf.blocked == 0 && cf.writes == writes && cf.opens == opens && cf.reads == reads &&
+          cf.sizes == sizes && cf.removes == removes && cf.closes == closes);
+
+    capture_off();
+    /* The next ordinary call drains first, so a handle can never skip over unlanded bytes. */
+    CHECK(sl_store_file_exists(&store, "CAP.BIN") == SL_OK);
+    CHECK(sl_store_pending_bytes(&store) == 0 && store.drains == 3);   /* 3000 = 3 chunks */
+    CHECK(sl_store_file_close(&store, fd) == SL_OK);
+    CHECK(sl_cf_emu_get(&cf, "A:/SL/CAP.BIN", out, sizeof(out), &got) == SL_OK && got == 4000);
+    CHECK(memcmp(out, w1, sizeof(w1)) == 0);
+    CHECK(memcmp(out + sizeof(w1), w2, sizeof(w2)) == 0);
+    CHECK(sl_store_shutdown(&store) == SL_OK);
+}
+
+/* The queue is 4 KB: one full adapter write, whole or not at all. */
+static void test_store_queue(void) {
+    sl_file_t fd;
+    uint8_t big[SL_FIO_MAX_IO], huge[6000], out[SL_FIO_MAX_IO * 3];
+    size_t n = 0, got = 0;
+
+    store_setup(1024);
+    fill(big, sizeof(big), 5);
+    fill(huge, sizeof(huge), 6);
+    fd = sl_store_file_open(&store, "Q.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+
+    CHECK(sl_store_file_write(&store, fd, big, sizeof(big), &n) == SL_OK && n == sizeof(big));
+    CHECK(store.deferred == 0 && cf.writes == 1);              /* idle: straight through */
+
+    capture_on();
+    CHECK(sl_store_file_write(&store, fd, big, sizeof(big), &n) == SL_OK && n == sizeof(big));
+    CHECK(sl_store_pending_bytes(&store) == SL_STORE_PENDING_BYTES);
+    n = 123;
+    CHECK(sl_store_file_write(&store, fd, big, 1, &n) == SL_ERR_BUSY && n == 0);
+    CHECK(sl_store_pending_bytes(&store) == SL_STORE_PENDING_BYTES);   /* nothing half-taken */
+    CHECK(cf.blocked == 0 && cf.writes == 1);
+    capture_off();
+    CHECK(sl_store_drain(&store) == SL_OK && sl_store_pending_bytes(&store) == 0);
+
+    /* A deferred write keeps the adapter's per-call bound (SL_FIO_MAX_IO). */
+    capture_on();
+    CHECK(sl_store_file_write(&store, fd, huge, sizeof(huge), &n) == SL_OK && n == SL_FIO_MAX_IO);
+    CHECK(sl_store_pending_bytes(&store) == SL_FIO_MAX_IO);
+    capture_off();
+    CHECK(sl_store_drain(&store) == SL_OK);
+    CHECK(sl_store_file_close(&store, fd) == SL_OK);
+    CHECK(sl_cf_emu_get(&cf, "A:/SL/Q.BIN", out, sizeof(out), &got) == SL_OK &&
+          got == sizeof(big) * 2 + SL_FIO_MAX_IO);
+    CHECK(memcmp(out + sizeof(big), big, sizeof(big)) == 0);
+    CHECK(memcmp(out + sizeof(big) * 2, huge, SL_FIO_MAX_IO) == 0);
+    CHECK(sl_store_shutdown(&store) == SL_OK);
+}
+
+/* A shot that starts while the queue drains: the drain stops between service calls. */
+static void test_store_interrupt(void) {
+    sl_file_t fd;
+    size_t n = 0, got = 0;
+    uint8_t a[1024], b[2048], out[4096];
+    sl_fio_services_t svc;
+
+    card_new(512);
+    svc = hooked_services();
+    memset(&fio, 0, sizeof(fio));
+    CHECK(sl_fio_init(&fio, &svc) == SL_OK);
+    memset(&store, 0, sizeof(store));
+    CHECK(sl_store_init(&store, &fio) == SL_OK);
+
+    fill(a, sizeof(a), 1);
+    fill(b, sizeof(b), 2);
+    fd = sl_store_file_open(&store, "MID.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+    CHECK(sl_store_file_write(&store, fd, a, sizeof(a), &n) == SL_OK && n == sizeof(a));
+
+    capture_on();
+    CHECK(sl_store_file_write(&store, fd, b, sizeof(b), &n) == SL_OK && n == sizeof(b));
+    capture_off();
+    g_shot_after = 2048;                                       /* one chunk lands, then a shot */
+    CHECK(sl_store_drain(&store) == SL_ERR_BUSY);
+    CHECK(sl_store_capture_active(&store) && sl_store_pending_bytes(&store) == SL_STORE_CHUNK_BYTES);
+    CHECK(cf.blocked == 0);
+
+    capture_off();
+    CHECK(sl_store_drain(&store) == SL_OK && sl_store_pending_bytes(&store) == 0);
+    CHECK(sl_store_file_close(&store, fd) == SL_OK);
+    CHECK(sl_cf_emu_get(&cf, "A:/SL/MID.BIN", out, sizeof(out), &got) == SL_OK && got == 3072);
+    CHECK(memcmp(out, a, sizeof(a)) == 0);
+    CHECK(memcmp(out + sizeof(a), b, sizeof(b)) == 0);
+    CHECK(sl_store_shutdown(&store) == SL_OK);
+}
+
+/* A card that goes away with bytes still queued: the queue is retained, the caller is told,
+ * and shutdown is refused until the bytes land or the caller abandons them. */
+static void test_store_failure(void) {
+    sl_file_t fd;
+    size_t n = 0;
+    uint8_t b[512], out[8];
+
+    store_setup(64);
+    fill(b, sizeof(b), 7);
+    fd = sl_store_file_open(&store, "ERR.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+    capture_on();
+    CHECK(sl_store_file_write(&store, fd, b, sizeof(b), &n) == SL_OK && n == sizeof(b));
+    sl_store_set_capture(&store, 0);
+    cf.capture = 0;
+    cf.card = 0;                                               /* the card is gone */
+
+    CHECK(sl_store_drain(&store) == SL_ERR_IO);
+    CHECK(sl_store_pending_bytes(&store) == sizeof(b));
+    CHECK(store.drain_errors == 1);
+    n = 99;
+    CHECK(sl_store_file_write(&store, fd, b, 1, &n) == SL_ERR_IO && n == 0);
+    CHECK(sl_store_file_read(&store, fd, out, 1, &n) == SL_ERR_IO && n == 0);
+    CHECK(sl_store_shutdown(&store) == SL_ERR_IO && store.running);
+
+    CHECK(sl_store_abandon(&store) == sizeof(b));               /* the output is given up */
+    CHECK(sl_store_pending_bytes(&store) == 0 && store.abandoned == sizeof(b));
+    CHECK(sl_store_file_close(&store, fd) == SL_OK);
+    CHECK(sl_store_shutdown(&store) == SL_OK);
+}
+
+/* Ownership: only the caller's own write handle accepts a deferred write, and a handle is not
+ * released while its bytes are queued. */
+static void test_store_ownership(void) {
+    sl_file_t r, w;
+    size_t n = 0;
+    uint8_t b[8] = {0};
+
+    store_setup(64);
+    CHECK(sl_cf_emu_put(&cf, "A:/SL/RO.BIN", "hello", 5) == SL_OK);
+    r = sl_store_file_open(&store, "RO.BIN", SL_FILE_READ);
+    CHECK(r >= 0);
+
+    capture_on();
+    n = 5;
+    CHECK(sl_store_file_write(&store, r, b, 1, &n) == SL_ERR_INVALID_ARG && n == 0);
+    CHECK(sl_store_file_write(&store, 7, b, 1, &n) == SL_ERR_INVALID_ARG && n == 0);
+    CHECK(sl_store_file_write(&store, -1, b, 1, &n) == SL_ERR_INVALID_ARG && n == 0);
+    CHECK(sl_store_pending_bytes(&store) == 0 && cf.blocked == 0);
+    capture_off();
+
+    w = sl_store_file_open(&store, "W.BIN", SL_FILE_WRITE);
+    CHECK(w >= 0 && sl_store_files_live(&store) == 2 && sl_cf_emu_open_handles(&cf) == 2);
+    CHECK(sl_store_file_close(&store, r) == SL_OK);
+    CHECK(sl_store_file_close(&store, r) == SL_ERR_INVALID_ARG);      /* no double close */
+    CHECK(sl_store_files_live(&store) == 1);
+    CHECK(sl_store_shutdown(&store) == SL_ERR_BUSY);                  /* a handle is still ours */
+    CHECK(sl_store_file_close(&store, w) == SL_OK);
+    CHECK(sl_cf_emu_open_handles(&cf) == 0 && sl_store_files_live(&store) == 0);
+    CHECK(sl_store_shutdown(&store) == SL_OK);
+}
+
+/* The 30D adapter's capture signal is the integration point the arbiter listens on. */
+static void test_adapter_capture(void) {
+    sl_30d_services_t svc;
+    SlCapabilitySet c;
+    sl_file_t fd;
+    size_t n = 0, got = 0;
+    uint8_t b[64], out[128];
+
+    card_new(64);
+    mount();
+    c = caps();
+    CHECK((c.flags & (SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK | SL_CAP_FILE_READ_AT)));
+    CHECK((c.flags & SL_CAP_FILE_SYNC) == 0);                  /* still disabled */
+    CHECK((c.flags & (SL_CAP_FRAME_ACQUIRE | SL_CAP_RAW_CAPTURE | SL_CAP_EXPOSURE_INFO |
+                      SL_CAP_TIMING)) == 0);                   /* unproven, never advertised */
+    CHECK(!c.has_live_view && !c.has_full_field_preview && c.max_preview_fps == 0);
+    CHECK(c.storage_flags == (SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
+                              SL_STORAGE_WRITE_SAFE));
+    CHECK((c.storage_flags & SL_STORAGE_ATOMIC_RENAME) == 0);
+    CHECK(c.max_path_bytes == SL_FIO_NAME_MAX);
+
+    fill(b, sizeof(b), 4);
+    fd = pf.file_open(pf.ctx, "SIG.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+    sl_30d_capture_signal(&ad, 1);
+    CHECK(ad.store.capture == 1 && ad.store.running);
+    CHECK(pf.file_write(pf.ctx, fd, b, sizeof(b), &n) == SL_OK && n == sizeof(b));
+    CHECK(ad.store.pending_bytes == sizeof(b) && cf.writes == 0);
+    CHECK(pf.file_read(pf.ctx, fd, out, 1, &n) == SL_ERR_BUSY && n == 0);
+    CHECK(pf.file_exists(pf.ctx, "SIG.BIN") == SL_ERR_BUSY);
+    CHECK(sl_30d_shutdown(&ad) == SL_ERR_BUSY);                /* Canon owns the card */
+    CHECK(ad.running && ad.has_fs);
+
+    sl_30d_capture_signal(&ad, 0);
+    CHECK(pf.file_exists(pf.ctx, "SIG.BIN") == SL_OK);         /* the next call drains first */
+    CHECK(ad.store.pending_bytes == 0 && cf.writes == 1);
+    CHECK(pf.file_close(pf.ctx, fd) == SL_OK);
+    CHECK(sl_cf_emu_get(&cf, "A:/SL/SIG.BIN", out, sizeof(out), &got) == SL_OK && got == sizeof(b));
+    CHECK(memcmp(out, b, sizeof(b)) == 0);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+    sl_30d_capture_signal(&ad, 1);                             /* no-op: stopped */
+    CHECK(!ad.running && !ad.store.running && !ad.store.capture);
+
+    /* No mounted filesystem: the signal is a no-op and the store never exists. */
+    card_new(64);
+    sl_30d_emu_init(&emu);
+    emu.card = 0;
+    svc = services();
+    memset(&ad, 0, sizeof(ad));
+    CHECK(sl_30d_init(&ad, &svc) == SL_OK && ad.has_fs == 0);
+    pf = sl_30d_platform(&ad);
+    sl_30d_capture_signal(&ad, 1);
+    CHECK(!ad.store.running && !ad.store.capture);
+    CHECK(pf.file_write(pf.ctx, 0, b, 1, &n) == SL_ERR_UNSUPPORTED && n == 0);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+}
+
 /* ---- repeated sessions leave nothing behind ---- */
 
 static void test_cycles(void) {
@@ -683,6 +1013,13 @@ int main(void) {
     test_adapter_storage();
     test_config_persistence();
     test_develop_jobs();
+    test_store_lifecycle();
+    test_store_capture();
+    test_store_queue();
+    test_store_interrupt();
+    test_store_failure();
+    test_store_ownership();
+    test_adapter_capture();
     test_cycles();
     if (cr2 && *cr2) test_raw_over_cf(cr2);
     else printf("SL_TEST_CR2 not set: RAW-over-CF test skipped\n");

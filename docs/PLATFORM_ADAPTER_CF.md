@@ -2,7 +2,7 @@
 
 **Status:** `[SRC]` `[HOST]` only. No camera execution, no firmware change, no card write.
 **Date:** 2026-12-01
-**Code:** `runtime/sl_fio.c`, `runtime/sl_cf_emu.c`, `runtime/test_cf.c`;
+**Code:** `runtime/sl_fio.c`, `runtime/sl_store.c`, `runtime/sl_cf_emu.c`, `runtime/test_cf.c`;
 wired into `runtime/sl_30d.c`
 **Related:** `docs/CF_READONLY_ACCESS.md`, `docs/handover/PLATFORM_CONTRACT_V2.md` §6–§7,
 `docs/PLATFORM_ADAPTER_30D.md`, `runtime/README.md`
@@ -17,6 +17,7 @@ adapter: the file path that exists in the **normal-operation main firmware**.
 | Layer | File | Role |
 |---|---|---|
 | File adapter | `sl_fio.c` / `sl_fio.h` | Platform Contract v0.2 file calls over the evidenced Canon FIO wrappers: scope, handles, bounds, error mapping. Portable C, no libc I/O, no allocator, no stack over 80 B. |
+| Arbitration | `sl_store.c` / `sl_store.h` | One owner of the card at a time. A capture signal (Canon's `SRec_Cf` is writing) makes every card call illegal; SL's writes are copied into a 4 KB pending queue and drained in order afterwards, and shutdown refuses until the queue and the handles are gone. Portable C, no libc I/O, no allocator. |
 | Service shape | `sl_fio_services_t` | The eight FIO wrappers (`FIO_OpenFile`, `FIO_ReadFile`, `FIO_SeekFile`, `FIO_CloseFile`, `FIO_GetFileSize`, `FIO_CreateFile`, `FIO_WriteFile`, `FIO_RemoveFile`) plus the SL-only root prefix, with an SL status beside each call. |
 | Emulated body | `sl_cf_emu.c` / `sl_cf_emu.h` | A CF volume: 512-byte blocks, FAT-style block chains, absolute `A:/` paths, open handles, and fault injection. Host only. |
 | Wiring | `sl_30d.c` | Optional `fio` in `sl_30d_services_t`. Absent = updater context, storage disabled exactly as before. Present + card = the eight contract calls go to `sl_fio`; present + no card = nothing is mounted and no file capability is claimed. |
@@ -99,6 +100,39 @@ budget exhausted). A service status outside the contract range is reported as `S
   silently closed.
 - Removing a file that a handle still owns is `SL_ERR_BUSY` in the emulated body.
 
+### 3.4 Arbitration: one owner of the card at a time
+
+`sl_fio.c` serialises SL's own handles but cannot make a foreign task stop using the card.
+Canon's `SRec_Cf` (priority 25) writes the card with no file-level lock shared with a guest
+(R-29), so `sl_store.c` adds the missing half of the discipline on the SL side:
+
+| Capture signal | SL call | What happens |
+|---|---|---|
+| off | any | straight through `sl_fio`, as before |
+| on | `file_write` | copied whole into the 4 KB pending queue (`SL_STORE_PENDING_BYTES`); `*out_written` is the bytes the arbiter now owns. A write that does not fit whole is refused whole (`SL_ERR_BUSY`, 0 bytes), never half-taken. |
+| on | read / read_at / exists / remove / sync / open / close | `SL_ERR_BUSY`, and **no card call at all**: these need the card now, and an open or a close would change handle ownership while data is queued. |
+| off, queue non-empty | any | the queue is drained first, in the order it was accepted, so a handle's sequential position can never jump over unlanded bytes. A drain preempted by a new shot stops between service calls with the rest still queued. |
+| off | `sl_store_drain` | applies the queue; a short or failed write keeps the remainder queued and reports the status. |
+
+Consequences that are deliberate, not incidental:
+
+- **Whole or nothing.** 4 KB is one full `SL_FIO_MAX_IO` write and one full configuration
+  file, so an interruption cannot leave a half-accepted write behind. A configuration save
+  either fits in the queue or fails cleanly, and the dual-slot protocol still has the live
+  slot.
+- **Bounded loss.** Buffered bytes live in RAM. A power cut loses at most 4 KB, which is the
+  window the policy's "no card write while recording" rule exists to keep short (R-32). The
+  count is observable (`sl_store_pending_bytes`).
+- **Shutdown is explicit.** `sl_store_shutdown` refuses while Canon owns the card, while
+  buffered bytes cannot be written, and while a handle is live. If the card is gone, the
+  caller either retries or calls `sl_store_abandon`, which reports the bytes it discards.
+  Nothing is dropped silently.
+- **The capture signal is an integration point, not evidence.** `sl_30d_capture_signal` is
+  O(1) and would be called from Canon's `SCap` path; that a loader may call SL there without
+  delaying Canon is unproven (R-30), and it is still not a lock Canon honours. The guest
+  policy therefore clears every file capability (R-29); the arbiter is what would make a
+  future interlock testable.
+
 ## 4. Emulated CF body
 
 `sl_cf_emu.c` models the card side of the service: a volume of 512-byte blocks (choose up to
@@ -109,6 +143,7 @@ writes with block allocation, size, remove, and these faults:
 | Fault | Field | Effect |
 |---|---|---|
 | Card removed | `card = 0` | every card call fails `SL_ERR_IO`; closing a handle still works |
+| Canon is recording | `capture = 1` | every card call is refused before it touches the volume and counted in `blocked`, so a test can prove a path made no card call at all |
 | Bad block | `fail_read_block` | any read touching that block fails `SL_ERR_IO` with 0 bytes |
 | Power loss mid-write | `fail_write_after` | writes stop (and report what landed) after N bytes total |
 | Short reads/writes | `max_io` | at most N bytes per call, exercising the caller's loop |
@@ -132,11 +167,15 @@ sl_fio_services_t fio;    /* zeroed = no filesystem service (the updater context
 | Service, card present | 1 | `FS_MOUNTED \| FIO_AVAILABLE \| WRITE_SAFE` | READ, WRITE, SEEK, READ_AT | through `sl_fio` |
 
 `SL_STORAGE_WRITE_SAFE` is claimed because writes are confined to the SL root and never
-target a Canon file; `SL_STORAGE_ATOMIC_RENAME` is not claimed (no rename in the evidence),
+target a Canon file, and because the arbiter keeps SL off the card while Canon records; it is
+a claim about SL's own namespace and discipline, **not** that Canon shares a card lock with
+SL (R-29). `SL_STORAGE_ATOMIC_RENAME` is not claimed (no rename in the evidence),
 so the runtime keeps its dual-slot protocol. `max_path_bytes` is `SL_FIO_NAME_MAX` (32), the
 SL name including NUL.
 
 `sl_fio_init` failing (for example a root of `A:/`) fails `sl_30d_init` and retains nothing.
+`sl_30d_capture_signal(a, 1|0)` is the arbitration entry point; with no card or no service it
+is a no-op and no store exists.
 
 ## 6. Runtime integration
 
@@ -163,9 +202,9 @@ with `SL_ERR_NOMEM` (R-24). That is the intended behaviour, not a workaround.
 From `runtime/` under WSL:
 
 ```
-make test        # 224 runtime + 188 30D adapter + 272 file-adapter checks
-make controls    # 11 runtime + 12 30D adapter + 18 CF mutants, all rejected
-make arm         # armv5te: sl_fio.c is compiled and gated with the adapter
+make test        # 224 runtime + 188 30D adapter + 396 file-adapter/arbitration checks
+make controls    # 11 runtime + 12 30D adapter + 26 file-adapter mutants, all rejected
+make arm         # armv5te: sl_fio.c and sl_store.c are compiled and gated with the adapter
 SL_TEST_CR2=<30D .CR2> ./build/host/test_cf    # +25 checks: RAW rows over the card
 ```
 
@@ -185,26 +224,39 @@ SL_TEST_CR2=<30D .CR2> ./build/host/test_cf    # +25 checks: RAW rows over the c
 - errors: full card (`SL_ERR_NO_SPACE` with the bytes that fit), media failure mid-write
   (`SL_ERR_IO` with the bytes that landed), bad-block read (`SL_ERR_IO`, 0 bytes, handle still
   usable), card removal (`SL_ERR_IO`, close still works);
-- adapter: exact capability set with and without a card, no sync bit, updater context
-  unchanged when no service is supplied, shutdown ownership;
+- adapter: exact capability set with and without a card, no sync bit, no Live View, RAW
+  capture, exposure or timing bit, updater context unchanged when no service is supplied,
+  shutdown ownership;
+- arbitration: while the capture signal is on, a write is queued whole and the card counters
+  do not move, reads/opens/closes/exists/removes/sync and shutdown are `SL_ERR_BUSY` with
+  zero service calls; the next ordinary call drains in order; a 4 KB write fits, a second is
+  refused whole; a shot that starts mid-drain stops it between service calls; a card that
+  disappears keeps the queue and makes shutdown `SL_ERR_IO` until `sl_store_abandon`; a write
+  on a read or unknown handle is `SL_ERR_INVALID_ARG` without touching the queue; a handle
+  with queued bytes cannot be closed; the 30D capture signal quiesces the real adapter and is
+  a no-op with no card;
 - runtime: config persistence and dual-slot recovery through the card, PPM develop job,
   no-overwrite, partial-output removal on I/O failure, missing input, 20 clean cycles with no
   leaked handle;
 - RAW (`SL_TEST_CR2`): probe, arena, row decoding and equality with the engine's row 0,
   bounded 4 KB reads, and continued decoding after a positional read.
 
-Mutants rejected (18): SL prefix dropped (names reach the card root); leading-dot name
+Mutants rejected (26): SL prefix dropped (names reach the card root); leading-dot name
 accepted; read_at leaves the position moved; read_at ignores the offset; close does not
 release; per-call bound dropped; write-only handle readable; read-only handle writable;
 exists always says present; failed write hides the landed bytes; unsupported modes accepted;
 shutdown ignores live handles; service errors reported as success; filesystem claimed with no
-card; updater context reported with a filesystem; sync advertised; 30D shutdown ignores open
-files; filesystem mounted with no card.
+card; updater context reported with a filesystem; sync advertised; 30D shutdown bypasses the
+arbiter; filesystem mounted with no card; capture signal ignored by the adapter; deferred
+write ignores the handle direction; queue overflow reported as accepted; deferred write drops
+the per-call bound; queued bytes skipped by the next call; drain writes while Canon records;
+shutdown ignores buffered bytes; shutdown while Canon records.
 
-ARM (`arm-none-eabi-gcc 15:13.2.rel1-2 13.2.1`): `sl_fio.c` worst frame 80 B, above the
-1 KB gate; the libc gate passes (only `memcpy`/`memset`/`strlen` and `sl_*`); `libslruntime.a`
-text 108 310 B, data 4 B, bss 5 136 B, SHA-256 `3d73c9d4…81a10d`; `runtime_demo.elf` SHA-256
-`a3a88940…047b6c`. Reference: `VERIFICATION.md`.
+ARM (`arm-none-eabi-gcc 15:13.2.rel1-2 13.2.1`): `sl_fio.c` worst frame 80 B and `sl_store.c`
+worst frame 56 B, both under the 1 KB gate; the libc gate passes (only
+`memcpy`/`memmove`/`memset`/`strlen` and `sl_*`); `libslruntime.a` text 111 098 B, data 4 B,
+bss 5 136 B, SHA-256 `77770fc6…0e16a5`; `runtime_demo.elf` SHA-256 `a3a88940…047b6c` (the demo
+links no adapter path, so it is unchanged). Reference: `VERIFICATION.md`.
 
 ## 8. Self-review (AGENTS.md checklist)
 
@@ -215,7 +267,7 @@ text 108 310 B, data 4 B, bss 5 136 B, SHA-256 `3d73c9d4…81a10d`; `runtime_dem
 | 3 | Related-model compatibility labelled | **Pass.** None used. |
 | 4 | Performance estimates measured or labelled | **Pass, scoped.** No throughput claim. Bounds (4 KB per call, 32-bit offsets) are design limits documented above; the emulated card's speed says nothing about a real card. |
 | 5 | Reversibility / brick safety | **Pass.** No firmware, bootflag, NVRAM or camera change. The emulator writes host memory only. |
-| 6 | Tests exercise real behaviour | **Pass, scoped.** Real runtime, GUI, config, profile, JPEG and RAW decoder over an emulated card and a modelled service; the card and status channel are labelled emulation, and no result supports a tag above `[HOST]`. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real runtime, GUI, config, profile, JPEG and RAW decoder over an emulated card and a modelled service; the arbiter quiesces a card that refuses every call while Canon "records", so a bypass is counted rather than served. The card and status channel are labelled emulation, and no result supports a tag above `[HOST]`. |
 | 7 | Evidence tags | **Pass.** New claims are `[SRC]`/`[HOST]`. No `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
 
 ## 9. Not proven / open
@@ -233,8 +285,13 @@ text 108 310 B, data 4 B, bss 5 136 B, SHA-256 `3d73c9d4…81a10d`; `runtime_dem
   a bare `A:/` root on purpose.
 - **32-bit offsets.** The evidenced `lseek` is 32-bit; files at or beyond 2 GB are outside the
   adapter's range even though FAT32 allows them (the 30D splits CR2s before that).
-- **Locking.** The "no lock" rule is respected by never sharing an fd, but whether a foreign
-  task's `FIO_*` call is safe while Canon runs `FR_*`/`FW_*` jobs (blocker B5) is still
-  untraced; `SL_STORAGE_WRITE_SAFE` is a scoped claim about file naming, not about Canon
-  concurrency.
+- **Locking.** The "no lock" rule is respected by never sharing an fd, and `sl_store` keeps
+  SL off the card entirely between the capture signal and the end of the drain. But whether a
+  foreign task's `FIO_*` call is safe while Canon runs `FR_*`/`FW_*` jobs (blocker B5) is
+  still untraced, and the arbiter trusts a signal Canon does not itself honour (R-29, R-30);
+  `SL_STORAGE_WRITE_SAFE` is a scoped claim about file naming and SL-side discipline, not
+  about Canon concurrency.
+- **Buffered bytes can be lost (R-32).** Up to `SL_STORE_PENDING_BYTES` (4 KB) may be queued
+  when power is cut. The queue is intentional and bounded, but no camera has shown that the
+  window is short enough for the policy's 300 ms shutdown budget.
 - **A full RAW job** remains limited by RAM (R-24), not by this adapter.

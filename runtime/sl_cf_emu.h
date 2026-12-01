@@ -41,6 +41,7 @@ typedef struct {
 typedef struct {
     /* configuration: set after sl_cf_emu_init, before use */
     int card;                           /* 1 = card present and mounted */
+    int capture;                        /* 1 = Canon's SRec_Cf owns the card: refuse every call */
     int verbose;
     uint32_t max_io;                    /* per read/write call; default SL_CF_IO_MAX */
     int32_t fail_read_block;            /* < 0 off; reads touching this block fail with IO */
@@ -56,6 +57,7 @@ typedef struct {
 
     /* counters, so tests can show which calls reached the card */
     unsigned long opens, creates, reads, writes, seeks, closes, sizes, removes, rejects;
+    unsigned long blocked;              /* calls refused because Canon owned the card */
     unsigned long bytes_read, bytes_written, max_chunk, short_reads, short_writes;
     long written;
 } sl_cf_emu_t;

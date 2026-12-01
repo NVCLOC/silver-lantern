@@ -261,7 +261,7 @@ static sl_status_t a_poll_input(void *ctx, SlInputEvent *out, uint32_t *out_time
     return SL_OK;
 }
 
-/* ---- storage: served by the evidenced CF filesystem, or disabled ---- */
+/* ---- storage: served by the evidenced CF filesystem, arbitrated, or disabled ---- */
 
 /* One place for the refusal, so every entry point is identical and the reason stays in one
  * comment: without a mounted filesystem (the updater context, or no card) there is nothing
@@ -280,14 +280,14 @@ static sl_file_t a_file_open(void *ctx, const char *path, SlFileMode mode) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     sl_status_t st = storage_ready(a);
     if (st != SL_OK) return st;
-    return sl_fio_file_open(&a->fs, path, mode);
+    return sl_store_file_open(&a->store, path, mode);
 }
 
 static sl_status_t a_file_close(void *ctx, sl_file_t fd) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     sl_status_t st = storage_ready(a);
     if (st != SL_OK) return st;
-    return sl_fio_file_close(&a->fs, fd);
+    return sl_store_file_close(&a->store, fd);
 }
 
 static sl_status_t a_file_read(void *ctx, sl_file_t fd, void *buf, size_t len, size_t *out_read) {
@@ -297,7 +297,7 @@ static sl_status_t a_file_read(void *ctx, sl_file_t fd, void *buf, size_t len, s
         if (out_read) *out_read = 0;
         return st;
     }
-    return sl_fio_file_read(&a->fs, fd, buf, len, out_read);
+    return sl_store_file_read(&a->store, fd, buf, len, out_read);
 }
 
 static sl_status_t a_file_write(void *ctx, sl_file_t fd, const void *buf, size_t len, size_t *out_written) {
@@ -307,7 +307,7 @@ static sl_status_t a_file_write(void *ctx, sl_file_t fd, const void *buf, size_t
         if (out_written) *out_written = 0;
         return st;
     }
-    return sl_fio_file_write(&a->fs, fd, buf, len, out_written);
+    return sl_store_file_write(&a->store, fd, buf, len, out_written);
 }
 
 static sl_status_t a_file_read_at(void *ctx, sl_file_t fd, uint64_t offset, void *buf, size_t len, size_t *out_read) {
@@ -317,28 +317,28 @@ static sl_status_t a_file_read_at(void *ctx, sl_file_t fd, uint64_t offset, void
         if (out_read) *out_read = 0;
         return st;
     }
-    return sl_fio_file_read_at(&a->fs, fd, offset, buf, len, out_read);
+    return sl_store_file_read_at(&a->store, fd, offset, buf, len, out_read);
 }
 
 static sl_status_t a_file_sync(void *ctx, sl_file_t fd) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     sl_status_t st = storage_ready(a);
     if (st != SL_OK) return st;
-    return sl_fio_file_sync(&a->fs, fd);      /* no sync in the evidenced interface */
+    return sl_store_file_sync(&a->store, fd);  /* no sync in the evidenced interface */
 }
 
 static sl_status_t a_file_exists(void *ctx, const char *path) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     sl_status_t st = storage_ready(a);
     if (st != SL_OK) return st;
-    return sl_fio_file_exists(&a->fs, path);
+    return sl_store_file_exists(&a->store, path);
 }
 
 static sl_status_t a_file_remove(void *ctx, const char *path) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     sl_status_t st = storage_ready(a);
     if (st != SL_OK) return st;
-    return sl_fio_file_remove(&a->fs, path);
+    return sl_store_file_remove(&a->store, path);
 }
 
 /* ---- lifecycle ---- */
@@ -372,6 +372,12 @@ sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc) {
         sl_status_t fsst = sl_fio_init(&a->fs, &svc->fio);
         if (fsst != SL_OK) {
             memset(a, 0, sizeof(*a));                  /* a failed init retains nothing */
+            return fsst;
+        }
+        fsst = sl_store_init(&a->store, &a->fs);       /* impossible while fs is running */
+        if (fsst != SL_OK) {
+            sl_fio_shutdown(&a->fs);
+            memset(a, 0, sizeof(*a));
             return fsst;
         }
         a->has_fs = 1;
@@ -414,12 +420,20 @@ sl_status_t sl_30d_shutdown(sl_30d_t *a) {
     if (!a) return SL_ERR_INVALID_ARG;
     if (!a->running) return SL_OK;
     if (a->grants_live > 0) return SL_ERR_BUSY;   /* ownership: the caller still holds memory */
-    if (a->has_fs && sl_fio_files_live(&a->fs) > 0)
-        return SL_ERR_BUSY;                       /* ownership: the caller still holds a file */
-    if (a->has_fs) sl_fio_shutdown(&a->fs);
+    if (a->has_fs) {
+        /* The arbiter refuses while Canon owns the card, while queued bytes cannot be written,
+         * and while a handle is live; it flushes what it can and shuts the file adapter down. */
+        sl_status_t fsst = sl_store_shutdown(&a->store);
+        if (fsst != SL_OK) return fsst;
+    }
     a->has_fs = 0;
     a->running = 0;
     a->ev_head = a->ev_len = 0;
     a->svc.log = NULL;                            /* inert after shutdown */
     return SL_OK;
+}
+
+void sl_30d_capture_signal(sl_30d_t *a, int active) {
+    if (!a || !a->running || !a->has_fs) return;  /* nothing mounted: nothing to arbitrate */
+    sl_store_set_capture(&a->store, active);      /* O(1): a word store, no card call */
 }

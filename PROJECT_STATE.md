@@ -61,7 +61,10 @@ the offline body. It scopes SL names under an SL-only root, owns handles, bounds
 preserves the position across read_at and maps errors to the contract statuses. With a mounted
 card the runtime loads profiles and configuration from the card, saves settings through the
 dual-slot protocol and writes JPEGs; genuine CR2 rows decode through the card in 4 KB windows.
-272 adapter checks, 18/18 file-adapter controls. No normal-operation SL context exists (R-23),
+`runtime/sl_store.c` arbitrates the card against Canon's capture path: a capture signal makes
+the adapter touch nothing, defers writes whole (up to 4 KB) and drains them in order, refusing
+shutdown while bytes are buffered, Canon records or a handle is live. 396 adapter checks,
+26/26 file-adapter controls. No normal-operation SL context exists (R-23),
 and the service-status derivation, `A:/SL/` provisioning and Canon-side locking are untraced
 (R-31). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
 

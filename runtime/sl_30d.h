@@ -37,10 +37,16 @@
  *            FIO path cannot run there (docs/CF_READONLY_ACCESS.md, R-23).  With a
  *            filesystem service and a card, the storage calls are served by sl_fio.h over
  *            the evidenced normal-operation Canon FIO interface (sl_fio.c), scoped to an
- *            SL-only directory; the runtime then loads profiles and config and writes
- *            JPEGs.  The service is optional, so the same adapter still models the updater
- *            context exactly.  Without a card nothing is mounted and the file capabilities
- *            stay clear.
+ *            SL-only directory, and arbitrated against Canon's capture path by sl_store.h:
+ *            a capture signal quiesces the card, writes are queued while Canon records and
+ *            drained afterwards (sl_30d_capture_signal).  The runtime then loads profiles
+ *            and config and writes JPEGs.  The service is optional, so the same adapter
+ *            still models the updater context exactly.  Without a card nothing is mounted
+ *            and the file capabilities stay clear.
+ *            SL_STORAGE_WRITE_SAFE is a namespace claim (writes stay inside SL's own
+ *            directory) plus the simulator-tested arbitration; it is NOT a claim that Canon
+ *            shares a card lock with SL (R-29), so the guest policy of
+ *            docs/COEXISTENCE_ARCHITECTURE.md still clears every file capability.
  *   seeking, sync, rename: not used by the runtime and not proven here (SL_CAP_FILE_SYNC
  *            stays clear: the evidenced interface has no sync wrapper).
  *
@@ -55,7 +61,9 @@
  *                each one until the caller closes it.
  *   sl_30d_shutdown  releases nothing it does not own, is idempotent, and leaves the
  *                adapter inert (a second table from sl_30d_platform keeps returning
- *                SL_ERR_UNSUPPORTED / SL_ERR_INVALID_ARG).
+ *                SL_ERR_UNSUPPORTED / SL_ERR_INVALID_ARG).  With a mounted filesystem it
+ *                first drains the storage arbiter, refusing while Canon owns the card,
+ *                while buffered bytes cannot be written, or while a file handle is live.
  *
  * GPLv2. Part of Silver Lantern.
  */
@@ -67,6 +75,7 @@
 
 #include "sl_contract.h"
 #include "sl_fio.h"
+#include "sl_store.h"
 
 /* Rear LCD, packed 4bpp.  GUI_CTX stride is the pixel stride; a row is stride/2 bytes. */
 #define SL_30D_LCD_W            320
@@ -134,6 +143,7 @@ typedef struct {
     int running;
     int has_fs;                    /* 1 = a mounted CF filesystem is being served */
     sl_fio_t fs;                   /* file adapter state when has_fs */
+    sl_store_t store;              /* capture arbitration over fs when has_fs */
     sl_30d_grant_t grants[SL_30D_MAX_GRANTS];
     size_t used, high_water;
     int grants_live;
@@ -161,7 +171,15 @@ sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc);
 sl_platform_t sl_30d_platform(sl_30d_t *a);
 
 /* End the adapter session.  Returns SL_ERR_BUSY, changing nothing, while an arena grant is
- * live (shut the runtime down first); SL_OK otherwise, including on a second call. */
+ * live (shut the runtime down first) or while the storage arbiter still owns a handle,
+ * buffered write or a card Canon is recording. */
 sl_status_t sl_30d_shutdown(sl_30d_t *a);
+
+/* Canon's capture path: 1 when a shot starts, 0 when the last image is recorded.  This is the
+ * storage arbitration signal (sl_store.h): while it is 1 the adapter makes no card call and
+ * SL's writes are queued; clearing it lets the next file call drain them.  O(1) and safe in
+ * Canon task context; it is an integration point, not a proven hook (R-30).  No-op when the
+ * adapter is stopped or has no mounted filesystem. */
+void sl_30d_capture_signal(sl_30d_t *a, int active);
 
 #endif /* SL_30D_H */

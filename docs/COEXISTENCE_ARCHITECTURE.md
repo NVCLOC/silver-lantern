@@ -70,7 +70,9 @@ Other facts used, from the documents named:
   the cut.
 - **Storage.** The updater context has no filesystem (R-23), and concurrent Canon shares no
   file-level lock with SL. Storage is therefore withheld in the policy (R-29), not granted
-  speculatively.
+  speculatively. The offline file adapter and its capture arbiter (`runtime/sl_fio.c`,
+  `runtime/sl_store.c`, `docs/PLATFORM_ADAPTER_CF.md`) are the shape such a claim would need;
+  they are not evidence that Canon would honour it (R8).
 - **Preemption.** DIGIC II runs one core with priority preemption (VxWorks-style, lower number
   runs first — K2/K3). There is no second core to hide behind.
 
@@ -178,6 +180,23 @@ burst.
 23. In a context without storage (the updater, R-23) SL must run without saving rather than
     fake a file. Concurrent mode is such a context: the policy clears every file capability
     and refuses every file entry point without calling the base platform.
+
+### R8 — The file adapter is not an interlock
+
+24. The normal-operation file adapter (`runtime/sl_fio.c`) and its arbiter (`runtime/sl_store.c`)
+    are what a storage-capable context would need: one Canon fd per SL handle, SL names under
+    an SL-only root, 4 KB-bounded I/O, and a capture signal that stops every card call while
+    Canon records, queues SL's writes whole (4 KB) and drains them in order. None of that is a
+    lock Canon honours. `SRec_Cf` (25) can preempt SL at any instruction, including inside one
+    `FIO_WriteFile`, and the capture signal itself is an untraced integration point (R-30).
+25. Therefore the policy does not use the adapter: it clears every file capability and refuses
+    every file entry point, so a caller that ignores the capability set still cannot reach
+    Canon's card. Storage is granted only if a card-level interlock is proven and the policy's
+    storage gate is changed together with a test that fails without it (R-29).
+26. Re-enabling storage in the policy needs evidence this document does not have: an interlock
+    Canon obeys, a capture hook that does not delay Canon, and a shutdown budget that fits the
+    `0x5C` handler. Until then the runtime's persistence and develop jobs stay offline claims
+    (`test_cf` over the emulated card).
 
 ## 4. Architecture
 

@@ -1190,6 +1190,70 @@ service status derivation, the `A:/SL/` root provisioning, catFs case/length rul
 Canon-side locking are untraced), R-24 (a full RAW job still exceeds the unmeasured RAM
 budget).
 
+## Storage arbitration against Canon's capture path (2026-12-01): offline
+
+Method and scope: `docs/COEXISTENCE_ARCHITECTURE.md` (audited 2026-12-01, `a2844df`) found
+that `SRec_Cf` (priority 25) shares no file-level lock with a guest, so that policy clears
+every file capability and refuses every file entry point (R-29). The CF adapter added at the
+same base (`runtime/sl_fio.c`) therefore coexisted with the policy but had no answer to a
+concurrent writer. `runtime/sl_store.c` is that answer on the SL side: a capture signal stops
+every card call, SL's writes are copied whole into a 4 KB queue and drained in order, and
+shutdown refuses while Canon records, while bytes are queued or while a handle is live. It is
+wired into `runtime/sl_30d.c` (`sl_30d_capture_signal`) and tested in simulation only.
+Design and the boundaries of the claim: `docs/PLATFORM_ADAPTER_CF.md` S3.4, S4, S5. No camera
+access, no firmware change, no deployment, no card write. Everything below is `[SRC]`,
+`[HOST]` or (for the ARM run) `[EMU]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| While the capture signal is set, the adapter makes no card call at all: writes are queued whole (up to 4 KB) and every read, positional read, existence check, remove, open, close and sync is `SL_ERR_BUSY` | arbitration tests: the emulated card refuses and counts every call while it "records", and every counter is unchanged after the blocked operations; mutants "deferred write ignores the handle direction", "queue overflow reported as accepted", "deferred write drops the per-call bound", "drain writes while Canon records" rejected | `[SRC]` `[HOST]` |
+| The queue is bounded and atomic per write: one full 4 KB write fits, a second is refused with 0 bytes accepted, and a deferred write keeps the adapter's 4 KB per-call bound | queue tests (pending bytes stay 4096, `*out_written` 0 on refusal, 6000-byte write accepted as 4096); mutant "deferred write drops the per-call bound" rejected | `[SRC]` `[HOST]` |
+| Order and position are preserved: queued bytes land in the order accepted, every entry point drains first, and a shot that starts mid-drain stops it between service calls with the remainder still queued | ordering test (1000 + 3000 bytes read back byte-exact), implicit-drain test (`drains == 3`), mid-drain interruption test (1 KB landed, 1 KB queued, `SL_ERR_BUSY`, then complete); mutants "queued bytes skipped by the next call" and "drain writes while Canon records" rejected | `[SRC]` `[HOST]` |
+| Failures are explicit and loss is never silent: a removed card keeps the queue, `sl_store_shutdown` returns `SL_ERR_IO`, `sl_store_abandon` reports the discarded bytes, and a handle with queued bytes cannot be closed | failure test; mutants "shutdown ignores buffered bytes" and "shutdown while Canon records" rejected | `[SRC]` `[HOST]` |
+| Ownership: a deferred write must come from a live write handle, a second close is invalid, the live count matches the card's open handles, and shutdown refuses while a handle is owned | ownership test; mutant "deferred write ignores the handle direction" rejected | `[SRC]` `[HOST]` |
+| Unavailable services stay unavailable: the arbiter refuses to start over a stopped file adapter, returns `SL_ERR_UNSUPPORTED` before init and after shutdown, and the adapter's capture signal is a no-op with no card (no store exists, no card call) | lifecycle and adapter tests | `[SRC]` `[HOST]` |
+| Unsupported hardware capabilities stay disabled: with a mounted card the adapter still advertises no sync, no atomic rename, no Live View, preview, RAW capture, exposure or timing, and `max_path_bytes` stays 32 | capability assertions in `test_adapter_capture`; mutants "sync advertised without a sync call" and "capture signal ignored by the adapter" rejected | `[SRC]` `[HOST]` |
+| The guest policy is unchanged: concurrent storage stays withheld and the runtime makes zero file calls | `make coexist` V9/V10 (`cx.storage_refused == 0 && sim.file_calls == 0`, no `SLCFG.*` created), `make coexist-controls` rejects the storage-gate mutant | `[SRC]` `[HOST]` `[EMU]` |
+
+Commands (WSL, `runtime/`, from a clean copy of the tree):
+
+- `make test`: `test_runtime` 224, `test_30d` 188, `test_cf` 396 passed, 0 failed. The 124 new
+  checks are the arbitration sections; the 272 adapter checks from the previous entry are
+  unchanged and still pass.
+- `make controls`: 11/11 runtime, 12/12 30D adapter and 26/26 file-adapter mutants rejected
+  (8 new arbitration controls, all rejected).
+- `make arm`: stack gate OK (worst frame 920 B, the GUI detail screen; `sl_store.c` 56 B),
+  libc gate OK (`sl_store.o` needs only `memcpy`/`memmove`/`memset`). Text below.
+- `make coexist` 37 checks and `make coexist-controls` 5/5 mutants rejected; `make
+  coexist-arm-run` under `qemu-arm` gives identical results.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+  Hashes from the clean copy: `build/host/test_cf` `1b5cf1ad...f52bc8`;
+  `build/arm/libslruntime.a` `77770fc6...0e16a5`; `build/arm/sl_store.o` `1ca0066c...a18074`;
+  `build/arm/runtime_demo.elf` `a3a88940...047b6c` (unchanged: the demo links no adapter path);
+  sources `sl_store.c` `05839a5c...b9071`, `sl_store.h` `bba885d7...35db8`, `sl_30d.c`
+  `b8d67d23...def11`, `sl_30d.h` `9b9518ef...43e3c`, `sl_cf_emu.c` `5194ce7f...405b34`,
+  `sl_cf_emu.h` `bd5b6a39...249e8`, `test_cf.c` `d040d79d...29d6f`, `controls_cf.sh`
+  `63be2d38...9f746`.
+
+### Self-review: storage arbitration (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** The card call shape and the no-lock rule are 30D 1.0.6 `[RE]` from the previous entry; the capture priority (25, `SRec_Cf`) and the absence of a shared lock are the audited `[RE]` facts behind R-29. The arbitration signal is *labelled* an integration point, not a 30D facility (R-30). |
+| 2 | Identities and addresses traced | **Pass.** No new address. The only new behaviour is SL-side queueing over the already-evidenced wrappers. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** The 4 KB queue and 4 KB per-call bound are design limits, not measurements; no throughput or timing claim is made. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; the card is emulated host memory. Nothing is written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** The real arbiter, real file adapter, real 30D adapter and real runtime over an emulated card whose "recording" mode refuses and counts calls, so a bypass cannot be silently served. The card is a labelled model: no tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-29 (the arbiter binds SL, not Canon: no file/card interlock is evidenced, so the guest
+policy still withholds storage), R-30 (the capture hook is an integration point), R-32 (up to
+4 KB of buffered writes can be lost at a power cut; the window is bounded but unmeasured), R-31
+(status derivation and root provisioning untraced), R-23 (no normal-operation SL context).
+
 Open: R-27 (the scheduler is a model; costs are placeholders), R-28 (the 0x5C handler's total
 duration and nested calls are unmeasured), R-29 (no file interlock, so concurrent storage is
 withheld), R-30 (the capture notification hook is an integration point), R-14/R-20 (no MPU

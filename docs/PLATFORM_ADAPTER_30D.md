@@ -3,7 +3,7 @@
 **Status:** `[SRC]` `[HOST]` only. No camera execution, no firmware change, no deployment.
 **Date:** 2026-12-01
 **Code:** `runtime/sl_30d.c`, `runtime/sl_30d_emu.c`, `runtime/test_30d.c`,
-`runtime/sl_fio.c`, `runtime/sl_cf_emu.c`, `runtime/test_cf.c`
+`runtime/sl_fio.c`, `runtime/sl_store.c`, `runtime/sl_cf_emu.c`, `runtime/test_cf.c`
 **Related:** `docs/handover/PLATFORM_CONTRACT_V2.md`, `runtime/README.md`,
 `docs/handover/NATIVE_DISPLAY.md`, `docs/SL_INPUT.md`, `docs/CF_READONLY_ACCESS.md`,
 `docs/PLATFORM_RESOURCE_BUDGET.md`
@@ -24,6 +24,7 @@ The adapter is deliberately separated from the body it runs on:
 | Adapter | `sl_30d.c` / `sl_30d.h` | Maps v0.2 calls onto five camera services; owns capability reporting and arena bookkeeping. Portable C, no file I/O, no allocator. |
 | Services | `sl_30d_services_t` | Display draw context, MPU key queue, static RAM reserve, CF presence, optional normal-operation filesystem, log. |
 | File adapter | `sl_fio.c` / `sl_fio.h` | Platform Contract file calls over the evidenced Canon FIO wrappers, used when the service supplies a mounted filesystem. See `docs/PLATFORM_ADAPTER_CF.md`. |
+| Arbitration | `sl_store.c` / `sl_store.h` | One owner of the card: a capture signal makes every card call illegal, queues SL writes whole (4 KB) and drains them in order. See `docs/PLATFORM_ADAPTER_CF.md` S3.4. |
 | Emulated body | `sl_30d_emu.c` / `sl_30d_emu.h` | Offline implementation of the five services: packed 4bpp LCD, key queue, 64 KB reserve, card flag. Host only. |
 | Emulated card | `sl_cf_emu.c` / `sl_cf_emu.h` | Offline CF volume behind the optional filesystem service: blocks, block chains, absolute paths, fault injection. Host only. |
 | Tests | `test_30d.c`, `test_cf.c` | Initialisation, shutdown, resource ownership, capability exactness, display/input/memory/storage behaviour, runtime integration, file scope and persistence. |
@@ -57,7 +58,7 @@ flasher code; the input facts are 30D hardware runs.
 | Display | 320×240, accepts `SL_FMT_RGB888` only, partial present (rows), converts to the packed 4bpp LCD. Rejects wrong format (`SL_ERR_UNSUPPORTED`), bad stride/bounds/frame (`SL_ERR_INVALID_ARG`), no draw context (`SL_ERR_BUSY`). Never leaves the GUI lock held. |
 | Input | Non-blocking. Raw MPU messages are decoded by the hardware-tested `sl_input_key()`. Logical UP/DOWN/SET only; `SL_INPUT_NONE` with `SL_OK` when nothing is pending. Timestamps are 0 and `tick_ms_resolution` is 0 (no timing service claimed). |
 | Memory | Arenas granted inside the service reserve, first-fit, aligned to 8, recorded per grant and returned on release. `ram_budget_bytes`/`largest_block` = the reserve size; `SL_ALLOC_STATIC_ARENA`; with no reserve, `SL_ALLOC_NONE`/0. |
-| Storage (normal operation) | When the service supplies a mounted filesystem, all eight contract file calls go to `sl_fio.h`: SL names map into an SL-only root below `A:/`, handles are owned, reads/writes are bounded to 4 KB, read_at preserves the position, and no sync is claimed. See `docs/PLATFORM_ADAPTER_CF.md`. |
+| Storage (normal operation) | When the service supplies a mounted filesystem, all eight contract file calls go to `sl_fio.h` through the `sl_store` arbiter: SL names map into an SL-only root below `A:/`, handles are owned, reads/writes are bounded to 4 KB, read_at preserves the position, a capture signal (`sl_30d_capture_signal`) stops every card call and queues writes for an in-order drain, and no sync is claimed. See `docs/PLATFORM_ADAPTER_CF.md`. |
 | Logging | Forwarded to the service log, which labels its own output. |
 
 ## 4. Explicitly disabled
@@ -87,7 +88,8 @@ Unknown capability is treated as unavailable, per v0.2 §4.3.
   call returns `SL_ERR_UNSUPPORTED` and the capability set is empty.
 - Arena grants are first-fit in the reserve. `arena_release` only releases a grant whose base
   matches; unknown or already-released arenas are ignored, never double-counted.
-- `sl_30d_shutdown` returns `SL_ERR_BUSY` while a grant is live or a file handle is open, so a
+- `sl_30d_shutdown` returns `SL_ERR_BUSY` while a grant is live, Canon owns the card,
+  buffered writes cannot be drained, or a file handle is open, so a
   caller that forgot `sl_rt_shutdown` or `file_close` is told rather than silently forgiven.
   It is idempotent, and a second call after success returns `SL_OK`.
 - A display present always pairs `display_begin` with `display_end`, including on the
@@ -98,9 +100,9 @@ Unknown capability is treated as unavailable, per v0.2 §4.3.
 Commands (WSL, from `runtime/`):
 
 ```
-make test        # test_runtime 224 + test_30d 188 + test_cf 272 checks
-make controls    # 11 runtime mutants + 12 30D adapter + 18 file adapter, all rejected
-make arm         # armv5te: adapter and file adapter objects compiled; stack and libc gates pass
+make test        # test_runtime 224 + test_30d 188 + test_cf 396 checks
+make controls    # 11 runtime mutants + 12 30D adapter + 26 file adapter, all rejected
+make arm         # armv5te: adapter, file adapter and arbiter objects compiled; stack and libc gates pass
 ```
 
 `test_30d` covers, with positive cases and controls:
@@ -119,7 +121,8 @@ make arm         # armv5te: adapter and file adapter objects compiled; stack and
   base, `SL_ERR_BUSY` on shutdown with a live grant, and no-reserve behaviour;
 - storage: all eight entry points return `SL_ERR_UNSUPPORTED`, no file calls, and the card
   service is probed only once;
-- the file adapter over the emulated card: scope, ownership, bounds, error mapping and config
+- the file adapter over the emulated card: scope, ownership, bounds, error mapping, capture
+  arbitration (queueing, interrupted drain, shutdown, abandon) and config
   persistence (`test_cf`, `docs/PLATFORM_ADAPTER_CF.md`);
 - the runtime over the adapter: session arena accounting, GUI redraw into the emulated LCD
   compared against an independently packed golden, input driving the GUI, develop refused
@@ -163,5 +166,8 @@ mismatch, too-small reserve, empty reserve, absent card.
   FIO interface when a service supplies it, but no SL context runs alongside the main
   firmware, and the updater has no filesystem. The runtime therefore runs configuration-free
   and refuses develop jobs in the updater context; over the emulated card it persists
-  configuration and develops PPM/CR2 (`docs/PLATFORM_ADAPTER_CF.md`). The service's error
+  configuration and develops PPM/CR2 (`docs/PLATFORM_ADAPTER_CF.md`). The `sl_store` arbiter
+  binds SL to a capture signal, not Canon to a lock: with no file/card interlock evidenced
+  (R-29) the guest policy still withholds storage, and up to 4 KB of queued writes can be lost
+  at a power cut (R-32). The service's error
   status derivation and the `A:/SL/` root provisioning are untraced (R-31).
