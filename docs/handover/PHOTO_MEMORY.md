@@ -1,0 +1,140 @@
+# RAW Development Pipeline Memory Audit
+
+**Scope**: `engine/src/cr2_decode.{c,h}`, `engine/src/raw_dev.{c,h}`, `engine/src/lj92.{c,h}`, `engine/src/cr2_meta.{c,h}`, `engine/src/image.{c,h}`, `engine/src/tile.{c,h}`, `engine/Makefile` at commit `9584571` (`photography/engine`).
+
+**Status**: `[SRC]` static code audit. Byte figures below are computed from source formulas at `9584571` for a representative Canon EOS 30D frame (3504 x 2336, 12-bit, 1 component, RGGB). They are not DIGIC II measurements and not runtime-profiled on camera hardware. Runtime peak self-reporting was inspected via `sl_raw_peak_memory()` implementation; no CR2 fixture was executed in this audit session.
+
+## Pipeline map
+
+| Stage | Entry points | Implementation |
+|---|---|---|
+| CR2 metadata parse | `sl_cr2_parse_metadata` | `cr2_meta.c` parses TIFF/IFD tags, reads LJ92 header via `sl_lj92_parse_file` |
+| Compressed raw read | `sl_cr2_decode_raw*` | `cr2_decode.c` reads full `raw_length` segment into heap buffer |
+| LJ92 entropy decode | `sl_lj92_decode_stream` / `sl_lj92_decode_all` | `lj92.c` streams decoded rows through callback; bounded prev/cur row state |
+| Tile accumulation (decode side) | `sl_cr2_decode_raw_tiled` | `cr2_decode.c` accumulates `tile_h` decoded rows into `ctx.buf`, emits tile callback |
+| Tile accumulation (dev side) | `dev_tile_cb` in `raw_dev.c` | copies rows into `st.tile_buf`, flushes when full |
+| Demosaic + WB + CCM + sRGB8 encode | `demosaic_row` / `flush_tile` | `raw_dev.c` produces one RGB row at a time into transient `malloc(width*3)` buffer |
+| Output | `sl_raw_develop_file` / `sl_raw_develop_stream` | file path fills full `sl_image`; stream path emits rows via callback |
+
+## Representative frame model (EOS 30D)
+
+| Quantity | Formula | Bytes | MiB |
+|---|---:|---:|---:|
+| Sensor samples | `w*h*comp = 3504*2336*1` | 8,185,344 samples | - |
+| Full RGB output image (`sl_image.data`) | `w*h*3` | 24,557,312 | 23.42 |
+| Full raw sample buffer (`int`) | `w*h*comp*sizeof(int)` | 32,743,104 | 31.22 |
+| Raw LJ92 segment (compressed, representative) | `m.raw_length` (file-dependent) | ~8,388,608 (8 MiB assumed) | 8.00 |
+| Default tile buffer (`tile_h=8`, raw_dev) | `tile_h*w*comp*sizeof(int)` | 112,128 | 0.11 |
+| Decode-side tile buffer (`tile_h=8`, cr2_decode tiled) | `tile_h*w*comp*sizeof(int)` | 112,128 | 0.11 |
+| LJ92 prev+cur row state | `2*w*comp*sizeof(int)` | 28,032 | 0.03 |
+| Per-row RGB transient (flush_tile) | `w*3` | 10,512 | 0.01 |
+| `sl_image` struct | `sizeof(sl_image)` (host 64-bit) | ~16 | - |
+| `sl_cr2_meta_t` | stack/local in `develop_impl` | ~200+ (struct) | - |
+
+## Full-image / full-resolution allocations
+
+| Location | Allocation | Lifetime | Full-resolution? | Notes |
+|---|---|---|---|---|
+| `cr2_decode.c:49,104,141` | `buf = malloc(m.raw_length)` | entire decode call | **Yes (compressed input)** | Whole CR2 RAW segment read into RAM before LJ92 decode. Present in stream, tiled, and full decode paths. |
+| `cr2_decode.c:149` | `samples = malloc(total*sizeof(int))` | returned to caller | **Yes (raw samples)** | `sl_cr2_decode_raw` only. Full decoded sensor plane. |
+| `raw_dev.c:289` | `sl_image_new(st.width, st.height)` -> `calloc(w*h*3,1)` | until caller frees / error | **Yes (RGB output)** | `sl_raw_develop_file` path (`out != NULL`). Not allocated by `sl_raw_develop_stream`. |
+| `cr2_decode.c:11-20` | dcraw temp PPM + `sl_image_read_ppm` | decode call | **Yes (RGB output, host-only)** | `sl_cr2_decode_file` shells out to dcraw; not the portable streaming path. |
+
+## Temporary / bounded buffers
+
+| Location | Allocation | Size (30D default) | Lifetime | Notes |
+|---|---:|---:|---|---|
+| `cr2_decode.c:117` | `ctx.buf = malloc(tile_h*width*sizeof(int))` | 112,128 B | tiled decode call | Decode-side tile accumulator. |
+| `raw_dev.c:294` | `st.tile_buf = malloc(tile_h*width*sizeof(int))` | 112,128 B | develop call | Dev-side tile accumulator; receives copies from decode-side tiles. |
+| `lj92.c:378` | `prev_row = calloc(out_width,sizeof(int))` | 14,016 B | LJ92 stream decode | Bounded row state. |
+| `lj92.c:379` | `cur_row = malloc(out_width*sizeof(int))` | 14,016 B | LJ92 stream decode | Bounded row state. |
+| `raw_dev.c:228` | `rgb = malloc(width*3)` | 10,512 B | per output row in `flush_tile` | Alloc/free churn per row; not a peak contributor but unnecessary allocator pressure. |
+| `cr2_meta.c:92` / `lj92.c:92` | parse buffers | <= raw segment / small | parse scope | Metadata parse reads LJ92 header segment; transient. |
+
+## Peak memory analysis
+
+### `sl_raw_develop_file` (full RGB output)
+
+Components simultaneously live during `sl_cr2_decode_raw_tiled` callback execution:
+
+| Component | Bytes (30D, tile_h=8, raw=8 MiB) |
+|---|---:|
+| Output `sl_image.data` | 24,557,312 |
+| Dev tile buffer `st.tile_buf` | 112,128 |
+| Decode tile buffer `ctx.buf` | 112,128 |
+| Compressed raw segment `buf` | 8,388,608 |
+| LJ92 `prev_row + cur_row` | 28,032 |
+| Per-row RGB transient | 10,512 |
+| Struct/stack overhead | small (<4 KiB est.) |
+| **Estimated actual peak** | **~33,208,720 B (~31.67 MiB)** |
+
+**Code-reported peak** (`raw_dev.c:298-300,328`): `g_peak = (out ? width*height*3 : 0) + tile_h*width*sizeof(int)` = **24,669,440 B (~23.53 MiB)**.
+
+**Undercount**: ~8,539,280 B (~8.14 MiB) for the representative case. The reporter omits the compressed raw input buffer, decode-side tile buffer, LJ92 row buffers, per-row RGB buffer, and metadata/struct overhead.
+
+### `sl_raw_develop_stream` (row callback, no full RGB output)
+
+| Component | Bytes (30D, tile_h=8, raw=8 MiB) |
+|---|---:|
+| Output `sl_image.data` | 0 |
+| Dev tile buffer `st.tile_buf` | 112,128 |
+| Decode tile buffer `ctx.buf` | 112,128 |
+| Compressed raw segment `buf` | 8,388,608 |
+| LJ92 `prev_row + cur_row` | 28,032 |
+| Per-row RGB transient | 10,512 |
+| **Estimated actual peak** | **~8,651,408 B (~8.25 MiB)** |
+
+**Code-reported peak**: **112,128 B (~0.11 MiB)**. Severely underreported because the dominant compressed-input buffer and decode-side buffers are not counted.
+
+### `sl_cr2_decode_raw` (full raw samples, non-streaming)
+
+| Component | Bytes (30D, raw=8 MiB) |
+|---|---:|
+| Compressed raw segment `buf` | 8,388,608 |
+| Full decoded samples `int[w*h]` | 32,743,104 |
+| LJ92 prev/cur rows during decode | 28,032 |
+| **Estimated peak before `free(buf)`** | **~41,159,744 B (~39.25 MiB)** |
+
+Peak occurs while both compressed input and full decoded output coexist (`cr2_decode.c:141-155`).
+
+## Streaming interface assessment
+
+`sl_raw_develop_stream(const char *path, sl_raw_rgb_row_cb cb, void *user)` and the underlying `sl_cr2_decode_raw_stream` / `sl_cr2_decode_raw_tiled` interfaces **do avoid the full-resolution RGB output image** when `out == NULL` (`raw_dev.c:288-293,320-326`). This is real and useful.
+
+They **do not avoid full-resolution input coverage** in memory:
+
+1. **Full compressed raw segment is read into a heap buffer** before decode begins (`cr2_decode.c:49-54`, `104-109`, `141-146`). For EOS 30D CR2 files this is typically several MiB. The buffer is retained until decode completes.
+2. **Tile data is double-buffered**. `sl_cr2_decode_raw_tiled` accumulates into `ctx.buf` and emits it; `dev_tile_cb` copies every row into `st.tile_buf` (`raw_dev.c:245-263`, `cr2_decode.c:76-89,117`). Both tile buffers are live concurrently.
+3. **Peak reporting is materially wrong** for streaming. `sl_raw_peak_memory()` reports only output image + dev tile buffer, so streaming appears ~112 KiB when it is actually dominated by the compressed input buffer.
+4. **Per-row RGB output is heap-churned** in `flush_tile` (`raw_dev.c:228,238`) instead of reused.
+
+**Conclusion**: the streaming interface is **output-bounded but input-unbounded** (relative to compressed RAW size) and has redundant tile copies. It is a meaningful improvement over full raw sample decode, but it does not yet meet a strict "bounded-memory streaming" claim for the whole pipeline.
+
+## Additional audit observations
+
+- **`sl_raw_demosaic` tile base appears inconsistent** (`raw_dev.c:126`): passes `raw + (y+t)*w` as tile base while also passing `t` as `row_in_tile`; `demosaic_row` computes `row_curr = tile + row_in_tile*width`, which would address past the intended tile for `t>0`. `flush_tile` uses the correct convention (`st.tile_buf`, `t`). This is a correctness/risk observation from static audit; confirm with a targeted test before changing behavior.
+- **`demosaic_row` uses fixed 12-bit white level** (`raw_dev.c:53`): hardcodes `white = (1<<12)-1` and ignores metadata white level / bit depth. Not a memory issue, but affects RAW development correctness.
+- **`sl_cr2_decode_file` is host-only** (`cr2_decode.c:10-21`): shells out to `dcraw`, writes `/tmp` PPM, reads full image. Not portable/camera-safe; excluded from streaming/bounded-memory claims.
+- **Alias/wrapper surface is large** (`raw_dev.h:48-93`, `raw_dev.c:330-372`): many weak aliases increase symbol surface but not peak memory.
+- **Tile default is small (`tile_h=8`)** (`raw_dev.c:108,198,275`): good for memory, but increases callback/flush overhead; tile sizing is not derived from `platform_free_ram()` in this path.
+
+## Prioritized optimization tasks
+
+| Priority | Task | Rationale | Expected impact | Risk/notes |
+|---|---|---|---|---|
+| P0 | **Count real peak memory** in `raw_dev`/decode paths | `sl_raw_peak_memory()` underreports by ~8 MiB (30D streaming) / ~8.5 MiB (file). Current metric can falsely pass memory budgets. | Correct observability; no runtime reduction by itself | Add accounting for raw segment, decode ctx tile, LJ92 rows, per-row RGB, metadata buffers; expose component breakdown for tests. |
+| P0 | **Eliminate double tile buffering** | `ctx.buf` (cr2_decode) and `st.tile_buf` (raw_dev) duplicate same tile data. | -112,128 B at 30D default; scales with tile_h | Refactor tiled decode to emit rows directly into dev-owned buffer, or let dev provide tile storage / consume decode buffer in-place. |
+| P1 | **Avoid full compressed raw segment `malloc+fread`** | Dominant peak contributor in streaming path. | Up to ~raw_length reduction (often several MiB) | Options: stream file reads into LJ92 bitstream window, `mmap` on host, or chunked buffered reader with refill. Must preserve JPEG byte-stuffing and restart handling. |
+| P1 | **Reuse per-row RGB buffer in `flush_tile`** | Per-row malloc/free in hot path. | Removes allocator churn; small steady-state reduction | Pass a stack/heap scratch buffer owned by `dev_state_t`. |
+| P1 | **Make tile height budget-aware** | Default `tile_h=8` is arbitrary; no `platform_free_ram()` integration. | Better memory/throughput tradeoff on camera | Use `sl_tile_height_for_ram` or RAW-specific budget function; clamp for demosaic neighborhood requirements. |
+| P2 | **Provide true bounded streaming decode API** | Current stream still reads full compressed input. | Enables predictable RAM cap for camera integration | Define contract: max input window, max tile rows, max output rows in flight; document exact peak formula and enforce in tests. |
+| P2 | **Fix/confirm `sl_raw_demosaic` tile addressing** | Possible out-of-bounds read / wrong pixels in full-image demosaic path. | Correctness; prevents UB in tests/tools | Add regression test with address-sanitizer/valgrind; fix base pointer to tile start. Keep documentation-only here. |
+| P2 | **Plumb bit depth / white level through demosaic** | Hardcoded 12-bit white level can clip/scale incorrectly. | Correctness for 14-bit and non-30D bodies | Pass white/bit depth from metadata/options. |
+| P3 | **Reduce alias/wrapper surface** | Large weak alias set obscures real API. | Maintainability; smaller symbol table | Keep a narrow canonical API and compatibility aliases only where required. |
+
+## Suggested validation (follow-up, not performed here)
+
+1. Add a host test that asserts `sl_raw_peak_memory()` accounts for all active buffers (or exposes component breakdown). `[HOST]`
+2. Run ASan/Valgrind on `sl_raw_demosaic` and streaming develop paths with a synthetic CR2 fixture. `[HOST]`
+3. Measure real RSS/heap high-water mark on Linux host while developing a 30D CR2 and compare to reported peak. `[HOST]`
+4. Re-evaluate on camera with `platform_free_ram()` and real buffer placement before any `[EXEC]/[PHOTO]` claim.
