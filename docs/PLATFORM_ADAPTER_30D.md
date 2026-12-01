@@ -142,7 +142,7 @@ mismatch, too-small reserve, empty reserve, absent card.
 - **Nibble → visible colour.** Only the packed 4bpp addressing is proven. The adapter maps
   RGB888 to a 4-bit luma nibble; the 30D's palette/colour mapping is unknown
   (`NATIVE_DISPLAY.md` §6.3, §10). On-camera output would need visual confirmation before
-  any `[FEAT]` display claim (R-25).
+  any `[FEAT]` display claim (R-26).
 - **GUI context lifetime.** The adapter acquires and releases per present and never keeps
   the pointer. Whether the runtime's row-by-row present path can run inside a Canon draw
   callback, and with which task/stack, is unverified (R-16, R-24).

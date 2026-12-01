@@ -204,7 +204,7 @@ traced above.
   writing. All of this is real flasher code under Unicorn with mutation controls
   (`tools/verify_native_display.py`, 26 checks, §9). The nibble-to-visible-colour mapping is
   **not** proven (§6.3), so the adapter's RGB888-to-luma-nibble conversion is a documented
-  convention (R-25).
+  convention (R-26).
 - **Input.** The MPU dispatcher `0x8B99B8` forwards every class `0xA0..0xBF` to one key
   callback; Canon's relay handles `0xA9`/`0xAA` as dials and `0xA6` as SET (`RESEARCH.md` §4a,
   `docs/SL_INPUT.md` §1). On hardware the rear Quick Control Dial is `0xAA` (CW `01`, CCW
