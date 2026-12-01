@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-01 (master consolidation integration)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -23,6 +23,18 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
+firmware recovery assessment, native display verify), stack diagnostic corrections, native
+GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch
+corrections, JPEG reliability (begin/data/dest safety), film row adapter, and streaming
+spatial film effects consolidated on `integration/master-consolidation` from current master.
+Host verification: engine `tests/run` 157 pass, `test_jpeg_stream` 654 pass,
+`test_film_stream` 317 pass, `test_film_jpeg` 154 pass (1282 total, 0 fail); GUI parity 23/23;
+engine ARM cross-compile OK; `cf_startup_check` PASS 4/4, `cf_readonly_check` PASS 6/6,
+`recovery_check` PASS 8/8, `m3_checks` PASS, `transition_audit` PASS; `test_sl_text_fir` 7/7
+negative controls rejected, `test_sl_input_fir` 17/17 rejected. No camera access, no deploy.
+Prior volatile-coexistence/platform state remains as below.
 
 **2026-11-30, volatile coexistence: cause of the failed runtime transitions established `[RE]`
 `[EMU]`.** A firmware update is an MPU-supervised session: the menu sends `{0x61,0}`, the main CPU
@@ -153,3 +165,11 @@ exposure, and low-light remain the primary objectives.
 - No CF autoload at normal startup without writing internal flash: the bootflag is the only
   trigger, and an official FIR does not clear it. SL runs by a menu launch each session
   (`docs/CF_STARTUP_LOADING.md`, R-18).
+- Genuine RAW fixture tests were not run in this consolidation: no `.CR2` fixture was present in
+  the accessible artifacts/workspace paths; engine tests skip those cases when `SL_TEST_CR2` is unset.
+- Useful branch work not fully merged into this consolidation is tracked, not silently discarded:
+  `test/lj92-restart-stuffing-boundary` (restart/FF00 stuffing buffer-boundary regression tests)
+  has run.c base divergence vs integrated engine; `audit/bounded-raw-56f4d91` and
+  `audit/lj92-fixtures-939efc8` contain audit/fixture notes; `photo/film-row-adapter` and
+  `photography/streaming-spatial-film` were selectively integrated for film_jpeg/spatial film,
+  with remaining branch-specific doc/test deltas to reconcile during follow-up.

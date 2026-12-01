@@ -590,3 +590,83 @@ rejected, exit 0. `tools/cf_startup_check.py` is unchanged. Nothing is built, so
 build hash.
 
 Open: R-23 (blockers B1, B2, B4 and B5 in `docs/CF_READONLY_ACCESS.md` §5).
+
+## Master consolidation integration (2026-12-01, integration/master-consolidation)
+
+**Scope.** Isolated integration worktree from `master` (25775d7) at
+`C:\Users\Ari\.t3\worktrees\silver-lantern\integration-master-consolidation`, branch
+`integration/master-consolidation`. No camera access, no deployment, no subagents.
+
+**Consolidated branches (selective, not blind merge):**
+- `branding/silver-lantern-icon` (V3 branding assets)
+- `research/native-display-verify` (accepted platform research: native display docs/tooling)
+- `diag/stack-readout-fix` (stack diagnostic correction)
+- `research/firmware-recovery-assessment` (accepted platform research)
+- `research/cf-readonly-fs` (accepted platform research; R-22/R-23 duplicate ID reconciled)
+- `gui/span-backend` (native GUI/span backend, simulator, parity evidence)
+- `photo/lj92-scratch-header` (bounded RAW decode, LJ92 incremental/scratch-header corrections,
+  CR2/rawdev/jpeg/config engine base)
+- `fix/jpeg-raw-dest-safety` (JPEG reliability: begin/data/dest safety on canonical JPEG path)
+- `photography/streaming-spatial-film` (selective: film.c/h spatial streaming, test_film_stream.c)
+- `photo/film-row-adapter` (selective: film_jpeg.c/h, test_film_jpeg.c, docs note)
+
+**Canonical ownership / safety preserved:**
+- Canonical JPEG ownership kept in `engine/src/jpeg.c|h` (`sl_jpeg_begin/rows/row/end/free`,
+  `sl_jpeg_data`, `sl_jpeg_peak_memory`); added `sl_jpeg_ok()` as compatibility query for
+  film adapter without changing canonical ownership. `[SRC]`
+- Destination/output safety preserved via merged `fix/jpeg-raw-dest-safety` JPEG reliability
+  changes. `[SRC]` `[HOST]`
+- Linear color precision/bounded-memory behavior preserved by using existing Q16/fixed-point
+  film pipeline and streaming row/MCU paths; no full-frame RGB buffer introduced in adapter. `[SRC]`
+
+**Host verification (`[HOST]`, WSL Linux, 2026-12-01):**
+- Engine clean regressions (`make clean && make -j4 test` in `engine/`): `tests/run` 157 passed, 0
+  failed; `tests/test_jpeg_stream` 654 passed, 0 failed; `tests/test_film_stream` 317 passed, 0
+  failed; `tests/test_film_jpeg` 154 passed, 0 failed. Total 1282 passed, 0 failed.
+- GUI screenshot parity (`python3 gui/check_parity.py`): 23 ok, 0 diff, 0 missing. Script fixed
+  for Pillow 10+ (`get_flattened_data` -> `tobytes`).
+- ARM compilation (`make cross` in `engine/`): completed, `scan_jpeg_file stack OK: 592`.
+
+**Applicable emulator/check scripts (`[RE]`/`[EMU]`/`[HOST]` as applicable, WSL Python 3.12.3):**
+- `tools/cf_startup_check.py <fw_dl/30d106>`: positive PASS, 4/4 negative controls rejected.
+- `tools/cf_readonly_check.py <fw_dl/30d106>`: positive PASS, 6/6 negative controls rejected.
+- `tools/recovery_check.py <fw_dl/30d106.dec>`: positive PASS, 8/8 negative controls rejected.
+- `tools/m3_checks.py`: All M3 checks passed.
+- `tools/transition_audit.py <30d00106.fir> <30d106.dec> <item1_MAIN_FIRMWARE.bin> <candidates>`:
+  RESULT PASS; facts/controls/synthetic controls pass; historical FIR verdicts as expected.
+- `tools/test_sl_text_fir.py` with rebuilt blob `77debf11686e...ce73c3` (matches verified
+  baseline): 7/7 negative controls rejected.
+- `tools/test_sl_input_fir.py` with rebuilt blob `3daa0dbb19ac...dc321` (current corrected
+  stack-readout source): 17/17 negative controls rejected.
+
+**Genuine RAW fixture tests:** not run. No `.CR2` fixture found in accessible project/artifact
+paths; engine RAW/CR2 cases remained skipped (`SL_TEST_CR2`/env not set). Tracked as unresolved.
+
+**Unresolved / tracked work (not silently discarded):**
+- `test/lj92-restart-stuffing-boundary` contains useful LJ92 restart/FF00 stuffing buffer-boundary
+  regression tests; not merged due run.c base divergence with integrated engine. Needs selective
+  port.
+- `audit/bounded-raw-56f4d91`, `audit/lj92-fixtures-939efc8` contain audit/fixture notes not yet
+  merged into this integration branch.
+- Branch-specific doc/test deltas remain for `photo/film-row-adapter` and
+  `photography/streaming-spatial-film` beyond selectively integrated source/tests.
+- RISK_REGISTER duplicate ID reconciliation performed for CF-readonly/recovery collision (R-23
+  assigned to CF-readonly); full cross-branch risk/doc reconciliation still needed before
+  declaring documentation closed.
+
+### Self-review: Master consolidation integration (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim made. Platform check scripts re-run on canonical 30D 1.0.6 artifacts; no `[EXEC]`/`[FEAT]` claim added. |
+| 2 | Addresses/registers traced | **Pass.** No new firmware address claims introduced; merged platform research/check scripts retained with their existing traces. |
+| 3 | Related-model carry-over labeled | **Pass.** No new related-model carry-over introduced. |
+| 4 | Performance estimates backed/labeled | **Pass, scoped.** No new perf claim; ARM cross stack check reported only observed `scan_jpeg_file stack OK: 592`. |
+| 5 | Reversibility/brick safety | **Pass.** No flash/bootflag/NVRAM writes, no camera deploy. Integration is host-side in isolated worktree. |
+| 6 | Tests exercise real behavior; mocks labeled | **Pass, scoped.** Engine tests/GUI parity/ARM cross/check scripts ran on real files/binaries. Genuine RAW CR2 fixtures unavailable so those cases skipped and explicitly tracked. |
+| 7 | Evidence tags match evidence | **Pass.** Results recorded as `[HOST]`/`[RE]`/`[EMU]`/`[SRC]` as applicable; no new `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+**Build/toolchain:** arm-none-eabi-gcc 13.2.1 (WSL) for payload blob rebuilds; gcc (WSL) for
+engine host tests; Python 3.12.3 (WSL) for check scripts. Rebuilt payload blobs:
+`sl_text.bin` SHA-256 `77debf11686ea1e939ec489e97eeebbc4b72a79e97ae7c150fa71b7c02ce73c3`;
+`sl_input.bin` SHA-256 `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321`.

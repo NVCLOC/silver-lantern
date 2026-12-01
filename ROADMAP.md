@@ -1,6 +1,6 @@
 # Silver Lantern development roadmap
 
-**Status snapshot: 2026-11-30 (Central time).** This document is based on reported commits and test results, not a fresh checkout. Reconcile it with the current branches before publishing. A completed offline milestone does not imply a working camera feature.
+**Status snapshot: 2026-12-01 (Central time), master consolidation integration.** This document is based on reported commits and host test results on `integration/master-consolidation`, not a fresh camera validation. Reconcile with current branches before publishing. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
 
 ## Status and scoring
 
