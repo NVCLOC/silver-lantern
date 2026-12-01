@@ -42,14 +42,14 @@ for name in names:
         print(f"SIZE {name} {a.size} != {b.size}")
         mismatch += 1
         continue
-    da = list(a.get_flattened_data())
-    db = list(b.get_flattened_data())
+    da = a.tobytes()
+    db = b.tobytes()
     if da == db:
         print(f"OK {name}")
         ok += 1
     else:
         diff = sum(1 for x,y in zip(da,db) if x!=y)
-        print(f"DIFF {name} pixels={diff} of {len(da)}")
+        print(f"DIFF {name} channel-values={diff} of {len(da)}")
         mismatch += 1
 print(f"\n== {ok} ok, {mismatch} diff, {missing} missing ==")
 sys.exit(0 if mismatch == 0 and missing == 0 else 1)
