@@ -1,0 +1,92 @@
+/* sl_coexist.h -- Silver Lantern as a guest of Canon's shooting application.
+ *
+ * The policy of docs/COEXISTENCE_ARCHITECTURE.md as portable code over the runtime
+ * (sl_runtime.h). Canon keeps the camera; SL borrows the LCD and the rear controls only while
+ * the user is in SL's menu, and gives both back the moment Canon needs them.
+ *
+ *   WAIT_CANON --CANON_READY--> BACKGROUND --TOGGLE--> FOREGROUND (SL session open, SL draws)
+ *        FOREGROUND --TOGGLE / Canon key / CANON_GUI--> BACKGROUND (session closed when idle)
+ *        any --shutter key / SHOOT_BEGIN--> YIELD (SL does nothing) --SHOOT_END--> BACKGROUND
+ *        any --POWER_OFF--> STOPPED (session closed, task exits)
+ *
+ * Three entry points, each for one Canon context:
+ *   sl_cx_notify / sl_cx_filter_key   Canon task context (MainCtrl's key dispatch, or the
+ *                                     adapter's notification hook). O(1): no platform call, no
+ *                                     lock, no wait. Never from an interrupt (R-16).
+ *   sl_cx_iterate                     SL's own task, at SL_CX_TASK_PRIO. One bounded step, then
+ *                                     the caller sleeps for the returned time.
+ * Single-core preemptive scheduling is assumed (DIGIC II): the two sides share only word-sized
+ * fields and a single-producer/single-consumer key ring.
+ *
+ * The 30D constants below are [RE] facts from 1.0.6 that tools/coexist_check.py re-derives
+ * from Canon's image and compares with this file. Status: [SRC][HOST][EMU]; there is no camera
+ * adapter and no loader for this context (route B is behind M4). GPLv2. Part of Silver Lantern.
+ */
+#ifndef SL_COEXIST_H
+#define SL_COEXIST_H
+
+#include "sl_runtime.h"
+
+/* EOS 30D 1.0.6 task priorities (CreateTask, 1..32, lower runs first) [RE] K2. */
+#define SL_CX_30D_PRIO_SCAP      19   /* SCap_Power / 1stCapture / 2ndCapture */
+#define SL_CX_30D_PRIO_MAINCTRL  21   /* MainCtrl: every MPU key goes through it (K5, K6) */
+#define SL_CX_30D_PRIO_SDEV      23   /* SDev_Develop */
+#define SL_CX_30D_PRIO_GUI       24   /* GuiMainTask, tGraphics */
+#define SL_CX_30D_PRIO_SREC      25   /* SRec_Cf: writes images to the card */
+#define SL_CX_30D_PRIO_WDT       25   /* WDTResetCounterTask: kicks the watchdog (K4) */
+#define SL_CX_30D_PRIO_POWERMGR  32
+#define SL_CX_30D_MAINCTRL_QUEUE 100  /* MainMessQueue depth; a failed key post asserts (K5) */
+#define SL_CX_30D_WDT_PERIOD_MS  1000 /* SleepTask(1000) between kicks (K4) */
+
+/* SL's task: below every shooting, GUI and watchdog task, inside CreateTask's range (K3). */
+#define SL_CX_TASK_PRIO          30
+#define SL_CX_FG_PERIOD_MS       20   /* sleep between foreground steps */
+#define SL_CX_IDLE_PERIOD_MS     100  /* sleep while SL is not on screen */
+#define SL_CX_KEYQ               16   /* keys handed from MainCtrl to SL (power of two) */
+
+typedef enum {
+    SL_CX_WAIT_CANON = 0,   /* Canon still starting: SL touches nothing */
+    SL_CX_BACKGROUND,       /* Canon owns LCD and keys; SL session closed or closing */
+    SL_CX_FOREGROUND,       /* SL owns the LCD and the navigation keys */
+    SL_CX_YIELD,            /* Canon is shooting: SL does nothing at all */
+    SL_CX_STOPPED           /* power-off handled; the task exits */
+} sl_cx_state_t;
+
+typedef enum {
+    SL_CX_EV_CANON_READY,   /* Canon's start-up finished (GUI and MainCtrl queues exist) */
+    SL_CX_EV_TOGGLE,        /* the user's SL gesture: open or close SL's menu */
+    SL_CX_EV_CANON_GUI,     /* Canon is about to draw (dialog, playback, card door, ...) */
+    SL_CX_EV_SHOOT_BEGIN,   /* capture started (also implied by a shutter key) */
+    SL_CX_EV_SHOOT_END,     /* last image recorded; Canon idle */
+    SL_CX_EV_POWER_OFF      /* Canon is powering off */
+} sl_cx_event_t;
+
+typedef struct {
+    sl_platform_t pf;                /* the adapter's platform with input and display gated */
+    const sl_platform_t *base;
+    sl_runtime_t rt;
+    volatile sl_cx_state_t state;
+    volatile int shooting, power_off;
+    volatile unsigned keyq_head;     /* written by filter_key only */
+    unsigned keyq_tail;              /* written by iterate only */
+    SlInputEvent keyq[SL_CX_KEYQ];
+    sl_status_t last;                /* last runtime error, SL_OK if none */
+    unsigned long consumed, passed, dropped, refused_presents, sessions;
+} sl_cx_t;
+
+/* Prepare; touches no platform service (Canon may not be up yet). */
+void sl_cx_init(sl_cx_t *cx, const sl_platform_t *pf);
+
+/* Canon-side notification (task context, O(1)). */
+void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev);
+
+/* MainCtrl's key dispatch asks before Canon handles a key (task context, O(1)).
+ * Returns 1 when SL takes the key (Canon must not see it), 0 to pass it to Canon.
+ * Shutter keys always pass and make SL yield. */
+int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev);
+
+/* One bounded step of SL's task. Returns the milliseconds to sleep before the next call
+ * (always >= SL_CX_FG_PERIOD_MS), or -1 once STOPPED. */
+int sl_cx_iterate(sl_cx_t *cx);
+
+#endif /* SL_COEXIST_H */

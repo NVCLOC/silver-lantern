@@ -191,12 +191,40 @@ Lifecycle check: route A is the only candidate that recovers on `[EXEC]` edges, 
 normal-boot mode. The bootflag route passes only if recovery is assumed. A modified main image
 has a dead end at any evidence level. **No supported normal-boot architecture today.**
 
-## 4f. Consolidated platform capability record `[RE]`
+## 4f. Display surface and input for the 30D adapter `[RE]` `[EMU]`
+
+Traced 2026-12-01 for the Platform Contract v0.2 adapter (`runtime/sl_30d.c`). The adapter
+uses no new addresses; it uses the flasher GUI context fields and the MPU key class already
+traced above.
+
+- **Display surface.** GUI_CTX carries width `+0x08`, height `+0x0C`, stride `+0x04`,
+  buffer base `+0x10` and a lock `+0x14`; it is valid only inside a draw callback, and the
+  guarded primitives require the GUI task and current window (`docs/handover/NATIVE_DISPLAY.md`
+  §3.2, §6.1, §6.5). The fast fill path addresses `buf + (x>>1) + y*(stride>>1)` and writes
+  packed 4bpp nibbles, 2 pixels per byte, preserving the other nibble at odd edges (§6.2).
+  The low fill path clips through `0x88A5E4`; the adapter instead validates the rect before
+  writing. All of this is real flasher code under Unicorn with mutation controls
+  (`tools/verify_native_display.py`, 26 checks, §9). The nibble-to-visible-colour mapping is
+  **not** proven (§6.3), so the adapter's RGB888-to-luma-nibble conversion is a documented
+  convention (R-26).
+- **Input.** The MPU dispatcher `0x8B99B8` forwards every class `0xA0..0xBF` to one key
+  callback; Canon's relay handles `0xA9`/`0xAA` as dials and `0xA6` as SET (`RESEARCH.md` §4a,
+  `docs/SL_INPUT.md` §1). On hardware the rear Quick Control Dial is `0xAA` (CW `01`, CCW
+  `FF`), SET is `0xA6`, and the Main Dial and MENU send nothing in this context
+  (`docs/SL_INPUT.md` §6, §11). The adapter reuses `payload/text/sl_input.c`, whose decoding
+  is checked against Canon's own relay for all 32 key codes, and advertises only UP/DOWN/SET.
+- **Storage.** The updater context has no filesystem (R-23, §4b'), so the adapter advertises
+  no file capability and refuses every file call. `has_cf` reflects the physical slot only.
+
+The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
+(`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
+
+## 4g. Consolidated platform capability record `[RE]`
 
 Consolidated 2026-12-01 from `341d22a` (master), `38ad36c` (`research/firmware-recovery-blockers`)
 and `3c01c8b` (`platform/persistent-cfw`). The single authoritative statement of platform
 capability — startup, resource ownership, filesystem availability and independent recovery — is
-`docs/PLATFORM_CAPABILITY_MATRIX.md`. It supersedes any conflicting line in §4b–§4e.
+`docs/PLATFORM_CAPABILITY_MATRIX.md`. It supersedes any conflicting line in §4b–§4f.
 
 What the consolidation added to the facts already recorded here:
 

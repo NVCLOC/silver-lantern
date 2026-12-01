@@ -1,8 +1,9 @@
 # Silver Lantern portable runtime (Platform Contract v0.2)
 
-Status: `[SRC][HOST]`, plus `[EMU]` for the ARM build run under `qemu-arm` user mode. No camera
-adapter exists, and nothing here is evidence of EOS 30D behaviour. There are no firmware changes
-and no deployment.
+Status: `[SRC][HOST]`, plus `[EMU]` for the ARM build run under `qemu-arm` user mode. An
+offline **EOS 30D adapter** (`sl_30d.c`) exists over emulated camera services; it has not run
+on a camera and nothing here is evidence of EOS 30D behaviour. There are no firmware changes
+and no deployment. The adapter is described in `docs/PLATFORM_ADAPTER_30D.md`.
 
 This is the one authoritative runtime. It replaces the earlier `alpha/` runtime and the earlier
 `runtime/` lifecycle adapter. It keeps alpha's contract table, arenas and cooperative step, and
@@ -56,6 +57,63 @@ host_alpha uses). The rendering status of each setting:
   (film stream, denoise) that are not arena-backed yet. A job logs this when they are set.
 - **Display only:** zebra.
 
+## EOS 30D adapter (offline)
+
+`sl_30d.c` is the Platform Contract v0.2 table implemented against 30D services instead of
+host stdio. It is the same adapter a camera build would link; only the service body changes.
+
+| Service | 30D adapter |
+|---|---|
+| Display | 320x240 RGB888 in, packed 4bpp out through the GUI draw context (GUI_CTX buffer, stride, lock). Bounds, stride, format and context are validated; the lock is always released. |
+| Input | MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in this context (R-17). |
+| Memory | Arenas granted inside the service's static reserve; the reported budget is exactly that reserve, or 0. |
+| Storage | Disabled: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
+| Disabled | Live View, full-field preview, RAW capture, exposure info, timing. |
+
+`sl_30d_emu.c` is the emulated body used by `test_30d`: packed 4bpp LCD, MPU queue, 64 KB
+reserve (the documented, unmeasured target), CF presence flag, and fault injection for draw
+context, stride, reserve size and card state. It is labelled SIMULATED and is host only.
+
+```
+make test       # test_runtime 224 + test_30d 188 checks
+make controls   # 11 runtime mutants + 12 adapter mutants
+make arm        # adapter is also cross-compiled and gated (stack <= 1 KB, contract only)
+```
+
+Evidence, per-fact sources, the disabled list and the self-review are in
+`docs/PLATFORM_ADAPTER_30D.md`. No camera claim: the packed-nibble palette mapping,
+the GUI context's callable lifetime on hardware and any on-camera RAM budget remain open
+(R-24, R-26).
+
+## Coexistence policy (offline)
+
+`sl_coexist.c` is the guest policy for running next to Canon's own tasks: when SL may touch
+the platform, who owns the LCD, which keys SL may take, and what SL does while Canon shoots or
+powers off. It wraps any `sl_platform_t` — the 30D adapter or the simulator — and gates the
+display and the input queue.
+
+| State | SL | LCD |
+|---|---|---|
+| `WAIT_CANON` | touches nothing until Canon's start-up finished | Canon |
+| `BACKGROUND` | session closed (settings saved), idles | Canon |
+| `FOREGROUND` | one runtime step per 20 ms | SL |
+| `YIELD` | one no-op step per 100 ms while Canon shoots | Canon |
+| `STOPPED` | task exits | Canon |
+
+`MainCtrl` asks `sl_cx_filter_key` before Canon handles a key: shutter keys always pass and
+make SL yield, navigation keys go to SL only while it owns the screen, and any other key gives
+the screen back. All constants come from Canon's 1.0.6 image and are re-derived by
+`tools/coexist_check.py` (8 facts, 12 controls).
+
+```
+make coexist          # lifecycle emulation next to modelled Canon tasks (26 checks)
+make coexist-arm-run  # the same test built armv5te, under qemu-arm
+```
+
+Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITECTURE.md`.
+No camera claim: concurrent coexistence still needs an MPU session resume Canon does not
+define (R-14, R-20), there is no loader, and the task costs are placeholders (R-27).
+
 ## Budgets enforced
 
 - **RAM:** the platform grants arenas against `ram_budget_bytes`.
@@ -78,11 +136,12 @@ host_alpha uses). The rendering status of each setting:
 
 ## Build and run (WSL)
 
-    make test       # 224 host checks (247 with SL_TEST_CR2=<30D .CR2>); each with a control
-    make controls   # 11 mutants of the runtime must fail `test` (15 with SL_TEST_CR2)
+    make test       # 412 host checks (435 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make controls   # 23 mutants (11 runtime + 12 adapter) must fail `test`
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
-    make arm        # libslruntime.a + runtime_demo.elf (armv5te soft-float), stack and libc gates
+    make arm        # libslruntime.a + runtime_demo.elf + the adapter object; stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
+    make coexist    # SL's task next to modelled Canon tasks; lifecycle, timing and shutdown checks
 
 `demo` and `arm-run` also take `SL_TEST_CR2`, which adds a RAW job. Private CR2 files stay
 outside Git (under `artifacts/`).
