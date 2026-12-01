@@ -807,6 +807,7 @@ static void test_jpeg(void) {
             for (int y = 0; y < h; y++) sl_jpeg_row(e, rgb + y * w * 3);
             int ok = sl_jpeg_end(e);
             CHECK(ok == 1, "jpeg stream ok");
+            sl_jpeg_free(e);
         }
         free(rgb);
     }

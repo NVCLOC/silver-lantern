@@ -1,6 +1,29 @@
 /* jpeg.h — bounded-memory streaming baseline JPEG encoder for Silver Lantern.
  * 4:2:0, standard Huffman tables, integer DCT, adjustable quality.
- * Incremental row input: never retains the full RGB image. GPLv2. */
+ * Incremental row input: never retains the full RGB image. GPLv2.
+ *
+ * Ownership/lifetime:
+ *  - sl_jpeg_begin() allocates an encoder. Caller owns it until sl_jpeg_free().
+ *  - sl_jpeg_rows()/sl_jpeg_row() feed image rows in order. After an input or
+ *    write error the encoder records the failure; feeding becomes a no-op.
+ *  - sl_jpeg_end() finalizes the JPEG (pads, writes EOI, flushes output) and
+ *    reports success. It closes file output but does NOT free the encoder.
+ *  - sl_jpeg_free() releases all encoder resources. Safe on NULL. Must be
+ *    called exactly once for every encoder returned by sl_jpeg_begin().
+ *
+ * Memory output (path == NULL):
+ *  - The encoder owns an internal growable buffer during encoding.
+ *  - sl_jpeg_data() is valid only after sl_jpeg_end(). It returns the complete
+ *    finalized JPEG bytes and writes their size to *size. The returned pointer
+ *    is owned by the encoder and remains valid until sl_jpeg_free().
+ *  - Before sl_jpeg_end(), sl_jpeg_data() returns NULL and sets *size to 0.
+ *
+ * Error reporting:
+ *  - sl_jpeg_begin() returns NULL on invalid arguments or allocation/open failure.
+ *  - sl_jpeg_end() returns 1 only when the image is complete and every buffered
+ *    write, flush, and close succeeded. It returns 0 on any failure.
+ *  - sl_jpeg_write() returns 1 on complete success, 0 on any failure.
+ */
 #ifndef SL_JPEG_H
 #define SL_JPEG_H
 
@@ -8,80 +31,37 @@
 #include <stdint.h>
 
 typedef struct {
-    const char *when;   /* "2026-10-22 17:45" */
-    const char *desc;   /* description / film */
-    const char *fstop;  /* "2.8" */
+    const char *when;   /* optional timestamp metadata */
+    const char *desc;   /* optional description */
+    const char *fstop;  /* optional aperture string */
 } sl_jpeg_meta_t;
 
 typedef struct sl_jpeg_encoder sl_jpeg_encoder_t;
-typedef sl_jpeg_encoder_t sl_jpeg_t;
-typedef sl_jpeg_encoder_t sl_jpeg_encoder;
-typedef sl_jpeg_encoder_t sl_jpg_encoder_t;
-typedef sl_jpeg_meta_t sl_jpeg_meta;
 
-/* Begin a streaming JPEG. Returns NULL on failure. */
+/* Begin a streaming JPEG. path==NULL creates an in-memory JPEG. */
 sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int quality,
                                  const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_create(const char *path, int width, int height, int quality,
-                                 const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_open(const char *path, int width, int height, int quality,
-                                const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_start(const char *path, int width, int height, int quality,
-                                 const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_encoder_begin(const char *path, int width, int height, int quality,
-                                         const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_encoder_create(const char *path, int width, int height, int quality,
-                                          const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_encoder_new(const char *path, int width, int height, int quality,
-                                       const sl_jpeg_meta_t *meta);
-sl_jpeg_encoder_t *sl_jpeg_encoder_open(const char *path, int width, int height, int quality,
-                                        const sl_jpeg_meta_t *meta);
 
-/* Feed RGB rows (stride bytes per row). */
+/* Feed RGB rows (stride bytes per row). rows<=0 or NULL inputs are ignored. */
 void sl_jpeg_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_write_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_feed(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_feed_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_add_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_put_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_encode_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
-void sl_jpeg_process_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
 
-/* Single-row helpers (row points to width*3 bytes). */
+/* Single-row helper (row points to width*3 RGB bytes). */
 void sl_jpeg_row(sl_jpeg_encoder_t *j, const unsigned char *row);
-void sl_jpeg_add_row(sl_jpeg_encoder_t *j, const unsigned char *row);
-void sl_jpeg_feed_row(sl_jpeg_encoder_t *j, const unsigned char *row);
-void sl_jpeg_put_row(sl_jpeg_encoder_t *j, const unsigned char *row);
-void sl_jpeg_write_row(sl_jpeg_encoder_t *j, const unsigned char *row);
 
-/* Finalize. Returns 1 on success. Frees encoder. */
+/* Finalize. Returns 1 on complete success, 0 on any failure. Does not free. */
 int sl_jpeg_end(sl_jpeg_encoder_t *j);
-int sl_jpeg_finish(sl_jpeg_encoder_t *j);
-int sl_jpeg_close(sl_jpeg_encoder_t *j);
-int sl_jpeg_finalize(sl_jpeg_encoder_t *j);
-int sl_jpeg_encoder_end(sl_jpeg_encoder_t *j);
-int sl_jpeg_encoder_finish(sl_jpeg_encoder_t *j);
-int sl_jpeg_encoder_close(sl_jpeg_encoder_t *j);
-int sl_jpeg_encoder_finalize(sl_jpeg_encoder_t *j);
 
-/* One-shot encode of a full image. */
+/* One-shot encode of a full RGB image. Returns 1 on complete success. */
 int sl_jpeg_write(const char *path, const unsigned char *rgb, int stride, int width, int height,
                   int quality, const sl_jpeg_meta_t *meta);
-int sl_jpeg_encode(const char *path, const unsigned char *rgb, int stride, int width, int height,
-                   int quality, const sl_jpeg_meta_t *meta);
-int sl_jpeg_save(const char *path, const unsigned char *rgb, int stride, int width, int height,
-                 int quality, const sl_jpeg_meta_t *meta);
-int sl_jpeg_encode_image(const char *path, const unsigned char *rgb, int stride, int width, int height,
-                         int quality, const sl_jpeg_meta_t *meta);
 
-/* Peak memory (bytes) used by JPEG encoder. */
+/* Peak memory (bytes) observed by JPEG encoders in this process. */
 size_t sl_jpeg_peak_memory(void);
-size_t sl_jpeg_peak_bytes(void);
-size_t sl_jpeg_peak_mem(void);
-size_t sl_jpeg_memory_usage(void);
 
-/* Memory-buffer access (if path was NULL). */
+/* Memory-buffer access for path==NULL encoders. Valid only after sl_jpeg_end(). */
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size);
+
+/* Free encoder and owned buffers. Safe on NULL. */
 void sl_jpeg_free(sl_jpeg_encoder_t *j);
 
 /* Integration helper: develop a CR2 into a JPEG. */
