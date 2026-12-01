@@ -2377,6 +2377,13 @@ photographic configurations. No physical memory availability is assumed and noth
 deployed. Lead only, no subagent. Full write-up: `docs/OFFLINE_RESOURCES.md`; machine-readable
 results: `docs/OFFLINE_RESOURCE_REPORT.json`.
 
+**Integration re-measurement (2026-12-01, `integration/accepted-baseline-9c41`).** The report
+JSON and the figures below were regenerated on the integrated tree after the storage, lifetime,
+dependency-closure and acceptance work merged: closure 103,680 B, menu-only 54,029 B,
+photographic 82,951 B, worst static chain 2,168 B and 12,760 B of product static state. The
+branch's original record at `f06d11e` was 104,568 / 53,105 / 82,771 / 2,160 / 12,640 B; the
+difference is the merged code, not a change of method.
+
 **Method.** `tools/resource_report.py` reads the ARM objects from `arm_alpha/build` (`size`,
 `nm`, `objdump -dr`, `.su`), a second `-fno-inline` build (`arm_alpha/build-analysis`) for the
 source-boundary call graph, and the linked product closure from `tools/arm_alpha_build.py`.
@@ -2388,31 +2395,31 @@ peak from its parts is checked, and a 1-byte mutation of the arena slack must be
 
 | Measurement | Value |
 |---|---|
-| Product code, linked closure | 104,568 B text, 0 B data, 5,132 B bss; plus 7,508 B product instances = 12,640 B static |
-| Product code, archive (all functions) | 122,708 B (text 101,144 + rodata 21,564), 5,152 B static |
+| Product code, linked closure | 103,680 B text, 0 B data, 5,152 B portable bss; plus product instances = 12,760 B static |
+| Product code, archive (all functions) | 124,408 B (text 102,844 + rodata 21,564), 5,152 B static |
 | Emulated platform (never ships) | 8,100 B linked text (9,120 archive), 148,384 B device state |
 | Harness (never ships) | 9,737 B linked text (14,659 archive), 44,144 B state |
 | C library in the image | 66,193 B text, 2,672 B static; unattributed linker output 17,088 B text |
-| Menu-only configuration (analysis build) | 53,105 B code, 146 functions, 13 modules, 5,128 B module static |
-| Photographic configuration (analysis build) | 82,771 B code, 272 functions, 20 modules, 5,140 B module static |
+| Menu-only configuration (analysis build) | 54,029 B code, 152 functions, 13 modules, 5,128 B module static |
+| Photographic configuration (analysis build) | 82,951 B code, 278 functions, 20 modules, 5,140 B module static |
 | Session arena (menu-only) | 9,664 B |
 | PPM job 3504 / 3596 / 8192 wide | 264,376 / 271,304 / 611,288 B; peaks with session 274,040 / 280,968 / 620,952 B |
 | CR2 job at 3596 (fixture IMG_8676) | 295,832 B; peak with session 305,496 B |
-| Worst static stack chain | 2,160 B from `sl_cx_iterate` (GUI draw path); per entry point, power-off 720 B, init 48 B, notify/filter/display 0–24 B |
+| Worst static stack chain | 2,168 B from `sl_cx_iterate` (GUI draw path); per entry point, power-off 728 B, shutdown 128 B, init 48 B, notify/filter/display 0–24 B |
 | Per-step work bound | 8 input events, 16 image rows, queue 4; ≤ 146 steps for a 2,336-row job |
 | Allocator behaviour (SL-022) | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342, 0 failed; controls 18/18, 15/15, 26/26, 15/15 rejected |
 | Build gate (`--gate-only`) | OK: closure, budgets, 920 B worst frame, 27/27 modules classified, attribution reconciles, freeze 37/37 |
 
 **Ticket disposition.** SL-020: the offline bounded-work portion is measured (8 events/16 rows/
 146 steps); wall-clock, blocking and scheduler costs stay unknown. SL-021: the static chain is
-2,160 B, a lower bound that excludes platform callees, libc frames and interrupt nesting; the
+2,168 B, a lower bound that excludes platform callees, libc frames and interrupt nesting; the
 920 B frame was never a chain bound, and physical headroom stays unknown. SL-022: the churn,
 alignment, overflow, double/foreign-release and failure-unwind tests pass on the consolidated
 tree with all mutants rejected. SL-023: code, static data, simulator bytes, job peaks and stack
 are reported separately, and no heap capacity is assumed; the 8192-wide image is now measured.
 
 **Controls.** The arena composition is rejected when `ARENA_SLACK` is changed by one byte; the
-menu-only set (53,105 B) is smaller than the same roots without the develop cut (82,451 B), and
+menu-only set (54,029 B) is smaller than the same roots without the develop cut (82,635 B), and
 the uncut control is larger than menu-only, so the cut is what separates the configurations.
 The 74 runtime mutants above include the allocator churn and budget-boundary negatives.
 

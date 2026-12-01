@@ -37,9 +37,11 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 **2026-12-01, offline resource budget: SL-020–SL-023 offline portions resolved `[SRC]` `[HOST]`, no camera claim.**
 - `tools/resource_report.py` measures the portable application from the ARM objects and a
-  `-fno-inline` analysis build: linked product closure 104,568 B text, 5,132 B closure bss plus
-  7,508 B instances; menu-only configuration 53,105 B of code, photographic 82,771 B
-  (source-boundary split); worst static stack chain 2,160 B, not the 920 B single frame.
+  `-fno-inline` analysis build: linked product closure 103,680 B text, 5,152 B portable bss plus product state
+  (12,760 B of static state in the linked product); menu-only configuration 54,029 B of
+  code, photographic 82,951 B (source-boundary split); worst static stack chain 2,168 B,
+  not the 920 B single frame. Re-measured on this integrated tree
+  (`docs/OFFLINE_RESOURCE_REPORT.json`).
 - Arenas are measured by `tools/resource_probe.c` through the real runtime over the SIMULATED
   platform: 9,664 B session; 264,376 / 271,304 / 611,288 B PPM jobs at 3504 / 3596 / 8192 wide
   (peaks with session 274,040 / 280,968 / 620,952 B); 295,832 B CR2 job at 3596 (305,496 B peak).

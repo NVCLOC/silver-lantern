@@ -75,7 +75,7 @@ control() { # name, expected failing area, source file, tool (sed|perl), express
 # The display gate stops writing only because it re-checks the authority and the epoch before
 # every row; without it a revoked frame keeps drawing into Canon's screen.
 control "display gate ignores the authority" STOCK ../runtime/sl_coexist.c perl \
-    's/if \(cx->state != SL_CX_FOREGROUND \|\| cx->shooting \|\| cx->power_off \|\| !cx_guest_owns\(cx\)\) \{/if (0) {/s; s/if \(cx->state != SL_CX_FOREGROUND \|\| cx->shooting \|\| cx->power_off \|\|\s*cx->revoke_epoch != epoch \|\| !cx_guest_owns\(cx\)\) \{/if (0) {/s'
+    's/if \(!cx_foreground\(cx\)\) \{/if (0) {/s; s/if \(cx->revoke_epoch != epoch \|\| !cx_foreground\(cx\)\) \{/if (0) {/s'
 
 # The key filter owns the decision while Canon owns the display: it must take nothing.
 control "key filter takes Canon's keys" STOCK ../runtime/sl_coexist.c sed \
@@ -94,8 +94,8 @@ control "power-off keeps the display" SHUTDOWN ../runtime/sl_coexist.c sed \
     '/^int sl_cx_power_off/,/^}/ s/cx_set_owner(cx, 0);/;/'
 
 # When the handler preempts a step, SL's own task must release the session on its way out.
-control "deferred release never runs" SHUTDOWN ../runtime/sl_coexist.c sed \
-    '/^static int cx_stop/,/^}/ s/if (cx->rt.running) sl_rt_shutdown(\&cx->rt);/;/'
+control "deferred release never runs" SHUTDOWN ../runtime/sl_coexist.c perl \
+    's/if \(r >= 0 && cx->power_off\) return sl_cx_iterate\(cx\);/if (0) return sl_cx_iterate(cx);/'
 
 # A refused session is a fault with the idle period, never a running foreground step.
 control "failed session is not a fault" MEMORY ../runtime/sl_coexist.c sed \

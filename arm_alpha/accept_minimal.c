@@ -933,7 +933,7 @@ static void accept_memory(void) {
         expect(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && !g_cx.rt.running &&
                    g_cx.last == SL_ERR_NOMEM && g_cx.faults == 1,
                "a session that does not fit is refused as a fault (SL_ERR_NOMEM)");
-        expect(!sl_owns() && g_cx.state == SL_CX_BACKGROUND && nothing_held(),
+        expect(!sl_owns() && sl_cx_state(&g_cx) == SL_CX_BACKGROUND && nothing_held(),
                "the refusal returns the display and leaves nothing held");
         expect(g_emu.display_begin_calls == begins && card_calls() == card,
                "a refused session draws nothing and touches no card");
@@ -1016,14 +1016,14 @@ static void accept_shutdown(void) {
     enter_sl();
     g_inj.kind = INJ_POWER;
     g_inj.row = 20;
-    expect(sl_cx_iterate(&g_cx) == SL_CX_FG_PERIOD_MS && g_inj.fired && g_inj.rc == 0,
-           "power-off preempts SL inside a step");
+    expect(sl_cx_iterate(&g_cx) == -1 && g_inj.fired && g_inj.rc == 0,
+           "power-off preempts SL inside a step; the deferred release runs before it returns");
     expect(g_inj.owner_at_fire == SL_GUI_OWNER_STOCK && g_inj.grants_at_fire == 1,
            "display returned at once; the session is not freed under the suspended step");
     expect(g_ad.present_calls == g_inj.presents_at_fire && g_emu.lock_depth == 0,
            "the resumed step draws no further row");
     expect(sl_cx_iterate(&g_cx) == -1 && nothing_held(),
-           "SL's own task releases the session, then exits");
+           "SL's own task released the session on its way out");
     world_teardown();
 
     /* 3. Power-off while Canon records: released, no card write. */

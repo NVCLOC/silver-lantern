@@ -66,16 +66,17 @@
   "composition_problems": [],
   "configurations": {
     "menu-only": {
-      "code_bytes": 53105,
-      "code_function_bytes": 34879,
-      "functions": 146,
+      "code_bytes": 54029,
+      "code_function_bytes": 35803,
+      "functions": 152,
       "indirect_reached": [
         "a_log: bx r3",
         "be_blit_span.constprop.0: blx r4",
         "be_fill_rect: blx r4",
         "be_put_px: blx r5",
         "config_save.constprop.0: blx r3",
-        "job_finish: blx r3",
+        "job_cleanup: blx r3",
+        "job_finish.isra.0: blx r3",
         "logf_: blx r2",
         "read_file.isra.0: blx r3",
         "read_file.isra.0: blx r5",
@@ -103,14 +104,14 @@
         "sl_store.o"
       ],
       "stack": {
-        "bytes": 2160,
+        "bytes": 2168,
         "chain": [
           [
             "sl_cx_iterate",
-            8
+            16
           ],
           [
-            "cx_iterate",
+            "cx_step_owned",
             16
           ],
           [
@@ -162,15 +163,15 @@
         "per_root": [
           [
             "sl_cx_iterate",
-            2160
+            2168
           ],
           [
             "sl_cx_power_off",
-            720
+            728
           ],
           [
             "sl_30d_shutdown",
-            120
+            128
           ],
           [
             "sl_30d_init",
@@ -193,12 +194,12 @@
             8
           ],
           [
-            "sl_30d_platform",
+            "sl_30d_capture_signal",
             4
           ],
           [
-            "sl_30d_capture_signal",
-            0
+            "sl_30d_platform",
+            4
           ],
           [
             "sl_cx_display",
@@ -218,9 +219,9 @@
       "static_module_bytes": 5128
     },
     "photographic": {
-      "code_bytes": 82771,
-      "code_function_bytes": 63939,
-      "functions": 272,
+      "code_bytes": 82951,
+      "code_function_bytes": 64119,
+      "functions": 278,
       "indirect_reached": [
         "a_log: bx r3",
         "be_blit_span.constprop.0: blx r4",
@@ -228,7 +229,8 @@
         "be_put_px: blx r5",
         "config_save.constprop.0: blx r3",
         "emit_row: blx r3",
-        "job_finish: blx r3",
+        "job_cleanup: blx r3",
+        "job_finish.isra.0: blx r3",
         "job_start: blx r3",
         "job_start: blx r5",
         "jpeg_flush: blx r3",
@@ -271,14 +273,14 @@
         "sl_store.o"
       ],
       "stack": {
-        "bytes": 2160,
+        "bytes": 2168,
         "chain": [
           [
             "sl_cx_iterate",
-            8
+            16
           ],
           [
-            "cx_iterate",
+            "cx_step_owned",
             16
           ],
           [
@@ -330,11 +332,11 @@
         "per_root": [
           [
             "sl_cx_iterate",
-            2160
+            2168
           ],
           [
             "sl_cx_power_off",
-            720
+            728
           ],
           [
             "job_start",
@@ -342,7 +344,7 @@
           ],
           [
             "sl_30d_shutdown",
-            120
+            128
           ],
           [
             "sl_30d_init",
@@ -369,12 +371,12 @@
             8
           ],
           [
-            "sl_30d_platform",
+            "sl_30d_capture_signal",
             4
           ],
           [
-            "sl_30d_capture_signal",
-            0
+            "sl_30d_platform",
+            4
           ],
           [
             "sl_cx_display",
@@ -407,19 +409,19 @@
   "emulated_static_total_bytes": 148384,
   "groups": {
     "application-harness": {
-      "bss": 200032,
-      "code": 14659,
+      "bss": 200180,
+      "code": 14715,
       "data": 4,
       "objects": [
         "sl_alpha.o"
       ],
-      "rodata": 4955,
-      "static": 200036,
-      "text": 9704
+      "rodata": 5007,
+      "static": 200184,
+      "text": 9708
     },
     "emulated-platform": {
       "bss": 0,
-      "code": 9120,
+      "code": 9576,
       "data": 0,
       "objects": [
         "sl_30d_emu.o",
@@ -428,11 +430,11 @@
       ],
       "rodata": 208,
       "static": 0,
-      "text": 8912
+      "text": 9368
     },
     "portable-runtime": {
       "bss": 5148,
-      "code": 122708,
+      "code": 124408,
       "data": 4,
       "objects": [
         "sl_coexist.o",
@@ -461,22 +463,22 @@
       ],
       "rodata": 21564,
       "static": 5152,
-      "text": 101144
+      "text": 102844
     }
   },
-  "harness_own_static_bytes": 44144,
-  "indirect_calls": 89,
+  "harness_own_static_bytes": 44192,
+  "indirect_calls": 91,
   "method": "ARM objects from arm_alpha/build (arm-none-eabi-gcc, -O2, armv5te, -ffunction-sections -fdata-sections -fstack-usage); code = .text + .rodata; static = .data + .bss; arenas measured by runtime/build/host/resource_probe over the SIMULATED platform; stack chains from .su frames and R_ARM_CALL/JUMP24 edges",
   "product_state": {
-    "bytes": 7508,
+    "bytes": 7608,
     "symbols": {
-      "g_ad": 4644,
-      "g_cx": 1480,
+      "g_ad": 4688,
+      "g_cx": 1512,
       "g_pf": 64,
-      "g_rt": 1320
+      "g_rt": 1344
     }
   },
-  "product_static_total_bytes": 12660,
+  "product_static_total_bytes": 12760,
   "schema": "silver-lantern.offline-resource-report.v1",
-  "uncut_code_bytes": 82451
+  "uncut_code_bytes": 82635
 }

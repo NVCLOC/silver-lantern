@@ -598,7 +598,7 @@ static void gate_resources(void) {
     check(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && g_cx.last == SL_ERR_NOMEM &&
               g_cx.faults == 1,
           "a session that does not fit is refused as a fault");
-    check(!sl_owns() && g_cx.state == SL_CX_BACKGROUND && clean(),
+    check(!sl_owns() && sl_cx_state(&g_cx) == SL_CX_BACKGROUND && clean(),
           "the refusal returns the display and leaks no grant");
     world_down();
 
@@ -654,14 +654,14 @@ static void gate_shutdown(void) {
     enter_sl();
     W.fire = FIRE_POWER;
     W.fire_at = 20;
-    check(sl_cx_iterate(&g_cx) == SL_CX_FG_PERIOD_MS && W.fired && W.power_rc == 0,
-          "power-off preempts SL inside a step");
+    check(sl_cx_iterate(&g_cx) == -1 && W.fired && W.power_rc == 0,
+          "power-off preempts SL inside a step; the deferred release runs before it returns");
     check(W.owner_at_fire == SL_GUI_OWNER_STOCK && W.grants_at_fire == 1,
           "display returned at once; the session is not freed under the suspended step");
     check(g_ad.present_calls == W.presents_at_fire && g_emu.lock_depth == 0,
           "the resumed step draws no further row");
     check(sl_cx_iterate(&g_cx) == -1 && clean(),
-          "SL's task releases the session, then exits (SL-015)");
+          "SL's task released the session on its way out (SL-015)");
     world_down();
 
     world_up();

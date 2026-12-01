@@ -1494,25 +1494,24 @@ def flow_controls(args):
         "a policy that leaves the card path visible must fail A1")
     control("A4 display gate", behaviour(
         "runtime/sl_coexist.c",
-        "    if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->power_off || !cx_guest_owns(cx)) {\n"
+        "    if (!cx_foreground(cx)) {\n"
         "        cx->refused_presents++;\n        return SL_ERR_BUSY;\n    }\n"
         "    for (int row = 0; row < h; row++) {\n        sl_status_t st;\n"
-        "        if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->power_off ||\n"
-        "            cx->revoke_epoch != epoch || !cx_guest_owns(cx)) {",
+        "        if (cx->revoke_epoch != epoch || !cx_foreground(cx)) {",
         "    if (0) {\n        cx->refused_presents++;\n        return SL_ERR_BUSY;\n    }\n"
         "    for (int row = 0; row < h; row++) {\n        sl_status_t st;\n        if (0) {",
         "no SL row is presented after the capture notification"),
         "drawing on after a capture between rows must fail A4")
     control("A6 power-off display", behaviour(
         "runtime/sl_coexist.c",
-        "    cx_set_owner(cx, 0);                             /* Canon's screen before the handler returns */\n",
+        "    cx_set_owner(cx, 0);                         /* Canon's screen, with or without notify */\n",
         "",
         "display returned and session released before the handler returns (SL-016)"),
         "a power-off that keeps the display must fail A6")
     control("A6 lifetime owner", behaviour(
         "runtime/sl_coexist.c",
-        "    if (!cx->in_step && cx->rt.running) sl_rt_shutdown(&cx->rt);",
-        "    if (cx->rt.running) sl_rt_shutdown(&cx->rt);",
+        "    if (!cx->rt_busy) cx_release(cx);",
+        "    if (1) cx_release(cx);",
         "display returned at once; the session is not freed under the suspended step"),
         "freeing the session under a suspended step must fail A6")
     control("A2 Canon keys", behaviour(

@@ -6,7 +6,7 @@ a record of the retired warm-restart proposal._
 
 **2026-12-01, measured offline (SL-023):** the requirement rows in this file are superseded by
 `docs/OFFLINE_RESOURCES.md` and `docs/OFFLINE_RESOURCE_REPORT.json`, which separate the
-product (104,568 B linked closure text, 5,132 B closure bss + 7,508 B instances), the
+product (103,680 B linked closure text, 5,152 B portable bss + product instances), the
 emulated platform (8,100 B linked text, 148,384 B device state), the harness (9,737 B text,
 44,144 B state) and the C library. The tables below are the retired framing; the numbers in
 them must not be used for a fit decision.
@@ -51,9 +51,9 @@ framing; the measured requirements are:
 | PPM job, `w=3596` | **271,304 B**; with session 280,968 B | same |
 | CR2 job, `w=3596` (30D fixture) | **295,832 B**; with session 305,496 B | same |
 | PPM job, `w=8192` (largest accepted) | **611,288 B**; with session 620,952 B | same |
-| Product static state | 5,132 B closure bss + 7,508 B instances = **12,640 B** | linked attribution |
-| Product code (linked closure) | **104,568 B** text, 0 B data | `arm_alpha_build.py` |
-| Worst static stack chain | **2,160 B** lower bound (platform/libc frames excluded) | `.su` + call graph |
+| Product static state | 5,152 B portable bss + product instances = **12,760 B** | linked attribution |
+| Product code (linked closure) | **103,680 B** text, 0 B data | `arm_alpha_build.py` |
+| Worst static stack chain | **2,168 B** lower bound (platform/libc frames excluded) | `.su` + call graph |
 | Emulated platform (never ships) | 8,100 B text, **148,384 B** device state | memory attribution |
 | Harness (never ships) | 9,737 B text, 44,144 B state | memory attribution |
 

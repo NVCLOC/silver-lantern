@@ -184,8 +184,8 @@ nothing about whether the camera can supply them.
 > **Measured 2026-12-01 (`perf/resource-budget-sl020-023`, `docs/OFFLINE_RESOURCES.md`).** All
 > figures re-measured through the real runtime over the SIMULATED platform, including the
 > 8192-wide maximum the note above left open: 611,288 B per PPM job, 620,952 B with the
-> session. The worst static stack chain is 2,160 B (a lower bound: platform and libc frames
-> are excluded), and the product's static state is 5,132 B closure bss plus 7,508 B of
+> session. The worst static stack chain is 2,168 B (a lower bound: platform and libc frames
+> are excluded), and the product's static state is 5,152 B portable bss plus product state of
 > instances. These are requirements to be granted; the absence of any grant in normal
 > operation (section 4, R-24/R-28) is unchanged.
 

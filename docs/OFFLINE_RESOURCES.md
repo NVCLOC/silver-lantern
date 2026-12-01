@@ -1,5 +1,13 @@
 # Offline resource budget — the portable application
 
+> **Integration note (2026-12-01, `integration/accepted-baseline-9c41`).** The tables in
+> this document are the record of the resource-budget branch at `f06d11e`. The integrated
+> baseline re-ran `tools/resource_report.py` after storage, lifetime, dependency-closure and
+> acceptance merged; the regenerated machine report is `docs/OFFLINE_RESOURCE_REPORT.json`,
+> and the current headline figures (closure 103,680 B, menu-only 54,029 B, photographic
+> 82,951 B, stack chain 2,168 B, static 12,760 B, CR2 peak 305,496 B) are in
+> `VERIFICATION.md`, `RISK_REGISTER.md` R-24/R-28 and `PROJECT_STATE.md`.
+
 **Status:** `[SRC]` `[HOST]` `[RE]` only. No camera execution, no deployment, no firmware
 change. **Date:** 2026-12-01. **Baseline:** `6728c57`, branch
 `perf/resource-budget-sl020-023`, isolated worktree. **Tool:** `tools/resource_report.py`
