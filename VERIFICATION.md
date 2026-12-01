@@ -2151,12 +2151,12 @@ integrated from `fix/runtime-lifetime-sl015-018-4b97`. No code was taken on this
 | runtime `make coexist` / `coexist-controls` / `normal-input` | PASS / 5/5 rejected / PASS |
 | GUI `make test` / `controls` | 279 + 661 passed; 14/14 mutants rejected |
 | engine `make test` | 158 + 654 + 392 + 16 passed; 0 failed |
-| `arm_alpha` `make check` | 82 checks, 0 failures; ARM == host for both artifacts (clean-tree run) |
+| `arm_alpha` `make check` / `make controls` | 82 checks, 0 failures; 17/17 controls rejected; ARM == host for both artifacts. Run from a `git archive` of `6728c57`; artifacts hash to the release record (`bc7a4af2…`, `ae54b828…`) |
 | static | `python3 -m compileall -q tools` OK; `bash -n` OK on every script; no conflict markers; six release-record hashes match `SHA256SUMS` |
 
-`arm_alpha controls`, the offline FIR release pipeline and the firmware RE checks were not
-re-run here (they need the ARM control harness path, the operator's 1.0.6 files or git-ignored
-firmware dumps). Their `6728c57` records stand and none is re-claimed.
+The offline FIR release pipeline and the firmware RE checks were not re-run here (they need the
+operator's 1.0.6 files or git-ignored firmware dumps). Their `6728c57` records stand and none is
+re-claimed.
 
 ### Self-review: audit reconciliation (AGENTS.md checklist)
 

@@ -26,7 +26,7 @@ P0 = camera readiness blocker or integrity risk; P1 = integration/reliability/ve
 | SL-004 | P1 RESOLVED (this branch) | Contract v0.2 and the integration queue diverged; the queue still cited v0.1. | **Fixed:** `runtime/sl_contract.h` (major 0, minor 2) is the one versioned contract and the normative interface; `docs/handover/PLATFORM_CONTRACT_V2.md` is its design rationale (the header wins on names), and the v0.1 `docs/PLATFORM_CONTRACT.md` is marked superseded and non-normative with a v0.1→v0.2 mapping. `docs/INTEGRATION_QUEUE.md` no longer asks for a v0.2 review or lists v0.1 as current. Gates that hold it: version check `runtime/sl_runtime.c:548`, capability/format check `:552–563`, capability structure-size checks `runtime/test_30d.c:171,210`, contract-field completeness `tools/arm_alpha_build.py:398`. |
 | SL-005 | P1 RESOLVED (this branch) | Risk IDs collided across branches. | **Reconciled:** one unique `R-nn` sequence through R-43, identifier namespaces separated (risk `R-nn` vs milestone `Rn`, recovery `B-Rn`, coexistence facts `Kn`, audit `SL-nnn`), and a cross-reference map covering every branch renumbering, including 334ce91's R-41/R-42 → R-42/R-43 (`RISK_REGISTER.md`). |
 | SL-006 | P1 RESOLVED (this branch) | Roadmap and photography freeze manifests lagged current code. | **Reconciled with base 6728c57:** 82 checks and 17/17 controls (not 66/10) in `ROADMAP.md`, `PROJECT_STATE.md` and `docs/CAPABILITIES.md`; `docs/PHOTOGRAPHY_STATE.md` now records the 37-file freeze surface and contract v0.2 (was 35 files and v0.1); the duplicated PROJECT_STATE block is removed; `docs/PHOTOGRAPHY_FREEZE.sha256` verifies with 0 drift (37/37); `release/arm/v0.1.0-alpha` records hash to their own `SHA256SUMS` (BUDGETS/BUILD_INFO/MANIFEST plus LICENSE, THIRD_PARTY_LICENSES.md, VERSION). |
-| SL-007 | P1 RESOLVED (this branch; scope in appendix D) | No complete independent clean-tree audit by the reviewer. | **Done:** 454 tracked files inventoried by area, clean worktree at the base commit, static checks (Python `compileall`, `bash -n` on every script, conflict-marker scan, release-record hash check) and the host regression suites plus controls re-run (appendix D). No new issue was reproduced. The `arm_alpha`, FIR-release and firmware RE gates were not re-run here and are recorded as not run. |
+| SL-007 | P1 RESOLVED (this branch; scope in appendix D) | No complete independent clean-tree audit by the reviewer. | **Done:** 454 tracked files inventoried by area, clean worktree at the base commit, static checks (Python `compileall`, `bash -n` on every script, conflict-marker scan, release-record hash check) and the host regression suites plus controls re-run, including the `arm_alpha` gates from a `git archive` of the base (appendix D). No new issue was reproduced. The FIR-release and firmware RE gates were not re-run here (external inputs) and are recorded as not run. |
 
 ## B. Startup and recovery evidence
 
@@ -144,11 +144,13 @@ VERSION).
 26/26, 15/15 mutants rejected; `make coexist` PASS and `make coexist-controls` 5/5;
 `make normal-input` PASS. GUI `make test` 279 + 661 passed, `make controls` 14/14. Engine
 `make test` 158 + 654 + 392 + 16 passed, 0 failed. `arm_alpha` `make check` 82 checks, 0
-failures, ARM == host for both artifacts.
+failures, `make controls` 17/17 rejected, ARM == host for both artifacts; these two gates ran
+from a `git archive` of `6728c57` in a scratch directory, so they exercise exactly the base
+commit (the artifacts hash to the release record: `bc7a4af2…`, `ae54b828…`).
 
-**Not run.** `arm_alpha controls`, the offline FIR release pipeline and the firmware RE checks
-(they need the ARM control harness path, the operator's 1.0.6 files or git-ignored firmware
-dumps). Their `6728c57` records stand; nothing is re-claimed here.
+**Not run.** The offline FIR release pipeline and the firmware RE checks (they need the
+operator's 1.0.6 files or git-ignored firmware dumps). Their `6728c57` records stand; nothing is
+re-claimed here.
 
 **Newly reproduced issues: none.** Candidates above remain candidates until a reproducer exists;
 no row was promoted or deleted.
