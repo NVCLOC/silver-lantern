@@ -7,25 +7,53 @@
 #define BASE(c) (((sl_cx_t *)(c))->base)
 
 static sl_contract_version_t fw_version(void *c) { return BASE(c)->contract_version(BASE(c)->ctx); }
-static void fw_caps(void *c, SlCapabilitySet *o) { BASE(c)->get_capabilities(BASE(c)->ctx, o); }
+static void fw_caps(void *c, SlCapabilitySet *o) {
+    BASE(c)->get_capabilities(BASE(c)->ctx, o);
+    /* Concurrent mode withholds storage. Canon's SRec_Cf writes the card at priority 25 and
+     * shares no file-level lock with SL; a job that opened an output could be interrupted by a
+     * shot, and a power cut could leave a half-written file. Until an interlock is proven, the
+     * policy reports no file API at all (R-29). The sequential/updater context has none either
+     * (R-23). */
+    o->flags &= ~(SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK |
+                  SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC);
+    o->storage_flags &= ~(SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
+                          SL_STORAGE_WRITE_SAFE | SL_STORAGE_ATOMIC_RENAME);
+    o->max_path_bytes = 0;
+}
 static sl_status_t fw_arena_init(void *c, SlArena *a, size_t n, SlAllocClass k) { return BASE(c)->arena_init(BASE(c)->ctx, a, n, k); }
 static void fw_arena_release(void *c, SlArena *a) { BASE(c)->arena_release(BASE(c)->ctx, a); }
-static sl_file_t fw_open(void *c, const char *p, SlFileMode m) { return BASE(c)->file_open(BASE(c)->ctx, p, m); }
-static sl_status_t fw_close(void *c, sl_file_t f) { return BASE(c)->file_close(BASE(c)->ctx, f); }
-static sl_status_t fw_read(void *c, sl_file_t f, void *b, size_t n, size_t *r) { return BASE(c)->file_read(BASE(c)->ctx, f, b, n, r); }
-static sl_status_t fw_write(void *c, sl_file_t f, const void *b, size_t n, size_t *w) { return BASE(c)->file_write(BASE(c)->ctx, f, b, n, w); }
-static sl_status_t fw_read_at(void *c, sl_file_t f, uint64_t o, void *b, size_t n, size_t *r) { return BASE(c)->file_read_at(BASE(c)->ctx, f, o, b, n, r); }
-static sl_status_t fw_sync(void *c, sl_file_t f) { return BASE(c)->file_sync(BASE(c)->ctx, f); }
-static sl_status_t fw_exists(void *c, const char *p) { return BASE(c)->file_exists(BASE(c)->ctx, p); }
-static sl_status_t fw_remove(void *c, const char *p) { return BASE(c)->file_remove(BASE(c)->ctx, p); }
+
+/* Every file entry point refuses without touching the base platform, so a caller that ignores
+ * the capability set still cannot reach Canon's card. */
+#define FW_REFUSE(c, body) do { ((sl_cx_t *)(c))->storage_refused++; body; return SL_ERR_UNSUPPORTED; } while (0)
+static sl_file_t fw_open(void *c, const char *p, SlFileMode m) { (void)p; (void)m; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_close(void *c, sl_file_t f) { (void)f; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_read(void *c, sl_file_t f, void *b, size_t n, size_t *r) { (void)f; (void)b; (void)n; if (r) *r = 0; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_write(void *c, sl_file_t f, const void *b, size_t n, size_t *w) { (void)f; (void)b; (void)n; if (w) *w = 0; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_read_at(void *c, sl_file_t f, uint64_t o, void *b, size_t n, size_t *r) { (void)f; (void)o; (void)b; (void)n; if (r) *r = 0; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_sync(void *c, sl_file_t f) { (void)f; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_exists(void *c, const char *p) { (void)p; FW_REFUSE(c, (void)0); }
+static sl_status_t fw_remove(void *c, const char *p) { (void)p; FW_REFUSE(c, (void)0); }
 static void fw_log(void *c, const char *m) { BASE(c)->log(BASE(c)->ctx, m); }
 
-/* SL draws only while it owns the LCD; checked per row, so a preempting Canon event stops
- * SL's drawing within one row. */
+/* SL draws only while it owns the LCD. Canon's GUI task (priority 24) preempts SL (30) at any
+ * instruction, so the check is per row, not per call: a multi-row rect is split and the epoch
+ * is re-read before every row. An event that lands inside one base call can still leave that
+ * one row in flight; the next row is refused. */
 static sl_status_t cx_present(void *c, const SlFrame *f, int x, int y, int w, int h) {
     sl_cx_t *cx = (sl_cx_t *)c;
+    unsigned epoch = cx->revoke_epoch;
     if (cx->state != SL_CX_FOREGROUND || cx->shooting) { cx->refused_presents++; return SL_ERR_BUSY; }
-    return cx->base->display_present_rect(cx->base->ctx, f, x, y, w, h);
+    for (int row = 0; row < h; row++) {
+        sl_status_t st;
+        if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->revoke_epoch != epoch) {
+            cx->refused_presents++;
+            return SL_ERR_BUSY;
+        }
+        st = cx->base->display_present_rect(cx->base->ctx, f, x, y + row, w, 1);
+        if (st != SL_OK) return st;
+    }
+    return SL_OK;
 }
 
 /* SL's runtime sees only the keys MainCtrl handed over (sl_cx_filter_key). */
@@ -54,9 +82,10 @@ void sl_cx_init(sl_cx_t *cx, const sl_platform_t *pf) {
 void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
     sl_cx_state_t s = cx->state;
     if (s == SL_CX_STOPPED) return;
+    cx->revoke_epoch++;                                /* invalidates an in-flight row */
     switch (ev) {
     case SL_CX_EV_CANON_READY:
-        if (s == SL_CX_WAIT_CANON) cx->state = SL_CX_BACKGROUND;
+        if (s == SL_CX_WAIT_CANON) cx->state = cx->shooting ? SL_CX_YIELD : SL_CX_BACKGROUND;
         break;
     case SL_CX_EV_TOGGLE:
         if (s == SL_CX_BACKGROUND && !cx->shooting && !cx->power_off) cx->state = SL_CX_FOREGROUND;
@@ -67,7 +96,8 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
         break;
     case SL_CX_EV_SHOOT_BEGIN:
         cx->shooting = 1;
-        if (s == SL_CX_BACKGROUND || s == SL_CX_FOREGROUND) cx->state = SL_CX_YIELD;
+        if (s == SL_CX_BACKGROUND || s == SL_CX_FOREGROUND || s == SL_CX_WAIT_CANON)
+            cx->state = SL_CX_YIELD;
         break;
     case SL_CX_EV_SHOOT_END:
         cx->shooting = 0;
@@ -79,9 +109,26 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
     }
 }
 
+int sl_cx_power_off(sl_cx_t *cx) {
+    if (!cx || cx->state == SL_CX_STOPPED) return -1;
+    cx->power_off = 1;
+    cx->revoke_epoch++;
+    /* Storage is withheld in concurrent mode, so shutdown closes no file and writes no card,
+     * including while Canon is recording. The arena is the only resource left to release. */
+    if (cx->rt.running) sl_rt_shutdown(&cx->rt);
+    cx->state = SL_CX_STOPPED;
+    return 0;
+}
+
 int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
     if (ev == SL_INPUT_SHUTTER_HALF || ev == SL_INPUT_SHUTTER_FULL) {
-        sl_cx_notify(cx, SL_CX_EV_SHOOT_BEGIN);   /* photography first, always */
+        /* Photography first: Canon keeps the key. SL gives up the screen but does not invent
+         * a capture, because capture begins in Canon's SCap task, not in this key path (K10).
+         * A half press that is released without a shot therefore cannot wedge SL in YIELD. */
+        if (cx->state == SL_CX_FOREGROUND) {
+            cx->revoke_epoch++;
+            cx->state = SL_CX_BACKGROUND;
+        }
         cx->passed++;
         return 0;
     }
@@ -98,6 +145,7 @@ int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
             cx->consumed++;
             return 1;
         default:
+            cx->revoke_epoch++;
             cx->state = SL_CX_BACKGROUND;          /* Canon's key: Canon's screen */
             break;
         }
@@ -109,12 +157,8 @@ int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
 int sl_cx_iterate(sl_cx_t *cx) {
     sl_status_t st;
     if (cx->state == SL_CX_STOPPED) return -1;
-    if (cx->power_off) {
-        if (cx->rt.running) {
-            if (cx->shooting) cx->rt.cfg_dirty = 0;   /* no card write while Canon records */
-            sl_rt_shutdown(&cx->rt);
-        }
-        cx->state = SL_CX_STOPPED;
+    if (cx->power_off) {                               /* fallback if the sync entry was missed */
+        sl_cx_power_off(cx);
         return -1;
     }
     if (cx->shooting) return SL_CX_IDLE_PERIOD_MS;    /* YIELD: touch nothing */
@@ -132,7 +176,7 @@ int sl_cx_iterate(sl_cx_t *cx) {
         if ((st = sl_rt_step(&cx->rt)) != SL_OK) cx->last = st;
         return SL_CX_FG_PERIOD_MS;
     case SL_CX_BACKGROUND:
-        if (cx->rt.running) sl_rt_shutdown(&cx->rt);  /* saves SL's settings, Canon idle */
+        if (cx->rt.running) sl_rt_shutdown(&cx->rt);  /* releases the session arena */
         return SL_CX_IDLE_PERIOD_MS;
     default:
         return SL_CX_IDLE_PERIOD_MS;                  /* WAIT_CANON: Canon still starting */

@@ -6,17 +6,29 @@
  *
  *   WAIT_CANON --CANON_READY--> BACKGROUND --TOGGLE--> FOREGROUND (SL session open, SL draws)
  *        FOREGROUND --TOGGLE / Canon key / CANON_GUI--> BACKGROUND (session closed when idle)
- *        any --shutter key / SHOOT_BEGIN--> YIELD (SL does nothing) --SHOOT_END--> BACKGROUND
- *        any --POWER_OFF--> STOPPED (session closed, task exits)
+ *        any --SHOOT_BEGIN (from Canon's capture task)--> YIELD --SHOOT_END--> BACKGROUND
+ *        any --POWER_OFF--> STOPPED, synchronously: sl_cx_power_off is called from Canon's
+ *                         0x5C handler, which runs to completion before power is cut (K8).
  *
- * Three entry points, each for one Canon context:
+ * Entry points, each for one Canon context:
  *   sl_cx_notify / sl_cx_filter_key   Canon task context (MainCtrl's key dispatch, or the
  *                                     adapter's notification hook). O(1): no platform call, no
  *                                     lock, no wait. Never from an interrupt (R-16).
+ *   sl_cx_power_off                   Canon task context, from the MPU 0x5C handler (MainCtrl,
+ *                                     priority 21). Bounded platform calls; no wait. This is
+ *                                     the only path that can clean up before power is cut, so
+ *                                     it must run before the handler returns (K8/K9).
  *   sl_cx_iterate                     SL's own task, at SL_CX_TASK_PRIO. One bounded step, then
  *                                     the caller sleeps for the returned time.
  * Single-core preemptive scheduling is assumed (DIGIC II): the two sides share only word-sized
- * fields and a single-producer/single-consumer key ring.
+ * fields, a single-producer/single-consumer key ring and a revocation epoch that Canon bumps
+ * on every event. Canon's tasks always outrank SL, so SL can be preempted between rows but
+ * not inside a Canon handler.
+ *
+ * Shutter keys are not MPU key classes and do not reach MainCtrl's key dispatch (K10): capture
+ * begins when Canon's SCap task consumes the capture event flag, and the integration must call
+ * sl_cx_notify(SL_CX_EV_SHOOT_BEGIN/END) from that path. A shutter key, if a context ever
+ * delivers one, only returns the screen to Canon; it never fabricates a capture.
  *
  * The 30D constants below are [RE] facts from 1.0.6 that tools/coexist_check.py re-derives
  * from Canon's image and compares with this file. Status: [SRC][HOST][EMU]; there is no camera
@@ -56,22 +68,23 @@ typedef enum {
     SL_CX_EV_CANON_READY,   /* Canon's start-up finished (GUI and MainCtrl queues exist) */
     SL_CX_EV_TOGGLE,        /* the user's SL gesture: open or close SL's menu */
     SL_CX_EV_CANON_GUI,     /* Canon is about to draw (dialog, playback, card door, ...) */
-    SL_CX_EV_SHOOT_BEGIN,   /* capture started (also implied by a shutter key) */
+    SL_CX_EV_SHOOT_BEGIN,   /* Canon's capture task started a shot (K10; not a key event) */
     SL_CX_EV_SHOOT_END,     /* last image recorded; Canon idle */
-    SL_CX_EV_POWER_OFF      /* Canon is powering off */
+    SL_CX_EV_POWER_OFF      /* Canon is powering off (informational; use sl_cx_power_off) */
 } sl_cx_event_t;
 
 typedef struct {
-    sl_platform_t pf;                /* the adapter's platform with input and display gated */
+    sl_platform_t pf;                /* the adapter's platform with input/display/storage gated */
     const sl_platform_t *base;
     sl_runtime_t rt;
     volatile sl_cx_state_t state;
     volatile int shooting, power_off;
+    volatile unsigned revoke_epoch;  /* bumped by every Canon-side event (K8/K10 ordering) */
     volatile unsigned keyq_head;     /* written by filter_key only */
     unsigned keyq_tail;              /* written by iterate only */
     SlInputEvent keyq[SL_CX_KEYQ];
     sl_status_t last;                /* last runtime error, SL_OK if none */
-    unsigned long consumed, passed, dropped, refused_presents, sessions;
+    unsigned long consumed, passed, dropped, refused_presents, storage_refused, sessions;
 } sl_cx_t;
 
 /* Prepare; touches no platform service (Canon may not be up yet). */
@@ -80,9 +93,17 @@ void sl_cx_init(sl_cx_t *cx, const sl_platform_t *pf);
 /* Canon-side notification (task context, O(1)). */
 void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev);
 
+/* Synchronous power-off, called from Canon's MPU 0x5C handler before it saves settings and
+ * powers the camera off (MainCtrl, priority 21; K8/K9). Bounded platform calls, no wait:
+ * with concurrent storage withheld this closes no file and writes no card. Returns 0 when it
+ * stopped SL, -1 when SL was already stopped. sl_cx_notify(POWER_OFF) alone is not enough:
+ * MainCtrl outranks SL, so a deferred cleanup may never run before the power cut. */
+int sl_cx_power_off(sl_cx_t *cx);
+
 /* MainCtrl's key dispatch asks before Canon handles a key (task context, O(1)).
  * Returns 1 when SL takes the key (Canon must not see it), 0 to pass it to Canon.
- * Shutter keys always pass and make SL yield. */
+ * Shutter keys always pass and give the screen back; capture itself is a SHOOT_BEGIN
+ * notification from Canon's capture path, never inferred from a key. */
 int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev);
 
 /* One bounded step of SL's task. Returns the milliseconds to sleep before the next call

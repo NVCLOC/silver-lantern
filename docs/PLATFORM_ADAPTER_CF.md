@@ -80,7 +80,7 @@ carries an `sl_status_t` beside each FIO-shaped call.
 
 That is an **SL-side service boundary decision**, not a Canon fact. A camera-side body must
 derive the status (ioLib errno, `DrvMgr` state, or its own bookkeeping); that derivation is
-untraced and is tracked as R-28. The emulated body derives it exactly, so the tests describe
+untraced and is tracked as R-31. The emulated body derives it exactly, so the tests describe
 the contract, not Canon's errno.
 
 Statuses the adapter itself produces: `SL_ERR_INVALID_ARG` (bad name/handle/args, offset
@@ -224,10 +224,10 @@ text 108 310 B, data 4 B, bss 5 136 B, SHA-256 `3d73c9d4…81a10d`; `runtime_dem
   called from the updater (its RAM globals overlap the flasher `.bss`), and no SL code runs
   alongside the main firmware. This adapter is ready for such a context; it does not create
   one.
-- **Status derivation is untraced (R-28).** Canon's wrappers return −1; the SL status beside
+- **Status derivation is untraced (R-31).** Canon's wrappers return −1; the SL status beside
   each call is a boundary design. A camera body must map errno/`DrvMgr` state, and that
   mapping has to be measured before any camera claim.
-- **Root provisioning, case and length rules (R-28).** Whether `A:/SL/` can be provisioned
+- **Root provisioning, case and length rules (R-31).** Whether `A:/SL/` can be provisioned
   from Canon's DCF/catalog layer without a directory-create call, whether catFs folds case,
   and whether the name budget fits the card's LFN rules are all untraced. The adapter refuses
   a bare `A:/` root on purpose.

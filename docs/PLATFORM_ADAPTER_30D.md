@@ -164,4 +164,4 @@ mismatch, too-small reserve, empty reserve, absent card.
   firmware, and the updater has no filesystem. The runtime therefore runs configuration-free
   and refuses develop jobs in the updater context; over the emulated card it persists
   configuration and develops PPM/CR2 (`docs/PLATFORM_ADAPTER_CF.md`). The service's error
-  status derivation and the `A:/SL/` root provisioning are untraced (R-28).
+  status derivation and the `A:/SL/` root provisioning are untraced (R-31).

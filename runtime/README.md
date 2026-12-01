@@ -100,24 +100,33 @@ service's status derivation and any on-camera RAM budget remain open (R-24, R-26
 `sl_coexist.c` is the guest policy for running next to Canon's own tasks: when SL may touch
 the platform, who owns the LCD, which keys SL may take, and what SL does while Canon shoots or
 powers off. It wraps any `sl_platform_t` — the 30D adapter or the simulator — and gates the
-display and the input queue.
+display, the input queue and storage.
 
 | State | SL | LCD |
 |---|---|---|
 | `WAIT_CANON` | touches nothing until Canon's start-up finished | Canon |
-| `BACKGROUND` | session closed (settings saved), idles | Canon |
+| `BACKGROUND` | session closed (arena released), idles | Canon |
 | `FOREGROUND` | one runtime step per 20 ms | SL |
-| `YIELD` | one no-op step per 100 ms while Canon shoots | Canon |
+| `YIELD` | one no-op step per 100 ms while Canon's capture task works | Canon |
 | `STOPPED` | task exits | Canon |
 
-`MainCtrl` asks `sl_cx_filter_key` before Canon handles a key: shutter keys always pass and
-make SL yield, navigation keys go to SL only while it owns the screen, and any other key gives
-the screen back. All constants come from Canon's 1.0.6 image and are re-derived by
-`tools/coexist_check.py` (8 facts, 12 controls).
+`MainCtrl` asks `sl_cx_filter_key` before Canon handles a key: shutter keys always pass and give
+the screen back, navigation keys go to SL only while it owns the screen, and any other key
+returns it. **Capture is not a key**: `SCap_Power` consumes `CaptureEventFlag` (K10), so the
+integration calls `sl_cx_notify(SL_CX_EV_SHOOT_BEGIN/END)` from that path. **Power-off is
+synchronous**: `sl_cx_power_off` is called from `MainCtrl`'s MPU `0x5C` handler (K8/K9), because
+SL at priority 30 cannot run while that handler runs and the power is cut at its end.
+
+The runtime sees a gated platform: display is per-row and epoch-checked, input only contains
+the keys `MainCtrl` handed over, and every file entry point refuses (`SL_ERR_UNSUPPORTED`) with
+all file capabilities cleared. Concurrent storage waits for a file/card interlock with
+`SRec_Cf` (R-29); settings and develop jobs are not claimed in this mode. All constants come
+from Canon's 1.0.6 image and are re-derived by `tools/coexist_check.py` (11 facts, 19 controls).
 
 ```
-make coexist          # lifecycle emulation next to modelled Canon tasks (26 checks)
-make coexist-arm-run  # the same test built armv5te, under qemu-arm
+make coexist           # lifecycle emulation next to modelled Canon tasks
+make coexist-controls  # five policy mutants must fail it
+make coexist-arm-run   # the same test built armv5te, under qemu-arm
 ```
 
 Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITECTURE.md`.
@@ -140,10 +149,10 @@ define (R-14, R-20), there is no loader, and the task costs are placeholders (R-
 - **libc:** `make arm` fails if `sl_runtime.o`, `sl_cr2src.o`, `sl_30d.o` or `sl_fio.o` reference
   anything beyond `sl_*`, `mem*`, `strlen/strcmp`, `(v)snprintf` and compiler helpers. This means
   no file I/O and no allocator.
-- **Storage:** when the storage capabilities are clear (the updater context, R-23), the runtime
-  makes no file calls. Configuration falls back to defaults, and save and jobs return
-  `SL_ERR_UNSUPPORTED`. With a mounted filesystem, config, profiles, outputs and RAW reads go
-  through `sl_fio` in 4 KB-bounded calls.
+- **Storage:** when the storage capabilities are clear (the updater context R-23, and the
+  concurrent coexistence policy R-29), the runtime makes no file calls. Configuration falls
+  back to defaults, and save and jobs return `SL_ERR_UNSUPPORTED`. With a mounted filesystem,
+  config, profiles, outputs and RAW reads go through `sl_fio` in 4 KB-bounded calls.
 
 ## Build and run (WSL)
 
@@ -153,6 +162,7 @@ define (R-14, R-20), there is no loader, and the task costs are placeholders (R-
     make arm        # libslruntime.a + runtime_demo.elf + the adapter objects; stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
     make coexist    # SL's task next to modelled Canon tasks; lifecycle, timing and shutdown checks
+    make coexist-controls  # five policy mutants must fail the coexistence test
 
 `demo` and `arm-run` also take `SL_TEST_CR2`, which adds a RAW job. Private CR2 files stay
 outside Git (under `artifacts/`).

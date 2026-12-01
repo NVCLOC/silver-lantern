@@ -63,7 +63,7 @@ card the runtime loads profiles and configuration from the card, saves settings 
 dual-slot protocol and writes JPEGs; genuine CR2 rows decode through the card in 4 KB windows.
 272 adapter checks, 18/18 file-adapter controls. No normal-operation SL context exists (R-23),
 and the service-status derivation, `A:/SL/` provisioning and Canon-side locking are untraced
-(R-28). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
+(R-31). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
 
 **2026-12-01, emulated GUI coexistence `[SRC]` `[HOST]`:** `gui/sl_gui_coexist.c`
 arbitrates one display owner between a stand-in stock menu/shooting state and the portable
@@ -72,6 +72,16 @@ stock cursor; MENU and shutter controls always reclaim the display; a guest faul
 it. Stock input/state and shooting state are compared across sessions. 636 checks, 9/9
 negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
 BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
+
+**2026-12-01, guest-coexistence policy audited against the 1.0.6 image `[RE]` `[SRC]` `[HOST]`
+`[EMU]`:** `runtime/sl_coexist.[ch]` now follows the power switch as MPU class `0x5C` into
+`MainCtrl`'s synchronous handler (K8/K9; cleanup runs inside it, not in a deferred SL task),
+takes capture priority from the `CaptureEventFlag`/SCap path rather than an MPU key (K10), and
+withholds storage because no file/card interlock with `SRec_Cf` exists (R-29). Display presents
+are split per row with a revocation epoch. `tools/coexist_check.py` re-derives 11 facts with
+19 word-level controls; `make coexist` 37 checks, `make coexist-controls` 5/5 mutants rejected;
+ARM run identical. No camera claim; U05 stays BLOCKED. Details:
+`docs/COEXISTENCE_ARCHITECTURE.md`.
 
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native

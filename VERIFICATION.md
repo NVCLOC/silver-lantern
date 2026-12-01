@@ -1069,42 +1069,52 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-24 (no measured camera RAM/code/stack context), R-26 (nibble-to-colour mapping and
 GUI context lifetime unproven), R-23 (no storage), R-17 (MENU code unknown).
 
-## Coexistence with Canon's 30D tasks (2026-12-01): architecture and lifecycle emulation
+## Coexistence with Canon's 30D tasks (2026-12-01, audited): architecture and lifecycle emulation
 
-Method and scope: untime/sl_coexist.[ch] implements the guest policy of
-docs/COEXISTENCE_ARCHITECTURE.md over the portable runtime;
-untime/test_coexist.c runs that policy next to a model of Canon's task set in a 1 ms
-priority-preemptive scheduler; 	ools/coexist_check.py re-derives every constant from Canon's
-1.0.6 MAIN_FIRMWARE. No camera access, no firmware change, no deployment, no write of any
-kind. Everything below is [RE], [SRC], [HOST] and, for the ARM run, [EMU].
+Method and scope: `runtime/sl_coexist.[ch]` implements the guest policy of
+`docs/COEXISTENCE_ARCHITECTURE.md` over the portable runtime; `runtime/test_coexist.c` runs
+that policy next to a model of Canon's task set in a 1 ms priority-preemptive scheduler;
+`tools/coexist_check.py` re-derives every constant from Canon's 1.0.6 `MAIN_FIRMWARE`. No
+camera access, no firmware change, no deployment, no write of any kind. Everything below is
+`[RE]`, `[SRC]`, `[HOST]` and, for the ARM run, `[EMU]`.
+
+The audit added three facts the earlier policy assumed without evidence: the power-switch path
+(K8/K9), capture as an event flag rather than an MPU key (K10), and the absence of a
+file-level interlock with `SRec_Cf` (R-29). It removed the unsupported shutter-key capture
+path, made power cleanup synchronous inside Canon's `0x5C` handler, split display presents per
+row with a revocation epoch, and withheld storage in concurrent mode.
 
 | Claim | How verified | Tag |
 |---|---|---|
-| Start-up order, task priorities, queue depth, watchdog period, key path and GUI queue used by the policy are facts of the 1.0.6 image, and the header matches them | 	ools/coexist_check.py: 8/8 facts (K1–K7, P) and 12/12 one-word controls rejected, RESULT: PASS | [RE] |
-| SL touches no platform service before Canon's start-up finished, and no display, file or runtime step while Canon exposes, develops or records | 	est_coexist V1/V2: early_calls == 0, shoot_io == 0, shoot_steps == 0 | [SRC] [HOST] |
-| Canon never draws while SL owns the LCD and SL never draws after Canon took it back; the display gate is checked per call and refuses otherwise | V3: ad_draws == 0, canon_drew_over_sl == 0, present_calls > 0; policy unit check that a refused present touches nothing | [SRC] [HOST] |
-| Every shutter key reaches Canon and MainMessQueue never overflows | V4: 8 keys passed to Canon, sserts == 0; a full 16-key SL ring drops 4 keys without touching Canon's queue | [SRC] [HOST] |
-| Photography is not delayed: 4 shots complete at the baseline times with SL resident | V5 same_shots(guest, base); the priority-20 control changes Canon's timing, so the comparison can fail | [SRC] [HOST] |
-| The watchdog and PowerMgr are not delayed beyond one SL step | V6: watchdog gap 1216 ms both runs; PowerMgr 1336 ms with SL against 1347 ms baseline | [SRC] [HOST] |
-| Power-off ends SL in bounded time with no arena, no open file and no card write while Canon records | V7: stopped 223 ms after the switch (deadline 300), renas_live == 0, open_files == 0; the 4th shot completes, then SL exits from YIELD | [SRC] [HOST] |
-| The lifecycle visits the expected states and settings survive a session | V8: 10-state trace equal to the expected list; SLCFG.A written, SLCFG.B (the live slot) untouched | [SRC] [HOST] |
-| The same lifecycle test passes built for the target | make coexist-arm-run: armv5te soft-float, 26/26 checks, identical trace, under qemu-arm | [EMU] |
+| Start-up order, task priorities, queue depth, watchdog period, key path, GUI queue, power dispatch, capture event flag and capture-trigger poll used by the policy are facts of the 1.0.6 image, and the header matches them | `tools/coexist_check.py`: 11/11 facts (K1–K10, P) and 19/19 one-word controls rejected, `RESULT: PASS` | `[RE]` |
+| SL touches no platform service before its task exists / Canon's start-up finished, and no display, file or runtime step while Canon exposes, develops or records | `test_coexist` V1/V2: `early_calls == 0`, `shoot_io == 0`, `shoot_steps == 0`; SL's task is created only at `CANON_READY` | `[SRC]` `[HOST]` |
+| Canon never draws while SL owns the LCD and SL never draws after Canon took it back; a multi-row present is split and re-checked per row/epoch | V3: `bad_draws == 0`, `canon_drew_over_sl == 0`, `present_calls > 0`; a unit check revokes the display after row 2 of 3 and gets `SL_ERR_BUSY` with exactly two base calls | `[SRC]` `[HOST]` |
+| Every shutter press reaches Canon and `MainMessQueue` never overflows; capture starts from Canon's task, not a key | V4: 8 keys passed to Canon, 4 presses requested, 3 shots recorded + 1 in Canon's chain at the cut, `asserts == 0`; a half press alone leaves `shooting == 0` and state `BACKGROUND` | `[SRC]` `[HOST]` |
+| Photography is not delayed: shot times equal the baseline | V5 `same_shots(guest, base)`; the priority-20 control changes Canon's timing, so the comparison can fail | `[SRC]` `[HOST]` |
+| The watchdog and PowerMgr are not delayed beyond one SL step | V6: watchdog gap 1195 ms both runs; PowerMgr 1195 ms with SL against 1198 ms baseline | `[SRC]` `[HOST]` |
+| Power-off is handled synchronously inside Canon's `0x5C` handler, before the cut, with no arena, no open file and no card write while Canon records | V7: `sl_cx_power_off` at +0 ms, cut at +250 ms (modelled handler), `arenas_live == 0`, `open_files == 0`; the deferred-cleanup control leaves `stopped_at` unset and is rejected | `[SRC]` `[HOST]` |
+| The lifecycle visits the expected states in order | V8: 12-state trace equal to the expected list | `[SRC]` `[HOST]` |
+| Concurrent storage is withheld: no config or job file is created, and every file entry point refuses without reaching the base platform | V9/V10: job request returns `SL_ERR_UNSUPPORTED`, no `SLCFG.*` exists, `file_calls == 0`; a unit `file_open` returns `SL_ERR_UNSUPPORTED` with `storage_refused == 1` | `[SRC]` `[HOST]` |
+| The same lifecycle test passes built for the target | `make coexist-arm-run`: armv5te soft-float, 37/37 checks, identical trace, under `qemu-arm` | `[EMU]` |
 
-Commands (WSL, untime/):
+Commands (WSL, `runtime/`):
 
-- make coexist: 26 passed, 0 failed.
-- make coexist-arm-run: 26 passed, 0 failed under qemu-arm -cpu arm926.
-- make test: 	est_runtime 224, 	est_30d 188, 0 failed. make controls: 11/11 runtime and
+- `make coexist`: 37 passed, 0 failed.
+- `make coexist-controls`: 5/5 policy mutants rejected (display gate, capture gate, storage
+  gate, power cleanup, shutter key).
+- `make coexist-arm-run`: 37 passed, 0 failed under `qemu-arm -cpu arm926`.
+- `make test`: `test_runtime` 224, `test_30d` 188, 0 failed. `make controls`: 11/11 runtime and
   12/12 adapter mutants rejected.
-- make arm: armv5te build with sl_coexist.o in libslruntime.a; stack gate OK (worst frame
-  920 B, unchanged), libc gate OK; libslruntime.a text 105390.
-- python3 tools/coexist_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_coexist.h: RESULT: PASS
-  (8/8 facts, 12/12 controls rejected).
+- `make arm`: armv5te build with `sl_coexist.o` in `libslruntime.a`; stack gate OK (worst frame
+  920 B, unchanged), libc gate OK; `libslruntime.a` text 105742.
+- `python3 tools/coexist_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_coexist.h`:
+  `RESULT: PASS` (11/11 facts, 19/19 controls rejected).
 - Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009,
-  qemu-arm. Hashes: sl_coexist.c 7920296…9d48, sl_coexist.h d1584e5e…68f0,
-  	est_coexist.c 2cd9f371…07d7, coexist_check.py 3f6389ef…4704;
-  uild/host/test_coexist 8adc3f6…930e, uild/arm/test_coexist.elf 5bc57c3c…1d0c,
-  uild/arm/libslruntime.a 647b5a6d…0270.
+  qemu-arm. Hashes: `sl_coexist.c` `d6e48322…1483`, `sl_coexist.h` `4ac32836…b03f`,
+  `test_coexist.c` `b31c3598…08a7`, `controls_coexist.sh` `94f7e120…b130`,
+  `coexist_check.py` `5f829912…1d76`; `build/host/test_coexist` `4703f3df…56cc`,
+  `build/arm/test_coexist.elf` `83056e26…edee`, `build/arm/libslruntime.a`
+  `cfa673df…5c54`.
 
 ### Self-review: coexistence architecture (2026-12-01)
 
@@ -1112,17 +1122,13 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path and start-up order are decoded from the 1.0.6 image on every run; display and key codes come from the 30D traces in §2 of the architecture. |
-| 2 | Identities and addresses traced | **Pass.** K1–K7 are CreateTask call sites, queue literals and emulated code paths, each with a one-word negative control. |
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path, start-up order, the 0x5C power dispatch (K8/K9), the capture event flag and the shutter poll (K10) are decoded from the 1.0.6 image on every run; display and key codes come from the 30D traces in §2 of the architecture. |
+| 2 | Identities and addresses traced | **Pass.** K1–K10 are CreateTask call sites, queue/table literals, event-flag addresses and emulated code paths, each with a one-word negative control. |
 | 3 | Related-model carry-over labelled | **Pass.** No other body is used; the priority order is the 30D image's, not a family assumption. |
-| 4 | Performance estimates measured or labelled | **Pass, labelled.** Task CPU costs are declared placeholders in 	est_coexist.c; only the emulation's own numbers are measured. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** Task CPU costs and the 250 ms power handler are declared placeholders in `test_coexist.c`; only the emulation's own numbers are measured. |
 | 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; nothing written to camera, card, flash or NVRAM. |
-| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, GUI model and key decoder; Canon's side is a labelled model and the platform the labelled simulator, so no tag above [HOST]/[EMU]. The priority-20 control proves the timing comparison can fail. |
-| 7 | Evidence tags | **Pass.** [RE]/[SRC]/[HOST]/[EMU] only; no [EXEC]/[FEAT]/[PHOTO]. |
-
-Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
-resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
-RAM or stack context), R-17 (MENU code unknown).
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, GUI model and key decoder; Canon's side is a labelled model and the platform the labelled simulator, so no tag above `[HOST]`/`[EMU]`. Controls: priority 20, deferred power, five policy mutants, 19 firmware-fact mutants. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
 
 ## CF filesystem adapter for normal-operation Canon FIO (2026-12-01): offline
 
@@ -1179,7 +1185,13 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 | 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real runtime, GUI, config, profile, JPEG and RAW decoder over an emulated card and a modelled service status; the card and the status channel are labelled, so no tag above `[HOST]`. |
 | 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
 
-Open: R-23 (no normal-operation SL context; the updater still has no filesystem), R-28 (the
+Open: R-23 (no normal-operation SL context; the updater still has no filesystem), R-31 (the
 service status derivation, the `A:/SL/` root provisioning, catFs case/length rules and
 Canon-side locking are untraced), R-24 (a full RAW job still exceeds the unmeasured RAM
 budget).
+
+Open: R-27 (the scheduler is a model; costs are placeholders), R-28 (the 0x5C handler's total
+duration and nested calls are unmeasured), R-29 (no file interlock, so concurrent storage is
+withheld), R-30 (the capture notification hook is an integration point), R-14/R-20 (no MPU
+session resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no
+loader, RAM or stack context), R-17 (MENU code unknown).
