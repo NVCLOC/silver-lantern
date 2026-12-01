@@ -1,6 +1,7 @@
 /* film_jpeg.c — streaming film row adapter. GPLv2. Part of Silver Lantern. */
 #include "film_jpeg.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,6 +70,7 @@ int sl_raw_develop_film_to_jpeg(const char *raw_path, const char *jpeg_path,
     sl_cr2_meta_t meta;
     sl_jpeg_encoder_t *enc;
     sl_film_row_adapter_t adapter;
+    char *tmp_path;
     int width, height, rc, ok;
 
     if (!raw_path || !jpeg_path) return -1;
@@ -78,11 +80,19 @@ int sl_raw_develop_film_to_jpeg(const char *raw_path, const char *jpeg_path,
     if (width <= 0) width = meta.width;
     height = meta.height;
 
-    enc = sl_jpeg_begin(jpeg_path, width, height, quality, NULL);
-    if (!enc) return -1;
+    tmp_path = sl_jpeg_tmp_path(jpeg_path);
+    if (!tmp_path) return -1;
+    enc = sl_jpeg_begin(tmp_path, width, height, quality, NULL);
+    if (!enc) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
 
     if (sl_film_row_adapter_init(&adapter, enc, film, width) != 0) {
         sl_jpeg_free(enc);
+        remove(tmp_path);
+        free(tmp_path);
         return -1;
     }
 
@@ -92,6 +102,12 @@ int sl_raw_develop_film_to_jpeg(const char *raw_path, const char *jpeg_path,
     sl_film_row_adapter_free(&adapter);
     sl_jpeg_free(enc);
 
-    if (rc != 0) return -1;
-    return ok ? 0 : -1;
+    /* Only a complete JPEG reaches jpeg_path; a failed develop leaves nothing behind. */
+    if (rc != 0 || !ok || rename(tmp_path, jpeg_path) != 0) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
+    free(tmp_path);
+    return 0;
 }

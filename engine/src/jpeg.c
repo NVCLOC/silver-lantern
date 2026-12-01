@@ -523,7 +523,7 @@ int sl_jpeg_test_dev_row_cb(int row, const unsigned char *rgb, int width,
     return jpeg_dev_row_cb(row, rgb, width, &u);
 }
 
-static char *sl_jpeg_tmp_path(const char *path) {
+char *sl_jpeg_tmp_path(const char *path) {
     size_t n = strlen(path);
     const char suffix[] = ".sl_tmp";
     char *tmp = (char *)malloc(n + sizeof(suffix));

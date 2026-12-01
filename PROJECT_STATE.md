@@ -24,6 +24,12 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-01, portable runtime `[SRC]` `[HOST]`:** `runtime/` adds the session lifecycle
+(init/step/shutdown) and the platform adapter interface, connecting logical input, the GUI
+model and renderer, configuration and RAW -> film -> JPEG jobs on simulated platform services.
+Init failures unwind every acquired resource; 194 host checks and 18/18 negative controls pass.
+No camera adapter exists. Details: `VERIFICATION.md`, "Portable runtime lifecycle".
+
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
 GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch

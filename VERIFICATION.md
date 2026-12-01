@@ -714,3 +714,62 @@ Existing suites still pass on this tree: engine 157/654/317/154, GUI 279, engine
 
 Open items: RAW input through the contract (v0.2 §13 gate 6), spatial film effects in jobs, and
 camera fit (R-24).
+
+## Portable runtime lifecycle and platform adapter (2026-12-01, master): offline
+
+**Scope.** `runtime/`: `sl_runtime.[ch]` (lifecycle `sl_rt_init/step/submit_develop/shutdown`
+and the platform adapter interface `sl_platform_adapter_t`) and `sl_psim.[ch]` (simulated
+platform services). The runtime connects logical input (`InputEvent`, `engine/src/platform.h`)
+to the GUI model (`gui/sl_gui_model.c`), renders through the adapter's `sl_gui_backend_t`, loads
+and saves `sl_config_t` (`engine/src/config*.c`) only when the adapter grants storage, and runs
+RAW -> film -> JPEG jobs through the streaming `sl_raw_develop_film_to_jpeg`. The simulator feeds
+30D MPU key messages through the hardware-tested decoder `payload/text/sl_input.c`. No camera
+adapter exists; no firmware was changed or deployed. `[SRC]` `[HOST]`
+
+**Engine fix.** `sl_raw_develop_film_to_jpeg` wrote straight to the final path, so a RAW that
+failed mid-stream left a partial JPEG. It now writes `<path>.sl_tmp` and renames on success, as
+`sl_raw_develop_to_jpeg` already did (`sl_jpeg_tmp_path` made public in `jpeg.h`). `[HOST]`
+
+**Host verification (`[HOST]`, WSL, 2026-12-01).** Run on HEAD `04b6562` plus only this change
+(clean export; the shared checkout had other sessions' edits in progress):
+- `runtime/test.sh` with `SL_TEST_CR2` = `SAMPLE.CR2` (SHA-256 `3dd3b017...cecc1777`): 194 checks,
+  0 failed. Covers invalid adapter, contract 0.1/1.2 refused, missing display/input caps refused,
+  each init acquisition failing in turn (alloc, display open, input open, first present) with all
+  resources released and a second shutdown a no-op, navigation matching a reference GUI model with
+  the display buffer equal to a render of the runtime's model after every event, unmapped
+  controls ignored, events per step bounded, 30D dial/SET messages reaching the GUI, settings
+  saved and restored, corrupt settings -> defaults, unwritable storage -> `SL_ERR_IO` with
+  resources released, storage refused when caps deny it even if the service answers, job queue
+  bounds, dropped jobs not run, a genuine CR2 developed with the profile chosen in the GUI
+  (byte-identical to a direct engine call with Velvia 50), and a CR2 cut mid-raw failing with no
+  output or temp file left.
+- Negative controls: 18/18 mutants rejected (resources not closed/released, no unwind, version
+  or caps unchecked, storage without caps, MENU unmapped, redraw dropped, settings not saved /
+  not marked dirty / not shown, unbounded events, full queue overwritten, film ignored by the job,
+  develop writing the final path, temp JPEG kept).
+- ARM: `sl_runtime.c` builds for armv5te; its only externals are `sl_*`, `memcpy`, `memset`,
+  `strlen`, `__aeabi_ldivmod` (no libc I/O or allocator). Stack: `run_job` 936 B, `sl_rt_init`
+  280 B, `sl_rt_shutdown` 272 B (`-Os`).
+- Engine regressions with the fix: `tests/run` 190, `test_jpeg_stream` 654, `test_film_stream`
+  317, `test_film_jpeg` 154 passed, 0 failed; `make cross` OK, `scan_jpeg_file stack OK: 592`.
+
+**Not claimed / open.** Host behaviour only. Settings are saved only at shutdown (a mid-session
+power loss loses changes). Jobs run synchronously inside `sl_rt_step`, one per step, without
+cancellation. The develop job and config persistence use the engine's stdio file code through
+adapter-resolved paths; on the camera there is no SL file access (R-23), so a camera adapter
+must leave `SL_CAP_FILE_*` clear. `run_job`'s 936 B stack has not been measured against a
+camera task.
+
+### Self-review: portable runtime lifecycle (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass.** None made. The key path reuses the decoder whose dial/SET mapping is `[FEAT]`; MENU stays unassigned as on hardware. |
+| 2 | Addresses/registers traced | **Pass.** No addresses; the runtime object has no Canon references. |
+| 3 | Related-model carry-over labeled | **Pass.** None. |
+| 4 | Performance estimates backed/labeled | **Pass.** Only measured ARM stack sizes are reported; no throughput claim. |
+| 5 | Reversibility/brick safety | **Pass.** Host only; nothing deployed or flashed. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real engine, GUI, config and decoder code, real files and a genuine CR2; the platform is simulated and labelled as such, so the evidence is `[HOST]` only. |
+| 7 | Evidence tags match evidence | **Pass.** `[SRC]` `[HOST]` only. |
+
+**Build/toolchain:** gcc 13.3.0 (Ubuntu 24.04, WSL), arm-none-eabi-gcc 13.2.1 20231009.

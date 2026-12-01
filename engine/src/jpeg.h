@@ -78,6 +78,10 @@ const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size);
 /* Free encoder and owned buffers. Safe on NULL. */
 void sl_jpeg_free(sl_jpeg_encoder_t *j);
 
+/* "<path>.sl_tmp", malloc'd (caller frees); NULL on allocation failure. Develop helpers
+ * write here and rename on success, so a failed job never leaves a partial JPEG. */
+char *sl_jpeg_tmp_path(const char *path);
+
 /* Integration helper: develop a CR2 into a JPEG. */
 int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality);
 
