@@ -10,8 +10,10 @@ prepared 2026-11-30.
 (2026-11-30, operator report). Rear dial and SET input work on hardware `[EXEC]` `[FEAT]`
 (§6), but there were intermittent freezes. The cause is identified `[RE]`: the key callback
 runs in the SIO3 interrupt, and our redraw took GUI semaphores there (§7). The fix moves all
-SL input code into Canon's message task. It is verified offline only (`[RE]` `[EMU]` `[HOST]`),
-as FIR `84d85890…4432`, and has not run on the camera. The verified SL text baseline
+SL input code into Canon's message task (tag `sl-input-task-1`, FIR `84d85890…4432`). The
+current candidate adds an on-screen measurement of that task's stack (§9). It is FIR
+`d4c272eb…5411`, verified offline only (`[RE]` `[EMU]` `[HOST]`), and has not run on the camera.
+Its physical validation procedure is §10. The verified SL text baseline
 (`sl-text-verified-1`, FIR `f8f7a27b…fd31`, blob `77debf11…73c3`) is untouched and still
 rebuilds byte-identical. `sl_text.c` is compiled unchanged into the new blob.
 
@@ -84,7 +86,9 @@ literal `0x80156C` is not touched. The client
 ![preview](evidence/sl_input_preview.png)
 
 Line 0 is the message count and the last raw message. Line 1 counts the decoded UP/DOWN/SET/BACK
-events. Line 2 is the last event and the draw count, which shows that the redraw ran.
+events. Line 2 is the last event, the draw count (which shows that the redraw ran), and `F`
+followed by the message task's never-used stack bytes in hex, or `F----` before that task exists
+or if a pointer check fails (§9).
 
 ## 3. Offline verification (runs on every package)
 
@@ -112,12 +116,20 @@ events. Line 2 is the last event and the draw count, which shows that the redraw
   `r1–r3`/`ip`/flags. Code may run only in the blob, Canon's case 7 and seven Canon entry
   points, and may write only to its stack and the blob. Executed blob instructions are checked
   for `ldrd`/`strd`/coprocessor/`svc`.
-- **Font fit:** every glyph exists, and every line fits the box.
+- **Stack readout:** a message task is laid out in emulated RAM as `taskSpawn`/`taskInit`
+  build it (§9). With 0x2C0, 0x1000 and 0 bytes used, line 2 must end `F0D40`, `F0000` and
+  `F1000`. One overwritten byte at limit+0x123 must give `F0123`. `F----` is required when the
+  base is not the TCB, the size is not 0x1000, the task object is unaligned or outside RAM, or
+  there is no task yet. The scan only reads; confinement still allows writes only to the stack
+  and the blob.
+- **Font fit:** every glyph exists, and every line shown in these runs fits the box.
 
-`tools/test_sl_input_fir.py` rejects 11 mutated builds: the case-7 word not patched, **the key
+`tools/test_sl_input_fir.py` rejects 14 mutated builds: the case-7 word not patched, **the key
 callback pointed at the blob (redraw in the ISR)**, Canon's case 7 skipped, the message read
 from the wrong frame slot, the show skipped, the flush skipped, the dial direction swapped, SET
-at `0xA7`, a dial count of 255−param, MENU guessed as `0xA0`, and variables moved into Canon RAM.
+at `0xA7`, a dial count of 255−param, MENU guessed as `0xA0`, variables moved into Canon RAM,
+and three stack-readout mutants: a scan for `0xEF` instead of the `0xEE` fill, the TCB/base check
+removed, and the size check removed.
 The verifier also rejects the real hardware-tested key-log FIR `3206788a…1990`, with "key
 callback patched: SL code would run in the ISR".
 
@@ -128,8 +140,8 @@ plus BACK ignored, direction swapped, count off by one, param not cut to a byte,
 MENU unmapped, and the second dial ignored. The ARM build check is unchanged.
 
 What this does **not** prove: that the redraw from the message task is free of freezes on the
-camera. The emulation stubs Canon's GUI and kernel, so it cannot show semaphore behaviour or
-stack depth (§7, R-16).
+camera, or how deep Canon's own GUI code goes. The emulation stubs Canon's GUI and kernel, so it
+cannot show semaphore behaviour or stack depth (§7, §9, R-16).
 
 ## 4. Hardware dependencies (open)
 
@@ -223,13 +235,13 @@ refuses `show` only to a task that is already inside a draw callback (`*0x2C54` 
 the callback call at `0x88C428` and reset to 7 after it), which the message task is not at that
 point.
 
-Residual risk (R-16, now low): the message task's default stack size is not known. Canon uses the
-same task for its own GUI update. SL frames on the redraw path total 144 B (`sl_msg` 8, then
-inside Canon's update `sl_draw` 32, render 48, line 56; `-fstack-usage`), plus Canon's GUI
-frames. That is 8 B less than the key log, which ran its redraws on the interrupt stack. Key
-messages wait in the message queue, and each produces one redraw.
+Residual risk (R-16): the stack is analysed in §9. Key messages wait in the message queue, and
+each produces one redraw.
 
-## 8. Candidate: message-task input (offline, not on the card)
+## 8. Candidate: message-task input (offline, superseded by §10)
+
+Kept as the baseline of the fix, tag `sl-input-task-1`. It rebuilds to the same blob from the
+tag.
 
 | Field | Value |
 |---|---|
@@ -238,7 +250,101 @@ messages wait in the message queue, and each produces one redraw.
 | Flasher changes | `0x801C60` `0x8019F0 → 0x904B38` (`sl_draw`), `0x806280` `0x806420 → 0x904BAC` (`sl_msg7`). `0x80156C` is unchanged (`0x805D7C`) |
 | CF card | not deployed. `E:\30D00107.FIR` still holds the key-log FIR `3206788a…1990` |
 
-The client is the same key log, so the first screen and the per-action readings are as in §5. A
-physical test should repeat §6, then add a soak: about 100 dial detents and SET presses at
-varying speed, including fast spins. Record whether any freeze occurs and the final `M`/`N`
-values (`N` should equal `M` + 1).
+Its key log is the same as §5. The physical test for the fix is now §10, run with the §10
+candidate, which adds the stack readout.
+
+## 9. Message-task stack (`[RE]`, measured on hardware by the §10 candidate)
+
+**Capacity: 4096 B.** The main task creates the message task at `0x801378` with stack size 0
+(CreateTask `0x8C1F28`). The size goes through to `0x8CC994`, which substitutes the default
+`0x8CC8D0()` = `*0x111A8`. Kernel init (`0x8C1ADC` → `0x8CC898`) sets `*0x111A8 = 0x1000`. The only
+other writer, `0x8CC8C0`, is reached only through `0x8C1B7C`, which has no calls, branches or
+literal references.
+
+**Layout and fill.** VxWorks `taskSpawn` `0x8E052C` allocates the block and places the TCB at
+`block + stackSize` (`0x8E0654`), then calls `taskInit` `0x8E009C` with `pStackBase` = the TCB
+and size 0x1000. `taskInit` stores `pStackBase` at TCB+0x78 and `pStackLimit` = base − size at
+TCB+0x7C (and +0x80). Unless option `0x100` (`VX_NO_STACK_FILL`) is set, it then fills
+`[limit, base)` with `0xEE` (`0x8E0200..0x8E0220`). Canon's wrapper passes options 0
+(`0x8CC9F8`). `taskSpawn` returns the TCB (`0x8E06A8`), and Canon's task object, `*0x1BE0`
+(stored at `0x801384`), keeps it at +0x5C (`0x8CCA34`).
+
+**Interrupts use no task stack.** The IRQ entry `0x8D6A30` saves registers on the IRQ-mode
+stack. On the first nesting level it moves the SVC `sp` to the interrupt stack `*0x12FA0` before
+running handlers. A preemption stores the task's registers in its TCB (`0x8D6B74`), not on its
+stack.
+
+**What SL adds on this stack.**
+
+| Path | SL frames live | Source |
+|---|---|---|
+| `sl_msg7` → `sl_msg` → show `0x88BAB0` | 8 B (`sl_msg`) | `-fstack-usage`; `sl_msg7` has no frame |
+| `sl_msg` → flush `0x88F6D0` → draw callback | 136 B (`sl_draw` 32 + render 48 + line 56) | `sl_msg` tail-calls flush (`pop {r4, lr}; bx r3`), so its frame is gone; render calls `sl_hex` (8) and the stack scan (inlined, no frame) only outside `sl_text_line` |
+| Canon's case 7, after `sl_msg` returns | 0 B | unchanged Canon code |
+
+So the earlier figure of 144 B was 8 B too high: flush runs at the task frame, as it does from
+Canon's own case 1 (`0x806328`). The deepest SL path calls Canon's text primitive 136 B below the
+task frame (44 B: `0x806214` push 16, `0x80621C` sub 0x1C). Canon's own dialog callback `0x8019F0`
+calls the same primitive 112 B down (push 16 + sub 0x60), so our draw path is 24 B deeper than
+the stock one at that point.
+
+**What is not bounded offline: Canon's GUI update.** The flush/show tree includes a recursive walk
+of the window list (`0x88B0E0` over `win+0x2C`, `0x88B24C` over `win+0x28`; windows are malloc'd
+at `0x88B71C`, so there is no pool limit). It also includes the kernel's semaphore code and debug
+logging (`0x8CA228` → `0x8F0444`, a 528 B frame), with about 120 indirect calls that depend on
+run-time state. An exploratory static walk, which counted those indirect calls as zero and
+assumed one window, already reached 888 B below `sl_msg`. That is a lower bound, not a bound, and
+the tool was not kept because it cannot give a sound total. So offline evidence gives capacity
+(4096 B) and the SL share (136 B), but **not** the headroom.
+
+**Measurement.** The §10 candidate's line 2 ends with `F` and the number of bytes above
+`pStackLimit` that still hold `0xEE`: the message task's never-used stack since creation. This
+covers every path the task has run, Canon's code included. The scan is read-only and runs in the
+draw callback. It validates every pointer before reading it (4-aligned, in `[0x1000, 0x200000)`,
+base = TCB, size = 0x1000) and shows `F----` otherwise. The first draw comes from the main task
+before the message task exists, so it shows `F----`.
+
+## 10. Candidate and physical validation: message-task input with stack readout
+
+| Field | Value |
+|---|---|
+| Blob | `build/input/sl_input.bin`, 1,272 B, sha256 `ac54f16a23af720c7df373179ba7d0c663d36a0fed5d51db53d33e80641f6d54` (arm-none-eabi-gcc 13.2.1, WSL) |
+| FIR | `30D00107.FIR`, 1,068,792 B, sha256 `d4c272eb4242d76796cd3609fae59397b515db282ffaa02ac649e64257c85411` (copy in `artifacts/candidates/sl_input_stack/`, git-ignored) |
+| Flasher changes | `0x801C60` `0x8019F0 → 0x904B38` (`sl_draw`), `0x806280` `0x806420 → 0x904BAC` (`sl_msg7`). `0x80156C` is unchanged (`0x805D7C`) |
+| Writes | none to flash, NVRAM or the bootflag. The blob writes only its own variables and stack |
+| CF card | not deployed. `E:\30D00107.FIR` still holds the key-log FIR `3206788a…1990`, which must be replaced |
+
+**Preparation.**
+
+1. Charge the battery. Keep Canon's `30d00106.fir` on the computer, not on the card.
+2. Copy the FIR to the card root as `30D00107.FIR`, replacing the old one, and check its sha256
+   (`d4c272eb…5411`). Leave DCIM untouched and put no other FIR on the card.
+
+**Procedure** (through Canon's menu, as in `docs/CFW_DISPLAY_POC.md` §4). Write down all three
+lines after each step, or photograph them.
+
+| Step | Action | Expected |
+|---|---|---|
+| 1 | Start the firmware update | `KEYS M00 RAW 0000` / `U00 D00 S00 B00` / `LAST - N01 F----` |
+| 2 | Rear dial one detent CW | `M01 RAW AA01`, `D01`, `LAST DOWN N02 Fxxxx`, a hex value replacing `----` |
+| 3 | Rear dial one detent CCW | `M02 RAW AAFF`, `U01`, `LAST UP N03` |
+| 4 | Press SET once, slowly, and note whether S rose by 1 or 2 (answers H5) | `RAW A600`, `LAST SET` |
+| 5 | Soak: about 100 rear-dial detents in both directions, including fast spins, and about 20 SET presses, some in quick succession | the screen keeps updating, no freeze |
+| 6 | Wait 10 s without input, then one CW detent | the screen updates |
+| 7 | Record the final lines, then turn the camera off and remove the battery for recovery, as in the PoC | |
+
+**Readings to report:** the `F` value after step 2 and after step 6, the final `M` and `N`
+(`N` = `M` + 1 when every message redrew), and any freeze (at which step, and the last screen).
+
+**Pass / fail.**
+
+| Result | Meaning |
+|---|---|
+| No freeze, `N` = `M` + 1, final `F` ≥ `0400` (≥ 1 KB never used) | **Pass.** The fix holds and the stack has at least 25 % headroom on the paths exercised. R-16 closes for this context |
+| No freeze, final `F` between `0200` and `03FF` | Marginal. Fixed, but headroom is thin for paths not exercised (logging, error paths). Move the draw to a task with a known larger stack before building on it |
+| Final `F` below `0200`, or `F` falls during the soak without settling | Fail on stack, even without a freeze |
+| Any freeze | Fail. Report the step and the last screen. A freeze with a high `F` points away from the stack, to the GUI path itself |
+| `F----` after a key press | The readout's pointer checks failed on hardware, so the layout differs from §9. No stack conclusion; the input result still stands |
+
+**Recovery** (as before): battery out, battery in. The camera starts the unchanged 1.0.6
+firmware, since nothing persistent is written. Then remove `30D00107.FIR` from the card.

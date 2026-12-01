@@ -164,6 +164,10 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
 - CtrlSrv handler chain `*0x2950` (push `0x86F854`); the error dialog has none.
 - Redraw (task context only): `0x88BAB0(win)` show + invalidate (sem `*0x2C4C`), `0x88F6D0()`
   GUI update (sems `*0x9268`, `*0x926C`, `*0x9278`). See `docs/SL_INPUT.md`.
+- Message task stack: 4096 B (kernel default `*0x111A8` = `0x1000`, set by `0x8CC898`). Canon
+  task object `*0x1BE0` → VxWorks TCB at +0x5C; TCB+0x78 `pStackBase` (= TCB), +0x7C
+  `pStackLimit`; filled with `0xEE` at creation (`0x8E0220`). Interrupts run on `*0x12FA0`, and
+  preemption saves into the TCB, so neither uses the task stack.
 - Keys on hardware (2026-11-30): Quick Control Dial `0xAA` (CW `01`, CCW `FF`), SET `0xA6`.
   Main Dial and MENU send nothing to this callback in the flasher dialog.
 

@@ -2,7 +2,8 @@
  *
  *   line 0  KEYS M03 RAW A9FF         MPU key messages seen, last raw message (code, param)
  *   line 1  U01 D00 S00 B00           decoded UP / DOWN / SET / BACK events, counted
- *   line 2  LAST UP N05               last decoded event, draw count (shows the redraw ran)
+ *   line 2  LAST UP N05 F0B40         last decoded event, draw count (shows the redraw ran),
+ *                                     message task stack never used since creation (hex bytes)
  */
 #include "sl_text.h"
 #include "sl_menu.h"
@@ -11,6 +12,32 @@
 static const char *const names[] = { "UP", "DOWN", "SET", "BACK" };
 static unsigned counts[4], draws;
 static int last = -1;
+
+/* The message task 0x806210 has a 0x1000-byte stack that taskInit fills with 0xEE (0x8E0220).
+ * Its Canon task object is *0x1BE0, the VxWorks TCB is *(obj + 0x5C), and the TCB holds
+ * pStackBase (= the TCB) at +0x78 and pStackLimit at +0x7C [RE: docs/SL_INPUT.md section 9].
+ * Returns the bytes above the limit still holding 0xEE (the high-water mark, read-only scan),
+ * or -1 if any pointer fails validation (flasher RAM is below 0x200000). */
+#define RAM_OK(a) ((a) % 4 == 0 && (a) >= 0x1000 && (a) < 0x200000)
+#define RD(a)     (*(volatile unsigned *)(a))
+
+static int msg_stack_free(void)
+{
+    unsigned obj = RD(0x1BE0), tcb, lim;
+    const volatile unsigned char *p;
+
+    if (!RAM_OK(obj))
+        return -1;
+    tcb = RD(obj + 0x5C);
+    if (!RAM_OK(tcb) || RD(tcb + 0x78) != tcb)
+        return -1;
+    lim = RD(tcb + 0x7C);
+    if (lim != tcb - 0x1000 || !RAM_OK(lim))
+        return -1;
+    for (p = (const volatile unsigned char *)lim; p < (const volatile unsigned char *)tcb && *p == 0xEE; p++)
+        ;
+    return p - (const volatile unsigned char *)lim;
+}
 
 void sl_input_event(int btn)
 {
@@ -43,6 +70,12 @@ void sl_text_render(int x, int y, int w, int h)
     p = sl_str(s, "LAST ");
     p = sl_str(p, last < 0 ? "-" : names[last]);
     p = sl_str(p, " N");
-    sl_hex(p, ++draws, 2);
+    p = sl_hex(p, ++draws, 2);
+    i = msg_stack_free();
+    p = sl_str(p, " F");
+    if (i < 0)
+        sl_str(p, "----");
+    else
+        sl_hex(p, i, 4);
     sl_text_line(2, s);
 }

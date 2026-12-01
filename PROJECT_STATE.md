@@ -45,8 +45,10 @@ DOWN, CCW `AAFF` → UP, SET `A600` → SET, up to `M0C`, `U03 D06 S03 B00`, `N0
 and MENU sent nothing. There were intermittent freezes; stock 1.0.6 and photography still work.
 Cause `[RE]`: the MPU key callback runs in the SIO3 interrupt, and the redraw took GUI
 semaphores there. Fix: SL input now runs in Canon's message task (case-7 word `0x806280`) and
-the interrupt path is Canon's own (FIR `84d85890…4432`, `[RE]` `[EMU]` `[HOST]`, not deployed).
-Details: `docs/SL_INPUT.md` §6–§8.
+the interrupt path is Canon's own (tag `sl-input-task-1`). That task has a 4096 B stack `[RE]`,
+of which SL uses 136 B. Canon's share cannot be bounded offline, so the current candidate (FIR
+`d4c272eb…5411`, `[RE]` `[EMU]` `[HOST]`, not deployed) shows the never-used stack on the LCD.
+Its test procedure is in `docs/SL_INPUT.md` §10.
 
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic

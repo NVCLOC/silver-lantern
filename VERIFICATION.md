@@ -119,6 +119,15 @@ Not covered: the menu has not run on the camera. Camera button input: see "SL in
 
 Not proven: that the message-task candidate `84d85890…4432` is free of freezes on the camera.
 
+| Claim | How verified | Tag |
+|---|---|---|
+| The message task's stack is 4096 B: CreateTask with size 0 takes the kernel default `*0x111A8` = `0x1000`, and nothing else sets it | disassembly `0x801378`, `0x8CC994`, `0x8CC898`; xref: the setter's only wrapper `0x8C1B7C` has no references | `[RE]` |
+| The stack is filled with `0xEE` at creation, and its bounds are at TCB+0x78/+0x7C; the task's TCB is `*(*0x1BE0 + 0x5C)` | disassembly `0x8E0200..0x8E0220`, `0x8E0654`, `0x8E06A8`, `0x8CCA34`, `0x801384` | `[RE]` |
+| Interrupts do not use the task stack | IRQ entry `0x8D6A30` (IRQ stack, then `*0x12FA0`), preemption save into the TCB `0x8D6B74` | `[RE]` |
+| SL frames on the message-task stack: 8 B on the show path, 136 B on the flush/draw path (not 144 B: `sl_msg` tail-calls flush) | `-fstack-usage` of the build and its disassembly | `[SRC]` |
+| Headroom on the message task | **not established offline**: Canon's GUI update has a window-list recursion and about 120 run-time indirect calls. An exploratory walk gave a lower bound of 888 B below `sl_msg` | open, measured by the §10 candidate |
+| The stack readout reports the never-used bytes of a task laid out as taskInit does, and `----` on any failed pointer check | `tools/sl_input_fir.py`: 9 emulated cases; `tools/test_sl_input_fir.py`: 3 readout mutants rejected | `[EMU]` |
+
 ## Camera feature `[FEAT]`
 
 | Claim | How verified | Artifact |
@@ -356,3 +365,32 @@ WSL Python, is byte-identical (`cmp`) to the Windows Python build. Not deployed:
 holds the key-log FIR.
 
 Open: R-16 (hardware confirmation of the fix, message-task stack), R-17 (MENU), H5.
+
+### SL input stack verification and measurement candidate, offline (2026-11-30)
+
+Lead self-review against the AGENTS.md checklist (M1: a diagnostic payload before a physical
+test). No subagent was used, per the user's directive.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Stack size, fill and TCB layout are read from the 30D 1.0.6 flasher. Whether the fill happens on the camera is checked on hardware by the readout itself: a value other than `----` that is stable across draws. |
+| 2 | Addresses traced | **Pass.** `docs/SL_INPUT.md` §9 lists each instruction; `HARDWARE_MAP.md` and `RESEARCH.md` §4a are updated. |
+| 3 | No carry-over from related models | **Pass, scoped.** The VxWorks names (`taskSpawn`, `taskInit`, `VX_NO_STACK_FILL`) are labels. The behaviour used (fill byte, option bit, offsets) is read from this flasher, not taken from VxWorks documentation. |
+| 4 | Performance estimates | **Labelled.** 136 B is measured (gcc). Headroom is **not** established offline, and the 888 B figure is only a lower bound. The real figure comes from the readout. |
+| 5 | Reversibility | **Pass.** The same two flasher words as `sl-input-task-1`. The readout only reads RAM, after validating each pointer. There is no flash/NVRAM/bootflag path. Worst case: a freeze, recovered by a battery pull. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The readout runs as packaged ARM code against an emulated task layout, so it is `[EMU]`. Its result on hardware is the evidence for headroom. |
+| 7 | Tags | **Pass.** Nothing above `[RE]`/`[EMU]`/`[SRC]` for the stack until the test runs. |
+
+**Outcome:** the stack capacity and the SL share are verified. Headroom cannot be confirmed offline,
+so the candidate is built to measure it, with pass/fail limits set in advance
+(`docs/SL_INPUT.md` §10). It is not deployed.
+
+Regression and controls: `tools/sl_input_fir.py` passes, with 1000 messages and 9 readout cases.
+`tools/test_sl_input_fir.py` rejects 14/14, and the hardware key-log FIR is rejected.
+`payload/text/test_menu.sh` passes, 14/14. SL text: `tools/test_sl_text_fir.py` rejects 7/7, and
+the blob is `77debf11…73c3`. Baselines rebuilt from their tags: `sl-input-keylog-1` gives
+`74905eef…db4cc`, and `sl-input-task-1` (tagged here at `a924096`) gives `1b6c28fd…88958`.
+
+Reproducible build (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4, capstone 5.0.7): blob
+1,272 B, sha256 `ac54f16a…f6d54`. FIR 1,068,792 B, sha256 `d4c272eb…85411`. A clean rebuild in
+an empty directory, packaged by WSL Python, is byte-identical (`cmp`) to the Windows Python build.

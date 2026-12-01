@@ -97,6 +97,11 @@ hardware-tested key log) violates this. That is the identified cause of its inte
 freezes. SL input therefore hooks the message task's case-7 jump-table word `0x806280`
 (task context). Trace: `docs/SL_INPUT.md` §7.
 
+Message-task stack: 4096 B, `0xEE`-filled, with its bounds in the TCB (traced in
+`docs/SL_INPUT.md` §9). Canon's GUI update could not be bounded statically: it recurses over the
+window list and makes about 120 indirect calls that depend on run-time state. It is measured
+on hardware through the fill instead.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

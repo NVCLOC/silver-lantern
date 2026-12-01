@@ -25,7 +25,9 @@ Offline verification (aborts on any failure):
   * ISR exclusion: Canon's key callback word is unchanged, and no flasher word other than the
     two patched ones points into the blob;
   * each message runs from sl_msg7 through Canon's real case 7 to the loop (0x806544): exactly
-    show(dialog), flush, then Canon's own posts, which must equal the standalone oracle; then a
+    show(dialog), flush, then Canon's own posts, which must equal the standalone oracle; the
+    message-task stack readout gives the right free count for a task laid out as taskInit does
+    and "----" whenever a pointer check fails; then a
     draw makes Canon's draw call pattern with the expected text; r4-r11/sp preserved; code
     confined to the blob, Canon's case 7 and 7 Canon entry points; writes only stack + blob;
     no forbidden insns.
@@ -247,12 +249,42 @@ def verify(img, dec):
     for code, param in ((0xA9, 0x01), (0xA9, 0xFF), (0xAA, 0x02), (0xA6, 0x00)):
         emu.msg(msg7, code, param)
     txt, text = lines()
-    assert txt == [b"KEYS M04 RAW A600", b"U01 D03 S01 B00", b"LAST SET N01"], txt
+    assert txt == [b"KEYS M04 RAW A600", b"U01 D03 S01 B00", b"LAST SET N01 F----"], txt
+    shown = [text]
+
+    # Stack readout: a message task laid out as taskSpawn/taskInit do (TCB above a 0x1000-byte
+    # stack filled with 0xEE, Canon's task object at *0x1BE0 -> TCB at +0x5C).
+    mu, obj, tcb = emu.mu, 0x60000, 0x72000
+    for case, (used, base, lim, o, want) in {
+            "0x2C0 used":        (0x2C0, tcb, tcb - 0x1000, obj, b"F0D40"),
+            "all used":          (0x1000, tcb, tcb - 0x1000, obj, b"F0000"),
+            "none used":         (0, tcb, tcb - 0x1000, obj, b"F1000"),
+            "base != TCB":       (0x2C0, tcb + 4, tcb - 0x1000, obj, b"F----"),
+            "size != 0x1000":    (0x2C0, tcb, tcb - 0x800, obj, b"F----"),
+            "object unaligned":  (0x2C0, tcb, tcb - 0x1000, obj + 2, b"F----"),
+            "object not in RAM": (0x2C0, tcb, tcb - 0x1000, 0x904A00, b"F----"),
+            "no task yet":       (0x2C0, tcb, tcb - 0x1000, 0, b"F----")}.items():
+        mu.mem_write(tcb - 0x1000, bytes([0xEE]) * (0x1000 - used) + bytes([0x5A]) * used)
+        mu.mem_write(tcb + 0x78, struct.pack("<II", base, lim))
+        mu.mem_write(obj + 0x5C, struct.pack("<I", tcb))
+        mu.mem_write(0x1BE0, struct.pack("<I", o))
+        emu.msg(msg7, 0xAA, 0x01)
+        txt, text = lines()
+        assert txt[2].split()[-1] == want, "stack readout, %s: %r" % (case, txt[2])
+        shown.append(text)
+    mu.mem_write(tcb - 0x1000, bytes([0xEE]) * 0x1000)
+    mu.mem_write(tcb + 0x78, struct.pack("<II", tcb, tcb - 0x1000))
+    mu.mem_write(0x1BE0, struct.pack("<I", obj))
+    mu.mem_write(tcb - 0x1000 + 0x123, bytes([0x00]))  # the lowest overwritten byte decides
+    txt, text = lines()
+    assert txt[2].endswith(b"DOWN N0A F0123"), "stack readout, deep byte: %r" % txt[2]
+    shown.append(text)
+
     font = T.Font(img)
-    for _, (_, _, x, _, s, *_r) in text:
+    for _, (_, _, x, _, s, *_r) in (t for text in shown for t in text):
         assert len(s) <= T.COLS and all(ch in font.glyph for ch in s), "unrenderable %r" % s
         assert x + sum(font.bitmap(ch)[0] for ch in s) <= T.BOX_W, "line overflows: %r" % s
-    return text, len(cases)
+    return shown[0], len(cases)
 
 
 if __name__ == "__main__":
@@ -272,6 +304,6 @@ if __name__ == "__main__":
           " dialog path" % (n, CB_POOL, MSG7_JT))
     print("emulation OK: Canon relay oracle matches the RE; key callback (ISR) stays Canon's;"
           " decode == Canon relay for %d key messages; case 7 = show + flush + Canon's relay;"
-          " confined; glyphs fit" % ncases)
+          " stack readout 9 cases; confined; glyphs fit" % ncases)
     for _, (_, _, x, y, s, *_r) in text:
         print("  (%3d,%3d) %s" % (x, y, s.decode()))
