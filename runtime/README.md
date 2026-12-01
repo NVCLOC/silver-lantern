@@ -125,9 +125,16 @@ SL at priority 30 cannot run while that handler runs and the power is cut at its
 
 The runtime sees a gated platform: display is per-row and epoch-checked, input only contains
 the keys `MainCtrl` handed over, and every file entry point refuses (`SL_ERR_UNSUPPORTED`) with
-all file capabilities cleared. Concurrent storage waits for a file/card interlock with
+all file capabilities cleared. Capture-side services are withheld as well: frame acquire, RAW
+capture and exposure info are cleared, live view/preview/fps are zero, so a base adapter that
+claims them cannot make SL use them. Concurrent storage waits for a file/card interlock with
 `SRec_Cf` (R-29); settings and develop jobs are not claimed in this mode. All constants come
 from Canon's 1.0.6 image and are re-derived by `tools/coexist_check.py` (11 facts, 19 controls).
+
+Readiness is latched: a shot that starts and ends before `CANON_READY` returns the policy to
+`WAIT_CANON`, so nothing opens a session before start-up is known complete. A Canon event that
+preempts `sl_rt_init` (arena grant or config read) stops the resumed pass before `sl_rt_step`;
+the session is released by the following pass (SL-015).
 
 Display ownership is one `sl_gui_display_t` (`gui/sl_gui_display.h`). By default the policy
 owns its own authority; `sl_cx_init_with_display` binds the GUI coexistence model's authority
@@ -140,6 +147,8 @@ make coexist           # lifecycle emulation next to modelled Canon tasks
 make coexist-controls  # five policy mutants must fail it
 make coexist-arm-run   # the same test built armv5te, under qemu-arm
 make integrated        # 30D adapter + policy + GUI ownership, one authority
+make lifecycle         # normal-operation ordering, hidden idle, ownership and shutdown
+make lifecycle-controls  # six lifecycle mutants must fail it
 ```
 
 Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITECTURE.md`;

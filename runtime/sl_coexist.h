@@ -10,6 +10,12 @@
  *        any --POWER_OFF--> STOPPED, synchronously: sl_cx_power_off is called from Canon's
  *                         0x5C handler, which runs to completion before power is cut (K8).
  *
+ * Readiness is latched: a shoot that starts and ends before CANON_READY leaves the policy in
+ * WAIT_CANON, because "Canon is up" has not been observed. A later READY is still honoured.
+ * A Canon event that arrives while sl_rt_init is running (arena grant, config read) can yield
+ * the screen, start a capture or cut the power; the pass that resumes does not step the
+ * runtime, and releases the session on its next pass (SL-015).
+ *
  * Display ownership is the single sl_gui_display_t (gui/sl_gui_display.h), not a second
  * copy of state. sl_cx_init gives the policy its own authority; sl_cx_init_with_display
  * binds the GUI coexistence model's authority instead. The per-row gate reads that
@@ -74,11 +80,12 @@ typedef enum {
 } sl_cx_state_t;
 
 typedef enum {
-    SL_CX_EV_CANON_READY,   /* Canon's start-up finished (GUI and MainCtrl queues exist) */
+    SL_CX_EV_CANON_READY,   /* Canon's start-up finished (GUI and MainCtrl queues exist).
+                             * Latched; the only event that can leave WAIT_CANON. */
     SL_CX_EV_TOGGLE,        /* the user's SL gesture: open or close SL's menu */
     SL_CX_EV_CANON_GUI,     /* Canon is about to draw (dialog, playback, card door, ...) */
     SL_CX_EV_SHOOT_BEGIN,   /* Canon's capture task started a shot (K10; not a key event) */
-    SL_CX_EV_SHOOT_END,     /* last image recorded; Canon idle */
+    SL_CX_EV_SHOOT_END,     /* last image recorded; Canon idle (WAIT_CANON if not yet ready) */
     SL_CX_EV_POWER_OFF      /* Canon is powering off (informational; use sl_cx_power_off) */
 } sl_cx_event_t;
 
@@ -90,6 +97,7 @@ typedef struct {
     sl_gui_display_t *display;       /* own_display, or the GUI model's authority */
     volatile sl_cx_state_t state;
     volatile int shooting, power_off;
+    volatile int canon_ready;        /* latched CANON_READY: start-up observed complete */
     volatile int in_step;            /* 1 while SL's task is inside sl_cx_iterate (SL-015) */
     volatile unsigned revoke_epoch;  /* bumped by every Canon-side event (K8/K10 ordering) */
     volatile unsigned keyq_head;     /* written by filter_key only */

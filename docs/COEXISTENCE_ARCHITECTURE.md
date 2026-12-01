@@ -145,6 +145,15 @@ a Canon screen (the "two owners" bug).
     a capture, so a half press released without a shot cannot wedge SL in `YIELD`.
 15. A full SL key ring must lose SL's keys, never Canon's: the ring drops and counts, and
     `MainMessQueue` is never touched by SL.
+15a. **Readiness is latched, never inferred.** Only `SL_CX_EV_CANON_READY` shows that Canon's
+    start-up finished. A capture that starts and ends before that signal returns the policy to
+    `WAIT_CANON`, so a shot cannot promote SL into `BACKGROUND` and let a later toggle make
+    platform calls before start-up is known complete. A shot that is running when readiness
+    arrives stays in `YIELD` and lands in `BACKGROUND` when it ends.
+15b. **An event inside `sl_rt_init` is honoured before the first step.** Canon can preempt the
+    arena grant or the config read. If the notification yielded the screen, started a capture
+    or stopped SL, the resumed pass returns without `sl_rt_step`, draws nothing, and releases
+    the session on the following pass (SL-015). SL never steps a runtime Canon now outranks.
 
 *Prevents:* a lost shutter press, a full `MainMessQueue` assert (K5), Canon seeing a key the
 user aimed at SL (or the reverse), and SL staying blind while Canon exposes.
@@ -183,6 +192,11 @@ burst.
 23. In a context without storage (the updater, R-23) SL must run without saving rather than
     fake a file. Concurrent mode is such a context: the policy clears every file capability
     and refuses every file entry point without calling the base platform.
+23a. **Capture-side services are withheld too.** Live View, full-field preview, frame acquire,
+    RAW capture and exposure info are unproven on the 30D (Phase 1/4). The guest gate clears
+    `SL_CAP_FRAME_ACQUIRE`, `SL_CAP_RAW_CAPTURE` and `SL_CAP_EXPOSURE_INFO`, zeroes the live
+    view/preview/fps and RAW dimensions, and leaves the platform display-only. A base adapter
+    that claims them cannot cause SL to use them.
 
 ### R8 — The file adapter is not an interlock
 
@@ -355,6 +369,27 @@ lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUN
 - `make coexist-controls` rejects five policy mutants: display gate removed, capture gate
   removed, storage gate removed, power cleanup removed, shutter key eaten.
 
+### 5.1 Lifecycle conformance over the normal-operation adapter
+
+`runtime/test_lifecycle.c` (`make lifecycle`) runs the same policy and runtime over the
+normal-operation 30D adapter (`sl_30d.c`; emulated LCD, keys, reserve and a mounted CF volume
+below it) instead of the 1 ms Canon-task model. It checks the lifecycle boundary directly:
+84 checks, 0 failing; `make lifecycle-controls` rejects 6/6 mutants.
+
+| Gate | Check |
+|---|---|
+| L1 | The guest capability set clears every file bit, every storage property, capture/frame acquire/exposure flags, live view, preview fps and RAW dimensions. A base platform that claims all of them is stripped; direct file calls return `SL_ERR_UNSUPPORTED` and the emulated card records no call. |
+| L2 | Readiness is latched: a shot before `CANON_READY` returns `WAIT_CANON`, a toggle is refused, a step makes no platform call; readiness during a shot stays `YIELD`; duplicate `READY`/`SHOOT_END` and a hidden shutter key change nothing. |
+| L3 | Hidden is inert: 50 `BACKGROUND` steps make zero base calls, hold no arena, draw nothing and cause no ownership transition (the authority's transition counter is unchanged). |
+| L4 | 32 open/step/exit cycles keep one session arena (constant session size and high-water mark), release it on every exit, and count exactly two display transitions per visit. Storage stays withheld with a mounted card: a develop job is refused with zero card calls. |
+| L5 | A `SHOOT_BEGIN`, `CANON_GUI` or synchronous `POWER_OFF` delivered inside the session arena grant stops the resumed pass before `sl_rt_step`; the display returns to Canon at once and the session is released on the next pass (SL-015/SL-016). |
+| L6 | Foreground, recording and hidden power-off all stop SL synchronously, release the arena and return the display; power-off is idempotent, the task exits, and no later event, key, draw or file call reaches Canon. |
+| L7 | No concurrent path (open, job request, shoot, exit) makes a card call. |
+
+Controls: readiness latch removed, post-init re-check removed, capture services not withheld,
+session held while hidden, power-off keeps the display, hidden shutter opens a session. Each
+is rejected by `test_lifecycle`.
+
 ## 6. What is not proven
 
 | Open | Consequence |
@@ -391,7 +426,9 @@ cd runtime
 make coexist                  # host lifecycle emulation
 make coexist-controls         # five policy mutants must fail it
 make coexist-arm-run          # the same test built armv5te, under qemu-arm
-make test && make controls    # runtime + adapter regression and mutants
+make lifecycle                # normal-operation lifecycle: ordering, ownership, shutdown
+make lifecycle-controls       # six lifecycle mutants must fail it
+make test && make controls    # runtime + adapter + integration regression and mutants
 cd .. && python3 tools/coexist_check.py \
     artifacts/recovered_scratchpad/fw_dl/30d106/item1_MAIN_FIRMWARE.bin runtime/sl_coexist.h
 ```
