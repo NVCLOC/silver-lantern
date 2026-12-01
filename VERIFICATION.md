@@ -579,6 +579,22 @@ Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_ch
 `positive: PASS` and rejects 4/4. No payload source changed and nothing is built, so there is no
 build hash. `tools/transition_audit.py` was not re-run: none of its inputs changed.
 
+### 30D firmware artifact provenance (2026-12-01): offline
+
+Method and evidence: `docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §2. The Canon artifacts were checked
+outside the repository; no Canon bytes are committed. No camera, card, flash or MPU was touched.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| 1.0.4/1.0.5/1.0.6 `.exe` carry a valid Canon Inc. Authenticode signature; their SHA-1s match the archive records | `Get-AuthenticodeSignature` + `Get-FileHash` on the archived downloads | `[RE]` |
+| Their extracted `.fir` files have the recorded SHA-256 values and all carry 12 items, types 8/3/4 only; **no type 5** | StuffIt extraction + FIR directory parse | `[RE]` |
+| A public 30D rescue FIR (`DUMP_30D.FIR`) has a valid 30D header (`ModelID 0x80000234`, `hsz 0x120`, checksum) and is marked untested on the 30D | Decrypt/parse; ML thread status | `[RE]` / `[COMMUNITY]`; no `[EXEC]` |
+| The four `SL_FP_*` words match 1.0.6 and differ in 1.0.4/1.0.5, so the gate rejects the older versions | Extract `MAIN_FIRMWARE` from the three decrypted FIRs and compare the four words at `0xFF810000`, `0xFF9373C8`, `0xFFA06068`, `0xFFB0C370` | `[RE]` |
+
+Self-review: offline only; the hashes are reproducible; the bootloader result is a negative over
+three real Canon images, not an inference; the public rescue tool's hardware behaviour stays
+`[COMMUNITY]`/untested. No claim above `[RE]` is made.
+
 ### Self-review: CF read-only access investigation (2026-12-01)
 
 Lead self-review against the AGENTS.md checklist. No subagent was used. No camera access, no

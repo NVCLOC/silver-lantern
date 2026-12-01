@@ -93,11 +93,12 @@ that would matter. Its internals (`0x8CDB7C`, `0x8CEE6C`, `0x8CFCF4`) were not t
 
 ### Firmware files checked for a bootloader image
 
-- `30d00105.fir` decrypts with the 30D keys. It carries only item types 8, 3 and 4, the same as
-  1.0.6, so it has no bootloader item.
+- `30d00104.fir`, `30d00105.fir` and `30d00106.fir` all decrypt with the 30D keys. Each carries
+  only item types 8, 3 and 4, so **none** has a type-5 bootloader item.
 - `20d00203.fir` and `20da0203.fir` (sibling bodies) do not decrypt with the 30D keys.
-- No Canon file in the project therefore contains the 30D bootloader. B-R1 cannot be closed from
-  firmware files.
+- No public Canon 30D update therefore contains the 30D bootloader. B-R1 cannot be closed from
+  firmware files. The 1.0.4 result and the artifact hashes are in
+  `docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §2.1–§2.2.
 
 ## 3. Unknowns that stay open, with public documentation
 

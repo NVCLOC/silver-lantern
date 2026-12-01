@@ -36,6 +36,12 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
 
+**2026-12-01, startup/recovery evidence review (offline):** all public Canon 30D updates
+(1.0.4, 1.0.5, 1.0.6) carry no type-5 bootloader item, so the bootloader cannot be obtained
+from a public update. The public 30D-specific research, verified artifact hashes, maintainer
+questions, sibling-vs-30D evidence split and the read-only acquisition plan are in
+`docs/30D_STARTUP_RECOVERY_EVIDENCE.md`. No camera, card, flash or MPU was touched.
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
@@ -212,9 +218,10 @@ exposure, and low-light remain the primary objectives.
   hardware measurement of readout window, fps, or thermal limit).
 - The flasher/bootloader load address is found (`0x00800000`); the exact `taskCmdShell` hook
   offset and boot-flag location for the 30D are **not yet pinned** (sibling values are templates).
-- The runtime identity fingerprint (`stubs_30d_106.h` `SL_FP_*`) is verified only against the
-  extracted MAIN_FIRMWARE image; it is not confirmed to distinguish 1.0.4/1.0.5 from 1.0.6.
-  Gate fails safe until then.
+- The runtime identity fingerprint (`stubs_30d_106.h` `SL_FP_*`) now has an offline cross-check:
+  the four words match the 1.0.6 `MAIN_FIRMWARE` image and differ in 1.0.4 and 1.0.5, so the gate
+  rejects the older versions (fails safe). It is still not checked against a full ROM dump or
+  other 1.0.6 builds.
 - Black screen / LED activity is **not** evidence of successful runtime integration (Skeptic M2).
 - No CF autoload at normal startup without writing internal flash: the bootflag is the only
   trigger, and an official FIR does not clear it. SL runs by a menu launch each session

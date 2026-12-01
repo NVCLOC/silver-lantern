@@ -160,11 +160,14 @@ Assessed 2026-12-01 (`docs/FIRMWARE_RECOVERY_ASSESSMENT.md`, checked by
 `tools/recovery_check.py`). **Not established.** Canon's flasher arms an update marker
 (`0xF8000000 := 0xFFFFFFFF`) before writing and clears it only after every item succeeds. It
 dispatches items by type: 3 main firmware, 4 resource, 5 bootloader, 8 bind resource, 9–12 MPU/LPU
-ROM, EEPROM and patch over the intercom. `30d00106.fir` carries only types 8, 3 and 4. So an
-interrupted 1.0.6 update leaves the bootloader and the MPU intact, and the flasher needs nothing
-from the main firmware. What is missing is the bootloader's reaction at power-on (it is not in
-1.0.6) and the MPU's acknowledgement, which the flasher waits for with no timeout. Recovery of a
-modified image that installs cleanly but does not boot has no known mechanism.
+ROM, EEPROM and patch over the intercom. `30d00104.fir`, `30d00105.fir` and `30d00106.fir` all
+carry only types 8, 3 and 4, so no public Canon 30D update contains the bootloader. An
+interrupted official update therefore leaves the bootloader and the MPU intact, and the flasher
+needs nothing from the main firmware. What is missing is the bootloader's reaction at power-on
+(it is not in any public 30D FIR) and the MPU's acknowledgement, which the flasher waits for with
+no timeout. Recovery of a modified image that installs cleanly but does not boot has no known
+mechanism. The public 30D research, artifact provenance and the read-only acquisition plan are in
+`docs/30D_STARTUP_RECOVERY_EVIDENCE.md`.
 
 ## 4e. Normal-boot architecture feasibility `[RE]`
 
@@ -181,9 +184,9 @@ the marker and the bootflag share sector 0 alone. Board adjustment is in sector 
 
 Official type-4 items are written into `ProductParameter` (`0x802DBC` → `0x8D0968`).
 
-`30d00105.fir` has no bootloader item either. The 20D FIRs do not decrypt with the 30D keys.
-Public documentation on bootloader update mode exists only for other generations
-(`[COMMUNITY]`).
+`30d00104.fir`, `30d00105.fir` and `30d00106.fir` all have no bootloader item. The 20D FIRs do
+not decrypt with the 30D keys. Public documentation on bootloader update mode exists only for
+other generations (`[COMMUNITY]`).
 
 Lifecycle check: route A is the only candidate that recovers on `[EXEC]` edges, and it is not a
 normal-boot mode. The bootflag route passes only if recovery is assumed. A modified main image

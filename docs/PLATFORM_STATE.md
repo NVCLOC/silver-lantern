@@ -43,7 +43,8 @@
 - Display buffer address unknown.
 - Boot-flag location verified (0xF8000004); bootloader entry constants (0xFFFF8AE0/0xFFFF89F0) unverified.
 - `create_task_cmd_shell` offset unpinned.
-- Fingerprint does not distinguish 1.0.4/1.0.5 (no older firmware available).
+- Fingerprint is 1.0.6-specific: the four words differ in 1.0.4/1.0.5, which the gate rejects
+  (offline check, `docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §2.1).
 
 ## Emulator coverage note
 CP15 ops (cache/MPU/TCM) are skipped by `tools/emu_boot.py` by advancing PC. This is a

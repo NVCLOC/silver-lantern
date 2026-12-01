@@ -142,14 +142,15 @@ firmware unbootable.
 
 | # | Blocker | Why it blocks | How to close it without a persistent write |
 |---|---|---|---|
-| B-R1 | **Bootloader behaviour at power-on is unknown.** Does it read the marker? Does it check the main image? Is there a forced update mode? | The only route to a re-flash on an unbootable body. Without it, every non-booting modification is a brick | Read-only dump of `0xFFFF0000`–`0xFFFFFFFF` by a hosted FIR (design + M1, `CF_STARTUP_LOADING.md` §7). Alternatively, look offline for a Canon 30D FIR (1.0.4/1.0.5) that carries a type-5 bootloader item: `tools/recovery_check.py` shows the type, and 1.0.6 has none |
+| B-R1 | **Bootloader behaviour at power-on is unknown.** Does it read the marker? Does it check the main image? Is there a forced update mode? | The only route to a re-flash on an unbootable body. Without it, every non-booting modification is a brick | Read-only dump of `0xFFFF0000`–`0xFFFFFFFF` by a hosted FIR (design + M1, `CF_STARTUP_LOADING.md` §7). The "older FIR" alternative is **closed negative (2026-12-01)**: all public 30D updates 1.0.4, 1.0.5 and 1.0.6 carry only types 8, 3 and 4, so none contains the bootloader (`docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §2.2). The bootloader must be read from the body |
 | B-R2 | **MPU behaviour in a bootloader-started update is unknown.** The flasher's `{0x61,2}` wait has no timeout | If the MPU does not acknowledge, recovery stalls before it writes anything. That is safe but not a recovery | Inferred only. Any probe is an intercom experiment (R-20, M4). Observing a real interrupted update is the only non-intercom evidence, and it is a brick-risk test (not authorized) |
 | B-R3 | **No backup of the per-body data in §4** | Loss in a marker-block rewrite, or by any modification, is unrecoverable. A restore tool would itself be an M4 write | Read-only dump to the card of `0xF8000000`–`0xF800FFFF` and `0xF8620000`–`0xF87EFFFF`, kept off-camera with hashes, before any persistent step |
 | B-R4 | ~~Erase-block geometry at `0xF8000000` is unknown~~ **Closed 2026-12-01 (R9)** | The marker/bootflag rewrite covers sector 0 only (8 KB) | — |
 | B-R5 | **The success-cleared marker does not cover "written but unbootable"** | A modified image that installs cleanly and then crashes leaves no armed marker | Only B-R1 can show whether a second trigger exists. Until then, never write a modified main image |
 | B-R6 | ~~Resource writes (type 4) target not traced~~ **Closed 2026-12-01 (R11)** | Type 4 goes into `ProductParameter`, never `UserSetting`. Open: whether that store holds per-body entries that a compaction rewrites | Trace the property store (`0x8CDB7C`, `0x8CEE6C`, `0x8CFCF4`) offline |
 
-Order: B-R1 and B-R3 together, by one read-only dump FIR after an M1 review, then re-assess.
+Order: B-R1 and B-R3 together, by read-only dump passes after an M1 review
+(`docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §5), then re-assess.
 B-R2 and any persistent step stay behind M4. The candidate lifecycles are checked against these
 blockers in `docs/NORMAL_BOOT_FEASIBILITY.md` (`tools/lifecycle_check.py`).
 
