@@ -110,16 +110,18 @@ reconciled executable was introduced. They are **not** a hardware claim.
 The BSS figure is mostly *emulator* memory, so the driver attributes every loadable byte to a
 group. Each linked symbol is charged to the group of the object that defines it; the two
 statically declared device instances (`g_emu`, `g_sim`) are charged to the emulated platform
-even though the harness hosts their storage. Bytes no symbol covers are reported as
-unattributed, and the groups plus that residual equal the section totals exactly.
+even though the harness hosts their storage. Toolchain aliases that share one address and one
+body (`__aeabi_dsub`/`__subdf3`, `__eqdf2`/`__nedf2`/…) are charged once. Bytes no symbol
+covers are reported as unattributed, and the groups plus that residual equal the section
+totals exactly, with a non-negative residual so an alias cannot be counted twice.
 
 | Group | text | data | BSS | memory (data+BSS) |
 |---|---:|---:|---:|---:|
 | portable runtime | 75,354 B | 0 B | 5,132 B | **5,132 B** |
 | emulated platform | 3,488 B | 0 B | 334,792 B | **334,792 B** |
 | application harness | 6,040 B | 4 B | 7,613 B | 7,617 B |
-| C library | 69,965 B | 1,720 B | 952 B | 2,672 B |
-| unattributed | 11,561 B | 300 B | 39 B | 339 B |
+| C library | 66,109 B | 1,720 B | 952 B | 2,672 B |
+| unattributed | 15,417 B | 300 B | 39 B | 339 B |
 | **total** | **166,408 B** | **2,024 B** | **348,528 B** | **350,552 B** |
 
 The emulated platform's 334,792 B is the device state the alpha must carry:
@@ -158,7 +160,7 @@ and fails above 1 KB. The stdio RAW developer's 2 KB frames are absent from the 
 * Reproducibility is itself gated: a negative control builds with `-O1` and requires the hash
   to differ from the release image.
 * Release image: `48e122a249e46026171c82b4af89b4038cfa541fb254395dafa8ba69379929f6`.
-  Source tree digest: `0fc72dd0b8578cdbeedd94b525d362ee8e3862b953784f1854cbbb05d69dca3a`.
+  Source tree digest: `e468259157115f9ba6541c1fd70b13a372efa018f79d556857ad11bde7205679`.
 
 ## 7. Emulated results
 

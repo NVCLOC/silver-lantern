@@ -134,7 +134,7 @@ directories and requires identical SHA-256, then runs:
 |---|---|
 | ELF | `ELF32`/`ARM`, `ET_EXEC`, EABI5 soft-float with no VFP argument ABI, no dynamic section or interpreter, no relocations, no undefined symbols, entry is `_start` inside `.text`, both platform input clients named |
 | Budget | text/data/BSS/static-total ceilings and the linked-function stack frame limit |
-| Memory | every loadable byte attributed to a group; groups plus the unattributed residual equal the section totals; unattributed memory within its limit; device state charged to the emulated platform |
+| Memory | every loadable byte attributed to a group; groups plus the unattributed residual equal the section totals; residual non-negative (aliases charged once); unattributed memory within its limit; device state charged to the emulated platform |
 | Dependency | module inventory, photography freeze, service boundary, persistence-free camera sources, contract-only core objects |
 | Run | two emulated runs with an identical transcript and artifacts; host build with byte-identical artifacts |
 

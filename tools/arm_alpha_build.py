@@ -509,7 +509,8 @@ class Elf:
             if cls is None:
                 continue
             out.append({"name": name.strip(), "size": int(size, 0), "kind": kind,
-                        "section_class": cls})
+                        "section_class": cls, "section_index": int(ndx, 0),
+                        "value": int(value, 16)})
         return out
 
     def _symbols(self):
@@ -684,10 +685,20 @@ def memory_attribution(elf: Elf, build_dir: Path, groups: dict[str, str],
     def charge(group, cls, size):
         per_group[group][f"{cls}_bytes"] += size
 
-    for sym in elf.sized_symbols():
+    # Toolchain aliases (`__aeabi_dsub`/`__subdf3`, `__eqdf2`/`__nedf2`/...) share one
+    # address and one body.  Charge each address once, device symbols first, so an alias
+    # cannot be counted twice.
+    symbols = elf.sized_symbols()
+    charged_ranges: set[tuple[int, int]] = set()
+    for sym in sorted(symbols, key=lambda s: (s["name"] not in dev, s["section_index"],
+                                              s["value"], s["name"])):
         size = sym["size"]
         if not size:
             continue
+        key = (sym["section_index"], sym["value"])
+        if key in charged_ranges:
+            continue
+        charged_ranges.add(key)
         cls = sym["section_class"]
         if sym["name"] in dev:
             charge("emulated-platform", cls, size)
@@ -758,6 +769,8 @@ def memory_gates(report: dict, gate: Gate, limits: dict | None = None):
         charged = sum(g[f"{cls}_bytes"] for g in report["groups"].values()) + un[f"{cls}_bytes"]
         gate.check(charged == totals[f"{cls}_bytes"],
                    f"{cls} attribution reconciles: {charged:,} B = ELF total")
+        gate.check(un[f"{cls}_bytes"] >= 0,
+                   f"{cls} residual is not negative (no symbol charged twice)")
     mem_un = un["data_bytes"] + un["bss_bytes"]
     mem_limit = (limits or {}).get("unattributed_memory_bytes", UNATTRIBUTED_MEMORY_LIMIT)
     gate.check(mem_un <= mem_limit,
@@ -982,7 +995,7 @@ def write_manifests(stage: Path, args, elf: Elf, totals: dict, worst, emu, git, 
         components.append(component(stage, p, kind, status, notes))
     components.sort(key=lambda c: c["path"])
     manifest = {
-        "schema": "silver-lantern.arm-alpha-manifest.v1",
+        "schema": "silver-lantern.arm-alpha-manifest.v2",
         "product": "silver-lantern",
         "release": args.version,
         "release_channel": "alpha",
