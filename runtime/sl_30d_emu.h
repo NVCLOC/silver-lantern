@@ -7,8 +7,10 @@
  * it is camera evidence.  Host only (uses printf when verbose).
  *
  * The card counter (cf_calls) exists to show that the only storage call the adapter makes
- * is the single presence probe at init.  The emulated card has no file operations by
- * design, because the verified updater context has none.
+ * when no filesystem service is supplied is the single presence probe at init. The emulated
+ * card has no file operations by design, because the verified updater context has none; the
+ * normal-operation filesystem body is `sl_cf_emu.h`, supplied separately as the adapter's
+ * optional `fio` service.
  *
  * GPLv2. Part of Silver Lantern.
  */

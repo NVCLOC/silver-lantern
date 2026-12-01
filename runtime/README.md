@@ -2,8 +2,12 @@
 
 Status: `[SRC][HOST]`, plus `[EMU]` for the ARM build run under `qemu-arm` user mode. An
 offline **EOS 30D adapter** (`sl_30d.c`) exists over emulated camera services; it has not run
-on a camera and nothing here is evidence of EOS 30D behaviour. There are no firmware changes
-and no deployment. The adapter is described in `docs/PLATFORM_ADAPTER_30D.md`.
+on a camera and nothing here is evidence of EOS 30D behaviour. Its optional filesystem path
+(`sl_fio.c` over the emulated CF volume `sl_cf_emu.c`) implements the evidenced
+normal-operation Canon FIO interface, and `sl_store.c` arbitrates that card against Canon's
+capture path (a shot quiesces the card; SL's writes are queued and drained afterwards).
+There are no firmware changes and no deployment. The
+adapters are described in `docs/PLATFORM_ADAPTER_30D.md` and `docs/PLATFORM_ADAPTER_CF.md`.
 
 This is the one authoritative runtime. It replaces the earlier `alpha/` runtime and the earlier
 `runtime/` lifecycle adapter. It keeps alpha's contract table, arenas and cooperative step, and
@@ -67,47 +71,64 @@ host stdio. It is the same adapter a camera build would link; only the service b
 | Display | 320x240 RGB888 in, packed 4bpp out through the GUI draw context (GUI_CTX buffer, stride, lock). Bounds, stride, format and context are validated; the lock is always released. |
 | Input | MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in this context (R-17). |
 | Memory | Arenas granted inside the service's static reserve; the reported budget is exactly that reserve, or 0. |
-| Storage | Disabled: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
+| Storage (updater) | No filesystem service: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
+| Storage (normal operation) | Optional `sl_fio` service: all eight file calls go to `sl_fio`, SL names map into an SL-only root (`A:/SL/`), handles are owned, reads/writes are bounded to 4 KB, and read_at keeps the sequential position. `sl_store` arbitrates the card against Canon's capture path: a capture signal makes the adapter touch nothing, queues writes (whole, up to 4 KB) and drains them in order afterwards. No sync or rename is claimed. See `docs/PLATFORM_ADAPTER_CF.md`. |
 | Disabled | Live View, full-field preview, RAW capture, exposure info, timing. |
 
 `sl_30d_emu.c` is the emulated body used by `test_30d`: packed 4bpp LCD, MPU queue, 64 KB
 reserve (the documented, unmeasured target), CF presence flag, and fault injection for draw
-context, stride, reserve size and card state. It is labelled SIMULATED and is host only.
+context, stride, reserve size and card state. `sl_cf_emu.c` is the emulated card used by
+`test_cf`: 512-byte blocks, block chains, `A:/` paths, open handles and I/O fault injection.
+Both are labelled SIMULATED and are host only.
 
 ```
-make test       # test_runtime 224 + test_30d 188 checks
-make controls   # 11 runtime mutants + 12 adapter mutants
-make arm        # adapter is also cross-compiled and gated (stack <= 1 KB, contract only)
+make test       # test_runtime 224 + test_30d 188 + test_cf 396 checks
+make controls   # 11 runtime + 12 30D adapter + 26 file adapter mutants
+make arm        # the adapters are also cross-compiled and gated (stack <= 1 KB, contract only)
 ```
+
+With a mounted card the runtime loads profiles and config from it, saves the configuration to
+the non-live slot, and writes JPEGs; `SL_TEST_CR2` adds genuine RAW row decoding over the
+card (bounded 4 KB reads). A full RAW job still needs ~232 KB of job arena and is refused by
+the 64 KB emulated 30D reserve (R-24).
 
 Evidence, per-fact sources, the disabled list and the self-review are in
-`docs/PLATFORM_ADAPTER_30D.md`. No camera claim: the packed-nibble palette mapping,
-the GUI context's callable lifetime on hardware and any on-camera RAM budget remain open
-(R-24, R-26).
+`docs/PLATFORM_ADAPTER_30D.md` and `docs/PLATFORM_ADAPTER_CF.md`. No camera claim: the
+packed-nibble palette mapping, the GUI context's callable lifetime on hardware, the FIO
+service's status derivation and any on-camera RAM budget remain open (R-24, R-26, R-31).
 
 ## Coexistence policy (offline)
 
 `sl_coexist.c` is the guest policy for running next to Canon's own tasks: when SL may touch
 the platform, who owns the LCD, which keys SL may take, and what SL does while Canon shoots or
 powers off. It wraps any `sl_platform_t` — the 30D adapter or the simulator — and gates the
-display and the input queue.
+display, the input queue and storage.
 
 | State | SL | LCD |
 |---|---|---|
 | `WAIT_CANON` | touches nothing until Canon's start-up finished | Canon |
-| `BACKGROUND` | session closed (settings saved), idles | Canon |
+| `BACKGROUND` | session closed (arena released), idles | Canon |
 | `FOREGROUND` | one runtime step per 20 ms | SL |
-| `YIELD` | one no-op step per 100 ms while Canon shoots | Canon |
+| `YIELD` | one no-op step per 100 ms while Canon's capture task works | Canon |
 | `STOPPED` | task exits | Canon |
 
-`MainCtrl` asks `sl_cx_filter_key` before Canon handles a key: shutter keys always pass and
-make SL yield, navigation keys go to SL only while it owns the screen, and any other key gives
-the screen back. All constants come from Canon's 1.0.6 image and are re-derived by
-`tools/coexist_check.py` (8 facts, 12 controls).
+`MainCtrl` asks `sl_cx_filter_key` before Canon handles a key: shutter keys always pass and give
+the screen back, navigation keys go to SL only while it owns the screen, and any other key
+returns it. **Capture is not a key**: `SCap_Power` consumes `CaptureEventFlag` (K10), so the
+integration calls `sl_cx_notify(SL_CX_EV_SHOOT_BEGIN/END)` from that path. **Power-off is
+synchronous**: `sl_cx_power_off` is called from `MainCtrl`'s MPU `0x5C` handler (K8/K9), because
+SL at priority 30 cannot run while that handler runs and the power is cut at its end.
+
+The runtime sees a gated platform: display is per-row and epoch-checked, input only contains
+the keys `MainCtrl` handed over, and every file entry point refuses (`SL_ERR_UNSUPPORTED`) with
+all file capabilities cleared. Concurrent storage waits for a file/card interlock with
+`SRec_Cf` (R-29); settings and develop jobs are not claimed in this mode. All constants come
+from Canon's 1.0.6 image and are re-derived by `tools/coexist_check.py` (11 facts, 19 controls).
 
 ```
-make coexist          # lifecycle emulation next to modelled Canon tasks (26 checks)
-make coexist-arm-run  # the same test built armv5te, under qemu-arm
+make coexist           # lifecycle emulation next to modelled Canon tasks
+make coexist-controls  # five policy mutants must fail it
+make coexist-arm-run   # the same test built armv5te, under qemu-arm
 ```
 
 Requirements, evidence and the emulated results are in `docs/COEXISTENCE_ARCHITECTURE.md`.
@@ -126,22 +147,25 @@ define (R-14, R-20), there is no loader, and the task costs are placeholders (R-
 - **Queue and input sizes:** a 4-job queue, profiles up to 2 KB, config up to 4 KB, and at most
   8192 px per side.
 - **Stack:** `make arm` fails if any frame on the runtime's paths exceeds 1 KB. The worst today is
-  920 B (the GUI detail screen).
-- **libc:** `make arm` fails if `sl_runtime.o` or `sl_cr2src.o` references anything beyond
-  `sl_*`, `mem*`, `strlen/strcmp`, `(v)snprintf` and compiler helpers. This means no file I/O and
-  no allocator.
-- **Storage:** when the storage capabilities are clear (the updater context, R-23), the runtime
-  makes no file calls. Configuration falls back to defaults, and save and jobs return
-  `SL_ERR_UNSUPPORTED`.
+  920 B (the GUI detail screen); `sl_fio.c`'s worst frame is 80 B.
+- **libc:** `make arm` fails if `sl_runtime.o`, `sl_cr2src.o`, `sl_30d.o` or `sl_fio.o` reference
+  anything beyond `sl_*`, `mem*`, `strlen/strcmp`, `(v)snprintf` and compiler helpers. This means
+  no file I/O and no allocator.
+- **Storage:** when the storage capabilities are clear (the updater context R-23, and the
+  concurrent coexistence policy R-29), the runtime makes no file calls. Configuration falls
+  back to defaults, and save and jobs return `SL_ERR_UNSUPPORTED`. With a mounted filesystem,
+  config, profiles, outputs and RAW reads go through `sl_fio` in 4 KB-bounded calls, with
+  `sl_store` quiescing the card and queueing SL's writes while Canon records.
 
 ## Build and run (WSL)
 
-    make test       # 412 host checks (435 with SL_TEST_CR2=<30D .CR2>); each with a control
-    make controls   # 23 mutants (11 runtime + 12 adapter) must fail `test`
+    make test       # 684 host checks (709 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make controls   # 49 mutants (11 runtime + 12 30D adapter + 26 file adapter) must fail `test`
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
-    make arm        # libslruntime.a + runtime_demo.elf + the adapter object; stack and libc gates
+    make arm        # libslruntime.a + runtime_demo.elf + the adapter objects; stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
     make coexist    # SL's task next to modelled Canon tasks; lifecycle, timing and shutdown checks
+    make coexist-controls  # five policy mutants must fail the coexistence test
 
 `demo` and `arm-run` also take `SL_TEST_CR2`, which adds a RAW job. Private CR2 files stay
 outside Git (under `artifacts/`).
@@ -158,5 +182,7 @@ decoding is hardware-tested.
   saved but not rendered (see Settings).
 - **Camera fit:** the runtime library is about 103 KB of ARM text against an 8 KB image reserve.
   The 64 KB RAM figure is a target, not a measurement, and a RAW job needs about 232 KB (R-24).
-- **Camera storage:** no SL context has a filesystem yet (R-23). A camera adapter must leave the
+- **Camera storage:** no SL context runs with a filesystem yet (R-23). The adapter's FIO path
+  is ready for a normal-operation context, but its service-status derivation, the `A:/SL/`
+  root provisioning and Canon-side locking are untraced (R-31); the updater must keep the
   `SL_CAP_FILE_*` flags clear.

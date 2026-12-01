@@ -46,9 +46,9 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 |---|---|---|---|
 | S01 | Historical FIR inventory and release assets hash-verified | DONE | Reported 12/12 on `dev-prerelease` |
 | S02 | Updater vs normal storage evidence and limitations documented | DONE | [DOC][RE] `593c2ce` |
-| S03 | Portable versioned settings and interrupted-save recovery tested | PLANNED | Host fault-injection only initially |
+| S03 | Portable versioned settings and interrupted-save recovery tested | DONE (host) | Dual-slot CRC/sequence checks in `test_runtime`, and through the CF adapter in `test_cf`; camera write not exercised |
 | S04 | Recovery requirements and failure scenarios documented | DONE | [DOC] `74e0b46`; conclusions require review |
-| S05 | Supported read-only photograph access on camera demonstrated | BLOCKED | S02/P09; updater filesystem not established |
+| S05 | Supported read-only photograph access on camera demonstrated | BLOCKED | S02/P09; updater filesystem not established. Offline normal-operation file adapter and capture arbiter exist (`docs/PLATFORM_ADAPTER_CF.md`, `[HOST]`), but no SL context runs beside the main firmware (R-23, R-29, R-31) |
 | S06 | Safe separate output file creation and original preservation demonstrated | BLOCKED | S05 |
 | S07 | Routine CF application update and invalid-file fallback demonstrated | BLOCKED | P11/S03 |
 | S08 | Recovery and power-loss behavior independently validated within approved scope | BLOCKED | P08; no destructive hardware tests implied |

@@ -213,9 +213,69 @@ traced above.
   is checked against Canon's own relay for all 32 key codes, and advertises only UP/DOWN/SET.
 - **Storage.** The updater context has no filesystem (R-23, §4b'), so the adapter advertises
   no file capability and refuses every file call. `has_cf` reflects the physical slot only.
+  In normal operation the evidenced FIO shape is available; the adapter serves it through
+  `sl_fio` when the service supplies it (§4g).
 
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
+
+## 4g. File interface for the normal-operation CF adapter `[RE]` `[SRC]`
+
+Traced 2026-12-01 for `runtime/sl_fio.c` (`docs/PLATFORM_ADAPTER_CF.md`). No new address is
+used; the shape is the `FIO_*` set already traced in §4b'.
+
+- **Calls.** `FIO_OpenFile(path, 0)` for a read-only open, `FIO_CreateFile` for a
+  create/truncate write open, `FIO_ReadFile`, `FIO_WriteFile`, `FIO_SeekFile` (used as seek
+  and as tell), `FIO_CloseFile`, `FIO_GetFileSize` for existence/size, and `FIO_RemoveFile`.
+  The contract's `read_at` is `lseek(SET) + read + lseek(SET, saved)` because the evidence
+  contains no `pread`. `file_sync` stays unsupported: the evidence has no sync wrapper.
+- **Return conventions.** fd/bytes/0 or −1. The contract needs `SL_ERR_NOT_FOUND`,
+  `SL_ERR_NO_SPACE`, `SL_ERR_EXISTS` and `SL_ERR_IO` to be distinguishable, which a bare −1
+  cannot carry. The service boundary therefore adds an SL status beside each call — an SL
+  design decision, not a Canon fact. Deriving that status on a real body (errno or `DrvMgr`
+  state) is untraced (R-31).
+- **Concurrency.** The wrappers take no lock (§2.1). The adapter keeps one Canon fd per SL
+  handle and never shares one, so no two callers can interleave a position. Whether a foreign
+  task's `FIO_*` call is safe while Canon's `FR_*`/`FW_*` jobs run (blocker B5) is still
+  untraced.
+- **Arbitration.** `runtime/sl_store.c` adds SL-side serialisation against Canon's capture
+  path: a capture signal blocks every card call, writes are queued whole (4 KB) and drained
+  in order. That is an SL design, not a Canon fact: nothing in the image shows `SRec_Cf` (25)
+  yielding to or locking with a guest (R-29), and the hook that would raise the signal is
+  untraced (R-30). It is tested in simulation only; the policy still withholds storage.
+- **Scope.** SL names are flat and mapped under a service-supplied root. A bare `A:/` root is
+  refused, so SL code cannot address Canon's own card files; the directory's existence and
+  the card's case/length rules are the service body's responsibility and are untraced.
+- **Offsets.** The evidenced `lseek` is 32-bit, so the adapter refuses offsets above
+  `0x7FFFFFFF` even though FAT32 allows larger files.
+
+The adapter and its emulated card are `[SRC]`/`[HOST]`; no camera call has been made.
+
+## 4h. Guest-policy paths audited against the main image `[RE]`
+
+Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run by
+`tools/coexist_check.py` (K8–K10; 11 facts, 19 controls).
+
+- **Power switch.** `MainCtrl`'s type-1 message loop (`0xFF822C10`) calls the class dispatcher
+  `0xFF822920` for MPU classes `0x50..0x62`. The second dispatcher (`0xFF823F74`) copies the
+  15-word table at `0xFF823E98` and indexes it by `class - 0x50`; class `0x5C` is
+  `0xFF824340`. That function is a normal `push {r4,r5,lr}` / `pop {r4,r5,pc}` body, and its
+  direct calls are `0xFF81CDD0`, `0xFF823128`, `0xFF81F17C`, `0xFF81F16C`, `0xFF81EE78`,
+  `0xFF821238`, `0xFF811630`, `0xFF811780` and `0xFF82103C`; none of them is `SleepTask` or
+  `msgQReceive`. It therefore runs to completion in `MainCtrl` (priority 21), and SL at 30
+  cannot clean up between the switch and the cut. The policy's cleanup entry
+  (`sl_cx_power_off`) is called from that handler before it returns.
+- **Capture.** `SCap_Power` (`CreateTask` at `0xFF816A2C`, priority 19, entry `0xFF8164B0`)
+  loops on `CaptureEventFlag` (`0x286E0`) with bits 1 and `0xE`. The flag is created at
+  `0xFF816A04` and set by `0xFF816B98` (bits 1 and 2). The shutter is polled at
+  `0xFF822100`: `0xC0220098` bit `0x200`, then `SleepTask(10)`, then `0xFF816B98`. The
+  `0xA0..0xBF` key callback (`0xFF81DA68`) does not reach that poll. The poll is the only
+  capture trigger found; that it is the shutter switch is inferred from function, not from a
+  wiring trace. So "shutter key always passes" is not a property of `MainCtrl`'s key dispatch;
+  capture priority has to come from a `SHOOT_BEGIN` notification on the capture path, and a
+  half press cannot imply a shot.
+- **Storage.** `SRec_Cf` (priority 25) writes the card; no shared file/card lock between it and
+  a guest is visible. Concurrent storage is withheld (R-29), as in the updater context (R-23).
 
 ## 5. Open research threads
 

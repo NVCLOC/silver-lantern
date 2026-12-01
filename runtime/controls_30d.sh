@@ -27,7 +27,7 @@ mutant "mounted filesystem claimed"          $A 's/out->storage_flags = SL_STORA
 mutant "RAM budget overclaimed"              $A 's/out->ram_budget_bytes = a->reserve ? a->reserve_size : 0;/out->ram_budget_bytes = a->reserve ? 2 * a->reserve_size : 0;/'
 mutant "unverified LEFT event advertised"    $A 's/(1u << SL_INPUT_SET);/(1u << SL_INPUT_SET) | (1u << SL_INPUT_LEFT);/'
 mutant "SET emitted as MENU"                 $A 's/case SL_BTN_SET:  ev = SL_INPUT_SET;  break;/case SL_BTN_SET:  ev = SL_INPUT_MENU; break;/'
-mutant "storage stub reports success"        $A 's/return a ? SL_ERR_UNSUPPORTED : SL_ERR_INVALID_ARG;/return a ? SL_OK : SL_ERR_INVALID_ARG;/'
+mutant "read-only card still reports files"     $A 's/if (a->has_fs) {/if (1) {/'
 mutant "released grant stays allocated"      $A 's/g->live = 0;/;/'
 mutant "live grant not counted"              $A 's/a->grants_live++;/;/'
 mutant "right/bottom display bounds dropped" $A 's/x > SL_30D_LCD_W - w || //'

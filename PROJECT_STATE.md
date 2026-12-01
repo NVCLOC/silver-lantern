@@ -47,11 +47,26 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   build under qemu-arm gives the same JPEGs as the host.
 - Everything runs on simulated platform services only. An offline EOS 30D adapter
   (`runtime/sl_30d.c`, `docs/PLATFORM_ADAPTER_30D.md`) now implements the v0.2 table over
-  emulated display, input and memory services and explicitly disables storage, Live View,
-  RAW capture and exposure. 188 adapter checks, 12/12 adapter controls, `[HOST]` only; no
+  emulated display, input and memory services (storage stays disabled in the updater context;
+  the optional normal-operation file path is described below) and explicitly disables Live
+  View, RAW capture and exposure. 188 adapter checks, 12/12 adapter controls, `[HOST]` only; no
   camera adapter has run on hardware.
 
 Details: `VERIFICATION.md`, "One portable runtime".
+
+**2026-12-01, CF file adapter over the evidenced FIO interface `[SRC]` `[HOST]`:** `runtime/sl_fio.c`
+implements the v0.2 file calls over the normal-operation Canon FIO shape and is wired into the
+30D adapter as an optional service; `runtime/sl_cf_emu.c` is the emulated CF volume used as
+the offline body. It scopes SL names under an SL-only root, owns handles, bounds I/O to 4 KB,
+preserves the position across read_at and maps errors to the contract statuses. With a mounted
+card the runtime loads profiles and configuration from the card, saves settings through the
+dual-slot protocol and writes JPEGs; genuine CR2 rows decode through the card in 4 KB windows.
+`runtime/sl_store.c` arbitrates the card against Canon's capture path: a capture signal makes
+the adapter touch nothing, defers writes whole (up to 4 KB) and drains them in order, refusing
+shutdown while bytes are buffered, Canon records or a handle is live. 396 adapter checks,
+26/26 file-adapter controls. No normal-operation SL context exists (R-23),
+and the service-status derivation, `A:/SL/` provisioning and Canon-side locking are untraced
+(R-31). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
 
 **2026-12-01, emulated GUI coexistence `[SRC]` `[HOST]`:** `gui/sl_gui_coexist.c`
 arbitrates one display owner between a stand-in stock menu/shooting state and the portable
@@ -60,6 +75,16 @@ stock cursor; MENU and shutter controls always reclaim the display; a guest faul
 it. Stock input/state and shooting state are compared across sessions. 636 checks, 9/9
 negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
 BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
+
+**2026-12-01, guest-coexistence policy audited against the 1.0.6 image `[RE]` `[SRC]` `[HOST]`
+`[EMU]`:** `runtime/sl_coexist.[ch]` now follows the power switch as MPU class `0x5C` into
+`MainCtrl`'s synchronous handler (K8/K9; cleanup runs inside it, not in a deferred SL task),
+takes capture priority from the `CaptureEventFlag`/SCap path rather than an MPU key (K10), and
+withholds storage because no file/card interlock with `SRec_Cf` exists (R-29). Display presents
+are split per row with a revocation epoch. `tools/coexist_check.py` re-derives 11 facts with
+19 word-level controls; `make coexist` 37 checks, `make coexist-controls` 5/5 mutants rejected;
+ARM run identical. No camera claim; U05 stays BLOCKED. Details:
+`docs/COEXISTENCE_ARCHITECTURE.md`.
 
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
