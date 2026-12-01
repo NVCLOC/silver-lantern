@@ -1,12 +1,24 @@
 # build artifacts
 engine/sl
 engine/sl.exe
+engine/slsim
 engine/tests/run
 engine/tests/run.exe
+engine/tests/test_jpeg_stream
+engine/tests/test_film_stream
+engine/tests/test_film_jpeg
+engine/tests/config_test
 engine/**/*.o
+gui/*.o
+gui/test_gui
+gui/gui_screenshots
+host_alpha/sl_host_alpha
+host_alpha/sl_host_alpha.exe
+host_alpha/*.o
 payload/**/*.o
 build/text/
 build/input/
+dist/
 *.elf
 *.BIN
 __pycache__/
