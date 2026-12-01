@@ -238,7 +238,8 @@ check of Canon's 1.0.6 code instead of relying only on a scheduler model:
 - 14 checks; 7/7 controls rejected (SL priority 20, Startup priority 24, corrupted root
   literal, missing reserve, wrong SL name, missing Canon first task, broken payload entry).
 
-This does **not** change the loader verdict. The only normal-boot candidate is route B
+This does **not** change the loader verdict. The only normal-boot candidate that could
+become supportable is route B
 (bootflag + bootloader + `AUTOEXEC.BIN`), and the bootloader is not in any image the project
 holds (`docs/CF_STARTUP_LOADING.md`, `docs/NORMAL_BOOT_FEASIBILITY.md`). The cache-fake hook
 is a sibling mechanism whose only 30D run crashed undiagnosed (`docs/SKEPTIC_REVIEW_RESIDENT.md`,

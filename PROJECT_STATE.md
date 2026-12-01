@@ -40,8 +40,8 @@ on a loader (new section below).
 
 **2026-12-01, normal-startup alpha: lifecycle validated `[SRC]` `[EMU]`, loader still absent.**
 The normal-operation path is **not** supported by the current evidence: the only normal-boot
-candidate is the bootflag + bootloader route, and its loading step is not in any image the
-project holds (`docs/NORMAL_STARTUP_ALPHA.md` §2). The startup lifecycle is now checked by
+candidate that could become supportable is the bootflag + bootloader route, and its loading
+step is not in any image the project holds (`docs/NORMAL_STARTUP_ALPHA.md` §2). The startup lifecycle is now checked by
 executing Canon's real 1.0.6 code under Unicorn, not by another scheduler model:
 `payload/startup/` replays Canon's cold start, Canon's own `usrRoot` creates
 `CreateTask("Startup", 25, 0x2000, 0xFF810F9C)`, the payload creates `SilverLantern` at

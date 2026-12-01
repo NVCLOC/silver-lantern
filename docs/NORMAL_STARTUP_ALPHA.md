@@ -12,8 +12,9 @@ of another hand-built scheduler model?
 
 ## 1. Answer
 
-**Loading: not supported today.** The only normal-startup candidate is route B: write the
-bootflag, put a bootable card image in the slot, and let the bootloader load it. The loading
+**Loading: not supported today.** The only normal-startup candidate that could become
+supportable is route B: write the bootflag, put a bootable card image in the slot, and let
+the bootloader load it. The loading
 step is inside the bootloader, which is not in any image this project holds. Its
 `AUTOEXEC.BIN` check, card markers, load base and no-card fallback are sibling inference, and
 setting the flag is a persistent sector erase/program behind the M4 gate (R-01, R-18, R-22).
@@ -43,7 +44,7 @@ Result: 14/14 checks and 7/7 negative controls. This says the startup lifecycle 
 | Candidate | Starts at normal power-on | Loading step evidenced on the 30D | Verdict |
 |---|---|---|---|
 | A. Menu-launched FIR, guest of Canon's update session (current) | No | Yes (`[EXEC]` on this body) | Not normal operation. Flasher has no filesystem (R-23); the MPU session owns the camera (`docs/VOLATILE_COEXISTENCE.md`) |
-| B. Bootflag + bootable card + `AUTOEXEC.BIN` | Yes, after the flag write | **No.** The flag has two writers and no reader in the image; the bootloader (`0xF87F0000`/`0xFFFF0000`) is not in any FIR the project holds | Only normal-boot candidate; blocked on B-R1/B2 and M4 |
+| B. Bootflag + bootable card + `AUTOEXEC.BIN` | Yes, after the flag write | **No.** The flag has two writers and no reader in the image; the bootloader (`0xF87F0000`/`0xFFFF0000`) is not in any FIR the project holds | Only supportable normal-boot candidate; blocked on B-R1/B2 and M4 |
 | C. Modified `MAIN_FIRMWARE` written by Canon's flasher | Yes | Installed-but-will-not-boot has no exit at any evidence level | Rejected on structure (B-R5) |
 | D. FIR then warm restart into Canon | Would, but only from A | Three hardware runs froze; cause is the open MPU update session | Blocked (R-14) |
 | E. Cache hook at the first task (`0xFF811328`) | Needs B or D to deliver it | Hook site is `[RE]`; the instruction-side install is a sibling mechanism, not a 30D demonstration; the one hardware run crashed | Not an evidenced install path (R-21) |
