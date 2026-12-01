@@ -164,3 +164,7 @@ moved to `0xF8000000`, an extra FIO-open call site). F1–F5 in §2 name the che
   action taken here. It would close B2 and B3 and turn §2.3/§4 from inference into `[RE]`.
 - Keep route A as the delivery method. Any move to route B needs the dump above, a Skeptic pass,
   a fully charged battery or AC adapter during the flag write, and explicit M4 authorization.
+- The route-B artifact half is now implemented offline (`payload/autoload/`,
+  `tools/autoload_card.py`, `docs/AUTOLOAD_PATH.md`): a load-base-independent `AUTOEXEC.BIN`
+  image and a bootable FAT16 card with the sibling markers. It does not change this no-go;
+  the 30D bootloader and the flag write are still missing, and the gate stays withheld.

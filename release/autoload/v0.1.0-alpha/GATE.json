@@ -1,0 +1,82 @@
+{
+  "artifact": {
+    "card": "card.img",
+    "entry": "bootflag-autoload",
+    "form": "autoload-binary",
+    "payload": "sl_autoload.bin",
+    "route": "B"
+  },
+  "blocking_reasons": [
+    "bootloader_marker_semantics is UNKNOWN",
+    "card_marker_check is SIBLING",
+    "mpu_ack_in_bootloader_update is UNKNOWN",
+    "recovery_card_removal_fallback is SIBLING",
+    "recovery_disable_bootdisk_observed is RE",
+    "flash_backup_sector0 is BLOCKED",
+    "resident_while_shooting is UNKNOWN"
+  ],
+  "deployable": false,
+  "gate_controls": [
+    {
+      "control": "fully-EXEC autoload route accepted",
+      "expected": true,
+      "got": true,
+      "result": "ok"
+    },
+    {
+      "control": "sibling evidence rejected",
+      "expected": false,
+      "got": false,
+      "result": "ok"
+    },
+    {
+      "control": "unknown evidence rejected",
+      "expected": false,
+      "got": false,
+      "result": "ok"
+    },
+    {
+      "control": "missing citation rejected",
+      "expected": false,
+      "got": false,
+      "result": "ok"
+    },
+    {
+      "control": "updater relabelled as normal boot rejected",
+      "expected": false,
+      "got": false,
+      "result": "ok"
+    },
+    {
+      "control": "route with no prerequisites rejected",
+      "expected": false,
+      "got": false,
+      "result": "ok"
+    },
+    {
+      "control": "route that does not start at power-on rejected",
+      "expected": false,
+      "got": false,
+      "result": "ok"
+    }
+  ],
+  "measurements": {
+    "card_sha256": "b2c41ac4b82f40d9b4d70537155e00128d68fbf79d7cd7585ea970cbfb649245",
+    "card_size": 67108864,
+    "load_bases": [
+      "0x00800000",
+      "0x00100000",
+      "0x0017c000",
+      "0x0017de00",
+      "0x0017e000",
+      "0x00180000"
+    ],
+    "payload_sha256": "11b78a43b40b9cd6c19f5e0e23d239ac84548751037fbbf19d83bddbff637d8c",
+    "payload_size": 3932
+  },
+  "not_a_substitute": "A menu-launched FIR, a diagnostic, or an updater-session payload is not normal operation and never becomes the autoload artifact by being packaged.",
+  "product": "silver-lantern",
+  "release": "v0.1.0-alpha",
+  "required_architecture": "bootflag-autoload",
+  "schema": "silver-lantern.autoload-gate.v1"
+}

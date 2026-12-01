@@ -102,6 +102,52 @@ arm-none-eabi-gcc 13.2.1, Unicorn 2.1.4, Capstone 5.0.7. Existing suites rerun: 
 
 Findings that remain open are `RISK_REGISTER.md` R-36 (and R-21/R-23/R-24/R-26).
 
+## Autoload artifact for route B `[SRC]` `[HOST]` `[EMU]` (2026-12-01)
+
+Method and scope: `payload/autoload/`, `tools/autoload_card.py`, `tools/autoload_check.py`,
+`docs/AUTOLOAD_PATH.md`. Offline only: no camera, CF card, flash, NVRAM or MPU was touched,
+and `tools/autoload_check.py` records zero writes to ROM/flash. The gate stays withheld; no
+release claim follows.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| The autoload image is linked in the 8 KB reserve and carries harmless entry points at 0x00/0x30/0x40 | Build guard: `_start = 0x0017E000`, first word `0xEA00000E` (`b sl_entry`), footprint 5,704 B of 8,192 B | `payload/autoload/build.sh` |
+| The image is load-base independent | The real image + Canon's real 1.0.6 startup path execute at `0x00800000`, `0x00100000`, `0x0017C000`, `0x0017DE00`, `0x0017E000`, `0x00180000`; 14/14 checks at each base, including the Canon first task, SL priority 30, unchanged `ShootMain`/`MainCtrl` trace, and the 8 KB reserve | `tools/autoload_check.py` |
+| The relocation handles an overlapping load | The `0x0017C000` and `0x0017DE00` bases exercise the backward copy (the latter overlaps the destination); `0x00180000` exercises the forward copy; all reach the same task trace | same |
+| Failure modes are rejected at every base | 6 payload mutations (branch-to-self entry, no reserve, SL priority 20, wrong task name, corrupted `usrInit` literal, NOP'd Canon first task) x 6 bases, all rejected | same |
+| The host-built card is a valid MBR/FAT16 bootable image with the sibling markers | 32 checks: MBR signature/type/start/size, VBR signature/BPB, `EOS_DEVELOP` at 0x2B, `BOOTDISK` at 0x40, `AUTOEXEC.BIN` dirent, FAT chain, payload byte-for-byte, entry words | `tools/autoload_card.py` |
+| Card mutations are rejected | 14/14: both markers, FAT32 partition type, MBR signature, bytes/sector, fs type, dirent name, first cluster, dirent size, FAT cycle, payload byte, entry word, and two bad payload entry points | same |
+| The bootflag routines are registered by name, not called by the image | `"EnableBootDisk"` at `0xFF937358`, `"DisableBootDisk"` at `0xFF937368`; one pointer hit each (`0xFF93739C`, `0xFF9373A4`) passed to the registration call `0xFFB1195C`; no menu string names them. The consumer of the flag is still the bootloader. | `[RE]`, `docs/AUTOLOAD_PATH.md` §5 |
+| The loading gate remains closed and is not hardcoded false | `WITHHELD`; seven missing prerequisites; 7/7 gate controls, including a synthetic all-`[EXEC]` route that passes, a sibling-evidence route that fails, a missing citation that fails, an updater relabelled as normal boot that fails, an empty prerequisite list that fails, and a non-power-on route that fails | `tools/autoload_check.py`, `release/autoload/v0.1.0-alpha/GATE.json` |
+
+Result 2026-12-01 (WSL, `arm-none-eabi-gcc` 13.2.1, Python 3.12.3, Unicorn 2.1.4, Capstone
+5.0.7; input `item1_MAIN_FIRMWARE.bin` sha256 `0eb3bf7f...88488e3`): `RESULT: PASS
+(artifact deployable: False)`; 6 bases x 14 checks, 6/6 payload controls per base, 2/2 ROM
+controls per base, card 32/32 with 14/14 mutations, gate 7/7 controls. The built payload is
+3,932 B (`sl_autoload.bin`); the card image is 64 MiB. The generated record is
+`release/autoload/v0.1.0-alpha/GATE.json`.
+
+Existing checkers rerun on the same inputs: `tools/cf_startup_check.py` `positive: PASS` +
+4/4 controls; `tools/loader_check.py` `RESULT: PASS` (13 facts) + 12/12 controls;
+`tools/lifecycle_check.py` `positive: PASS` + 5/5 controls.
+
+> `[EMU]`/`[HOST]` only. The 30D bootloader remains absent, so nothing here shows that the
+> camera loads the image. The bootflag write is behind M4/R-01/R-18, recovery is R-22, and the
+> normal-context adapter and RAM grant are R-23/R-24/R-26/R-28/R-30. The marker offsets and the
+> `0x00800000` base are `[SIBLING]`, not 30D `[RE]`.
+
+**Self-review: autoload artifact (AGENTS.md checklist).**
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | Pass, scoped: Canon's task/startup path is 30D `[RE]`/`[EMU]`; the bootloader, load base and markers are labelled `[SIBLING]`/`UNKNOWN` |
+| 2 | Firmware identities/addresses traced | Pass: the executed Canon addresses are re-derived; the image hash and input hash are recorded; the bootloader is explicitly missing |
+| 3 | Related-model carry-over labelled | Pass: the `0x00800000` base and FAT16 marker offsets are marked sibling; the `0x00800030` FIR layout is not reused |
+| 4 | Performance estimates measured or labelled | Pass: footprint measured; no timing claimed; the normal-operation RAM grant is labelled unmeasured |
+| 5 | Reversibility / brick safety | Pass: no flash/card/camera/MPU write; the artifact is inert without the M4 step; the gate is not weakened |
+| 6 | Real behaviour, not only mocks | Pass, scoped: real payload, Canon `usrRoot`, `CreateTask`, `Startup`, shooting wrappers; scheduler/imaging runtime stubbed and named, so `[EMU]` |
+| 7 | Evidence tags | Pass: `[SRC]` `[HOST]` `[EMU]` + existing `[RE]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
 ## Camera execution `[EXEC]`
 
 | Claim | How verified | Artifact |
