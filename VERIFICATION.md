@@ -670,3 +670,47 @@ paths; engine RAW/CR2 cases remained skipped (`SL_TEST_CR2`/env not set). Tracke
 engine host tests; Python 3.12.3 (WSL) for check scripts. Rebuilt payload blobs:
 `sl_text.bin` SHA-256 `77debf11686ea1e939ec489e97eeebbc4b72a79e97ae7c150fa71b7c02ce73c3`;
 `sl_input.bin` SHA-256 `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321`.
+
+## Portable alpha runtime over Platform Contract v0.2 (2026-12-01): host + emulation
+
+Branch `platform/alpha-runtime`, based on `04b6562`. New `alpha/`:
+
+- `sl_contract.h`: the v0.2 platform table (status codes, capabilities, input, display, arenas,
+  files).
+- `sl_alpha.c`: the portable runtime.
+- `sl_simpf.c`: the SIMULATED platform.
+- A demo and tests.
+
+`engine/src/jpeg.{c,h}` gains `sl_jpeg_footprint` and `sl_jpeg_begin_sink`, so the encoder can
+live in arena memory and write through the contract.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| Logical input, GUI display, dual-slot config and film->JPEG jobs run through the v0.2 table only (no runtime stdio or heap). | `[HOST]` | `make test`: 107 checks pass, each paired with a negative control (unmapped control, off-screen/stride/format rects, torn config write, missing storage, over-budget job, write failure, truncated input, existing output, missing profile). |
+| RAM budget enforced: the session uses 9632 B (host, 64-bit) / 7752 B (ARM), the job arena peaks at 29256 B (host) for 320x240, and a 3504-wide job is refused with `SL_ERR_NOMEM` under 64 KB but admitted under 1 MB. | `[HOST]` | test_alpha `test_jobs`; demo report |
+| Without storage capabilities, the runtime makes zero file calls; configuration uses defaults and saves and jobs return `SL_ERR_UNSUPPORTED`. | `[HOST]` | test_alpha `test_no_storage` (`file_calls == 0`) |
+| The sink encoder is byte-identical to memory-mode output. | `[HOST]` | test_alpha `test_jpeg_sink` |
+| armv5te soft-float build; the demo runs under qemu-arm and its JPEG is byte-identical to the host JPEG (SHA-256 `fc0b419c…48dd`). | `[EMU]` | `make arm`, `make arm-run`; qemu-arm 8.2.2 user mode |
+| No function in the runtime's objects uses more than 1 KB of stack per frame (worst: 920 B, `draw_detail_screen`). | `[HOST]` | `make arm` gate; control: `STACK_LIMIT=512` fails |
+
+Existing suites still pass on this tree: engine 157/654/317/154, GUI 279, engine `make cross`.
+
+**Build/toolchain (reproducible):** arm-none-eabi-gcc 13.2.1 20231009 and gcc 13.3.0 under WSL
+(Ubuntu 24.04). Two clean `make arm` runs give identical hashes:
+`libslalpha.a` `e987ccb727cbd2df208a34959cd19520f73cc081ccf850957823c9eaceba52dd`, and
+`alpha_demo.elf` `80cbfe7b59b72b40ea0ff402c0a287d334eef59d06227355282cbc12f9240bdb`.
+
+### Self-review: alpha runtime (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim is made. The simulator's dial mapping is labelled as a proposal, and Live View is reported unavailable. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses are used. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Byte figures are measured on host and ARM. The 64 KB budget is the documented unmeasured target (R-24). No timing claim is made. |
+| 5 | Reversibility/brick safety | **Pass.** No firmware change, bootflag/NVRAM write or deployment. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Real engine encoder and film code, real files and real ARM binaries run. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags match evidence | **Pass.** Only `[HOST]`/`[EMU]` claims are made. |
+
+Open items: RAW input through the contract (v0.2 §13 gate 6), spatial film effects in jobs, and
+camera fit (R-24).

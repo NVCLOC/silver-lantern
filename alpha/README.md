@@ -27,7 +27,7 @@ The GUI's Emulsion > Profile item is the persisted setting that the photography 
   3504-wide frame needs about 190 KB.
 - **CPU:** at most 8 input events and 16 job rows per step.
 - **Queue and input sizes:** a 4-job queue, profiles up to 2 KB, config up to 4 KB.
-- **Stack:** `make arm` fails if any runtime frame exceeds 3 KB.
+- **Stack:** `make arm` fails if any runtime frame exceeds 1 KB (worst today: 920 B, GUI detail screen).
 - **Storage:** with storage capabilities clear (the updater context, R-23), the runtime makes
   no file calls. Configuration falls back to defaults, and save and jobs return
   `SL_ERR_UNSUPPORTED`.

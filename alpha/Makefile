@@ -49,7 +49,7 @@ demo: $(HOST)/alpha_demo
 # ---- ARM (the DIGIC II toolchain flags used across the repo) ----
 ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter \
              -ffunction-sections -fdata-sections -fstack-usage
-STACK_LIMIT ?= 3072
+STACK_LIMIT ?= 1024
 A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
 
 $(H_OBJ) $(A_OBJ): sl_contract.h sl_alpha.h sl_simpf.h
@@ -65,9 +65,8 @@ $(ARM)/alpha_demo.elf: alpha_demo.c $(ARM)/sl_simpf.o $(ARM)/libslalpha.a
 
 # Fails when any function in the runtime's objects (sl_alpha, GUI, film, JPEG, config) uses more
 # than STACK_LIMIT bytes of stack in one frame. sl_gui_render_ppm (host-only screenshot helper
-# holding a whole framebuffer) is never called by the runtime and is excluded. The limit is a
-# regression guard set above today's worst frame (GUI draw_detail_screen, ~2.6 KB); the camera
-# task stack size is not yet known.
+# holding a whole framebuffer) is never called by the runtime and is excluded. 1 KB matches the
+# GUI's per-frame target; the camera task stack size is not yet known.
 arm: $(ARM)/libslalpha.a $(ARM)/alpha_demo.elf
 	@cat $(addprefix $(ARM)/,sl_alpha.su sl_gui_model.su sl_gui_render.su jpeg.su film.su color.su config.su profile_io.su) \
 	  | sort -t'	' -k2 -n -r | awk -F'\t' -v lim=$(STACK_LIMIT) \
