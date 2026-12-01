@@ -127,6 +127,12 @@ Consequences that are deliberate, not incidental:
   buffered bytes cannot be written, and while a handle is live. If the card is gone, the
   caller either retries or calls `sl_store_abandon`, which reports the bytes it discards.
   Nothing is dropped silently.
+- **An interrupted job can leave a truncated SL output.** If the queue fills during a shot,
+  the caller's write fails; the runtime then tries to remove the partial output, and that
+  remove is itself a card write, so it is refused too. The bytes already queued still drain
+  when the shot ends. The result is a truncated file in SL's own directory, which the next
+  create of the same name truncates - never a Canon file, and never a damaged complete image,
+  but not cleaned up automatically during a shot.
 - **The capture signal is an integration point, not evidence.** `sl_30d_capture_signal` is
   O(1) and would be called from Canon's `SCap` path; that a loader may call SL there without
   delaying Canon is unproven (R-30), and it is still not a lock Canon honours. The guest
