@@ -61,6 +61,19 @@ it. Stock input/state and shooting state are compared across sessions. 636 check
 negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
 BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
 
+**2026-12-01, native GUI in the volatile diagnostic context: conditional `[SRC]` `[HOST]`.**
+The canonical portable GUI (`gui/sl_gui_model.c`, `gui/sl_gui_render.c`) was assessed against
+the demonstrated 30D flasher session, not against normal camera operation. ARM armv5t
+measurements: 48,591 B reachable interactive image (45,927 B code/rodata + 2,664 B state),
+2,304 B worst render stack, no framebuffer and no heap in the render path. An offline preview
+drives the unchanged model/renderer through a host model of the only evidenced surface:
+560×200 window-local, packed 4bpp, `fill_rect` only (`blit_span = NULL`), 16 checks, 3,183
+fill calls for a Home redraw. Verdict: **not operable as-is.** The 320×240 GUI does not fit
+the 560×200 window; BACK/MENU is not delivered; `snprintf`/string/`memcpy` and
+`__aeabi_idivmod` are unresolved; the stack, `GUI_CTX` geometry and colour mapping are
+unmeasured. No deployment, no persistent change. Details:
+`docs/GUI_DIAGNOSTIC_FEASIBILITY.md`, `RISK_REGISTER.md` R-28/R-29. U05 remains BLOCKED.
+
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
 GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch
@@ -139,7 +152,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). `[SRC]`/`[HOST]` diagnostic-context feasibility and 560×200 offline preview of the canonical GUI; not operable as-is (no BACK, geometry/stack/libc gaps), no camera claim (`docs/GUI_DIAGNOSTIC_FEASIBILITY.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)
@@ -190,6 +203,10 @@ exposure, and low-light remain the primary objectives.
   the camera to normal operation (menu frozen / black LCD / crash; no shooting, no capture files).
 - SL cannot run alongside Canon's shooting application: that needs the MPU to leave the update
   session without a power cut, which Canon's code never does (`docs/VOLATILE_COEXISTENCE.md` §6).
+- The canonical GUI has **not** been shown to run in any camera context. The diagnostic preview
+  is a host model; 320×240 does not fit the evidenced 560×200 window, BACK is unavailable, and
+  the freestanding, stack, geometry and colour work is unfinished
+  (`docs/GUI_DIAGNOSTIC_FEASIBILITY.md`, R-29).
 - No `[FEAT]` or `[PHOTO]` claim exists. Film profiles are *inspired approximations*, uncalibrated.
 - Live View is **not** declared working; only its underlying ROM path is proven to exist (no
   hardware measurement of readout window, fps, or thermal limit).

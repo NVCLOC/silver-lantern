@@ -1123,3 +1123,52 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## Native GUI in the volatile diagnostic context (2026-12-01): host assessment and preview
+
+Scope: the canonical GUI in `gui/` against the demonstrated EOS 30D flasher session, not
+normal camera operation. No camera access, no firmware change, no candidate, no deployment,
+no persistent modification. All new results are `[SRC]` `[HOST]`; the display and input facts
+they use are the existing `[RE]`/`[EMU]`/`[EXEC]`/`[FEAT]` records cited in
+`docs/GUI_DIAGNOSTIC_FEASIBILITY.md` §2.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The canonical model/renderer can express every pixel through the one evidenced rectangle fill, with no RGB span primitive and no framebuffer | `gui/diag_preview.c` sets `blit_span = NULL`; the canonical `be_blit_span` fallback runs; 16/16 checks, including "render used the per-pixel fill fallback" and "diagnostic surface == canonical RGB render, luma-quantised" | `[SRC]` `[HOST]` |
+| A 320×240 GUI inside the evidenced 560×200 window clips 40 rows and never writes 240 columns | preview check scans columns 320–559 and finds `DIAG_UNTOUCHED`; the three preview images show the cut footer and the grey unused area | `[SRC]` `[HOST]` |
+| UP/DOWN/SET alone cannot return Home from a tile or detail screen | 64 mixed UP/DOWN/SET events on each screen leave `screen != HOME`; the control shows one BACK returns | `[SRC]` `[HOST]` |
+| Packed 4bpp nibble order, `stride>>1` row pitch, row-200 and column-560 clipping | positive checks plus two negative controls that require no primitive call | `[SRC]` `[HOST]` |
+| ARM armv5t footprint: 48,591 B reachable interactive image (27,604 `.text` + 18,323 `.rodata` + 2,664 `.bss`), 2,304 B worst render stack, 2,664 B state | `arm-none-eabi-gcc 13.2.1 -march=armv5t -mfloat-abi=soft -O2 -ffunction-sections -fdata-sections`, `--gc-sections` link, `arm-none-eabi-size -A`, `-fstack-usage`; the whole-object bound is 47,351 B text+rodata | `[SRC]` `[HOST]` |
+| Reachable externals are `snprintf`, `strlen`, `strcmp`, `memcpy`, `memset`, `__aeabi_idivmod`; no libm, VFP or heap | `arm-none-eabi-nm -u` on the interactive link; the ellipse helper is dead code; host PPM `malloc`/`fopen` are dropped by GC | `[SRC]` `[HOST]` |
+| A home redraw makes 3,183 guarded fill calls; tile 2,795; detail 3,267 | backend counter in the three preview renders | `[SRC]` `[HOST]` |
+| Canonical GUI suites still pass after the addition | `make test`: 279 + 636, 0 failed; `make cross`: ARM build OK | `[SRC]` `[HOST]` |
+
+Commands (WSL, from `gui/`):
+
+- `make diagnostic` -> `16 passed, 0 failed`; writes three PPMs and PNGs.
+- `make test` -> `279 passed, 0 failed`; `636 passed, 0 failed`.
+- `make cross` -> `ARM build OK`.
+- ARM footprint/dependency probe: `arm-none-eabi-gcc` as above, then
+  `arm-none-eabi-size -A` / `arm-none-eabi-nm -u` on the linked interactive image.
+
+Hashes (SHA-256): `diag_preview.c` `7f32e070…6c4fa`, `Makefile` `d5209e50…1e355d`,
+`ppm_to_png.py` `bc733eab…2b5b`, `00_home_diag.ppm` `8a2ac7eb…7493`,
+`01_emulsion_tile_diag.ppm` `58cdf579…19f6`, `02_emulsion_grain_detail_diag.ppm`
+`5865e58c…be4b8`.
+
+Open findings, recorded as R-28 and R-29: the 560×200 window versus the adapter's assumed
+320×240 `GUI_CTX`; no BACK; freestanding string/format and divide helpers; the 2.3 KB render
+chain on a 4,096 B message-task stack; and unmeasured palette, geometry and redraw timing.
+No `[EXEC]`, `[FEAT]` or `[PHOTO]` is added. Concurrent coexistence remains BLOCKED.
+
+### Self-review: native GUI diagnostic feasibility (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Window, fill, packing and keys are existing 30D facts; the 320×240 panel size is `[DOC]` and is not used as proof of `GUI_CTX` geometry (R-28). |
+| 2 | Firmware identities/addresses traced | **Pass.** No new address; the report uses existing traces. |
+| 3 | Related-model carry-over labelled | **Pass.** The 5D panel note is `[DOC]`; no 5D code or geometry is carried over. |
+| 4 | Performance measured or labelled | **Pass.** Code, stack, state and fill-call counts are measured; camera timing is labelled unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Host-only; no firmware, flash, NVRAM, bootflag or CF access. |
+| 6 | Tests exercise real behaviour | **Pass with scope.** Real canonical model/renderer; the Canon surface is a labelled host model; clipping and the BACK gap have controls. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` only. |

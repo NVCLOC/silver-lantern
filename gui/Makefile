@@ -3,6 +3,7 @@
 #   make test       -> build and run model and coexistence tests
 #   make controls   -> negative controls: mutants the coexistence tests must reject
 #   make screenshots -> generate PPM screenshots to docs/evidence/gui_c
+#   make diagnostic  -> preview through the evidenced 30D diagnostic display surface
 #   make cross      -> ARM cross-compile sanity (armv5te soft-float)
 
 CC      ?= cc
@@ -38,6 +39,17 @@ screenshots: gui_screenshots
 	mkdir -p ../docs/evidence/gui_c
 	./gui_screenshots ../docs/evidence/gui_c
 
+# Host-only preview of the canonical GUI through the display surface evidenced
+# in the 30D volatile diagnostic context (560x200 window, packed 4bpp, fill only).
+diag_preview: diag_preview.c sl_gui_model.o sl_gui_render.o
+	$(CC) $(CFLAGS) -I. -o $@ diag_preview.c sl_gui_model.o sl_gui_render.o $(LDFLAGS) $(LDLIBS)
+
+diagnostic: diag_preview
+	./diag_preview --check
+	mkdir -p ../docs/evidence/gui_diag
+	./diag_preview ../docs/evidence/gui_diag
+	python3 ../tools/ppm_to_png.py ../docs/evidence/gui_diag/*.ppm
+
 CROSS ?= arm-none-eabi-gcc
 CROSS_SIZE ?= arm-none-eabi-size
 cross:
@@ -51,6 +63,6 @@ cross:
 	echo "ARM build OK"
 
 clean:
-	rm -f test_gui test_gui_coexist gui_screenshots $(OBJ) /tmp/sl_gui_model.arm.o /tmp/sl_gui_render.arm.o /tmp/sl_gui_coexist.arm.o /tmp/sl_gui_model.arm.su /tmp/sl_gui_render.arm.su /tmp/sl_gui_coexist.arm.su
+	rm -f test_gui test_gui_coexist gui_screenshots diag_preview $(OBJ) /tmp/sl_gui_model.arm.o /tmp/sl_gui_render.arm.o /tmp/sl_gui_coexist.arm.o /tmp/sl_gui_model.arm.su /tmp/sl_gui_render.arm.su /tmp/sl_gui_coexist.arm.su
 
-.PHONY: all test controls screenshots cross clean
+.PHONY: all test controls screenshots diagnostic cross clean
