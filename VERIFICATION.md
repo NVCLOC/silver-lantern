@@ -29,16 +29,24 @@ Run `python -m pytest engine/tests` (or `engine/tests/run.py`). Status recorded 
 `engine/tests/RESULTS.md` after each run. These validate **portable image math only** and
 are explicitly **not** evidence of camera behaviour.
 
-**Lifecycle model (2026-12-01, `[HOST]`, synthetic):** `python3 tools/test_lifecycle_model.py`
-(WSL, Python 3, stdlib only) → 24 passed. It covers normal startup, SL init failure
-(error, flash write, hang, corrupt image), install and uninstall interrupted at every step
-(isolated 8 KB and shared 64 KB flag block), a double fault during journal replay, and
-restoration after an official FIR. Negative controls fail as required: no boot marker
-(hangs), no CRC check (hangs), no journal (255 of 272 / 262 steps end `canon-fault`), and
-the flag page programmed first (255 of 392). Results and the unverified 30D recovery
-assumptions U1–U12 are in `docs/LIFECYCLE_MODEL.md`. Self-review: mock storage only. Items
-1–3 and 5 are recorded as U-assumptions, not claims. Item 6: the tests exercise a model,
-so nothing here supports any tag above `[HOST]`.
+**Lifecycle model (2026-12-01, `[HOST]`, synthetic; reconciled with `38ad36c`):**
+`python3 tools/test_lifecycle_model.py` (WSL, Python 3.12.3, stdlib only) → 45 passed in about
+12 s. Layout now follows `38ad36c` R1/R10: one 8 KB sector 0 holding Canon's update marker
+(word 0), the bootflag (word 4) and per-body data. Recovery is not assumed: install and
+uninstall are interrupted at every step (clean, torn, and an erase stopped after
+preprogramming) under five bootloader variants, and the tests pin each step that does not
+recover: the armed step (`e+1`, `hang`) when the bootloader hangs on an armed marker, and the
+preprogrammed-erase step (`canon-fault`) under every variant. Also covered: double fault in the
+repair boot, missing recovery entry (card, `AUTOEXEC.BIN`, `SL.FIR`, journal), stale journals
+(unfinished, finished, other body, Canon marker armed since), and unsuccessful restoration
+(faulty cell, Canon FIR with a silent fault, FM6/FM9/FM10). Negative controls fail as required:
+no boot marker, no CRC check, no journal (33 install / 33 uninstall steps `canon-fault`),
+Canon's ascending order (31), the 9abd8ab flag-page-last order (32 armed steps `hang`), no
+read-back (false `ok` over damaged data), no stale check (other body's sector 0 written;
+Canon's marker disarmed → terminal FM10). Details and U1–U15 in `docs/LIFECYCLE_MODEL.md`.
+Self-review: mock storage only. Items 1–3 and 5 are recorded as U-assumptions, not claims;
+item 3: `38ad36c` evidence is Canon-code `[RE]` and sibling-labelled where it is. Item 6: the
+tests exercise a model, so nothing here supports any tag above `[HOST]`.
 
 ## FIR build / payload `[HOST]`
 
