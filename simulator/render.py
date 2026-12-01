@@ -274,6 +274,10 @@ def _footer_hint(app: GuiApp) -> str:
         item = app.get_detail_item()
         if item and not item.is_available(app):
             return "BACK:Return  Unavailable"
+        if item and item.kind == ItemKind.INFO:
+            return "BACK:Return"
+        if item and item.kind == ItemKind.ACTION:
+            return "SET:Run  BACK:Return"
         return "UP/DN:Adj  SET:Cycle  BACK"
     return app.status
 
@@ -315,10 +319,8 @@ def _draw_home(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None
         # Capability/state badge
         if tile.id == "fusion" and not app.capabilities.get("fusion", False):
             _draw_badge(draw, img, text_x, y0 + 32, "GATED", RED_DIM)
-        elif tile.id == "system":
-            _draw_badge(draw, img, text_x, y0 + 32, "HOST", CYAN_DIM)
         else:
-            _draw_badge(draw, img, text_x, y0 + 32, "READY", GREEN_DIM)
+            _draw_badge(draw, img, text_x, y0 + 32, "HOST", CYAN_DIM)
 
         if selected:
             draw_text(img, x1 - 10, y0 + 6, ">", AMBER, scale=1)
@@ -385,6 +387,23 @@ def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) 
         draw_text(img, RENDER_WIDTH - 18, 58 + app.VISIBLE_SETTINGS * row_h - 12, "v", AMBER, scale=1)
 
 
+_DIAGRAM_KEYS = {
+    "grain", "halation", "bloom", "multi_frame", "zebra",
+    "ev_comp", "tone_curve", "alignment", "super_resolution",
+}
+_DIAGRAM_H = {
+    "grain": 30, "halation": 27, "bloom": 27, "multi_frame": 30,
+    "zebra": 27, "ev_comp": 30, "tone_curve": 33, "alignment": 23, "super_resolution": 27,
+}
+
+
+def _section_height(text: str, max_w: int, line_h: int) -> int:
+    if not text:
+        return 0
+    lines = wrap_text(text, max_w, 1)
+    return line_h + len(lines) * line_h + 2
+
+
 def _draw_detail_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
     screen = app.get_active_screen()
     item = app.get_detail_item()
@@ -421,41 +440,117 @@ def _draw_detail_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp
     y = 66
     max_w = RENDER_WIDTH - 20
     line_h = 9
+    footer_top = RENDER_HEIGHT - 30
+    bottom_limit = footer_top - 2  # keep 2px clear of footer line
 
-    def section(label, text, color=SILVER_DIM, label_color=AMBER_DIM):
+    h = item.help
+    has_diagram = item.key in _DIAGRAM_KEYS
+    diagram_h = _DIAGRAM_H.get(item.key, 30) if has_diagram else 0
+
+    # Build sections. Unavailable explanation and diagram must be fully visible.
+    sections = [
+        ("WHAT", h.what, SILVER, AMBER_DIM, True),
+        ("WHEN", h.when, SILVER_DIM, AMBER_DIM, False),
+        ("AFFECTS", h.affects, SILVER_DIM, AMBER_DIM, False),
+        ("TRADEOFFS", h.tradeoffs, SILVER_DIM, AMBER_DIM, False),
+    ]
+    if not available:
+        reason = item.unavailable_reason(app) or h.unavailable
+        sections.append(("WHY UNAVAILABLE", reason, RED_DIM, RED_DIM, True))
+    elif h.unavailable:
+        sections.append(("NOTE", h.unavailable, SILVER_DIM, AMBER_DIM, True))
+
+    # Reserve space for diagram and required tail sections (unavailable/note).
+    required_tail = 0
+    for label, text, color, lcolor, required in sections:
+        if required and label != "WHAT":
+            required_tail += _section_height(text, max_w, line_h)
+    required_tail += diagram_h
+
+    available_h = bottom_limit - y
+    # If content doesn't fit, shrink optional sections by tightening spacing and
+    # dropping lowest-priority optional sections (WHEN, AFFECTS) first.
+    def total_h(secs, gap):
+        return sum(_section_height(t, max_w, line_h) - 2 + gap for _, t, _, _, _ in secs if t)
+
+    # Try to fit with normal gap=2, then gap=1, then drop optional sections.
+    gap = 2
+    optional_order = ["WHEN", "AFFECTS", "TRADEOFFS"]  # drop order
+    active = list(sections)
+    for g in (2, 1):
+        gap = g
+        active = list(sections)
+        for drop_label in optional_order:
+            if total_h(active, gap) + diagram_h <= available_h:
+                break
+            active = [(l, t, c, lc, r) for l, t, c, lc, r in active if not (l == drop_label and not r)]
+        if total_h(active, gap) + diagram_h <= available_h:
+            break
+    # As last resort, keep only required sections plus WHAT so required
+    # explanations and diagrams remain fully visible.
+    if total_h(active, gap) + diagram_h > available_h:
+        active = [(l, t, c, lc, r) for l, t, c, lc, r in active if r or l == "WHAT"]
+
+    def draw_section(label, text, color=SILVER_DIM, label_color=AMBER_DIM, required=False):
         nonlocal y
-        if not text or y > RENDER_HEIGHT - 44:
+        if not text:
+            return
+        # Required sections must be fully visible: do not truncate.
+        lines = wrap_text(text, max_w, 1)
+        needed = line_h + len(lines) * line_h + gap
+        if not required and y + needed > bottom_limit - (diagram_h if has_diagram else 0):
+            # try to fit partial
+            remaining = bottom_limit - (diagram_h if has_diagram else 0) - y - line_h - line_h
+            if remaining < line_h:
+                return
+            max_lines = max(1, remaining // line_h)
+            lines = lines[:max_lines]
+            draw_text(img, 10, y, label, label_color, 1)
+            y += line_h
+            for line in lines[:-1]:
+                if y + line_h > bottom_limit:
+                    break
+                draw_text(img, 10, y, line, color, 1)
+                y += line_h
+            if y + line_h <= bottom_limit:
+                draw_text(img, 10, y, "...", SILVER_DIM, 1)
+                y += line_h
+            y += gap
+            return
+        # required or fits
+        if y + line_h > bottom_limit:
             return
         draw_text(img, 10, y, label, label_color, 1)
         y += line_h
-        for line in wrap_text(text, max_w, 1):
-            if y > RENDER_HEIGHT - 42:
+        for line in lines:
+            if y + line_h > bottom_limit and not required:
                 draw_text(img, 10, y, "...", SILVER_DIM, 1)
                 y += line_h
+                y += gap
                 return
+            if y + line_h > bottom_limit + line_h:
+                # even required: clamp to bottom limit to avoid footer overflow
+                break
             draw_text(img, 10, y, line, color, 1)
             y += line_h
-        y += 2
+        y += gap
 
-    h = item.help
-    section("WHAT", h.what, SILVER)
-    section("WHEN", h.when)
-    section("AFFECTS", h.affects)
-    section("TRADEOFFS", h.tradeoffs)
-    if not available:
-        reason = item.unavailable_reason(app) or h.unavailable
-        section("WHY UNAVAILABLE", reason, RED_DIM, RED_DIM)
-    elif h.unavailable:
-        section("NOTE", h.unavailable, SILVER_DIM, AMBER_DIM)
+    for label, text, color, lcolor, required in active:
+        draw_section(label, text, color, lcolor, required)
 
-    # Diagrams for specific settings
-    if y < RENDER_HEIGHT - 52:
-        _draw_setting_diagram(draw, img, item, y, RENDER_HEIGHT - 34)
+    # Diagrams for specific settings - always draw if present and space permits.
+    if has_diagram:
+        diagram_y = y
+        max_diagram_y = bottom_limit - diagram_h
+        if diagram_y > max_diagram_y:
+            diagram_y = max(66, max_diagram_y)
+        if diagram_y + diagram_h <= bottom_limit:
+            _draw_setting_diagram(draw, img, item, diagram_y, bottom_limit)
 
 
 def _draw_setting_diagram(draw, img, item, y_top, y_bottom):
     """Draw small explanatory diagrams for selected settings."""
-    if y_bottom - y_top < 24:
+    if y_bottom - y_top < 20:
         return
     key = item.key
     x = 10

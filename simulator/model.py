@@ -217,8 +217,8 @@ class GuiApp:
 
     def __init__(self) -> None:
         self.tiles: List[Tile] = [
-            Tile("emulsion", "Emulsion", "Film looks and grain"),
-            Tile("fusion", "Fusion", "Multi-frame capture"),
+            Tile("emulsion", "Emulsion", "Film looks & grain"),
+            Tile("fusion", "Fusion", "Multi-frame merge"),
             Tile("exposure", "Exposure", "Tone and metering"),
             Tile("low_light", "Low Light", "Noise and merge"),
             Tile("develop", "Develop", "Color and tone"),

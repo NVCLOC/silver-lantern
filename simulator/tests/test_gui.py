@@ -501,10 +501,33 @@ def test_screenshot_generator_runs(tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     paths = mod.generate(tmp_path)
-    assert len(paths) >= 20
+    assert len(paths) == 23
     names = [p.name for p in paths]
-    assert "01_home.png" in names
-    assert "23_system_live_view_capability.png" in names
+    assert names == [f"{i:02d}_{n}.png" for i, n in enumerate([
+        "home",
+        "home_live_view_focused",
+        "live_view_unavailable",
+        "emulsion",
+        "emulsion_film_grain_help",
+        "emulsion_halation_help",
+        "emulsion_highlight_bloom_help",
+        "emulsion_push_pull_adjusted",
+        "fusion_gated",
+        "fusion_super_resolution_unavailable",
+        "fusion_frame_alignment_unavailable",
+        "exposure",
+        "exposure_ev_comp_adjusted",
+        "exposure_zebras_help",
+        "low_light",
+        "low_light_chroma_nr_help",
+        "low_light_multi_frame_merge_help",
+        "develop",
+        "develop_tone_curve_help",
+        "develop_white_balance_adjusted",
+        "system",
+        "system_host_only_help",
+        "system_live_view_capability",
+    ], start=1)]
     for p in paths:
         assert p.exists()
         from PIL import Image

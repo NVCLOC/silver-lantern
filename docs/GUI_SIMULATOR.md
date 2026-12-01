@@ -25,8 +25,8 @@ Home screen has six main tiles with original bitmap icons and concise descriptio
 
 | Tile | Icon concept | Purpose | Capability notes |
 |---|---|---|---|
-| Emulsion | Film strip | Film looks and grain | Profiles grounded in `engine/profiles/*.film` names |
-| Fusion | Layered photos | Multi-frame capture | **Gated**: planned objective, not implemented |
+| Emulsion | Film strip | Film looks & grain | Profiles grounded in `engine/profiles/*.film` names |
+| Fusion | Layered photos | Multi-frame merge | **Gated**: planned objective, not implemented |
 | Exposure | Aperture | Tone and metering | Host simulator settings only |
 | Low Light | Moon and stars | Noise and merge | Host simulator settings only |
 | Develop | Adjustment sliders | Color and tone | Host simulator settings only |
