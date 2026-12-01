@@ -243,3 +243,44 @@ Not changed in this commit because it is a public API/type change (`sl_cr2_row_c
 - engine: make clean && make test => 654 + 317 + 154 passed, 0 failed. make cross ARM build OK with -fstack-usage.
 - gui: make clean && make test => 279 passed, 0 failed. make screenshots => 23 screenshots, hashes identical to baseline.
 - ARM stack (engine cross, -fstack-usage): lj92.c:sl_lj92_decode_stream 240 B, scan_jpeg_file 592 B; aw_dev.c:develop_impl 336 B, sl_raw_demosaic 144 B, demosaic_row 88 B.
+
+## Planar 4:2:0 JPEG band and runtime memory reduction (2026-12-01, `perf/raw-jpeg-memory-232k`)
+
+### What changed
+
+- `engine/src/jpeg.c` previously held a 16-row interleaved RGB band: `16 * width * 3`
+  bytes (172,608 B at width 3596). It now holds a planar YCbCr 4:2:0 band:
+  `Y[16*mcu_w]` + `Cb[8*cw]` + `Cr[8*cw]` as `uint8_t` with a +127 bias, plus a
+  `mcu_w*3` even-row RGB scratch. `mcu_w = (width+15)&~15`, `cw = mcu_w/2`, total
+  `27*mcu_w` = 97,200 B at 3596.
+- The bias is removed in `process_band` before the DCT. The luma formula, chroma
+  coefficients, chroma summation order, DCT, quantization and Huffman coding are
+  unchanged, so the JPEG bytes are unchanged. The even-row RGB scratch is needed only
+  because the chroma pair uses the even row's 2-pixel sums; storing the 8-bit RGB is
+  smaller (3*mcu_w) than storing the 25-bit sums (4*mcu_w).
+- The encoder output buffer is 1 KB (was 8 KB), the CR2 compressed-input window is 1 KB
+  (was 4 KB), and the runtime profile text cap is 512 B (was 2 KB).
+
+### Measured result
+
+| Case | Before | After | Delta |
+|---|---:|---:|---:|
+| 30D job arena, host 64-bit | 224,112 B | 136,944 B | -87,168 B (-38.9%) |
+| Platform peak, host 64-bit | 233,776 B | 146,608 B | -87,168 B |
+| Job arena, ARM qemu | 224,032 B | 136,864 B | -87,168 B |
+| Platform peak, ARM qemu | 231,816 B | 144,648 B | -87,168 B |
+| `sl_jpeg_footprint(3596)` | 183,184 B | 100,624 B | -82,560 B |
+
+All four genuine 30D fixtures (`IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963`) produce the
+same `RAW_S2.JPG` SHA-256 before and after. The old-vs-new encoder harness is byte-identical
+for widths 1, 16, 17, 37, 64, 100, 3596 and heights 1, 8, 16, 17, 21, 24, 48, 2360,
+including partial final bands and non-multiple-of-16 right edges.
+
+### Remaining floor
+
+The MCU is 16x16, so a row-streaming 4:2:0 encoder must retain 16 luma rows and 8 chroma
+rows for the full width. The byte-identical planar floor is `24*mcu_w` (86,400 B) before the
+even-row scratch, the 3-row RAW ring (21,576 B), encoder state (~3.4 KB), one RGB row
+(10,792 B) and profile state, or about 125 KB. Reaching the 64 KB target needs a changed
+JPEG stream (4:2:2 or multiple scans) or a storage-backed band. `[SRC][HOST][EMU]`; no camera
+measurement.

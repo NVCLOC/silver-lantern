@@ -66,7 +66,7 @@ struct sl_jpeg_encoder {
     unsigned char *membuf;
     size_t memcap;
     size_t memlen;
-    unsigned char outbuf[8192];
+    unsigned char outbuf[1024];
     int outn;
     int ok;
     int finalized;
@@ -81,10 +81,17 @@ struct sl_jpeg_encoder {
     unsigned char q[2][64];
     int width;
     int height;
+    int mcu_w;      /* width padded up to a multiple of 16 */
     int quality;
     int y;
     int dc[3];
-    unsigned char *band;
+    /* Planar YCbCr 4:2:0 band: Y[16*mcu_w u8] + Cb[8*cw u8] + Cr[8*cw u8] +
+     * even-row RGB scratch[mcu_w*3] = 27*mcu_w bytes.  Cb/Cr are stored as
+     * value+127 so the exact -127..128 centered range fits in one byte. */
+    unsigned char *band_y;
+    uint8_t *band_cb;
+    uint8_t *band_cr;
+    unsigned char *even_rgb;
     int band_rows;
     size_t peak;
 };
@@ -117,7 +124,7 @@ static void jpeg_flush(struct sl_jpeg_encoder *j) {
             if (!nb) { j->ok = 0; j->outn = 0; return; }
             j->membuf = nb;
             j->memcap = nc;
-            jpeg_note_peak(j, sizeof(*j) + (size_t)16 * (size_t)j->width * 3u + j->memcap);
+            jpeg_note_peak(j, sizeof(*j) + 27u * (size_t)j->mcu_w + j->memcap);
         }
         memcpy(j->membuf + j->memlen, j->outbuf, (size_t)j->outn);
         j->memlen = need;
@@ -245,12 +252,12 @@ static void block(struct sl_jpeg_encoder *j, int *d, int t, int *dc_prev) {
 }
 
 /* ---------- band processing ---------- */
-static void process_band(struct sl_jpeg_encoder *j, const unsigned char *band, int nrows) {
-    const int width = j->width;
+static void process_band(struct sl_jpeg_encoder *j, int nrows) {
+    const int mcu_w = j->mcu_w;
+    const int chroma_w = mcu_w / 2;
     int blk[64], cb[64], cr[64];
-    for (int mx = 0; mx < width; mx += 16) {
-        memset(cb, 0, sizeof(cb));
-        memset(cr, 0, sizeof(cr));
+    for (int mx = 0; mx < mcu_w; mx += 16) {
+        /* 4 Y 8x8 blocks */
         for (int b = 0; b < 4; b++) {
             int bx = mx + (b & 1) * 8;
             int by = (b >> 1) * 8;
@@ -258,24 +265,22 @@ static void process_band(struct sl_jpeg_encoder *j, const unsigned char *band, i
                 int ry = by + y;
                 if (ry >= nrows) ry = nrows - 1;
                 if (ry < 0) ry = 0;
-                const unsigned char *row = band + (size_t)ry * (size_t)width * 3u;
+                const unsigned char *yrow = j->band_y + (size_t)ry * (size_t)mcu_w;
                 for (int x = 0; x < 8; x++) {
-                    int rx = bx + x;
-                    if (rx >= width) rx = width - 1;
-                    if (rx < 0) rx = 0;
-                    const unsigned char *px = row + 3 * rx;
-                    int r = px[0], g = px[1], bl = px[2];
-                    blk[y * 8 + x] = ((19595 * r + 38470 * g + 7471 * bl + 32768) >> 16) - 128;
-                    int k = ((b >> 1) * 4 + (y >> 1)) * 8 + (b & 1) * 4 + (x >> 1);
-                    cb[k] += -11059 * r - 21709 * g + 32768 * bl;
-                    cr[k] += 32768 * r - 27439 * g - 5329 * bl;
+                    blk[y * 8 + x] = (int)yrow[bx + x] - 128;
                 }
             }
             block(j, blk, 0, &j->dc[0]);
         }
-        for (int i = 0; i < 64; i++) {
-            cb[i] = (cb[i] + 131072) >> 18;
-            cr[i] = (cr[i] + 131072) >> 18;
+        /* Cb/Cr 8x8 (one per MCU), already 4:2:0 subsampled and centered. */
+        int chroma_x = mx / 2;
+        for (int y = 0; y < 8; y++) {
+            const uint8_t *cbrow = j->band_cb + (size_t)y * (size_t)chroma_w;
+            const uint8_t *crrow = j->band_cr + (size_t)y * (size_t)chroma_w;
+            for (int x = 0; x < 8; x++) {
+                cb[y * 8 + x] = (int)cbrow[chroma_x + x] - 127;
+                cr[y * 8 + x] = (int)crrow[chroma_x + x] - 127;
+            }
         }
         block(j, cb, 1, &j->dc[1]);
         block(j, cr, 1, &j->dc[2]);
@@ -321,9 +326,19 @@ static int jpeg_write_headers(struct sl_jpeg_encoder *j) {
     return j->ok;
 }
 
+static int jpeg_mcu_w(int width) { return (width + 15) & ~15; }
+
+/* 16-row YCbCr 4:2:0 band: Y[16*mcu_w u8] + Cb[8*cw u8] + Cr[8*cw u8] +
+ * even-row RGB scratch[mcu_w*3] = 27*mcu_w. */
+static size_t jpeg_band_bytes(int mcu_w) {
+    if (mcu_w <= 0 || (size_t)mcu_w > SIZE_MAX / 27u) return 0;
+    return 27u * (size_t)mcu_w;
+}
+
 static void jpeg_setup(struct sl_jpeg_encoder *j, int width, int height, int quality) {
     j->width = width;
     j->height = height;
+    j->mcu_w = jpeg_mcu_w(width);
     j->quality = quality < 1 ? 1 : (quality > 100 ? 100 : quality);
     j->ok = 1;
     j->band_rows = 0;
@@ -345,21 +360,24 @@ static void jpeg_setup(struct sl_jpeg_encoder *j, int width, int height, int qua
 sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int quality,
                                  const sl_jpeg_meta_t *meta) {
     (void)meta;
-    if (width <= 0 || height <= 0) return NULL;
-    if ((size_t)width > SIZE_MAX / 3u) return NULL;
-    size_t row_bytes = (size_t)width * 3u;
-    if (row_bytes > SIZE_MAX / 16u) return NULL;
+    if (width <= 0 || height <= 0 || width > INT_MAX - 15 || width > INT_MAX / 3) return NULL;
+    int mcu_w = jpeg_mcu_w(width);
+    size_t band_bytes = jpeg_band_bytes(mcu_w);
+    if (band_bytes == 0) return NULL;
 
     struct sl_jpeg_encoder *j = (struct sl_jpeg_encoder *)calloc(1, sizeof(*j));
     if (!j) return NULL;
-    j->band = (unsigned char *)malloc(16u * row_bytes);
-    if (!j->band) { free(j); return NULL; }
+    j->band_y = (unsigned char *)malloc(band_bytes);
+    if (!j->band_y) { free(j); return NULL; }
     jpeg_setup(j, width, height, quality);
+    j->band_cb = (uint8_t *)(void *)(j->band_y + 16 * (size_t)mcu_w);
+    j->band_cr = j->band_cb + 8 * (size_t)(mcu_w / 2);
+    j->even_rgb = (unsigned char *)(void *)(j->band_cr + 8 * (size_t)(mcu_w / 2));
 
     if (path) {
-        if (*path == '\0') { free(j->band); free(j); return NULL; }
+        if (*path == '\0') { free(j->band_y); free(j); return NULL; }
         j->f = fopen(path, "wb");
-        if (!j->f) { free(j->band); free(j); return NULL; }
+        if (!j->f) { free(j->band_y); free(j); return NULL; }
         j->mem_mode = 0;
     } else {
         j->f = NULL;
@@ -369,11 +387,11 @@ sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int qu
         j->mem_mode = 1;
     }
 
-    jpeg_note_peak(j, sizeof(*j) + 16u * row_bytes + j->memcap);
+    jpeg_note_peak(j, sizeof(*j) + band_bytes + j->memcap);
     if (!jpeg_write_headers(j) || !j->ok) {
         if (j->f) { fclose(j->f); j->f = NULL; }
         free(j->membuf);
-        free(j->band);
+        free(j->band_y);
         free(j);
         return NULL;
     }
@@ -384,8 +402,11 @@ sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int qu
 #define JPEG_HDR_BYTES ((sizeof(struct sl_jpeg_encoder) + 15u) & ~(size_t)15u)
 
 size_t sl_jpeg_footprint(int width) {
-    if (width <= 0 || (size_t)width > (SIZE_MAX - JPEG_HDR_BYTES) / 48u) return 0;
-    return JPEG_HDR_BYTES + 48u * (size_t)width;   /* 16 band rows x 3 bytes/pixel */
+    if (width <= 0 || width > INT_MAX - 15 || width > INT_MAX / 3) return 0;
+    int mcu_w = jpeg_mcu_w(width);
+    size_t band_bytes = jpeg_band_bytes(mcu_w);
+    if (band_bytes > SIZE_MAX - JPEG_HDR_BYTES) return 0;
+    return JPEG_HDR_BYTES + band_bytes;
 }
 
 sl_jpeg_encoder_t *sl_jpeg_begin_sink(void *mem, size_t mem_size, sl_jpeg_sink_fn sink,
@@ -395,7 +416,11 @@ sl_jpeg_encoder_t *sl_jpeg_begin_sink(void *mem, size_t mem_size, sl_jpeg_sink_f
     if (((uintptr_t)mem & (sizeof(void *) - 1u)) != 0) return NULL;
     struct sl_jpeg_encoder *j = (struct sl_jpeg_encoder *)mem;
     memset(j, 0, sizeof(*j));
-    j->band = (unsigned char *)mem + JPEG_HDR_BYTES;
+    int mcu_w = jpeg_mcu_w(width);
+    j->band_y = (unsigned char *)mem + JPEG_HDR_BYTES;
+    j->band_cb = (uint8_t *)(void *)(j->band_y + 16 * (size_t)mcu_w);
+    j->band_cr = j->band_cb + 8 * (size_t)(mcu_w / 2);
+    j->even_rgb = (unsigned char *)(void *)(j->band_cr + 8 * (size_t)(mcu_w / 2));
     j->sink = sink;
     j->sink_user = user;
     jpeg_setup(j, width, height, quality);
@@ -404,25 +429,89 @@ sl_jpeg_encoder_t *sl_jpeg_begin_sink(void *mem, size_t mem_size, sl_jpeg_sink_f
     return j;
 }
 
+static const unsigned char *jpeg_rgb_px(const unsigned char *row, int x, int width) {
+    int sx = x < width ? x : width - 1;
+    if (sx < 0) sx = 0;
+    return row + (size_t)sx * 3u;
+}
+
+/* Keep a padded copy of the most recent row, so the last partial band can clamp to it. */
+static void jpeg_store_row(struct sl_jpeg_encoder *j, const unsigned char *src) {
+    const int width = j->width;
+    const int mcu_w = j->mcu_w;
+    for (int x = 0; x < mcu_w; x++) {
+        const unsigned char *px = jpeg_rgb_px(src, x, width);
+        j->even_rgb[(size_t)x * 3u + 0] = px[0];
+        j->even_rgb[(size_t)x * 3u + 1] = px[1];
+        j->even_rgb[(size_t)x * 3u + 2] = px[2];
+    }
+}
+
+/* Store the 4:2:0 chroma for the even row `brow`, optionally adding its odd partner. */
+static void jpeg_store_chroma_pair(struct sl_jpeg_encoder *j, int brow,
+                                   const unsigned char *even, const unsigned char *odd,
+                                   int has_odd) {
+    const int width = j->width;
+    const int chroma_w = j->mcu_w / 2;
+    int cy = brow >> 1;
+    uint8_t *dcb = j->band_cb + (size_t)cy * (size_t)chroma_w;
+    uint8_t *dcr = j->band_cr + (size_t)cy * (size_t)chroma_w;
+    for (int cx = 0; cx < chroma_w; cx++) {
+        const unsigned char *e0 = jpeg_rgb_px(even, 2 * cx, width);
+        const unsigned char *e1 = jpeg_rgb_px(even, 2 * cx + 1, width);
+        int cb2 = (-11059 * e0[0] - 21709 * e0[1] + 32768 * e0[2])
+                + (-11059 * e1[0] - 21709 * e1[1] + 32768 * e1[2]);
+        int cr2 = (32768 * e0[0] - 27439 * e0[1] - 5329 * e0[2])
+                + (32768 * e1[0] - 27439 * e1[1] - 5329 * e1[2]);
+        if (has_odd) {
+            const unsigned char *o0 = jpeg_rgb_px(odd, 2 * cx, width);
+            const unsigned char *o1 = jpeg_rgb_px(odd, 2 * cx + 1, width);
+            cb2 += (-11059 * o0[0] - 21709 * o0[1] + 32768 * o0[2])
+                 + (-11059 * o1[0] - 21709 * o1[1] + 32768 * o1[2]);
+            cr2 += (32768 * o0[0] - 27439 * o0[1] - 5329 * o0[2])
+                 + (32768 * o1[0] - 27439 * o1[1] - 5329 * o1[2]);
+            dcb[cx] = (uint8_t)(((cb2 + 131072) >> 18) + 127);
+            dcr[cx] = (uint8_t)(((cr2 + 131072) >> 18) + 127);
+        } else {
+            dcb[cx] = (uint8_t)(((cb2 * 2 + 131072) >> 18) + 127);
+            dcr[cx] = (uint8_t)(((cr2 * 2 + 131072) >> 18) + 127);
+        }
+    }
+}
+
 void sl_jpeg_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows) {
     if (!j || !rgb || rows <= 0) return;
     if (j->finalized || !j->ok) return;
-    if (stride < j->width * 3) { j->ok = 0; return; }
+    if (stride < 0 || (size_t)stride / 3u < (size_t)j->width) { j->ok = 0; return; }
 
+    const int width = j->width;
+    const int mcu_w = j->mcu_w;
     int r = 0;
     while (r < rows) {
         int to_copy = 16 - j->band_rows;
         if (to_copy > rows - r) to_copy = rows - r;
         if (to_copy <= 0) break;
         for (int k = 0; k < to_copy; k++) {
+            int brow = j->band_rows + k;
             const unsigned char *src = rgb + (size_t)(r + k) * (size_t)stride;
-            unsigned char *dst = j->band + (size_t)(j->band_rows + k) * (size_t)j->width * 3u;
-            memcpy(dst, src, (size_t)j->width * 3u);
+            unsigned char *dy = j->band_y + (size_t)brow * (size_t)mcu_w;
+            for (int x = 0; x < mcu_w; x++) {
+                const unsigned char *px = jpeg_rgb_px(src, x, width);
+                dy[x] = (unsigned char)((19595 * px[0] + 38470 * px[1] + 7471 * px[2] + 32768) >> 16);
+            }
+            if ((brow & 1) == 0) {
+                /* Keep the even row's padded RGB for the odd partner. */
+                jpeg_store_row(j, src);
+            } else {
+                jpeg_store_chroma_pair(j, brow, j->even_rgb, src, 1);
+                /* The even row is no longer needed; keep the odd row for partial-band clamping. */
+                jpeg_store_row(j, src);
+            }
         }
         j->band_rows += to_copy;
         r += to_copy;
         if (j->band_rows >= 16) {
-            process_band(j, j->band, 16);
+            process_band(j, 16);
             j->band_rows = 0;
             if (!j->ok) return;
         }
@@ -439,7 +528,16 @@ int sl_jpeg_end(sl_jpeg_encoder_t *j) {
     if (j->finalized) return 0;
 
     if (j->ok && j->band_rows > 0) {
-        process_band(j, j->band, j->band_rows);
+        int nrows = j->band_rows;
+        if (nrows & 1) {
+            /* The band ends on an even row: duplicate it for the missing odd partner. */
+            jpeg_store_chroma_pair(j, nrows - 1, j->even_rgb, NULL, 0);
+        }
+        /* The MCU is always 16 rows high.  Any chroma rows past the image repeat the
+         * last row, exactly as process_band's ry clamp does for the luma blocks. */
+        for (int cy = (nrows + 1) / 2; cy < 8; cy++)
+            jpeg_store_chroma_pair(j, 2 * cy, j->even_rgb, NULL, 0);
+        process_band(j, nrows);
         j->band_rows = 0;
     }
 
@@ -490,8 +588,11 @@ void sl_jpeg_free(sl_jpeg_encoder_t *j) {
         fclose(j->f);
         j->f = NULL;
     }
-    free(j->band);
-    j->band = NULL;
+    free(j->band_y);
+    j->band_y = NULL;
+    j->band_cb = NULL;
+    j->band_cr = NULL;
+    j->even_rgb = NULL;
     free(j->membuf);
     j->membuf = NULL;
     free(j);

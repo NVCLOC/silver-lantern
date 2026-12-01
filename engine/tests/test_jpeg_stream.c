@@ -553,10 +553,10 @@ static void test_memory_consumption_by_height(void) {
         CHECK(pk == peak_after_first, "peak independent of height for same width");
         unlink(path); free(rgb);
     }
-    printf("    baseline=%zu after=%zu expected~%zu\n", base, sl_jpeg_peak_memory(), (size_t)(sizeof(void*)*16 + 16*w*3));
+    printf("    baseline=%zu after=%zu expected~%zu\n", base, sl_jpeg_peak_memory(), sl_jpeg_footprint(w));
     CHECK(sl_jpeg_peak_memory() == peak_after_first, "peak stable across heights");
 
-    /* different width: peak tracks max(16*width*3+sizeof) seen globally. */
+    /* different width: peak tracks the per-width footprint seen globally. */
     {
         size_t pk_before = sl_jpeg_peak_memory();
         int w2 = 512, h2 = 16; /* large width to exceed any prior peak in this run */
@@ -565,7 +565,7 @@ static void test_memory_consumption_by_height(void) {
         sl_jpeg_write("/tmp/sl_jpeg_mem_wide.jpg",rgb,w2*3,w2,h2,80,NULL);
         size_t pk2 = sl_jpeg_peak_memory();
         CHECK(pk2 >= pk_before, "wider width peak >= before");
-        CHECK(pk2 >= (size_t)16*w2*3, "peak includes 16-row band for wide width");
+        CHECK(pk2 >= sl_jpeg_footprint(w2), "peak includes band for wide width");
         unlink("/tmp/sl_jpeg_mem_wide.jpg"); free(rgb);
     }
 }

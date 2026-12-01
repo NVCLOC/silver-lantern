@@ -34,7 +34,7 @@
 #define SL_RT_ROWS_PER_STEP   16
 #define SL_RT_QUEUE           4
 #define SL_RT_NAME_MAX        32
-#define SL_RT_PROFILE_MAX     2048
+#define SL_RT_PROFILE_MAX     512
 #define SL_RT_MAX_DIM         8192
 #define SL_RT_JPEG_QUALITY    90
 #define SL_RT_GRAIN_SEED      0x5177A1u   /* fixed: the same file and settings give the same JPEG */

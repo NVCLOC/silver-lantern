@@ -63,7 +63,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | R04 | Row/tile output without full decoded RAW array | DONE | [HOST][SRC] `4d16ec8`; compressed input still buffered |
 | R05 | Black-level, demosaic, WB and CCM development pipeline | DONE | [HOST][SRC] `9584571`; smoke tests, not color calibration |
 | R06 | Streaming baseline JPEG encoder and independent decode validation | DONE | [HOST][SRC] `c9d35b2` |
-| R07 | Entire pipeline memory accounting and strict bounded input/output | OPEN | Memory audit `da3b9ba`; eliminate full compressed segment and duplicated buffers |
+| R07 | Entire pipeline memory accounting and strict bounded input/output | OPEN | Memory audit `da3b9ba`; eliminate full compressed segment and duplicated buffers. 2026-12-01: planar 4:2:0 JPEG band (`27*mcu_w`) and 1 KB encoder output replace the `48*width` RGB band; 30D job 224 KB -> 137 KB, output byte-identical. 64 KB needs a changed JPEG stream or a storage-backed band. |
 | R08 | Reference RAW-to-JPEG end-to-end integration, regression reconciliation | OPEN | R05/R06; reported test counts 109 vs 108 |
 | R09 | Sensor crop, CFA phase, white level, color and tile-boundary accuracy | PLANNED | R03/R05/R08 |
 | R10 | DIGIC II memory and throughput acceptance | BLOCKED | R07/R09/P12 |

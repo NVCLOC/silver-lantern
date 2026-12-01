@@ -296,7 +296,7 @@ static void test_jobs(const char *root) {
     /* never overwrite */
     CHECK(develop("CHART.PPM", "P3.JPG") == SL_ERR_EXISTS && fsize("P3.JPG") > 0);
 
-    /* budget: a 3504-wide job needs ~190 KB, more than the 64 KB budget */
+    /* budget: a 3504-wide job needs ~110 KB, more than the 64 KB budget */
     put_ppm("WIDE.PPM", "P6", 3504, 2336, 2);
     CHECK(develop("WIDE.PPM", "WIDE.JPG") == SL_ERR_NOMEM && !exists("WIDE.JPG"));
     CHECK(sl_rt_step(&rt) == SL_OK);              /* UI unaffected */
@@ -659,6 +659,10 @@ static void test_cr2(const char *root, const char *cr2) {
     CHECK(run_idle() >= 0 && rt.last_job_id == id && rt.last_job_status == SL_OK);
     printf("CR2 job: arena %lu B, platform peak %lu B of %lu, %lu steps\n", (unsigned long)rt.job_bytes_peak,
            (unsigned long)sim.arena_peak, (unsigned long)budget, rt.steps);
+    /* Memory regression gates: the 30D job must stay in the planar-band budget, well
+     * below the old 16-row RGB band (224112 B arena / 233776 B platform peak). */
+    CHECK(rt.job_bytes_peak <= 145000);
+    CHECK(sl_jpeg_footprint(m.width * m.ljpeg.components) <= 110000);
     CHECK(sim.arena_peak <= budget && sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     sl_rt_shutdown(&rt);
 

@@ -24,7 +24,7 @@ table in `sl_contract.h` (from `docs/handover/PLATFORM_CONTRACT_V2.md`):
 ### RAW input
 
 `sl_cr2src.c` decodes a CR2 a row at a time. It reads only through `file_read_at`, which is new
-in the table (`SL_CAP_FILE_READ_AT`, v0.2 §6), and pulls compressed data through a 4 KB window.
+in the table (`SL_CAP_FILE_READ_AT`, v0.2 §6), and pulls compressed data through a 1 KB window.
 It reuses the engine's code:
 
 - metadata: `sl_cr2_parse_tiff`, the callback form of `cr2_meta.c`;
@@ -62,10 +62,12 @@ host_alpha uses). The rendering status of each setting:
   - The simulator defaults to 64 KB. This is the documented target and has not been measured on
     the camera.
   - A job that does not fit fails with `SL_ERR_NOMEM` and leaves the UI running.
-  - A 30D CR2 (3596 x 2360 samples) needs a 224 KB job arena (232 KB platform peak on ARM), so it
-    is refused at 64 KB. The tests and the demo grant a SIMULATED 512 KB for it.
+  - A 30D CR2 (3596 x 2360 samples) needs a 137 KB job arena (145 KB platform peak on ARM), so
+    it is still refused at 64 KB. The tests and the demo grant a SIMULATED 512 KB for it.
+    The planar 4:2:0 band is the main term; the remaining floor is discussed in
+    `docs/handover/PHOTO_MEMORY.md`.
 - **CPU:** at most 8 input events and 16 job rows per step. A RAW row decodes at most 2 raw rows.
-- **Queue and input sizes:** a 4-job queue, profiles up to 2 KB, config up to 4 KB, and at most
+- **Queue and input sizes:** a 4-job queue, profiles up to 512 B, config up to 4 KB, and at most
   8192 px per side.
 - **Stack:** `make arm` fails if any frame on the runtime's paths exceeds 1 KB. The worst today is
   920 B (the GUI detail screen).
@@ -78,7 +80,7 @@ host_alpha uses). The rendering status of each setting:
 
 ## Build and run (WSL)
 
-    make test       # 224 host checks (247 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make test       # 224 host checks (249 with SL_TEST_CR2=<30D .CR2>); each with a control
     make controls   # 11 mutants of the runtime must fail `test` (15 with SL_TEST_CR2)
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
     make arm        # libslruntime.a + runtime_demo.elf (armv5te soft-float), stack and libc gates
@@ -98,6 +100,6 @@ decoding is hardware-tested.
 - **Spatial effects and NR in jobs:** halation, bloom, luma/chroma NR and hot-pixel removal are
   saved but not rendered (see Settings).
 - **Camera fit:** the runtime library is about 103 KB of ARM text against an 8 KB image reserve.
-  The 64 KB RAM figure is a target, not a measurement, and a RAW job needs about 232 KB (R-24).
+  The 64 KB RAM figure is a target, not a measurement, and a RAW job needs about 137 KB (R-24).
 - **Camera storage:** no SL context has a filesystem yet (R-23). A camera adapter must leave the
   `SL_CAP_FILE_*` flags clear.

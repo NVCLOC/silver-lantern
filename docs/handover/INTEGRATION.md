@@ -450,7 +450,7 @@ simulator.h + preview.h + platform display/input
 | Component | Observed allocation shape | 3504-wide example | Camera implication |
 |---|---|---:|---|
 | `sl_image` RGB24 | `w*h*3` | 320x240 preview = 225 KB; 3504x2336 full = ~23.4 MB | Full-res RGB image does not fit camera RAM. |
-| JPEG encoder | `sizeof(encoder) + 16*width*3` (+ output buffers) | 16*3504*3 = ~164 KB band | Viable only as streaming encoder; avoid full image. |
+| JPEG encoder | `sizeof(encoder) + 27*mcu_w` (planar 4:2:0 band: Y 16*mcu_w + Cb 8*cw + Cr 8*cw + even-row RGB 3*mcu_w; 1 KB output) | mcu_w=3504: 27*3504 = ~92 KB + ~3.4 KB header | Streams one 16-row MCU band; output byte-identical to the earlier RGB band. |
 | RAW dev stream | `tile_h*width*sizeof(int)` + per-row `width*3` temp | tile_h=8: 8*3504*4 = ~110 KB + 10.3 KB row | Plausible if CR2 segment buffering is redesigned. |
 | RAW dev file | output `w*h*3` + tile buffer | ~23.4 MB + ~110 KB | Host-only/full-image path unsuitable on camera. |
 | CR2 tiled decode | `raw_length` compressed segment + `tile_h*width*sizeof(int)` | raw segment often several MB + ~110 KB | **Main blocker** for bounded on-camera decode. |
