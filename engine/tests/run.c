@@ -975,6 +975,260 @@ static void test_bounded_raw_input(void) {
     }
 }
 
+/* ---- LJ92 restart markers and FF00 stuffing across input-buffer boundaries ----
+ * Regression tests for audit 939efc8 findings (BOUNDED_RAW_DECODER_56f4d91_AUDIT.md):
+ * restart-marker and byte-stuffing refill-boundary cases were flagged as untested.
+ *
+ * These tests use independently known expected samples derived from the LJ92
+ * predictor/bitstream construction, not decoder-to-decoder comparisons.
+ * Production code is not modified; failures are documented.
+ */
+
+static void lj92_put_u16(unsigned char *b, size_t *p, unsigned v) {
+    b[(*p)++] = (unsigned char)(v >> 8);
+    b[(*p)++] = (unsigned char)(v & 0xFF);
+}
+
+/* Build a minimal valid lossless JPEG (SOF3, predictor 1) with optional DRI.
+ * Entropy is provided as pre-encoded bytes (including any FF00 stuffing and
+ * restart markers). Returns malloc'd buffer. */
+static unsigned char *lj92_build_stream(int w, int h, int comps, int bits,
+                                        int restart_interval,
+                                        const uint8_t dht_bits[16],
+                                        const uint8_t *dht_vals, int dht_nvals,
+                                        const unsigned char *entropy, size_t entropy_len,
+                                        size_t *out_len) {
+    size_t cap = 256 + (size_t)comps * 3 + 32 + dht_nvals + entropy_len + 16;
+    unsigned char *b = (unsigned char *)malloc(cap);
+    size_t p = 0;
+    if (!b) return NULL;
+    /* SOI */
+    b[p++] = 0xFF; b[p++] = 0xD8;
+    /* SOF3 */
+    b[p++] = 0xFF; b[p++] = 0xC3;
+    lj92_put_u16(b, &p, (unsigned)(8 + 3 * comps));
+    b[p++] = (unsigned char)bits;
+    lj92_put_u16(b, &p, (unsigned)h);
+    lj92_put_u16(b, &p, (unsigned)w);
+    b[p++] = (unsigned char)comps;
+    {
+        int c;
+        for (c = 0; c < comps; c++) {
+            b[p++] = (unsigned char)(c + 1);
+            b[p++] = 0x11; /* H=1,V=1 */
+            b[p++] = 0x00; /* Tq */
+        }
+    }
+    /* DHT (one table, class 0, id 0) */
+    b[p++] = 0xFF; b[p++] = 0xC4;
+    lj92_put_u16(b, &p, (unsigned)(3 + 16 + dht_nvals));
+    b[p++] = 0x00; /* Tc=0, Th=0 */
+    memcpy(b + p, dht_bits, 16); p += 16;
+    memcpy(b + p, dht_vals, (size_t)dht_nvals); p += (size_t)dht_nvals;
+    /* DRI */
+    if (restart_interval > 0) {
+        b[p++] = 0xFF; b[p++] = 0xDD;
+        lj92_put_u16(b, &p, 4);
+        lj92_put_u16(b, &p, (unsigned)restart_interval);
+    }
+    /* SOS */
+    b[p++] = 0xFF; b[p++] = 0xDA;
+    lj92_put_u16(b, &p, (unsigned)(6 + 2 * comps));
+    b[p++] = (unsigned char)comps;
+    {
+        int c;
+        for (c = 0; c < comps; c++) {
+            b[p++] = (unsigned char)(c + 1);
+            b[p++] = 0x00; /* Td=0, Ta=0 */
+        }
+    }
+    b[p++] = 1; /* Ss = predictor 1 */
+    b[p++] = 0; /* Se */
+    b[p++] = 0; /* Ah|Al */
+    /* entropy + EOI */
+    memcpy(b + p, entropy, entropy_len); p += entropy_len;
+    b[p++] = 0xFF; b[p++] = 0xD9;
+    while (p < 64) b[p++] = 0x00; /* parse_buffer requires n>=64 */
+    *out_len = p;
+    return b;
+}
+
+static void test_lj92_restart_and_stuffing_boundaries(void) {
+    printf("lj92 restart/stuffing buffer boundaries\n");
+
+    /* DHT: symbol 0 -> 1-bit code "0", symbol 1 -> 1-bit code "1".
+     * This is the minimal 2-symbol table (canonical, fills length 1). */
+    uint8_t dht_bits[16];
+    uint8_t dht_vals[2] = { 0, 1 };
+    memset(dht_bits, 0, sizeof dht_bits);
+    dht_bits[0] = 2;
+
+    /* ------------------------------------------------------------------
+     * Case 1: Restart marker (RST0 = FF D0) crossing file-buffer boundary.
+     *
+     * Image: 1x2, 1 component, 8-bit, predictor 1, restart interval 1 MCU.
+     * Independently known expected samples (derived from LJ92 spec):
+     *   vpred starts at 1<<(8-1)=128.
+     *   Row 0, col 0: diff=0, sym 0 ("0"), sample = 128+0 = 128.
+     *   Restart at row 1: vpred reset to 128, RST0 skipped.
+     *   Row 1, col 0: diff=1, sym 1 ("1") + extra bit 1, sample = 128+1 = 129.
+     * Expected: [128, 129].
+     *
+     * Entropy bytes (hand-constructed, verified below):
+     *   0x7F  - row0: bit 0 + 7 padding 1s = 0111_1111
+     *   0xFF 0xD0 - RST0 restart marker (byte-aligned after padding)
+     *   0xC0  - row1: bits 1,1 + 6 padding 1s = 1100_0000
+     * ------------------------------------------------------------------ */
+    {
+        static const unsigned char entropy[] = { 0x7F, 0xFF, 0xD0, 0xC0 };
+        static const int expected[2] = { 128, 129 };
+        size_t slen = 0;
+        unsigned char *stream = lj92_build_stream(1, 2, 1, 8, 1,
+                                                   dht_bits, dht_vals, 2,
+                                                   entropy, sizeof entropy, &slen);
+        CHECK(stream != NULL, "restart: stream build");
+        if (stream) {
+            /* Verify known sample via memory decode (independent expected check). */
+            sl_lj92_decoder_t dec;
+            int out[2] = { -1, -1 };
+            size_t ndiff = 0;
+            int rc = sl_lj92_decoder_init(&dec, stream, slen);
+            CHECK(rc == 0, "restart: memory init");
+            if (rc == 0) {
+                rc = sl_lj92_decode_all(&dec, out, 2, &ndiff);
+                CHECK(rc == 0, "restart: memory decode ok");
+                CHECK(ndiff == 2, "restart: memory ndiff==2");
+                CHECK(out[0] == expected[0] && out[1] == expected[1],
+                      "restart: memory matches independently known [128,129]");
+            }
+
+            /* File-backed decode across buffer sizes. The RST0 bytes (FF D0)
+             * appear at entropy offsets 1,2 within the JPEG entropy section;
+             * small buffer sizes force refill boundaries around them. */
+            {
+                FILE *f = fopen("/tmp/sl_lj92_restart.lj92", "wb");
+                CHECK(f != NULL, "restart: tmp file open");
+                if (f) {
+                    size_t wr = fwrite(stream, 1, slen, f);
+                    fclose(f);
+                    CHECK(wr == slen, "restart: tmp file write");
+                    if (wr == slen) {
+                        static const size_t bufs[] = {4,5,6,7,8,9,10,11,12,16,32,64,256,0};
+                        int bi;
+                        for (bi = 0; bufs[bi]; bi++) {
+                            sl_lj92_decoder_t fd2;
+                            int fout[2] = { -1, -1 };
+                            size_t fnd = 0;
+                            int frc = sl_lj92_decoder_init_file(&fd2, "/tmp/sl_lj92_restart.lj92",
+                                                                0, (unsigned)slen, bufs[bi]);
+                            if (frc == 0) {
+                                frc = sl_lj92_decode_all(&fd2, fout, 2, &fnd);
+                                if (frc != 0 || fnd != 2 || fout[0] != expected[0] || fout[1] != expected[1]) {
+                                    char msg[128];
+                                    snprintf(msg, sizeof msg,
+                                             "restart: file buf=%u matches [128,129] (got rc=%d nd=%u out=[%d,%d])",
+                                             (unsigned)bufs[bi], frc, (unsigned)fnd, fout[0], fout[1]);
+                                    CHECK(0, msg);
+                                } else {
+                                    CHECK(1, "restart: file buf boundary ok");
+                                }
+                                sl_lj92_decoder_close(&fd2);
+                            } else {
+                                char msg[96];
+                                snprintf(msg, sizeof msg, "restart: file init buf=%u", (unsigned)bufs[bi]);
+                                CHECK(0, msg);
+                            }
+                        }
+                    }
+                    remove("/tmp/sl_lj92_restart.lj92");
+                }
+            }
+            free(stream);
+        }
+    }
+
+    /* ------------------------------------------------------------------
+     * Case 2: FF00 byte stuffing crossing file-buffer boundary.
+     *
+     * Image: 1x4, 1 component, 8-bit, predictor 1, no restart.
+     * Independently known expected samples (derived from LJ92 spec):
+     *   vpred starts at 128.
+     *   col 0: diff=+1, sym 1 ("1")+extra 1 -> sample 129, vpred=129
+     *   col 1: diff=+1, pred=129,             -> sample 130
+     *   col 2: diff=+1, pred=130,             -> sample 131
+     *   col 3: diff=+1, pred=131,             -> sample 132
+     * Expected: [129,130,131,132].
+     *
+     * Entropy bits: "11 11 11 11" = 11111111 = 0xFF. In JPEG entropy a
+     * literal 0xFF data byte must be byte-stuffed as FF 00. Small
+     * file-backed buffer sizes force the FF/00 pair across refill boundaries.
+     * ------------------------------------------------------------------ */
+    {
+        static const unsigned char entropy[] = { 0xFF, 0x00 };
+        static const int expected[4] = { 129, 130, 131, 132 };
+        size_t slen = 0;
+        unsigned char *stream = lj92_build_stream(1, 4, 1, 8, 0,
+                                                   dht_bits, dht_vals, 2,
+                                                   entropy, sizeof entropy, &slen);
+        CHECK(stream != NULL, "stuffing: stream build");
+        if (stream) {
+            sl_lj92_decoder_t dec;
+            int out[4] = { -1, -1, -1, -1 };
+            size_t ndiff = 0;
+            int rc = sl_lj92_decoder_init(&dec, stream, slen);
+            CHECK(rc == 0, "stuffing: memory init");
+            if (rc == 0) {
+                rc = sl_lj92_decode_all(&dec, out, 4, &ndiff);
+                CHECK(rc == 0, "stuffing: memory decode ok");
+                CHECK(ndiff == 4, "stuffing: memory ndiff==4");
+                CHECK(out[0]==expected[0] && out[1]==expected[1] && out[2]==expected[2] && out[3]==expected[3],
+                      "stuffing: memory matches independently known [129,130,131,132]");
+            }
+            {
+                FILE *f = fopen("/tmp/sl_lj92_stuff.lj92", "wb");
+                CHECK(f != NULL, "stuffing: tmp file open");
+                if (f) {
+                    size_t wr = fwrite(stream, 1, slen, f);
+                    fclose(f);
+                    CHECK(wr == slen, "stuffing: tmp file write");
+                    if (wr == slen) {
+                        static const size_t bufs[] = {4,5,6,7,8,9,10,11,12,16,32,64,256,0};
+                        int bi;
+                        for (bi = 0; bufs[bi]; bi++) {
+                            sl_lj92_decoder_t fd2;
+                            int fout[4] = { -1, -1, -1, -1 };
+                            size_t fnd = 0;
+                            int frc = sl_lj92_decoder_init_file(&fd2, "/tmp/sl_lj92_stuff.lj92",
+                                                                0, (unsigned)slen, bufs[bi]);
+                            if (frc == 0) {
+                                frc = sl_lj92_decode_all(&fd2, fout, 4, &fnd);
+                                if (frc != 0 || fnd != 4 ||
+                                    fout[0]!=expected[0] || fout[1]!=expected[1] ||
+                                    fout[2]!=expected[2] || fout[3]!=expected[3]) {
+                                    char msg[160];
+                                    snprintf(msg, sizeof msg,
+                                             "stuffing: file buf=%u matches [129,130,131,132] (rc=%d nd=%u out=[%d,%d,%d,%d])",
+                                             (unsigned)bufs[bi], frc, (unsigned)fnd, fout[0],fout[1],fout[2],fout[3]);
+                                    CHECK(0, msg);
+                                } else {
+                                    CHECK(1, "stuffing: file buf boundary ok");
+                                }
+                                sl_lj92_decoder_close(&fd2);
+                            } else {
+                                char msg[96];
+                                snprintf(msg, sizeof msg, "stuffing: file init buf=%u", (unsigned)bufs[bi]);
+                                CHECK(0, msg);
+                            }
+                        }
+                    }
+                    remove("/tmp/sl_lj92_stuff.lj92");
+                }
+            }
+            free(stream);
+        }
+    }
+}
+
 int main(void) {
     sl_color_init();
     test_fixed();
@@ -997,6 +1251,7 @@ int main(void) {
     test_lut3d();
     test_align();
     test_lj92_entropy();
+    test_lj92_restart_and_stuffing_boundaries();
     test_cr2_meta();
     test_jpeg();
     test_raw_dev();
