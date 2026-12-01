@@ -2,6 +2,16 @@
 
 **Status snapshot: 2026-12-01 (Central time), master consolidation integration.** This document is based on reported commits and host test results on `integration/master-consolidation`, not a fresh camera validation. Reconcile with current branches before publishing. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
 
+**2026-12-01, reconciled ARM alpha executable (offline):** the portable runtime, 30D adapter,
+GUI, MPU key decoder, emulated service body and simulated storage platform link and run as one
+acceptance executable on host and `armv5te`/qemu (`arm_alpha/`, `tools/arm_alpha_build.py`).
+The two earlier alpha builds were reconciled into this single authoritative target. Two
+byte-identical builds are required; 66/66 checks pass per architecture, 10/10 negative controls
+are rejected, the dependency surface is gated, and the size report separates emulated platform
+memory from portable runtime memory. Photography is frozen, and no camera service body exists.
+This is `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED.
+Details: `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`.
+
 ## Status and scoring
 
 - **DONE:** the stated acceptance condition has been reported met.
@@ -149,7 +159,7 @@ Recovery-gated normal integration is one path, not a claim that modified firmwar
 
 | Release | Acceptance |
 |---|---|
-| Engineering preview (current) | Historical artifacts, source, evidence and offline tests archived; not a consumer installation release |
+| Engineering preview (current) | Historical artifacts, source, evidence and offline tests archived; not a consumer installation release. One authoritative offline ARM alpha executable + acceptance checklist: `docs/ARM_ALPHA.md` (PASS, host + qemu-arm, 66/66 checks, no camera claim). |
 | Desktop photographic alpha | R07-R09, F03-F04 complete; reproducible genuine 30D RAW output, measured memory and reference comparisons |
 | Camera alpha | P08-P12 (or verified alternative), U04-U07, S05-S08, R10, F06 complete; normal capture and reopenable menu; original images preserved |
 | Camera beta | Stable settings, repeatable normal shooting/playback, tested low-light and multiple exposure workflows, documented resource limits and rollback |
@@ -165,3 +175,7 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
 4. Complete film integration and end-to-end RAW/JPEG memory accounting. Fix actual full-input allocation and duplicate buffers before claiming strict bounded memory.
 5. Implement the original six-tile portable interface independently of camera integration.
 6. Reconcile API aliases, test counts and progress on every documentation refresh.
+7. Keep photography frozen for the embedded alpha; do not expand the frozen module/profile set
+   without an explicit re-freeze and a recorded rationale (`docs/ALPHA_INTEGRATION.md` §3).
+8. Replace the emulated 30D service body only when a loader/RAM/stack context exists; the
+   alpha target is not a firmware installer.

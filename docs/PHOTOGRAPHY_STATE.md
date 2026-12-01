@@ -1,5 +1,15 @@
 # Photography State — Silver Lantern (Thread B)
 
+> **FEATURE FREEZE (2026-12-01).** Photography is frozen for the offline ARM alpha build. No
+> new photography feature, profile, calibration or rendering path is part of this alpha. The
+> frozen surface is recorded in `docs/PHOTOGRAPHY_FREEZE.sha256` (35 files) and enforced by the
+> photography-freeze gate in `tools/arm_alpha_build.py`; it covers the film/color/grain/
+> profile/RAW/JPEG/image/CR2 sources, their headers, `runtime/sl_cr2src.[ch]` and all 13
+> `.film` profiles. A photography change must be an explicit re-freeze with a recorded
+> rationale (see `docs/ALPHA_INTEGRATION.md` §3). The alpha does not exercise photography:
+> with no storage capability, develop jobs are refused. Existing host results below remain
+> the evidence baseline; they are not advanced by the alpha build.
+
 ## Status (2026-11-30, photography/integration eb3c5c8 + config backend)
 - Portable film engine: 13 profiles, host regression suite **112 passed, 0 failed** (`[HOST]`).
 - JPEG streaming encoder tests: **587 passed, 0 failed** (`[HOST]`).
@@ -8,6 +18,10 @@
 - No camera-side integration. Preview renderer and host simulator exist as host-side code; camera-side integration remains unverified.
 
 ## Active tasks
+
+**Frozen — no active photography feature work for the embedded alpha.** The items below are
+retained as the pre-freeze backlog and must not start until the freeze is explicitly lifted.
+
 1. Establish host-side simulator (320x240 preview, film selection, ME overlay).
 2. Strengthen film profiles (tone curves, grain, halation) using EOS 30D RAWs where available.
 3. Multiple-exposure compositor validation (add/avg/lighten/darken/weighted).

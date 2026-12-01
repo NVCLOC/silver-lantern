@@ -19,6 +19,7 @@ host_alpha/*.o
 payload/**/*.o
 build/text/
 build/input/
+arm_alpha/build*/
 dist/
 *.elf
 *.BIN

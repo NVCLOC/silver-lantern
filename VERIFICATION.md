@@ -1,4 +1,4 @@
-﻿# VERIFICATION
+# VERIFICATION
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
@@ -1903,3 +1903,75 @@ granted memory), R-26 (palette values and callback lifetime on hardware), R-27/R
 R-34 (normal-operation control names), R-14/R-20 (no MPU session resume; concurrent coexistence
 and U05 stay BLOCKED).
 
+Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
+resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
+RAM or stack context), R-17 (MENU code unknown).
+
+## Reconciled ARM alpha executable for offline emulation (2026-12-01): `[SRC]` `[HOST]` `[EMU]`
+
+**Scope.** Two alpha builds on sibling branches were reconciled into one authoritative target:
+the standalone ARM executable at `fd9ea6a` and the embedded integration target at `6447c89`,
+both descending from `master` `604b605`. `arm_alpha/` now links the portable runtime, the
+portable GUI, the EOS 30D platform adapter over its emulated services, the simulated storage
+platform and the MPU key decoder into one static armv5te ELF run under `qemu-arm` user mode.
+The second build system (`runtime/` alpha targets, its harness, its gate runner and
+`release/alpha/`) was removed; its acceptance gates were ported into `sl_alpha.c` and its
+dependency gates into `tools/arm_alpha_build.py`. It is a normal executable, not a firmware
+image and not a payload: nothing is flashed and no Canon code is loaded or modified. Details:
+`docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`.
+
+Recorded build: branch `integration/arm-alpha-reconcile-43aa`, commit
+`45945b245b5a1e182219f8473e79e832d67a9c8e`, clean tracked tree, source tree digest
+`c5bfd8ec8008cb7fbdf724484d4d09a367d49fe6d01081b01856bf80e68fe090`. Toolchain:
+arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2, gcc 13.3.0 (Ubuntu 24.04), Python 3.12.3.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| One image integrates runtime, GUI, adapter, simulated platform and acceptance gates. 66 checks, 0 failures, `ALPHA OK`; the second emulated run reproduces the transcript and every artifact exactly. | `[EMU]` | `make -C arm_alpha check`; `tools/arm_alpha_build.py` |
+| Static link completed: `ET_EXEC` at `0x8000`, entry `_start` at `0x8a78`, no dynamic section, no `DT_NEEDED`, no interpreter, no relocations, no undefined symbols, EABI5 `v5TE`, soft-float with no `Tag_ABI_VFP_args`. | `[SRC]` | ELF gates in `tools/arm_alpha_build.py` |
+| Initialisation is exercised, not assumed: `.data` copied, `.bss` zeroed, `.rodata` readable and an indirect call through a const function table all pass inside the image; `_start` is the entry and `__libc_init_array` is linked. | `[EMU]` | startup self-check in the run transcript |
+| Contract surface: all 15 table entries non-NULL, version 0.2, capabilities exactly display + input + logging, 320x240 RGB888 with partial present, no Live View/preview/fps, nominal 3504x2336 geometry, card slot present with updater context only and no path, RAM budget exactly the SIMULATED reserve, input exactly UP/DOWN/SET, no timing service. | `[SRC]` `[EMU]` | executable `CONTRACT`/`CAPS` checks |
+| Station 1 over the 30D adapter: CF probed once, session arena granted inside the reserve, no storage capability, dial input selects Portra 400, present calls accepted with 0 rejects, draw lock balanced, packed LCD equals the GUI frame under the documented packing, develop refused with 0 file calls, arena released, adapter shutdown idempotent. | `[EMU]` | run transcript; emulated services, not camera evidence |
+| Input gate: one dial detent moves focus once, emits one event and forces one redraw; SET opens the focused tile screen through the adapter. | `[EMU]` | run transcript |
+| Fail-closed: incomplete service table, reserve one byte short, zero reserve and missing draw context are each refused (`SL_ERR_INVALID_ARG`, `SL_ERR_NOMEM`, `SL_ALLOC_NONE`, `SL_ERR_BUSY`) with no grant or lock leaked. | `[SRC]` `[EMU]` | executable `FAIL-CLOSED` checks |
+| Lifecycle: eight init/step/shutdown cycles accumulate no grants, memory or locks; session size is bounded by the reported reserve. | `[EMU]` | executable `CYCLES` checks |
+| Station 2 over the simulated platform develops the chart to a 20,742 B JPEG through the contract and releases every arena and file. | `[EMU]` | `share/silver-lantern/run/ALPHA_CHART.JPG` |
+| The ARM image and the same sources built for the host produce byte-identical JPEG and LCD exports. | `[HOST]` `[EMU]` | `make -C arm_alpha check` artifact comparison |
+| Budgets, from loadable sections: text 166,408 B (ceiling 196,608), data 2,024 B (4,096), BSS 348,528 B (360,448), static total 516,960 B (557,056); worst stack frame 920 B (1,024) over the 165 linked functions with a `.su` record. | `[SRC]` | `arm_alpha/budgets.json`, `BUDGETS.json` |
+| Size report separates emulated platform memory from portable runtime memory: portable runtime 5,132 B of data+BSS (text 75,354), emulated platform 334,792 B of data+BSS (text 3,488), harness 7,617 B, C library 2,672 B, unattributed 339 B; groups plus residual equal the section totals exactly. The emulated 334,788 B of device state is charged to the emulated platform, not the harness that hosts it. | `[SRC]` | memory report in `tools/arm_alpha_build.py`, `BUDGETS.json` |
+| The whole image is 63x the 8 KiB camera image reserve and is explicitly not deployable; no camera fit is claimed. R-24 stays open. | `[DOC]` | `BUDGETS.json`, `docs/ARM_ALPHA.md` §5 |
+| Two independent builds in different directories are byte-identical: ELF sha256 `48e122a249e46026171c82b4af89b4038cfa541fb254395dafa8ba69379929f6`. Source tree digest recorded so the image can be checked without the commit id. | `[HOST]` | `tools/arm_alpha_build.py`, `BUILD_INFO.json` |
+| Dependency gates: 20 linked modules classified and documented; 35 frozen photography files match; 7/7 services implemented by the emulated body with 0 camera bodies and 15/15 contract entries assigned; 7 camera-facing sources carry no flash/bootflag/file token; the core objects reference the contract and allowlisted libc only. | `[SRC]` `[HOST]` | `docs/ALPHA_INTEGRATION.md`, driver output |
+| Image symbol surface: no process-spawn, mount, chmod, truncate, symlink or unlink symbol; the host-only PPM helper is not linked. `remove`/`rename` appear only through the SIMULATED storage platform and the unreachable JPEG file developer, and the core-object gate proves camera-side code does not reference them. | `[SRC]` | ELF gates |
+| Negative controls: 10/10 rejected — text ceiling, stack limit, host PIE against the static gate, `-O1` against reproducibility, mischarged device state, forged freeze hash, unclassified module, planted `fopen(`, injected `system` reference, removed service assignment. | `[HOST]` | `make -C arm_alpha controls` |
+
+Release artifacts: `release/arm/v0.1.0-alpha/` holds `MANIFEST.json`, `SHA256SUMS`,
+`BUILD_INFO.json` and `BUDGETS.json`; the staged tree (ELF, link map, profiles, emulated run
+artifacts, `EMU_RUN.json`, `RUN_LOG.txt`, docs) is produced under `dist/`, which is excluded
+from Git. The manifest records `deployable_firmware: false`, the memory split, the dependency
+result and the emulator used.
+
+Commands (WSL, worktree root; the clean run is the recorded one):
+
+```
+python3 tools/arm_alpha_build.py --require-clean   # gates, two builds, emulated + host runs
+make -C arm_alpha controls                         # 10/10 negative controls rejected
+make -C runtime test                               # existing runtime regressions, unchanged
+```
+
+### Self-review: reconciled ARM alpha (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware claim: the adapter's display/input facts keep their `[RE]`/`[EXEC]` sources in `docs/PLATFORM_ADAPTER_30D.md`; the memory split is a property of the emulator, not a camera statement. |
+| 2 | Identities and addresses traced | **Pass.** No new firmware call site; the `0xA6`/`0xAA` decode keeps its `docs/SL_INPUT.md` trace. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the emulated body is explicitly not a 30D model. |
+| 4 | Performance estimates measured or labelled | **Pass.** Sizes, the memory split and stack frames are measured from the built ELF, its symbol table and `.su` files; no timing is claimed. |
+| 5 | Reversibility / brick safety | **Pass.** No install, flash, bootflag or NVRAM step exists; the duplicate build that wrote into `runtime/build/` is removed. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** A real ARM ELF under a real emulator against real profile files, compared byte for byte with the host build, plus executable acceptance gates; the 30D services are emulated, so this supports `[EMU]` only. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+Open: R-23 (no storage in any SL camera context), R-24 (no proven camera RAM/code/stack
+context; this image is not sized for the 8 KiB reserve), R-26 (the packed 4bpp nibble-to-colour
+mapping is still an unverified adapter convention), R-37/R-38/R-39 (installer confusion, freeze
+bypass, emulated body mistaken for camera code).

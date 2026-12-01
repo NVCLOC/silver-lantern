@@ -119,6 +119,14 @@ no ROM or flash. This is `[EMU]` only. Blockers: bootloader/card loading (B-R1/B
 persistent flag write (M4, R-01/R-18), the cache-fake install path (R-21), the normal-context
 adapter (R-23/R-26), runtime size/RAM (R-24), readiness/key routing (R1/R2/R4), and recovery
 (R-22). Details: `docs/NORMAL_STARTUP_ALPHA.md`.
+**2026-12-01, ARM alpha executable for offline emulation `[SRC]` `[HOST]` `[EMU]`:** `arm_alpha/`
+builds one static armv5te ELF linking the portable runtime, the GUI, the EOS 30D platform
+adapter (over emulated services) and the simulated platform, and runs it under `qemu-arm` user
+mode. Two independent builds are byte-identical; the static/relocation, initialisation, stack
+(920 B worst frame) and code/data/BSS gates pass; the 27 in-image checks pass and the ARM
+artifacts equal the host build byte for byte. Measured: text 161,424 B, data 2,024 B, BSS
+344,684 B. Not a firmware image and not deployable: it is 62x the 8 KiB camera reserve (R-24).
+Details: `docs/ARM_ALPHA.md`, `release/arm/v0.1.0-alpha/`.
 
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
@@ -223,6 +231,22 @@ engine ARM cross-compile OK; `cf_startup_check` PASS 4/4, `cf_readonly_check` PA
 `recovery_check` PASS 8/8, `m3_checks` PASS, `transition_audit` PASS; `test_sl_text_fir` 7/7
 negative controls rejected, `test_sl_input_fir` 17/17 rejected. No camera access, no deploy.
 Prior volatile-coexistence/platform state remains as below.
+
+**2026-12-01, reconciled ARM alpha executable `[SRC]` `[HOST]` `[EMU]`, offline executable
+only:** the portable runtime, the EOS 30D v0.2 adapter, the portable GUI, the hardware-tested
+MPU key decoder, the emulated service body and the simulated storage platform link as one
+executable (`arm_alpha/`; `python3 tools/arm_alpha_build.py`). Two parallel alpha builds — a
+standalone ARM executable and a separate `runtime/` integration target — were reconciled into
+this single authoritative target: its acceptance gates (contract, input, fail-closed, cycles)
+now run inside the same image, and its dependency gates moved into the one driver. The
+driver builds twice with an identical SHA-256, gates the ELF, budgets, stack, memory split and
+dependencies, runs the image twice under qemu-arm with identical transcripts and artifacts,
+and requires the host build to produce byte-identical artifacts. Result: PASS, 66/66 checks on
+host and armv5te, 10/10 negative controls rejected. The size report separates emulated
+platform memory (334,792 B, simulator state) from portable runtime memory (5,132 B) instead of
+reporting one inflated total. Photography is frozen (`docs/PHOTOGRAPHY_FREEZE.sha256`). The
+target contains no FIR, bootflag, flash or card write path and is not an installer. No camera
+claim. Details: `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`, `VERIFICATION.md`.
 
 **2026-11-30, volatile coexistence: cause of the failed runtime transitions established `[RE]`
 `[EMU]`.** A firmware update is an MPU-supervised session: the menu sends `{0x61,0}`, the main CPU
@@ -340,6 +364,12 @@ exposure, and low-light remain the primary objectives.
 - [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started
       inside the MPU's open update session (`docs/VOLATILE_COEXISTENCE.md` §3). No warm restart
       or other handover is to be re-run: Canon defines no session resume (R-14, R-20).
+- [x] Establish one authoritative offline alpha executable and its gate driver
+      (`arm_alpha/`, `tools/arm_alpha_build.py`, `docs/ARM_ALPHA.md`,
+      `docs/ALPHA_INTEGRATION.md`); the two earlier alpha builds are reconciled into it and
+      the duplicate `runtime/` target is removed; photography frozen.
+- [ ] Replace the emulated 30D service body with a camera-side implementation and measure the
+      on-camera RAM/code/stack context. Blocked by a loader context and M4 (R-24).
 - [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record
       whether the camera powers off without a battery pull (`docs/VOLATILE_COEXISTENCE.md` §8).
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
@@ -372,6 +402,9 @@ exposure, and low-light remain the primary objectives.
   (`docs/CF_STARTUP_LOADING.md`, R-18).
 - Genuine RAW fixture tests were not run in this consolidation: no `.CR2` fixture was present in
   the accessible artifacts/workspace paths; engine tests skip those cases when `SL_TEST_CR2` is unset.
+- The embedded alpha integration target is an **offline executable**, not a persistent firmware
+  installer: it writes no FIR/BIN, bootflag, flash or card. Its only camera service body is the
+  explicitly labelled emulator; no camera-side service implementation exists.
 - Useful branch work not fully merged into this consolidation is tracked, not silently discarded:
   `test/lj92-restart-stuffing-boundary` (restart/FF00 stuffing buffer-boundary regression tests)
   has run.c base divergence vs integrated engine; `audit/bounded-raw-56f4d91` and

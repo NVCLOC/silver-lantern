@@ -11,6 +11,7 @@
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
 #   make normal-input  normal-operation 30D key map: routing and custom-menu navigation
+#   (The offline alpha executable is a separate target: see arm_alpha/ and tools/arm_alpha_build.py.)
 
 ENGINE := ../engine/src
 GUI    := ../gui
@@ -85,6 +86,8 @@ $(HOST)/test_input_30d: test_input_30d.c $(H_OBJ)
 
 normal-input: $(HOST)/test_input_30d
 	./$(HOST)/test_input_30d
+# Offline embedded alpha integration target lives in arm_alpha/ (one authoritative build);
+# runtime/Makefile keeps the unit tests and the ARM demo that share these objects.
 
 $(HOST) $(ARM):
 	mkdir -p $@
@@ -162,6 +165,10 @@ arm: $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf $(ARM)/sl_30d.o $(ARM)/sl_fio
 	@$(CROSS)size $(ARM)/runtime_demo.elf | tail -1 | awk '{ print "runtime_demo.elf text", $$1, "data", $$2, "bss", $$3 }'
 	@sha256sum $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf
 	@$(CROSS)gcc --version | head -1
+
+# The offline alpha symbol gates (linked-ELF resolution, forbidden process/persistence
+# symbols, contract-only core objects, absent host-only helper) live in the one authoritative
+# driver, tools/arm_alpha_build.py.
 
 $(ARM)/test_coexist.elf: test_coexist.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(ARM)/libslruntime.a
 	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) --specs=rdimon.specs -Wl,--gc-sections -o $@ $^ -lm
