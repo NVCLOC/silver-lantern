@@ -36,7 +36,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | U02 | Original six-tile design and navigation requirements recorded | DONE | [DOC] design concept in README; not implemented |
 | U03 | Six-tile graphical simulator implemented and tested | PLANNED | U01/U02 |
 | U04 | Camera graphics backend and palette/format validated | PLANNED | P09/P12 |
-| U05 | Reopenable menu coexists with shooting and playback | BLOCKED | P10/U04 |
+| U05 | Reopenable menu coexists with shooting and playback | BLOCKED | P10/U04; host-only display/input arbitration emulated (`docs/GUI_COEXISTENCE.md`), no camera claim |
 | U06 | Functional settings editor and capability-gated controls | PLANNED | U03; storage S03 for persistence |
 | U07 | Physical shortcut mapping and ergonomic validation | PLANNED | U05; page/arrow button identity unverified |
 

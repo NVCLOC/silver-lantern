@@ -37,6 +37,14 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 Details: `VERIFICATION.md`, "One portable runtime".
 
+**2026-12-01, emulated GUI coexistence `[SRC]` `[HOST]`:** `gui/sl_gui_coexist.c`
+arbitrates one display owner between a stand-in stock menu/shooting state and the portable
+Silver Lantern menu. Entry requires the stock menu and an idle shutter; exit returns to the
+stock cursor; MENU and shutter controls always reclaim the display; a guest fault releases
+it. Stock input/state and shooting state are compared across sessions. 636 checks, 9/9
+negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
+BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
+
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
 GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch
@@ -115,7 +123,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)

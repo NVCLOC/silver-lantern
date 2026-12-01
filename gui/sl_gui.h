@@ -125,6 +125,9 @@ typedef struct {
 
 /* ---- Model API ---- */
 void sl_gui_init(sl_gui_app_t *app);
+/* Return to the home screen without changing any setting values.
+ * Used when the menu is reopened after another UI owned the display. */
+void sl_gui_reset_navigation(sl_gui_app_t *app);
 const char *sl_gui_handle_event(sl_gui_app_t *app, sl_gui_event_t ev);
 const char *sl_gui_activate_live_view(sl_gui_app_t *app);
 

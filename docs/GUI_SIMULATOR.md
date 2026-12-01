@@ -78,6 +78,15 @@ Settings are host-simulator state unless proven otherwise. Detail screens show
 `HOST-ONLY` badges and System includes a "Host Only: Simulator" status item to
 avoid implying camera functionality.
 
+## Stock-menu coexistence (host emulation)
+
+`gui/sl_gui_coexist.c` models a single display owner between a stand-in stock Canon
+menu/shooting state and the Silver Lantern menu: entry from the stock menu, exit
+back to the stock cursor, stock priority for MENU and shutter, refusal while an
+exposure is in progress, and display release on a guest fault. It is a host-only
+arbitration model, not evidence of on-camera coexistence. See
+`docs/GUI_COEXISTENCE.md`.
+
 ## Files
 
 - `simulator/model.py` - deterministic GUI state machine, help content, logical events.
@@ -86,6 +95,8 @@ avoid implying camera functionality.
 - `simulator/__init__.py` - package exports.
 - `tools/gui_screenshots.py` - generates screenshots using actual renderer.
 - `simulator/tests/test_gui.py` - deterministic tests.
+- `gui/sl_gui_coexist.h`, `gui/sl_gui_coexist.c` - portable C stock/SL coexistence
+  arbitration model; tests in `gui/test_gui_coexist.c`, controls in `gui/controls.sh`.
 - `docs/evidence/gui/*.png` - screenshots generated from actual renderer.
 - `docs/GUI_DESIGN_SPEC.md` - design spec and native-port considerations.
 

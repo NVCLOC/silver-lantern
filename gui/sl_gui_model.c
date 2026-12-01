@@ -373,6 +373,22 @@ void sl_gui_init(sl_gui_app_t *app) {
         for (i = 0; i < sc->item_count; i++) init_item(&sc->items[i], &SCREEN_DEFS[s].defs[i]);
     }
 }
+
+void sl_gui_reset_navigation(sl_gui_app_t *app) {
+    int s;
+    if (!app) return;
+    app->screen = SL_GUI_SCREEN_HOME;
+    app->home_index = 0;
+    app->home_focus = 0;
+    app->active_tile = -1;
+    app->detail_key = -1;
+    for (s = 0; s < app->tile_count && s < SL_GUI_MAX_TILES; s++) {
+        app->screens[s].selected = 0;
+        app->screens[s].scroll = 0;
+    }
+    set_status(app, "Home");
+}
+
 /* ---- queries ---- */
 sl_gui_screen_t sl_gui_get_screen(const sl_gui_app_t *app) { return app ? app->screen : SL_GUI_SCREEN_HOME; }
 

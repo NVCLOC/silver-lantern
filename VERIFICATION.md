@@ -30,6 +30,18 @@ Run `python -m pytest engine/tests` (or `engine/tests/run.py`). Status recorded 
 `engine/tests/RESULTS.md` after each run. These validate **portable image math only** and
 are explicitly **not** evidence of camera behaviour.
 
+## Emulated GUI coexistence `[SRC]` `[HOST]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| One display owner is arbitrated between a stand-in stock Canon menu and the portable Silver Lantern menu; stock input/state and shooting state survive guest sessions; entry is refused while exposing/writing; a guest fault releases the display | `make -C gui test`: 279 GUI checks + 636 coexistence checks, 0 failed; `make -C gui controls`: 9/9 mutants rejected; ARM cross-compile OK; screenshot parity 23/23 | `gui/sl_gui_coexist.c`, `gui/test_gui_coexist.c`, `gui/controls.sh`, `docs/GUI_COEXISTENCE.md` |
+
+The stock menu and shutter are a labelled mock, so this is host-only: it does not show
+that Canon permits display or input handover, and U05 stays BLOCKED behind P10/U04 and
+R-14/R-20. Self-review (2026-12-01): all seven checklist items pass within host scope; no
+hardware, firmware, flash or persistent change; tags `[SRC]` `[HOST]` only. Details:
+`docs/GUI_COEXISTENCE.md` §5.2.
+
 ## FIR build / payload `[HOST]`
 
 | Claim | How verified | Artifact |
