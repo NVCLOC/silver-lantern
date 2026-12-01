@@ -427,6 +427,29 @@ is a sibling mechanism whose only 30D run crashed undiagnosed (`docs/SKEPTIC_REV
 normal-context adapter, the readiness/key-filter wiring and the runtime's 105 KB text against
 the 8 KB reserve remain open (R-23, R-24, R-26). Everything here is `[EMU]`; no `[EXEC]`.
 
+## 4n. Route-B autoload artifact `[SRC]` `[HOST]` `[EMU]`
+
+Built 2026-12-01 (`payload/autoload/`, `tools/autoload_card.py`, `tools/autoload_check.py`;
+`docs/AUTOLOAD_PATH.md`). This is the normal-boot form of the startup payload, not another
+updater FIR:
+
+- The image is linked at `0x0017E000`, loaded at the sibling `AUTOEXEC.BIN` base
+  `0x00800000`, and copies itself with memmove semantics. Entry points at 0x00/0x30/0x40 make
+  it tolerant of the observed entry conventions.
+- The real image and Canon's real 1.0.6 startup path execute at six load bases
+  (`0x00800000`, `0x00100000`, `0x0017C000`, `0x0017DE00`, `0x0017E000`, `0x00180000`): 14 checks each,
+  including Canon's `Startup`, SL at priority 30, the unchanged shooting task trace and zero
+  ROM/flash writes.
+- Six payload mutations and two ROM mutations are rejected at every base.
+- The host-built card is an MBR/FAT16 image with `EOS_DEVELOP` at 0x2B and `BOOTDISK` at 0x40
+  in the VBR and a byte-exact root `AUTOEXEC.BIN`: 31 checks, 12/12 mutations rejected.
+- The loading gate remains `WITHHELD`: the seven required route-B prerequisites are not
+  `[EXEC]`, and 7/7 gate controls hold, including a synthetic all-`[EXEC]` route that passes.
+
+This closes no blocker. The `0x00800000` base and marker offsets are `[SIBLING]`; the 30D
+bootloader (B-R1/B2), the M4 flag write, B-R3, R-22 and the normal-context adapter/RAM remain
+open. No `[EXEC]`.
+
 ## 5. Open research threads
 
 - Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the

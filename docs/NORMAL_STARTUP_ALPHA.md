@@ -111,7 +111,10 @@ move it by one.
    markers, load base and no-card fallback cannot be traced. B-R1/B2 stay open. The
    `0x00800000` + `0x30` layout used here is the FIR layout observed on this body, not the
    bootloader's `AUTOEXEC.BIN` base. Closing this needs the read-only dump FIR
-   (`docs/CF_STARTUP_LOADING.md` §7) after an M1 review.
+   (`docs/CF_STARTUP_LOADING.md` §7) after an M1 review. The route-B image form now exists
+   offline in `payload/autoload/` (linked at `0x0017E000`, loaded at the sibling
+   `0x00800000`, checked at five load bases; `docs/AUTOLOAD_PATH.md`). It does not close B-1
+   or B-2; it is what the loader would run once they are closed.
 2. **B-2, the persistent trigger.** The only flag trigger is `EnableBootDisk`, a whole-sector
    erase and program of sector 0 (`0xF8000000`-`0xF8001FFF`). A power loss in that window loses
    the sector; erased flash reads enabled, so the failure is open. This is an M4 step with

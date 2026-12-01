@@ -243,9 +243,9 @@ def startup_trace(img, m=None):
     return m, err
 
 
-def sl_task_step(img, payload, syms):
+def sl_task_step(img, payload, syms, load=LOAD_BASE):
     """Run one real SL task step after the payload's own cold-start replay."""
-    m, err = payload_trace(img, payload, syms)
+    m, err = payload_trace(img, payload, syms, load)
     if err or m.refused:
         return m, err
     m.stop_on_msleep = True
@@ -313,7 +313,7 @@ def evaluate(img, payload, syms, res, verbose=True, load=LOAD_BASE):
               "same trace against post-payload RAM")
 
     # One real policy step: WAIT_CANON, no platform call, 100 ms delay.
-    sm, serr = sl_task_step(img, payload, syms)
+    sm, serr = sl_task_step(img, payload, syms, load)
     pf_calls = sm.rd(syms["sl_start_pf_calls"]) if "sl_start_pf_calls" in syms else -1
     state = sm.rd(syms["sl_start_state"]) if "sl_start_state" in syms else -1
     delay = sm.rd(syms["sl_start_last_delay"]) if "sl_start_last_delay" in syms else -2
@@ -368,6 +368,8 @@ def main():
         "recovered_scratchpad", "fw_dl", "30d106", "item1_MAIN_FIRMWARE.bin"))
     ap.add_argument("--payload", default="/tmp/sl_startup/sl_startup.bin")
     ap.add_argument("--symbols", default="/tmp/sl_startup/sl_startup.syms")
+    ap.add_argument("--load-base", type=lambda s: int(s, 0), default=LOAD_BASE,
+                    help="address of the first payload byte (default: the FIR layout 0x800030)")
     args = ap.parse_args()
 
     for p in (args.rom, args.payload, args.symbols):
@@ -384,9 +386,9 @@ def main():
             return 1
 
     print("input: MAIN_FIRMWARE %d B, payload %d B, load 0x%08x" %
-          (len(img), len(payload), LOAD_BASE))
+          (len(img), len(payload), args.load_base))
     res = Result()
-    evaluate(img, payload, syms, res, verbose=True)
+    evaluate(img, payload, syms, res, verbose=True, load=args.load_base)
     positive = not res.fails
 
     rejected = 0
@@ -395,28 +397,28 @@ def main():
 
     # 1. SL priority 30 -> 20 (the payload's own mov r1, #0x1e).
     mp = patch_bytes(payload, b"\x1e\x10\xa0\xe3", b"\x14\x10\xa0\xe3")
-    pending.append(("sl-priority-20", img, mp, LOAD_BASE,
+    pending.append(("sl-priority-20", img, mp, args.load_base,
                     "SL at 20 would outrank MainCtrl"))
     # 2. Canon's Startup priority 25 -> 24 in the ROM the payload executes.
     pending.append(("rom-startup-prio-24", patch_u32(img, 0xFF811314, ROM, 0xE3A01018),
-                    payload, LOAD_BASE, "Startup priority word mutated"))
+                    payload, args.load_base, "Startup priority word mutated"))
     # 3. Corrupt the usrInit root literal: the payload's gate must refuse.
     pending.append(("rom-root-literal", patch_u32(img, 0xFF810C60, ROM, 0xFF810A14),
-                    payload, LOAD_BASE, "payload integrity gate must refuse"))
+                    payload, args.load_base, "payload integrity gate must refuse"))
     # 4. Remove the 8 KB reserve: sub r3,r0,#0x2000 -> mov r3,r0.
     pending.append(("no-8k-reserve", img,
                     patch_bytes(payload, b"\x02\x3a\x40\xe2", b"\x00\x30\xa0\xe1"),
-                    LOAD_BASE, "SL image would sit inside the VxWorks pool"))
+                    args.load_base, "SL image would sit inside the VxWorks pool"))
     # 5. Give SL's task a different name: the recorded task set must notice.
     pending.append(("sl-name-wrong", img,
                     patch_bytes(payload, b"SilverLantern\0", b"SilverLanterN\0"),
-                    LOAD_BASE, "SL task name mutated"))
+                    args.load_base, "SL task name mutated"))
     # 6. Remove Canon's own first-task call: the payload must not silently replace it.
     pending.append(("rom-no-first-task", patch_u32(img, 0xFF811328, ROM, 0xE1A00000),
-                    payload, LOAD_BASE, "Canon's Startup CreateTask is nop'd"))
+                    payload, args.load_base, "Canon's Startup CreateTask is nop'd"))
     # 7. Break the payload's entry with a branch-to-self: no task may appear.
     pending.append(("payload-bad-entry", img,
-                    b"\xfe\xff\xff\xea" + payload[4:], LOAD_BASE,
+                    b"\xfe\xff\xff\xea" + payload[4:], args.load_base,
                     "payload entry replaced by a branch-to-self"))
 
     for name, mi, mp, load, note in pending:

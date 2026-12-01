@@ -128,6 +128,19 @@ no ROM or flash. This is `[EMU]` only. Blockers: bootloader/card loading (B-R1/B
 persistent flag write (M4, R-01/R-18), the cache-fake install path (R-21), the normal-context
 adapter (R-23/R-26), runtime size/RAM (R-24), readiness/key routing (R1/R2/R4), and recovery
 (R-22). Details: `docs/NORMAL_STARTUP_ALPHA.md`.
+**2026-12-01, autoload artifact for route B `[SRC]` `[HOST]` `[EMU]`, still BLOCKED.**
+The normal-boot artifact now exists offline: `payload/autoload/` is a raw ARM `AUTOEXEC.BIN`
+linked at `0x0017E000`, loaded at the sibling base `0x00800000`, relocates with memmove
+semantics, replays Canon's cold start and creates `SilverLantern` at priority 30.
+`tools/autoload_card.py` builds the MBR/FAT16 card with the sibling `EOS_DEVELOP`/`BOOTDISK`
+markers and a byte-exact `AUTOEXEC.BIN`; `tools/autoload_check.py` executes the image and
+Canon's real 1.0.6 startup code at six load bases (14 checks each), rejects 6 payload controls
+at every base, verifies the card (32 checks, 14/14 mutations) and keeps the gate closed with
+7/7 controls. `RESULT: PASS (artifact deployable: False)`. No camera, card, flash, NVRAM or MPU
+was touched; no bootflag write exists. The path is still not supported: the 30D bootloader is
+not in any held image (B-R1/B2), the flag write is M4/R-01/R-18, recovery is R-22, and the
+normal-context adapter/RAM grant are R-23/R-24/R-26/R-28/R-30. P09/P11 stay BLOCKED. Details:
+`docs/AUTOLOAD_PATH.md`, `release/autoload/v0.1.0-alpha/GATE.json`.
 **2026-12-01, ARM alpha executable for offline emulation `[SRC]` `[HOST]` `[EMU]`:** `arm_alpha/`
 builds one static armv5te ELF linking the portable runtime, the GUI, the EOS 30D platform
 adapter (over emulated services) and the simulated platform, and runs it under `qemu-arm` user
