@@ -7,7 +7,7 @@
  *                   step 5); every GUI item with a config field is persisted (SETTINGS table)
  *   photography     genuine CR2 RAW (sl_cr2src.h) or a developed RGB PPM -> film profile with
  *                   the configured develop settings (sl_config_build_effective_profile) ->
- *                   grain -> streaming JPEG (engine film.h, jpeg.h)
+ *                   NR/hot-pixel -> grain -> streaming JPEG (engine film.h, jpeg.h)
  * Every byte of runtime memory comes from platform arenas, so the platform's RAM budget
  * bounds the runtime; every file access goes through the contract. No libc allocator or
  * file I/O is used here.
@@ -25,6 +25,7 @@
 
 #include "sl_contract.h"
 #include "sl_cr2src.h"
+#include "sl_denoise_stream.h"
 #include "sl_gui.h"
 #include "config.h"
 #include "film.h"
@@ -34,7 +35,7 @@
 #define SL_RT_ROWS_PER_STEP   16
 #define SL_RT_QUEUE           4
 #define SL_RT_NAME_MAX        32
-#define SL_RT_PROFILE_MAX     2048
+#define SL_RT_PROFILE_MAX     512
 #define SL_RT_MAX_DIM         8192
 #define SL_RT_JPEG_QUALITY    90
 #define SL_RT_GRAIN_SEED      0x5177A1u   /* fixed: the same file and settings give the same JPEG */
@@ -53,7 +54,10 @@ typedef struct {
     sl_jpeg_encoder_t *enc;
     sl_profile_t *profile;       /* effective profile: base + configured develop settings */
     sl_film_t *film;
+    sl_film_stream_t *stream;    /* arena-backed per-pixel + halation/bloom/grain pipeline */
     uint8_t *row;
+    sl_denoise_stream_t *dn;     /* bounded streaming NR; NULL when all three filters are off */
+    int dn_flushed;
     sl_cr2src_t cr2;
 } sl_rt_job_t;
 
@@ -64,6 +68,7 @@ typedef struct {
     int running;
     SlArena session;             /* GUI, display row, scratch: whole session */
     SlArena job_mem;             /* encoder, film, rows, RAW decoder: one job, sized to its image */
+    SlArena job_aux;             /* streaming halation/bloom/grain buffers: O(width * radius) */
     sl_gui_app_t *gui;
     uint8_t *disp_row;
     uint8_t *scratch;            /* SL_CONFIG_MAX_BYTES: config records, then CR2 headers */

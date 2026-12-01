@@ -724,8 +724,8 @@ Existing suites still pass on this tree: engine 157/654/317/154, GUI 279, engine
 | 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Real engine encoder and film code, real files and real ARM binaries run. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
 | 7 | Evidence tags match evidence | **Pass.** Only `[HOST]`/`[EMU]` claims are made. |
 
-Open items: RAW input through the contract (v0.2 Â§13 gate 6), spatial film effects in jobs, and
-camera fit (R-24).
+Open items: camera fit (R-24) and storage (R-23). RAW input, streaming NR and the spatial film
+effects are implemented and verified on host/emulation.
 
 ## Portable runtime lifecycle and platform adapter (2026-12-01, master): offline
 
@@ -810,7 +810,8 @@ The API is renamed from `sl_alpha_*` to `sl_rt_*`. What it adds:
   `sl_config_t` v2 fields. Together with the profile, every one is loaded into the GUI,
   synced back on GUI events, and saved.
 - **Settings in jobs.** Jobs apply `sl_config_build_effective_profile` (the engine function
-  host_alpha uses) and grain.
+  host_alpha uses) through two arena-backed row stages: bounded NR/hot-pixel
+  (`sl_denoise_stream`) then per-pixel film, halation, bloom and grain (`sl_film_stream`).
 - **30D MPU key input.** `sl_simpf_key` feeds 30D MPU key messages through the hardware-tested
   `payload/text/sl_input.c`. This was the earlier `runtime/` simulator's input path.
 
@@ -824,35 +825,41 @@ reuses one implementation of each instead of copying it:
 
 | Claim | Tag | Evidence |
 |---|---|---|
-| A genuine EOS 30D CR2 is developed through the contract table only. The job's JPEG is byte-identical to the engine's stdio pipeline (`sl_raw_develop_stream` -> `sl_film_stream` -> JPEG) with the same profile and settings, for the default settings and for Velvia 50 + contrast +2 + Filmic chosen in the GUI and persisted. Control: the bare profile without settings differs. | `[HOST]` | `make test` with `SL_TEST_CR2`: 247 checks pass for each of `IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963` (all `Canon EOS 30D`, 1798x2360 x2 components, 12 bits) |
+| A genuine EOS 30D CR2 is developed through the contract table only. The job's JPEG is byte-identical to the engine's reference pipeline (streamed RAW -> the engine's full-image NR filters in the runtime's gated order -> `sl_film_stream` -> JPEG) with the same profile and settings, for the default settings and for Velvia 50 + contrast +2 + Filmic chosen in the GUI and persisted. Control: the bare profile without settings differs. | `[HOST]` | `make test` with `SL_TEST_CR2`: 473 checks pass for each of `IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963` (all `Canon EOS 30D`, 1798x2360 x2 components, 12 bits) |
 | RAW jobs stay cooperative and bounded. The first step develops exactly 16 rows and handles a dial event arriving during the job. The 30D frame takes 148 steps. | `[HOST]` | test_runtime `test_cr2` |
-| RAW memory comes from one job arena. On host (64-bit) it is 224112 B, with a platform peak of 233776 B. On ARM it is 224032 B, with a peak of 231816 B. Under the 64 KB target the job is refused with `SL_ERR_NOMEM` and the UI keeps running. Tests and the demo grant a SIMULATED 512 KB. | `[HOST]` `[EMU]` | test_runtime, demo report |
+| RAW memory comes from two platform arenas. For a 3596-wide 30D job with default settings the base arena is 284528 B (planar JPEG band ~100.6 KB + 147584 B streaming NR workspace + RAW ring + rows) and the film-stream arena is 11304 B: 295832 B job / 305496 B platform peak on host. With halation+bloom the stream arena is 173144 B: 457672 B job / 467336 B peak on host, and the ARM demo measured 457472 B / 465256 B. Under the 64 KB target the job is refused with `SL_ERR_NOMEM` and the UI keeps running. Tests and the demo grant a SIMULATED 512 KB. | `[HOST]` `[EMU]` | test_runtime `test_cr2` (memory gates 304000/466000), demo report |
+| Streaming NR (hot pixel -> chroma -> luma) uses 147584 B of the base arena at 3596 wide. It is `O(width)` (a few rows), independent of height, and its rows are byte-identical to the engine's full-image filters for every gating combination (63 cases, 3 sizes x 3 strengths). | `[HOST]` | `test_denoise_equivalence`, `test_cr2` |
+| A PPM job with halation and bloom enabled is byte-identical to the host engine's full-image render (`sl_film_render_image`) with the same effective profile, including the default Low Light trio. A genuine 30D CR2 with both enabled is byte-identical to the engine reference pipeline. Controls: enabling the effects changes the JPEG; disabling them changes it back. | `[HOST]` `[EMU]` | `test_spatial_output`, `test_cr2`; `make arm-run` compares the ARM RAW spatial JPEG byte-for-byte with the host's |
 | Without `SL_CAP_FILE_READ_AT`, RAW jobs return `SL_ERR_UNSUPPORTED` with no output, and PPM jobs still work. A CR2 cut mid-raw fails with `SL_ERR_CORRUPT`, no output, and everything released. | `[HOST]` | test_runtime `test_cr2` |
 | Each of the 14 settings matches its GUI option labels. Each survives GUI -> config -> storage -> restart -> GUI. Loading does not mark the config dirty. Control: GUI edits without a sync event save nothing. | `[HOST]` | `test_settings_table`, `test_settings_persist` |
-| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone and grain. Control: identical settings give identical bytes. Halation, bloom, NR and hot pixel are saved but not rendered, and a job logs this. | `[HOST]` | `test_settings_output` |
+| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone, grain, halation and bloom; the Low Light trio (NR strength, chroma NR, hot pixel) changes it too. Control: identical settings give identical bytes. | `[HOST]` | `test_settings_output`, `test_nr_output` |
 | 30D MPU key messages (Quick Control Dial 0xAA, SET 0xA6) drive the GUI through the hardware-tested decoder, and the LCD equals a render of the model after each event. Control: an unrelayed code does nothing. | `[HOST]` | `test_keys` |
-| Negative controls: 15 of 15 mutants are rejected. Eleven are in the runtime: events/step, rows/step, job arena release, partial output, overwrite, live config slot, storage without caps, settings not shown, settings not saved, develop settings ignored, grain. Four are on the RAW path: read_at cap unchecked, input window not refilled, demosaic row below, maker-note WB. | `[HOST]` | `make controls` (11/11 without `SL_TEST_CR2`) |
+| Negative controls: 22 of 22 runtime mutants are rejected (plus 12/12 adapter mutants). Eighteen are in the portable runtime: events/step, rows/step, job arena release, stream arena release, partial output, overwrite, live config slot, storage without caps, settings not shown, settings not saved, develop settings ignored, grain, halation/bloom, streaming NR, hot-pixel toggle, chroma NR, streaming hot-pixel threshold, streaming luma edge. Four are on the RAW path: read_at cap unchecked, input window not refilled, demosaic row below, maker-note WB. | `[HOST]` | `make controls` (18/18 without `SL_TEST_CR2`) |
 | armv5te soft-float build. No frame exceeds 1 KB of stack (worst: 920 B, GUI detail screen). `sl_runtime.o` and `sl_cr2src.o` reference no libc file I/O or allocator. Under qemu-arm the demo's three JPEGs, including the RAW one, are byte-identical to the host demo's. | `[EMU]` | `make arm`, `make arm-run`. Controls: `STACK_LIMIT=512` fails; a mutant with `fopen`/`fclose` is flagged by the libc filter |
 
-**Host verification.** Run on a clean export of `HEAD` `76193f3` plus only this change. The
-shared checkout had another session's uncommitted `engine/src/jpeg.c` and
-`engine/tests/test_jpeg_stream.c` work in progress, which was excluded from the build and from
-the commit. Results:
+**Host verification.** Run in the isolated worktree `integration/jpeg-runtime-consolidate`,
+based on `master` `604b605`, consolidating the planar JPEG band (a66be46), streaming
+halation/bloom (8ae9f5e) and streaming NR (c2c869c) with the master runtime adapter and
+coexistence work. The main checkout's uncommitted work was excluded. Results:
 
-- engine: `tests/run` 157 (190 with `SL_TEST_CR2`), `test_jpeg_stream` 654, `test_film_stream`
-  317 and `test_film_jpeg` 154 passed, 0 failed; `make cross` OK;
-- GUI: 279 passed;
-- runtime: 224 passed (247 with each of the 4 CR2s);
-- controls: 15/15.
+- engine: `tests/run` 158, `test_jpeg_stream` 654, `test_film_stream` 392, `test_film_jpeg`
+  154 and `test_jpeg_golden` 16 passed, 0 failed;
+- GUI: 636 passed;
+- runtime: 442 passed (473 with each of the 4 CR2s); `test_30d` 188 passed;
+- controls: 22/22 runtime mutants (18/18 without `SL_TEST_CR2`) and 12/12 adapter mutants;
+- coexist: 26/26 host and 26/26 armv5te under qemu-arm;
+- `make arm`: stack gate OK (worst 920 B, GUI detail screen), libc gate OK.
 
-Fixture: `IMG_9955.CR2`, SHA-256 `faf0a01b...deda9c9609`, kept outside Git under `artifacts/`.
+Fixtures: `IMG_{8676,9013,9955,9963}.CR2`, kept outside Git under `artifacts/`.
 
 **Build/toolchain (reproducible):** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
-8.2.2, under WSL (Ubuntu 24.04). Two clean `make arm` runs gave identical hashes:
+under WSL (Ubuntu 24.04). `make arm`:
 
-- `libslruntime.a` `1decd5b64bb04ff18b5f9a8089364b7b2ac1d45df561f2162c48532c211234fc`
-  (text 102965 B);
-- `runtime_demo.elf` `d692640ca7dd7ab11b0d872ec76cf4b3818305bdd2954217e71396268bdb25ee`.
+- `libslruntime.a` `1a715d321d074daf6867f1b97042b9d18fa5bb989eb42ba9411c83a9c82d4445`
+  (text 110649 B);
+- `runtime_demo.elf` `eb2882ddf1eaba5e3fd305c7da3f00d87df6a520402286bc5b282cbc2fed8995`
+  (text 164468 B);
+- `build/arm/test_coexist.elf` `0600b850b1bdebaf2078b6c6bf112ef3af14f7dacac8cd8acc8524fae689e013`.
 
 ### Self-review: consolidated runtime (2026-12-01)
 
@@ -866,260 +873,150 @@ Fixture: `IMG_9955.CR2`, SHA-256 `faf0a01b...deda9c9609`, kept outside Git under
 | 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Tests use real engine code, four genuine 30D CR2s, real files and real ARM binaries under qemu. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
 | 7 | Evidence tags match evidence | **Pass.** Only `[SRC]`/`[HOST]`/`[EMU]` claims are made. |
 
+### Streaming halation and bloom in the runtime (2026-12-01)
+
+**Scope.** Three streaming stages now share one job path: bounded NR/hot-pixel
+(`sl_denoise_stream`), then the engine's `sl_film_stream` (per-pixel film -> halation -> bloom ->
+grain), then the planar JPEG band. No effect was reimplemented and no photography feature was
+added.
+
+- **Engine.** `sl_film_stream_footprint()` reports the exact bytes; `sl_film_stream_init()`
+  carves the stream, row scratch and both radius rings from caller memory. `sl_film_stream_new()`
+  is a heap wrapper over the same initializer, so host and runtime run one implementation. A
+  reused arena is zeroed, so output does not depend on a previous job.
+- **Runtime.** A job uses two platform arenas: the base arena (planar JPEG band, profile, film,
+  input row, CR2 decoder, NR workspace) and a stream arena of exactly
+  `sl_film_stream_footprint()`. Raw rows enter the optional NR stage; its emitted rows enter the
+  film stream; the film stream emits JPEG rows after its radius delay. Finish runs in pipeline
+  order (NR tail, film tail, `sl_jpeg_end`). `sl_rt_step` still processes at most 16 input rows
+  per step.
+- **Configuration.** The GUI -> config -> `sl_config_build_effective_profile()` path is
+  unchanged. All configured effects are rendered; the former "saved but not rendered" log line
+  is gone because no setting is in that state.
+
+**Memory requirements (measured).**
+
+| Workload | Base arena | Stream arena | Job total | Platform peak |
+|---|---:|---:|---:|---:|
+| 30D CR2 3596x2360, default settings, host | 284528 B | 11304 B | 295832 B | 305496 B |
+| 30D CR2 3596x2360, default settings, ARM (derived) | 284448 B | 11224 B | 295672 B | 303376 B |
+| 30D CR2 3596x2360, halation+bloom (default 3 px radius), host | 284528 B | 173144 B | 457672 B | 467336 B |
+| 30D CR2 3596x2360, halation+bloom (default 3 px radius), ARM | 284408 B | 173064 B | 457472 B | 465256 B |
+
+The base arena is additive: 136944 B for the planar JPEG band/RAW path (a66be46) +
+147584 B streaming NR workspace (c2c869c) = 284528 B. The stream arena is
+`align(struct) + align(3*width) + sum(stage)`; a stage is
+`align((r+1)*3*width) + align((2r+1)*width) + align(width)`. It is independent of height, so a
+full 30D frame costs the same as a strip of the same width. A 512 KB simulated budget holds the
+spatial job; the documented 64 KB target still refuses it (R-24). The ARM default row is derived
+from the measured ARM effect row (465256 - (467336 - 305496)) and is labelled as derived.
+
+**Parity.** The runtime's PPM job with halation+bloom is byte-identical to
+`sl_film_render_image` (the engine's full-image render) for the same effective profile. The
+runtime's 30D CR2 job with both effects is byte-identical to the engine's
+`sl_raw_develop_stream -> sl_film_stream -> JPEG` pipeline. Under `qemu-arm`, `RAW_S2.JPG`
+(with halation+bloom) is byte-identical to the host demo's file. The engine test additionally
+checks heap-vs-arena equality and rejects a short or unaligned arena.
+
+**Self-review: streaming halation/bloom (2026-12-01)**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim. The 3596x2360 dimensions come from the genuine CR2 fixtures. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses touched. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Arena sizes are measured on host and ARM; no throughput claim. |
+| 5 | Reversibility/brick safety | **Pass.** Host/emulator only; no firmware, bootflag or persistent change. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Real engine code, four genuine 30D CR2s, real files, ARM binary under qemu; platform is a labelled simulation, so `[HOST]`/`[EMU]` only. |
+| 7 | Evidence tags match evidence | **Pass.** `[SRC]` `[HOST]` `[EMU]` only. |
+
 Open items:
 
-- Halation, bloom and NR in jobs need arena-backed multi-row buffers.
-- Camera fit: a RAW job needs about 232 KB against the unmeasured 64 KB target, and the
-  library is ~103 KB of text (R-24).
+- Camera fit: a RAW job needs about 296 KB (458 KB with halation+bloom) against the unmeasured
+  64 KB target, and the library is ~111 KB of ARM text (R-24).
 - Camera storage (R-23).
 
-## JPEG band and spatial-effect memory profile (2026-12-01, master): host
+### RAW-to-JPEG memory reduction (2026-12-01, `perf/raw-jpeg-memory-232k`)
 
-**Scope.** `engine/src/jpeg.c` encoder band, `engine/src/film.c` streaming spatial
-rings, and the end-to-end RAW -> film -> JPEG job. Measured on four genuine EOS 30D
-CR2 fixtures (`artifacts/fixtures/canonraw/IMG_{8676,9013,9955,9963}.CR2`, each
-1798x2360, 2 components, 12 bits, so the encoded frame is 3596x2360), developed at
-full resolution through `engine/tests/validate_raw`. All fixtures are git-ignored
-research artifacts, so these numbers are reproducible only where they exist.
+**Scope.** One job arena, full-resolution 3596x2360 output from genuine EOS 30D CR2s. The
+target was the unmeasured 64 KB platform budget (R-24). The JPEG change is memory-only; the
+JPEG stream is byte-identical. This section measures the component in isolation; the
+consolidated job with NR and the film stream is in the table above (296 KB default,
+458 KB with halation+bloom).
 
-**What changed.** The encoder's 16-row RGB band (`48*width` bytes) became a 16-row
-planar YCbCr 4:2:0 band of `16*width + 48*cw` bytes with `cw = mcu_w/2`: Y as u8, Cb
-and Cr as i16, plus i32 row sums. Chroma stays 16-bit so the full centered range
-(-128..128) is preserved exactly, and the row-sum scratch lets a partial band pad
-chroma the way the previous pixel-clamped scan did. The Y plane is *not* padded to the
-MCU width; right-edge blocks clamp their indices, so narrow images pay no rounding.
+**What changed.**
 
-**Measured allocation peaks.**
+- `engine/src/jpeg.c`: the 16-row interleaved RGB band (`16 * width * 3`) became a planar
+  4:2:0 band: `Y[16*mcu_w]` + `Cb[8*cw]` + `Cr[8*cw]` as `uint8_t` with a +127 bias, plus a
+  `mcu_w*3` even-row RGB scratch, where `mcu_w = (width+15)&~15` and `cw = mcu_w/2`.
+  Total `27*mcu_w` bytes. The 8 KB output buffer became 1 KB. The chroma arithmetic, DCT,
+  quantization and Huffman path are unchanged; the bias is removed in `process_band` before
+  the DCT, so the encoded bytes are unchanged.
+- `runtime/sl_cr2src.h`: the compressed-input window is 1 KB (was 4 KB). `REFILL_AT` is 16 B
+  and one sample needs at most 8 stuffed bytes plus lookahead, so the smaller window is safe;
+  the four fixtures decode identically.
+- `runtime/sl_runtime.h`: the profile text cap is 512 B (was 2 KB); every shipped profile is
+  under 400 B.
+- `runtime/test_runtime.c`: regression gates lock the result in: `sl_jpeg_footprint(3596)` <=
+  110000 B, and after the streaming consolidation the whole 30D job <= 304000 B
+  (<= 466000 B with halation+bloom). The footprint gate fails against the old 48*width band.
 
-| Buffer | Before | After | Delta |
-|---|---:|---:|---:|
-| `sl_jpeg_footprint()` (encoder struct + band), 3596 wide | 183,184 B | 154,528 B | -28,656 B (-15.6%) |
-| Encoder band proper, 3596 wide | 172,608 B (48*3596) | 143,936 B (16*3596 + 48*1800) | -28,672 B (-16.6%) |
-| `sl_jpeg_footprint()`, 1798 wide (the raw's own width) | 96,880 B | 82,752 B | -14,128 B (-14.6%) |
-| Observed `sl_jpeg_peak_memory()` after a full 3596-wide encode | 183,176 B | 154,528 B | -28,648 B |
-| Spatial film stream peak, worst profile (CineStill 800T: halation r=5 + bloom) | 209,072 B | 209,072 B | unchanged |
-| Spatial film stream peak, halation-only profiles (r=2..4) | 65,232-83,212 B | 65,232-83,212 B | unchanged |
-| Spatial film stream peak, grain-only profiles | 11,292 B | 11,292 B | unchanged |
-| Process peak RSS, all 108 develops | 2,828 KB | 2,856 KB | within run-to-run noise |
+**Measured on genuine EOS 30D fixtures** (`[HOST]`, gcc 13.3.0 `-O2`, 64-bit):
 
-**Spatial buffers: no reduction made, and why.** Each streaming stage holds exactly
-`(r+1)` RGB rows (the oldest is still live when its slot is computed), `(2r+1)`
-horizontally blurred mask rows, and one mask row of scratch. The ring capacities in
-`stage_init` equal those bounds, so the 209,072 B worst case is the algorithm's
-minimum rather than slack: 58 bytes per output column against 3 bytes per pixel per
-row for a full frame (25.5 MB at 3596x2360). Reducing it further would mean changing
-the window or the two-pass halation -> bloom chain, which changes output. Recorded as
-a measured bound, not a saving.
+| Fixture | Job arena before | Job arena after | Platform peak before | Platform peak after |
+|---|---:|---:|---:|---:|
+| IMG_8676.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9013.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9955.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9963.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
 
-**Processing performance (full resolution, host, `cc 13.3.0`, `-O2`).**
+ARM armv5te soft-float under qemu-arm: job arena 224032 B -> 136864 B, platform peak
+231816 B -> 144648 B. The ARM demo's three JPEGs are byte-identical to the host demo's.
 
-| Fixture | no-film | pixel film mean (max) | spatial film mean (max) |
-|---|---:|---:|---:|
-| IMG_8676 | 453 ms | 647 ms (744) | 867 ms (1269) |
-| IMG_9013 | 428 ms | 641 ms (796) | 841 ms (1234) |
-| IMG_9955 | 344 ms | 497 ms (559) | 673 ms (1087) |
-| IMG_9963 | 550 ms | 740 ms (839) | 943 ms (1461) |
+Breakdown of the 87,168 B reduction: band 75,408 B (172608 -> 97200), encoder header
+7,152 B (10576 -> 3424), CR2 window 3,072 B, profile text 1,536 B.
 
-Across all 52 pixel runs: mean 631 ms, min 460 ms, max 839 ms. Across all 52 spatial
-runs: mean 831 ms, min 493 ms, max 1461 ms. A pre-change run on the same host measured
-634/829 ms, so the planar band is performance-neutral within noise. These are host
-wall-clock times for a 2360-row frame; they are not camera performance and imply
-nothing about DIGIC II.
+**Output parity.** Before the change, the demo's `RAW_S2.JPG` for each fixture was hashed;
+after the change, the same profiles/settings produced the same bytes:
 
-**Numerical parity.** Three independent checks, all passing:
+| Fixture | `RAW_S2.JPG` SHA-256 (before = after) |
+|---|---|
+| IMG_8676.CR2 | `6e3b3233ec35ded6166c9013227662f7ad48251a4192762912f0918eed29ad01` |
+| IMG_9013.CR2 | `103d2d4b17ef48dbc272ecf9aa126d5437e68df21f1bcc89dbc3e364136fc42e` |
+| IMG_9955.CR2 | `5a86503fd881dafa869656db07c8da51ceaab0de6d2cc5c4c0354e10545d1e3c` |
+| IMG_9963.CR2 | `a9b6f052119a2f59888ab3c98334ee85113056d4d889c112e7ef9f6a5657a595` |
 
-1. **Encoder-level parity against the previous implementation.** A frozen copy of the
-   pre-change encoder (`git show 76193f3:engine/src/jpeg.c`, symbols renamed) was
-   compiled alongside the new one and both encoded the same RGB for 14 sizes
-   (including 1798x2360 and widths not divisible by 16), 4 patterns (including
-   saturated primaries, which exercise the +128 chroma bound) and 3 qualities:
-   **504/504 byte-identical**. This harness is a throwaway tool, not committed.
-2. **End-to-end parity on genuine CR2 data.** All 27 IMG_8676 outputs (1 no-film, 13
-   per-pixel profiles, 13 spatial profiles) are byte-identical to files produced by
-   the pre-change build: `compared=27 differing=0`.
-3. **Committed regression.** `engine/tests/test_jpeg_golden.c` compares encoder output
-   against three golden JPEGs generated by the pre-change encoder, covering an even
-   partial band (40x8), an odd partial band with odd width (37x29) and a full padded
-   band (33x16), plus a negative control that must differ. 16/16 pass.
+A standalone old-vs-new encoder harness also produced identical JPEG files for widths
+1, 16, 17, 37, 64, 100 and 3596 with heights 1, 8, 16, 17, 21, 24, 48 and 2360, including
+the non-multiple-of-16 right edge and partial final bands. In the consolidated runtime
+`test_runtime` compares the job JPEG with the engine reference pipeline for all four
+fixtures and reports 473 checks, 0 failed (442 without a fixture). `engine/tests/test_jpeg_stream`
+is 654 passed and `test_jpeg_golden` 16/16 (odd width/height and padded MCU cases).
 
-Check 1 found a real defect: clamping the last *chroma* row differs from clamping the
-last *pixel* row, so every height with `h%16` even diverged from the old output. The
-same subtlety applies at the right edge, where a padded chroma sample is the last
-pixel doubled rather than the last pair average. Both are now handled explicitly
-(`jpeg_pad_chroma_rows`, pixel-clamped chroma intake).
+**Why 64 KB is not reached.** Baseline JPEG with 4:2:0 needs the full 16x16 MCU in raster
+order. The byte-identical planar band alone is `24*mcu_w` = 86,400 B for Y+Cb+Cr at
+mcu_w=3600, before the even-row scratch, the 3-row 12-bit RAW ring (21,576 B), the encoder
+state (~3.4 KB), one developed RGB row (10,792 B) and the profile state. The practical
+in-memory floor for this stream is therefore about 125 KB. Reaching 64 KB requires a
+different JPEG stream (4:2:2 or multiple scans, which changes the bytes) or a
+storage-backed band; neither is part of this change. This is recorded as the R-24 floor.
 
-**Test inventory (host):** `tests/run` 157/157, `test_jpeg_stream` 654/654,
-`test_film_stream` 317/317, `test_film_jpeg` 154/154, `test_jpeg_golden` 16/16.
-`make -C engine test` runs all five.
+**Build/reproducibility.** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+8.2.2 under WSL (Ubuntu 24.04). Two clean `make arm` runs produced:
 
-**Hashes.** `src/jpeg.c` recorded with the commit; `tests/test_jpeg_golden.c`
-`e2e507c6261226984baf549b651a0bf8df60f40e81551415c001b3a9b95bb103`; goldens
-`8b4ae443...` (40x8), `d3818ccf...` (37x29), `17f53a7c...` (33x16).
+- `libslruntime.a` `1a715d321d074daf6867f1b97042b9d18fa5bb989eb42ba9411c83a9c82d4445`
+  (text 110649 B, data 4 B, bss 5136 B);
+- `runtime_demo.elf` `eb2882ddf1eaba5e3fd305c7da3f00d87df6a520402286bc5b282cbc2fed8995`
+  (text 164468 B, data 2016 B, bss 237964 B).
 
-### Self-review: JPEG band and spatial memory (2026-12-01)
+**Self-review (this change).**
 
 | # | Check | Result |
 |---|---|---|
-| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim. Frame geometry (1798x2360x2, 12 bits) is read from the fixtures themselves. |
-| 2 | Addresses/registers traced | **Pass.** None used; this is host encoder and streaming code. |
+| 1 | Hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim; the fixture dimensions and bit depth come from the files. |
+| 2 | Function identities/addresses traced | **Pass.** No firmware address or register is used. |
 | 3 | Related-model carry-over labelled | **Pass.** None. |
-| 4 | Performance estimates measured or labelled | **Pass.** Times and byte counts are measured on host; camera implications are explicitly excluded. |
-| 5 | Reversibility/brick safety | **Pass.** No firmware, bootflag or NVRAM change. |
-| 6 | Tests exercise real behaviour; mocks labelled | **Pass.** Real encoder, real profiles, four genuine CR2s, real files; the golden bytes come from the actual previous implementation, not a reimplementation. |
-| 7 | Evidence tags match evidence | **Pass.** `[HOST]` only. No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim. |
-
-Open items:
-
-- The spatial stream's 209,072 B worst case stands; see the bound above.
-- Camera-fit remains unmeasured (R-24). This change lowers the JPEG band but does not
-  establish an on-camera memory budget.
-
-## Normal-boot architecture feasibility (2026-12-01, master): offline
-
-Method and evidence: `docs/NORMAL_BOOT_FEASIBILITY.md`. No camera access, no deployment, no
-firmware change. Nothing was written to a card, the flash, NVRAM or the MPU.
-
-| Claim | How verified | Tag |
-|---|---|---|
-| Flasher and main firmware both install one flash device at `0xF8000000`. Each builds an 8 × 8 KB / 126 × 64 KB / 8 × 8 KB sector table in code, and the block lookups behind the marker/bootflag RMW walk that list | `recovery_check` R9; 3 controls | `[RE]` |
-| The marker and the bootflag share sector 0 (`0xF8000000`–`0xF8001FFF`); board adjustment is in sector 1 | R9, derived from the table | `[RE]` |
-| The ROM manager has two stores: `UserSetting` `0xF8004000`–`0xF800FFFF` and `ProductParameter` `0xF8630000`–`0xF87EFFFF` (getters evaluated from code, names from Canon's error strings) | R10; control | `[RE]` |
-| Official type-4 items are written into `ProductParameter`, never `UserSetting` | R11; control | `[RE]` |
-| `30d00105.fir` carries item types 8, 3 and 4 only; the 20D/20Da 2.0.3 FIRs do not decrypt with the 30D keys | ad-hoc decrypt and directory listing, not in a checker | `[RE]` |
-| Public bootloader-update-mode documentation exists only for other generations | web sources listed in the doc | `[COMMUNITY]`, not 30D evidence |
-| No candidate starts at normal boot **and** recovers on `[EXEC]` edges. A recovers; B recovers only if recovery is assumed; C has a dead end at any evidence level; D recovers but its goal is `[UNKNOWN]` | `lifecycle_check`; 5 controls | model over cited evidence; no tag above `[RE]` |
-
-### Self-review: normal-boot feasibility (2026-12-01)
-
-Lead self-review against the AGENTS.md checklist. No subagent was used for review. Web fetches
-went through the fetch helper only.
-
-| # | Check | Result |
-|---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass.** R9–R11 are read from the 30D 1.0.6 flasher and main firmware. Bootloader and MPU behaviour stay unknown. Public sources are tagged `[COMMUNITY]`/`[SIBLING]` and carry no weight in the lifecycle verdict. |
-| 2 | Addresses traced | **Pass.** Each address is in `docs/NORMAL_BOOT_FEASIBILITY.md` §2 and `RESEARCH.md` §4e, and the checker re-derives it. R7's earlier region pairing is corrected in `FIRMWARE_RECOVERY_ASSESSMENT.md` §4. |
-| 3 | No carry-over from related models | **Pass.** The ML wiki's DIGIC 4/5 marker semantics are recorded as consistent with R1, not as 30D behaviour. The card-removal fallback stays `SIBLING`. |
-| 4 | Performance estimates | n/a |
-| 5 | Reversibility | **Pass.** Nothing is proposed for hardware. The next step is the read-only dump FIR (M1). Any flag or image write stays behind M4. The doc states that the card-removal fallback can be seen only after a flag write. |
-| 6 | Real behaviour, not mocks | **Pass, scoped.** `recovery_check` runs on Canon's real image. `lifecycle_check` is a model: it supports no claim above `[RE]`, and its edges cite the record. |
-| 7 | Tags | **Pass.** `[RE]` for the new facts. No `[EXEC]` is claimed beyond earlier records. |
-
-Regression and controls (WSL, Python 3.12.3, capstone 5.0.7):
-
-- `python3 tools/recovery_check.py artifacts/recovery/30d106.dec` (input sha256
-  `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`): `positive: PASS`, 13/13
-  controls rejected, exit 0. A per-control rerun confirms that each new control trips only its
-  target check, except "UserSetting in sector 0", which also trips R7, as expected.
-- `python3 -I tools/lifecycle_check.py`: `positive: PASS`, 5/5 controls behave as required,
-  exit 0.
-- `tools/cf_startup_check.py`, rerun unchanged: `positive: PASS`, 4/4 controls rejected.
-
-Nothing is built, so there is no build hash. Tool hashes are recorded in the commit.
-
-Open: B-R1, B-R2 and B-R3 (R-22). The internals of the ProductParameter property store were not
-traced.
-
-## EOS 30D platform adapter, Platform Contract v0.2 (2026-12-01): offline
-
-Method and scope: `runtime/sl_30d.c` implements the v0.2 table over five 30D services;
-`runtime/sl_30d_emu.c` provides them offline (packed 4bpp LCD, MPU key queue, 64 KB static
-reserve, CF presence). Design, per-fact sources and the disabled list:
-`docs/PLATFORM_ADAPTER_30D.md`. No camera access, no firmware change, no deployment, no
-write of any kind. Everything below is `[HOST]`.
-
-| Claim | How verified | Tag |
-|---|---|---|
-| The v0.2 table is implemented for the 30D over display, input, memory and logging, and is accepted by the unified runtime | `runtime/test_30d`: runtime init/step/shutdown over the adapter, GUI redraw into the emulated LCD, 100 init/shutdown cycles | `[SRC]` `[HOST]` |
-| All unsupported capabilities are explicitly off: Live View, full-field preview, preview fps, RAW capture, exposure info, timing, every file capability, native LCD format and the MENU/arrow/play/delete/shutter events | exact `SlCapabilitySet` checks; 12/12 adapter mutants rejected | `[SRC]` `[HOST]` |
-| Storage is disabled rather than faked: eight file entry points return `SL_ERR_UNSUPPORTED`, no file capability bit, `max_path_bytes = 0`, `storage_flags` = updater context only, and the card service is probed once for `has_cf` | `test_30d` storage and runtime sections; runtime develop and config-save paths make zero file or card calls | `[SRC]` `[HOST]` |
-| Memory is only what the service grants: arenas are first-fit in the reserve, released grants are reusable, unknown/double release is ignored, and shutdown refuses (`SL_ERR_BUSY`) while a grant is live | `test_30d` memory section, plus cycles; mutants "released grant stays allocated" and "live grant not counted" rejected | `[SRC]` `[HOST]` |
-| Display geometry and packing follow the verified GUI_CTX facts: 320x240, stride 320, 160 B/row, even=low / odd=high nibble, RMW, lock always released, bounds/format/stride/context rejected before writing | `test_30d` display section incl. full-frame packed golden; mutants "bounds dropped", "nibble order swapped", "context never released" rejected | `[SRC]` `[HOST]` |
-| Input reuses the hardware-tested decoder and advertises only UP/DOWN/SET; other MPU codes produce no event, and a queue overflow is deterministic | full `0xA0..0xBF` sweep; 32-detent and 48-detent cases; mutants "SET emitted as MENU" and "LEFT advertised" rejected | `[SRC]` `[HOST]` |
-
-Commands (WSL, `runtime/`):
-
-- `make test`: `test_runtime` 224 passed, 0 failed; `test_30d` 188 passed, 0 failed.
-- `make controls`: 11/11 runtime mutants and 12/12 adapter mutants rejected. With
-  `SL_TEST_CR2` set, the four RAW-path runtime mutants run too (not run here).
-- `make arm`: armv5te soft-float build succeeds, including `sl_30d.o`; stack gate OK
-  (adapter worst frame 56 B, `a_present_rect`), libc gate OK (adapter undefined symbols:
-  `memset`, `sl_input_key`).
-- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1
-  20231009. The whole suite was rerun from a clean export of the staged tree
-  (`git checkout-index -a --prefix=...`), with the same counts and an identical
-  `sl_30d.o` hash. Hashes from that export: `build/host/test_30d` `c14e3614...c9fe9`;
-  `build/arm/sl_30d.o` `90072beb...8c38`; sources `sl_30d.c` `0ad2e8ea...1da0`,
-  `sl_30d.h` `e40734ad...95a8`, `sl_30d_emu.c` `63f84d52...161d`, `test_30d.c`
-  `53d3ed74...e9eb`.
-
-### Self-review: 30D adapter (2026-12-01)
-
-Lead self-review against the AGENTS.md checklist. No subagent used.
-
-| # | Check | Result |
-|---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Display: 30D 1.0.6 flasher `[RE]`/`[EMU]`; input: 30D hardware `[EXEC]`/`[FEAT]`; storage absence `[RE]`; no family inference. |
-| 2 | Addresses/registers traced | **Pass.** No new address; GUI_CTX fields and MPU key codes are traced in `RESEARCH.md` 4a/4f and `docs/handover/NATIVE_DISPLAY.md`. |
-| 3 | Related-model carry-over labelled | **Pass.** None used. |
-| 4 | Performance estimates measured or labelled | **Pass.** No new performance claim; the 64 KB emulated reserve is labelled the unmeasured target, and the adapter reports 0 when no reserve exists. |
-| 5 | Reversibility / brick safety | **Pass.** Offline only; nothing written to camera, flash, NVRAM, MPU or a card. |
-| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real runtime, GUI, engine, `sl_input.c` decoder and adapter; the body is an explicitly labelled emulator, so no tag above `[HOST]`. |
-| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
-
-Open: R-24 (no measured camera RAM/code/stack context), R-26 (nibble-to-colour mapping and
-GUI context lifetime unproven), R-23 (no storage), R-17 (MENU code unknown).
-
-## Coexistence with Canon's 30D tasks (2026-12-01): architecture and lifecycle emulation
-
-Method and scope: untime/sl_coexist.[ch] implements the guest policy of
-docs/COEXISTENCE_ARCHITECTURE.md over the portable runtime;
-untime/test_coexist.c runs that policy next to a model of Canon's task set in a 1 ms
-priority-preemptive scheduler; 	ools/coexist_check.py re-derives every constant from Canon's
-1.0.6 MAIN_FIRMWARE. No camera access, no firmware change, no deployment, no write of any
-kind. Everything below is [RE], [SRC], [HOST] and, for the ARM run, [EMU].
-
-| Claim | How verified | Tag |
-|---|---|---|
-| Start-up order, task priorities, queue depth, watchdog period, key path and GUI queue used by the policy are facts of the 1.0.6 image, and the header matches them | 	ools/coexist_check.py: 8/8 facts (K1–K7, P) and 12/12 one-word controls rejected, RESULT: PASS | [RE] |
-| SL touches no platform service before Canon's start-up finished, and no display, file or runtime step while Canon exposes, develops or records | 	est_coexist V1/V2: early_calls == 0, shoot_io == 0, shoot_steps == 0 | [SRC] [HOST] |
-| Canon never draws while SL owns the LCD and SL never draws after Canon took it back; the display gate is checked per call and refuses otherwise | V3: ad_draws == 0, canon_drew_over_sl == 0, present_calls > 0; policy unit check that a refused present touches nothing | [SRC] [HOST] |
-| Every shutter key reaches Canon and MainMessQueue never overflows | V4: 8 keys passed to Canon, sserts == 0; a full 16-key SL ring drops 4 keys without touching Canon's queue | [SRC] [HOST] |
-| Photography is not delayed: 4 shots complete at the baseline times with SL resident | V5 same_shots(guest, base); the priority-20 control changes Canon's timing, so the comparison can fail | [SRC] [HOST] |
-| The watchdog and PowerMgr are not delayed beyond one SL step | V6: watchdog gap 1216 ms both runs; PowerMgr 1336 ms with SL against 1347 ms baseline | [SRC] [HOST] |
-| Power-off ends SL in bounded time with no arena, no open file and no card write while Canon records | V7: stopped 223 ms after the switch (deadline 300), renas_live == 0, open_files == 0; the 4th shot completes, then SL exits from YIELD | [SRC] [HOST] |
-| The lifecycle visits the expected states and settings survive a session | V8: 10-state trace equal to the expected list; SLCFG.A written, SLCFG.B (the live slot) untouched | [SRC] [HOST] |
-| The same lifecycle test passes built for the target | make coexist-arm-run: armv5te soft-float, 26/26 checks, identical trace, under qemu-arm | [EMU] |
-
-Commands (WSL, untime/):
-
-- make coexist: 26 passed, 0 failed.
-- make coexist-arm-run: 26 passed, 0 failed under qemu-arm -cpu arm926.
-- make test: 	est_runtime 224, 	est_30d 188, 0 failed. make controls: 11/11 runtime and
-  12/12 adapter mutants rejected.
-- make arm: armv5te build with sl_coexist.o in libslruntime.a; stack gate OK (worst frame
-  920 B, unchanged), libc gate OK; libslruntime.a text 105390.
-- python3 tools/coexist_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_coexist.h: RESULT: PASS
-  (8/8 facts, 12/12 controls rejected).
-- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009,
-  qemu-arm. Hashes: sl_coexist.c 7920296…9d48, sl_coexist.h d1584e5e…68f0,
-  	est_coexist.c 2cd9f371…07d7, coexist_check.py 3f6389ef…4704;
-  uild/host/test_coexist 8adc3f6…930e, uild/arm/test_coexist.elf 5bc57c3c…1d0c,
-  uild/arm/libslruntime.a 647b5a6d…0270.
-
-### Self-review: coexistence architecture (2026-12-01)
-
-Lead self-review against the AGENTS.md checklist. No subagent used.
-
-| # | Check | Result |
-|---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path and start-up order are decoded from the 1.0.6 image on every run; display and key codes come from the 30D traces in §2 of the architecture. |
-| 2 | Identities and addresses traced | **Pass.** K1–K7 are CreateTask call sites, queue literals and emulated code paths, each with a one-word negative control. |
-| 3 | Related-model carry-over labelled | **Pass.** No other body is used; the priority order is the 30D image's, not a family assumption. |
-| 4 | Performance estimates measured or labelled | **Pass, labelled.** Task CPU costs are declared placeholders in 	est_coexist.c; only the emulation's own numbers are measured. |
-| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; nothing written to camera, card, flash or NVRAM. |
-| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, GUI model and key decoder; Canon's side is a labelled model and the platform the labelled simulator, so no tag above [HOST]/[EMU]. The priority-20 control proves the timing comparison can fail. |
-| 7 | Evidence tags | **Pass.** [RE]/[SRC]/[HOST]/[EMU] only; no [EXEC]/[FEAT]/[PHOTO]. |
-
-Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
-resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
-RAM or stack context), R-17 (MENU code unknown).
+| 4 | Performance estimates measured or labelled | **Pass.** Byte figures are measured on host and qemu-arm; no timing claim. The 64 KB target remains unmeasured on the camera. |
+| 5 | Reversibility/brick safety | **Pass.** No firmware, bootflag or persistent change. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Four genuine 30D CR2s, the engine pipeline, the real ARM binary under qemu-arm, and an old-vs-new encoder harness. The platform is still labelled SIMULATED. |
+| 7 | Evidence tags match evidence | **Pass.** `[HOST]`/`[EMU]` only. |

@@ -274,6 +274,50 @@ static void test_memory_accounting(void) {
     free(in); free(out);
 }
 
+static void test_arena_backed_matches_heap(void) {
+    int w=80, h=64, n=w*h*3, y;
+    unsigned char *in=malloc(n), *heap=malloc(n), *arena=malloc(n);
+    unsigned char *mem;
+    sl_profile_t p; sl_film_t f;
+    sl_film_stream_t *fs;
+    cap_t cap;
+    size_t need;
+    printf("arena-backed stream\n");
+    fill_pattern(in,w,h,6);
+    sl_profile_defaults(&p);
+    p.grain_intensity = (fx_t)((0.3)*(double)FX_ONE+0.5);
+    p.halation_intensity = (fx_t)((0.4)*(double)FX_ONE+0.5);
+    p.halation_radius = fx_from_int(3);
+    p.bloom = (fx_t)((0.25)*(double)FX_ONE+0.5);
+    sl_film_compile(&f,&p);
+
+    need = sl_film_stream_footprint(w,h,&f);
+    CHECK(need > 0, "footprint > 0");
+    CHECK(sl_film_stream_footprint(0,h,&f) == 0, "footprint rejects width 0");
+    CHECK(sl_film_stream_footprint(w,h,NULL) == 0, "footprint rejects NULL film");
+    mem = malloc(need);
+    CHECK(mem != NULL, "arena block allocated");
+
+    /* negative controls: a short buffer and an unaligned pointer are refused */
+    CHECK(sl_film_stream_init(mem, need - 1, w, h, &f, 7, cap_emit, &cap) == NULL,
+          "short arena refused");
+    CHECK(sl_film_stream_init(mem + 1, need - 1, w, h, &f, 7, cap_emit, &cap) == NULL,
+          "unaligned arena refused");
+
+    cap.buf = arena; cap.w = w; cap.h = h;
+    fs = sl_film_stream_init(mem, need, w, h, &f, 7, cap_emit, &cap);
+    CHECK(fs != NULL, "arena stream init");
+    if (fs) {
+        for (y=0; y<h; y++) CHECK(sl_film_stream_push(fs,y,in+(size_t)y*w*3,w) == 0, "arena push");
+        CHECK(sl_film_stream_finish(fs) == 0, "arena finish");
+        CHECK(sl_film_stream_peak_memory(fs) == need, "arena peak == footprint");
+        sl_film_stream_free(fs);   /* caller memory: must be a no-op */
+    }
+    CHECK(run_stream(&f, 7, in, w, h, heap) == 0, "heap reference");
+    CHECK(max_abs_diff(arena, heap, n) == 0, "arena == heap");
+    free(mem); free(in); free(heap); free(arena);
+}
+
 int main(void) {
     sl_color_init();
     printf("== film stream spatial tests ==\n");
@@ -284,6 +328,7 @@ int main(void) {
     test_jpeg_boundaries_and_dimensions();
     test_spatial_spread();
     test_memory_accounting();
+    test_arena_backed_matches_heap();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

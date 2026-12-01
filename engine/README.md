@@ -9,7 +9,8 @@ behaviour (see `../VERIFICATION.md`).
 ## Layout
 - `src/fixed.h` — Q16.16 fixed point + LUT lookup.
 - `src/color.[ch]` — sRGB↔linear LUTs, the linear-light gate, WB, CCM, luma.
-- `src/film.[ch]` — profile model + the shared tone/color pipeline (Phase 3/4).
+- `src/film.[ch]` — profile model + shared tone/color pipeline; bounded streaming renderer
+  (per-pixel -> halation -> bloom -> grain) for the runtime and RAW path (Phase 3/4).
 - `src/grain.[ch]` — grain, halation, bloom (spatial pass).
 - `src/expo.[ch]` — multiple-exposure compositor + multi-frame merge (Phase 5/6), linear light.
 - `src/denoise.[ch]` — hot-pixel, chroma/luma NR, edge-preserving (Phase 6).

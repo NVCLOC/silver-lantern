@@ -21,8 +21,8 @@ void sl_denoise_hotpixel(sl_image *img, int thresh) {
     prev = (uint8_t *)malloc(rb); cur = (uint8_t *)malloc(rb); next = (uint8_t *)malloc(rb);
     if (!prev || !cur || !next) { free(prev); free(cur); free(next); return; }
     memcpy(prev, img->data, rb);
-    memcpy(cur, img->data, rb);
-    memcpy(next, img->data + rb, rb);
+    memcpy(cur, img->data + rb, rb);          /* row 1: the loop's first centre */
+    memcpy(next, img->data + 2u * rb, rb);    /* row 2 (h >= 3 here) */
     for (y = 1; y < h - 1; y++) {
         for (x = 1; x < w - 1; x++) {
             int i = (y * w + x) * 3;
