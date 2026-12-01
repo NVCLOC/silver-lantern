@@ -1,5 +1,10 @@
 # Documentation integration handoff
 
+> **Historical (2026-11-30). Superseded 2026-12-01.** These notes describe a draft handover
+> applied when the docs were first synthesized. Do not follow steps 1–6 as instructions; the
+> authoritative state is `PROJECT_STATE.md`, `ROADMAP.md`, `VERIFICATION.md` and `ISSUES.md`.
+> Kept for provenance.
+
 These drafts synthesize the supplied development reports. They are not generated from a direct checkout of the private repository. Before applying them, reconcile the current local and remote branch states.
 
 1. Replace README.md and ROADMAP.md after checking each reported milestone against current source and evidence. Keep new research that appeared after this snapshot.

@@ -45,12 +45,29 @@ Severity: 🟥 high / 🟧 medium / 🟨 low. Status: open / mitigated / accepte
 | R-39 | **The emulated 30D service body treated as a camera implementation.** Seven services are supplied by `sl_30d_emu.c`; no camera GUI_CTX, MPU, RAM reserve or card implementation exists, and the adapter's function-pointer table cannot fail the linker when one is missing. | 🟧 | The service-boundary gate counts 7/7 emulated services and 0 camera bodies; `sl_30d_init` rejects an incomplete table; the executable's `FAIL-CLOSED` group proves the refusal. The size report attributes the emulated devices' memory to the emulated platform, not the runtime. All results stay `[HOST]`/`[EMU]`; no `[EXEC]`/`[FEAT]` claim (R-24, R-26). | open (offline only) |
 | R-40 | **No deployable FIR alpha can be produced from an evidenced loading architecture.** The v0.1.0-alpha release pipeline (`tools/fir_release.py`) builds and verifies a container, but the loading gate withholds publication. Route A (menu-launched FIR) has no power-on trigger and no shooting coexistence; route B (bootflag/`AUTOEXEC.BIN`), the only normal-boot candidate, leaves five required prerequisites at `SIBLING`/`UNKNOWN`/`BLOCKED`; route C is rejected on structure; route D failed on hardware (`release/fir/v0.1.0-alpha/LOADING_EVIDENCE.json`). Separately, the container carries the reference diagnostic, not the runtime ARM payload, because no loader accepts that payload (R-24). A menu, text or diagnostic FIR displayed through Canon's updater therefore cannot be offered as the alpha. | 🔴 | The gate is structural, not a flag: it requires a normal-boot entry (never `updater-menu`), `[EXEC]` on every required prerequisite, a citation file that exists, the artifact form that the entry requires, and the alpha payload in the container. `GATE.json` records the per-route missing evidence and six controls, including a synthetic fully-evidenced route that does pass, so the gate is not hardcoded false. `tools/test_fir_release.py` rejects 12 container mutants and includes one acceptance check. Do not publish, distribute or deploy a withheld stage; do not relabel a diagnostic as the alpha. | open (blocks the camera alpha) |
 | R-41 | **The frozen engine keeps host stdio in the product closure.** Linked alone from its entry points, the product still needs `fwrite`/`realloc` (`jpeg_flush`), `fclose`/`fflush` (`sl_jpeg_end`) and `fread`/`fseek` (`lj92` `bs_file_fill`): the encoder's FILE sink and the LJ92 FILE bitstream share functions with the streaming paths the runtime uses. The runtime never passes a FILE, but a camera link must resolve them, and in the alpha image they resolve to newlib over rdimon semihosting. `pow` (colour/film init) needs a libm. | 🟨 | `tools/arm_alpha_build.py` gates the closure: every external symbol must be in a recorded class and an emulator symbol fails (controls 2/2). Removing the FILE modes from the camera build is a photography-module change: it needs a re-freeze with rationale and its own byte-identity tests, so it is deferred with the freeze. | open (identified) |
+| R-42 | **Cross-task ownership rests on a single core with Canon outranking SL, and leaves fail-closed residuals.** The policy's one-writer-per-field rules and the `rt_busy` hand-over (SL-015/SL-018) hold only if no Canon entry point can be preempted by SL and none runs in an interrupt (R-16); the compiler barrier is GCC-specific. Residuals: (a) SL's give-back after its own fault is compare-then-grant, so a Canon re-grant landing between the two is overwritten with STOCK (a lost toggle, never an SL grant); (b) after that fault Canon's `state` still says FOREGROUND, so the next toggle closes and the one after opens; (c) the authority's `changes` counter can miss one increment; (d) a power-off that finds SL inside the runtime leaves the arena granted to SL, so at the cut that RAM may still be held; no file is open (storage withheld) and nothing persists. Imported from `fix/runtime-lifetime-sl015-018-4b97` (SL-018). | 🟨 | `[HOST]`: 2570 single-preemption replays (49 phase/site classes, every Canon event kind) clean under ASan at -O0/-O1/-O2/-O3/-Os; the volatile inventory is checked at compile time; 11 correction mutants rejected. Re-check the priority and interrupt assumptions against the real loader context (M1/M4). | open |
+| R-43 | **Closing the display check-to-call window depends on a lock the 30D adapter is assumed to share with Canon's redraw.** The policy cannot check ownership and call the base atomically: SL can be preempted between them (SL-017). The 30D adapter therefore re-checks the shared authority after `display_begin` and before every row, inside Canon's GUI lock (`sl_30d_bind_display`), and Canon's redraw is modelled as needing that lock, so a revocation in the window is refused and a row already inside the lock lands before Canon repaints. That the real normal-operation draw callback's lock excludes Canon's own redraw is `[RE]`/modelled (`sl_30d.h`), not observed. A base without such a lock (the host simulator) keeps a one-row window; the integration must bind the authority. Imported from `fix/runtime-lifetime-sl015-018-4b97` (SL-017). | 🟧 | `[HOST]` only: `runtime/test_cx_interleave.c` shows zero stale rows with the binding and reproduces them without it (`make interleave-repro`). Before any `[EXEC]` claim, confirm on a real draw callback that Canon's repaint cannot run while SL holds the GUI lock. | open |
+
+## Identifier namespaces
+
+Three ID spaces are in use and must not be conflated (SL-005):
+
+- `R-nn` (with hyphen) — standing risk facts in this register.
+- `SL-nnn` — audit items in `ISSUES.md`; an `SL` item may cite one or more `R-nn` facts.
+- `Pnn`, `Unn`, `Snn`, `Rnn` (no hyphen), `Fnn`, `Enn`, `Nnn`, `Xnn`, `Lnn` — roadmap
+  milestones in `ROADMAP.md`. `R-28` (risk, no granted memory) and `R01` (milestone, CR2
+  metadata and lossless JPEG decoding) are different entries.
+
+Branches must not mint an ID already in use. A branch that reused an ID at its base gets a
+mapping in the table below when it is integrated or its findings are imported.
 
 ## Risk ID reconciliation (2026-12-01, `integration/alpha-architecture-d41c`)
 
 The six accepted branches each extended the register from the same base and reused IDs
 (SL-005). The consolidated register keeps `4b97028`'s numbering and renumbers the others; every
-reference added by a branch was rewritten with the same map when it was merged.
+reference added by a branch was rewritten with the same map when it was merged. The
+`bc12fb5` lifetime rows were imported with the `334ce91` findings rather than merged code;
+the same map applies to its `ISSUES.md` references and to any later integration.
 
 | Branch | Branch ID | Canonical ID | Subject |
 |---|---|---|---|
@@ -64,4 +81,6 @@ reference added by a branch was rewritten with the same map when it was merged.
 | `e8c015d` ARM alpha | R-29 | R-38 | photography freeze bypass |
 | `e8c015d` ARM alpha | R-30 | R-39 | emulated service body taken for camera code |
 | `3f84941` FIR | R-28 | R-40 | no deployable FIR alpha |
-| this branch | — | R-41 | host stdio in the frozen engine's product closure |
+| `bc12fb5` lifetime | R-41 | R-43 | display check-to-call lock window (imported from `334ce91`) |
+| `bc12fb5` lifetime | R-42 | R-42 | cross-task residuals, incl. RAM granted at a power cut (imported from `334ce91`) |
+| this branch | – | R-41 | host stdio in the frozen engine's product closure |

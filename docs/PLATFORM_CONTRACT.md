@@ -1,4 +1,9 @@
-# Platform Contract — Silver Lantern (v0.1, draft)
+# Platform Contract — Silver Lantern (v0.1, historical draft)
+
+> **Superseded 2026-11-30 by v0.2.** The canonical specification is
+> `docs/handover/PLATFORM_CONTRACT_V2.md`; the single versioned header is
+> `runtime/sl_contract.h` (`SL_CONTRACT_MAJOR` = 0, `SL_CONTRACT_MINOR` = 2). Do not add
+> interfaces here. The text below is kept as the v0.1 record only (SL-004).
 
 Shared abstraction between the **Platform** workstream (camera-specific, this thread)
 and the **Photography** workstream (portable engine). The photography engine depends on
@@ -8,6 +13,9 @@ the contract and bump on any breaking change.
 ## Versioning
 - `v0.1` — initial draft, 2026-11-30. All interfaces provisional; no camera-side
   implementation exists yet (platform runtime is not functional).
+- `v0.2` — current specification, 2026-11-30 (`docs/handover/PLATFORM_CONTRACT_V2.md`,
+  header `runtime/sl_contract.h`). Supersedes this draft; the v0.2 additions have no
+  camera-side implementation either.
 
 ## Capability reporting
 Every implementation must report a `CapabilitySet`. Unavailable features (including

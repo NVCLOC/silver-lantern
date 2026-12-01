@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (embedded alpha architecture, `integration/alpha-architecture-d41c`)_
+_Last updated: 2026-12-01 (pending-issue audit `audit/pending-issues-20261201-doc`, base `6728c57`)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -30,6 +30,7 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - Fixed: power-off left the display with SL (SL-016) and could free the session under a suspended step (SL-015, segfault reproduced, then fixed with one lifetime owner); the startup payload no longer linked after the display-authority merge.
 - Identified: the product closure (104,568 B text) still needs host stdio/`realloc` from the frozen JPEG/LJ92 FILE modes and `pow` (R-41); semihosting exists only in the alpha image.
 - Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
+- Audit: `ISSUES.md` is now tracked on the audit branch, with the SL-015–SL-018 findings imported from `334ce91`. SL-002–SL-007 are resolved by this audit (isolation policy, one ownership authority, contract v0.2 alignment, risk namespaces, milestone/hash reconciliation, clean-tree audit). SL-017/SL-018 are documented as fixed on `fix/runtime-lifetime-sl015-018-4b97` but are not merged into this base; integration stays with the coordinator (SL-001). Details: `VERIFICATION.md`, "Pending-issue audit".
 
 **2026-12-01, normal-operation input map: MENU/INFO/PLAY/SET named `[RE]` `[EMU]`, offline.**
 - The normal firmware's own path (`0xFFA6684C` → `0xFF81DA68` → `MainMessQueue` → MainCtrl
@@ -70,7 +71,7 @@ a 195,456 B CR2 job at the 3596-sample width; up to 430,224 B at the largest ima
 plus 5,136 B bss, and has no grant in normal operation. Offline validation found and fixed a
 grant-overlap defect in the adapter allocator and pins the budget boundary (177,520 B admitted
 for a 3596-wide PPM job, one byte less refused). Details: `docs/MEMORY_ARCHITECTURE.md`; risk
-R-40.
+R-28.
 
 **2026-12-01, normal-startup loader mechanisms audited `[RE]`:** the first-task hook is pinned
 on the 30D itself: `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
@@ -363,6 +364,10 @@ exposure, and low-light remain the primary objectives.
 
 ## Immediate next actions
 
+- [x] Pending-issue audit (2026-12-01): resolve SL-002–SL-007 from `ISSUES.md`, correct
+      the isolation policy, risk namespaces and milestone ledger, and import the
+      SL-015–SL-018 findings from `334ce91` (`VERIFICATION.md`, "Pending-issue audit").
+      SL-017/SL-018 code is still unmerged (SL-001).
 - [x] Skeptic review of the Phase 0/1 evidence (M0, 2026-11-30) — done; found and fixed a
       broken anti-brick identity gate + address/doc precision errors (`VERIFICATION.md`).
 - [x] Retroactive Skeptic review of runtime integration (M2, 2026-11-30) — done; warm
@@ -430,6 +435,10 @@ exposure, and low-light remain the primary objectives.
 - No deployable alpha FIR is published. `v0.1.0-alpha` is withheld: the container is a
   reference diagnostic, not the alpha payload, and no loading route passes the gate
   (`release/fir/v0.1.0-alpha/GATE.json`, R-40).
+- SL-017 and SL-018 are **not** fixed on this baseline. Their fixes exist only on
+  `fix/runtime-lifetime-sl015-018-4b97` (`bc12fb5`) and are documented in `ISSUES.md`;
+  this base carries the SL-015/SL-016 lifetime-owner fix (`5f2d170`) and still has the
+  one-row check-to-call window (R-43) and the cross-task residuals (R-42).
 - Genuine RAW fixture tests were not run in this consolidation: no `.CR2` fixture was present in
   the accessible artifacts/workspace paths; engine tests skip those cases when `SL_TEST_CR2` is unset.
 - The embedded alpha integration target is an **offline executable**, not a persistent firmware

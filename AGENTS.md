@@ -4,8 +4,9 @@
 
 - **Lead engineer / coordinator** (primary): research, RE, implementation, host testing,
   integration, and keeping the authoritative files (`PROJECT_STATE`, `HARDWARE_MAP`,
-  `RESEARCH`, `ROADMAP`, `VERIFICATION`, `RISK_REGISTER`, `THIRD_PARTY_LICENSES`) in sync
-  with reality.
+  `RESEARCH`, `ROADMAP` — the milestone ledger, `VERIFICATION`, `RISK_REGISTER`,
+  `THIRD_PARTY_LICENSES`) in sync with reality. Only the coordinator integrates into
+  `master`, and only verified worker commits.
 - No reviewer, Skeptic, or additional subagent is spawned. Do not spawn subagents for
   review or for any other part of the work. Review is done by the lead through the
   self-review checklist below, backed by automated regression tests, negative controls,
@@ -16,10 +17,19 @@
 - **Shell**: run Linux commands (`build.sh`, `make`, `tools/*`, any POSIX script) through
   WSL Bash. Do not execute Bash syntax directly in Windows PowerShell.
 - **Branches and worktrees**:
-  - Platform work belongs on `master`, in the main checkout
-    `C:/Users/Ari/.t3/projects/silver-lantern`.
-  - Photography engine work belongs on `photography/engine`, in its dedicated worktree
-    `C:/Users/Ari/.t3/worktrees/silver-lantern/photography-engine-cc101d2fa3fe95b2`.
+  - Every assignment gets a **fresh, unique worktree** under
+    `C:/Users/Ari/.t3/worktrees/silver-lantern/<unique-name>` and its **own unique branch**
+    from an explicit base SHA, with the owned paths named in the assignment. Do not share a
+    checkout, branch or worktree between assignments. If the requested branch is already
+    checked out by another worker, use a unique sibling branch and report the substitution.
+  - Never edit, stage, stash, reset, clean or borrow another worker's worktree, branch or
+    uncommitted changes. One writer per checkout.
+  - `master` and the main checkout `C:/Users/Ari/.t3/projects/silver-lantern` are the
+    coordinator's integration target only. Workers commit to their own branch; the
+    coordinator reviews their evidence and integrates verified commits into `master`.
+  - There is no permanently reserved photography checkout. Photography work follows the
+    same per-assignment rule, and the photography module stays frozen
+    (`docs/EMBEDDED_ARCHITECTURE.md` §7).
 - **Verify before implementing**: run `git branch --show-current`, `git worktree list`, and
   `git status` in the target location first. Confirm the branch and worktree match the
   work being done before editing anything.
@@ -32,7 +42,8 @@
 - **Progress**: implement and verify achievable work. Do not substitute progress reports
   for implementation. If the full assignment cannot be completed, implement and verify the
   largest independently functional portion and state exactly what remains.
-- **Commit**: commit completed, verified changes before finishing.
+- **Commit**: commit completed, verified changes before finishing, and push the branch
+  named by the assignment (`git push -u origin <branch>`).
 - **Search scope**: never perform unrestricted recursive filesystem searches. Restrict
   searches to relevant project directories and known dataset locations. Use metadata-aware
   tools for identifying RAW camera models.
@@ -96,11 +107,16 @@ carry the highest tag whose evidence exists.
 
 ## Milestones that require a self-review pass before proceeding
 
-- M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding). ← **now**
+- M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding).
+  **Done 2026-11-30** (`VERIFICATION.md`, M0).
 - M1: Diagnostic payload design, before it is handed to the user for a physical test.
-- M2: First `[EXEC]` claim on real hardware.
-- M3: First `[FEAT]`/`[PHOTO]` claim.
-- M4: Any step that writes the bootflag or flashes persistent state.
+  **Waived by the user 2026-11-30 for the volatile diagnostic only**; a new M1 review is
+  required for the read-only dump FIR and any other hardware test.
+- M2: First `[EXEC]` claim on real hardware. **Recorded for the volatile diagnostic only**
+  (2026-11-30); the resident runtime has no `[EXEC]` claim.
+- M3: First `[FEAT]`/`[PHOTO]` claim. **Ahead.**
+- M4: Any step that writes the bootflag or flashes persistent state. **Ahead**; nothing
+  persistent is authorized.
 
 At each milestone the lead runs the self-review checklist, the automated regression tests,
 and the negative controls, rebuilds from the recorded toolchain to confirm the hash, and

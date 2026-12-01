@@ -2110,6 +2110,64 @@ evidence):
 | 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` (and existing `[RE]`); no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
 
 Open: R-41 (host stdio in the frozen engine's closure), R-24/R-28 (no granted memory; 305 KB
-per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40
-(no loader; FIR withheld).
+per RAW job), R-29/R-35 (storage), R-31/R-32/R-33/R-43 (hooks and the one-row window),
+R-36/R-40 (no loader; FIR withheld), R-42 (cross-task residuals).
+
+## Pending-issue audit (2026-12-01, `audit/pending-issues-20261201-doc`): documentation only
+
+**Scope.** Resolve SL-002–SL-007 from `ISSUES.md`, correct the isolation policy, reconcile
+risk identifiers, remove stale integration instructions, reconcile the milestone ledger, and
+import the SL-015–SL-018 findings from `334ce91`. No product source, test, build or release
+artifact was changed. Base `6728c57`; the imported `ISSUES.md` is the only added file.
+
+**Isolation note.** The branch name first provisioned for this audit was already checked out
+in a worktree that another worker was actively editing (storage files for SL-026–SL-033,
+uncommitted). That worktree was left untouched; this audit ran in a second isolated worktree
+on the unique branch `audit/pending-issues-20261201-doc`, per the corrected policy.
+
+**Changes.**
+
+| Issue | Resolution in this tree |
+|---|---|
+| SL-002 | `AGENTS.md` requires a fresh unique worktree and branch per assignment at an explicit base SHA, forbids borrowing another worker's checkout, and reserves `master` integration for the coordinator. The obsolete shared-master and fixed photography-worktree instructions are gone. |
+| SL-003 | One display authority (`sl_gui_display_t`) and one lifetime owner (`rt_busy`) are recorded as the only authority; `c98235c`/`743a8a1` are listed as superseded (`docs/EMBEDDED_ARCHITECTURE.md` §6, `docs/INTEGRATION_QUEUE.md`). Their unique tests stay in the tree. |
+| SL-004 | `docs/PLATFORM_CONTRACT.md` (v0.1) is marked historical and points to `docs/handover/PLATFORM_CONTRACT_V2.md` and the one versioned header `runtime/sl_contract.h`. `docs/INTEGRATION_QUEUE.md` no longer carries a pending v0.1/v0.2 review. Structure-size evidence: `arm_alpha/sl_alpha.c` A0 checks `sizeof(sl_status_t)`/`sizeof(sl_contract_version_t)` and the 32-bit pointer ABI; capability evidence: A1 checks all 15 table entries and withholds file capabilities. |
+| SL-005 | `RISK_REGISTER.md` states three namespaces (`R-nn` risks, `SL-nnn` audit items, `Pnn`/`Unn`/`Snn`/`Rnn`/`Fnn`/`Enn`/`Nnn`/`Xnn`/`Lnn` milestones) and maps every colliding branch ID. The imported branch's R-41 becomes R-43; its R-42 stays R-42. |
+| SL-006 | `PROJECT_STATE.md`, `ROADMAP.md`, `docs/PHOTOGRAPHY_STATE.md` and `docs/EMBEDDED_ARCHITECTURE.md` reconciled: alpha 82 checks (89 with a CR2), 17/17 controls, consolidated suite counts, freeze manifest 37 files, memory references corrected to R-28. |
+| SL-007 | This section: clean-tree inventory, static checks, regression suites and negative controls, with the limits below. |
+
+**Audit results (clean worktree at `6728c57`, WSL Ubuntu 24.04, gcc 13.3.0, arm-none-eabi-gcc 13.2.1).**
+
+| Check | Result |
+|---|---|
+| `git ls-files` | 454 tracked files at the base (455 with the imported `ISSUES.md`); no active diffs except the audit's own staged file |
+| `git diff --check` | clean |
+| `python3 -m py_compile tools/*.py` | clean |
+| `sha256sum -c docs/PHOTOGRAPHY_FREEZE.sha256` | 37/37 files OK (no drift) |
+| engine `make test` | 158, 654, 392, 154, 16 passed, 0 failed |
+| runtime `make test` | `test_runtime` 452, `test_30d` 502, `test_cf` 396, `test_integrated` 1342, `test_input_30d` PASS; 0 failed |
+| runtime `make controls` | 18/18, 15/15, 26/26, 15/15 mutants rejected (74 total) |
+| GUI `make test` / `make controls` | 279 + 661 passed, 0 failed; 14/14 mutants rejected |
+| ROM-gated RE checks | **not run**: the 1.0.6 `MAIN_FIRMWARE` is git-ignored and absent here |
+| Camera / hardware | none; nothing was read from or written to a camera, card, flash or NVRAM |
+
+**Imported findings, not fixes.** `ISSUES.md` records SL-015–SL-018 as reproduced and fixed on
+`fix/runtime-lifetime-sl015-018-4b97` (`bc12fb5`). This base carries SL-015/SL-016
+(`5f2d170`) but not SL-017/SL-018; their code is not merged here, and the residuals stay
+open as R-42/R-43. The documentation does not promote those fixes to this baseline.
+
+**Newly reproduced issues.** None beyond those already catalogued: the audit added no
+defect. The storage defects SL-026–SL-033 are being reproduced by their own worker, not here.
+
+### Self-review: pending-issue audit (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No hardware claim added; hardware results quoted from existing records only. |
+| 2 | Identities and addresses traced | **Pass.** No address or register meaning changed. |
+| 3 | Related-model carry-over labelled | **Pass.** No sibling-model evidence introduced. |
+| 4 | Performance estimates measured or labelled | **Pass.** Only existing measured figures were copied; the ROM-gated checks are labelled not run. |
+| 5 | Reversibility / brick safety | **Pass.** Documentation only; no camera, card, flash or NVRAM access. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real host binaries and negative controls were run; the ROM-gated `[RE]` checks were not run and are recorded as such. Nothing here is above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[DOC]` and `[HOST]` only. |
 

@@ -2,6 +2,11 @@
 
 **Status:** documentation only — no functional code changed.  
 **Date:** 2026-11-30  
+
+> **Historical snapshot (2026-11-30).** Superseded by the 2026-12-01 state: the contract is
+> v0.2 (`docs/handover/PLATFORM_CONTRACT_V2.md`), the engine is in this tree and frozen,
+> and milestone state is in `ROADMAP.md`. Do not treat §10–§11 as current assignments.
+
 **Scope reviewed:**
 
 - `docs/PLATFORM_CONTRACT.md` (master, v0.1 draft)

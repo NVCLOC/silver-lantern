@@ -76,7 +76,7 @@ flowchart LR
     H --> I[JPEG output]
 ```
 
-The diagram shows the target integration, not current on-camera functionality. The platform contract is documented in [docs/PLATFORM_CONTRACT.md](docs/PLATFORM_CONTRACT.md). The photography engine is developed separately on `photography/engine`; do not assume the copy of `engine/` on `master` includes the latest work.
+The diagram shows the target integration, not current on-camera functionality. The platform contract is v0.2 in [docs/handover/PLATFORM_CONTRACT_V2.md](docs/handover/PLATFORM_CONTRACT_V2.md), with the one versioned header `runtime/sl_contract.h`; the v0.1 draft in `docs/PLATFORM_CONTRACT.md` is historical. The portable engine is part of this tree and frozen for the alpha ([docs/PHOTOGRAPHY_STATE.md](docs/PHOTOGRAPHY_STATE.md)); feature work requires an explicit re-freeze with a recorded rationale.
 
 ### Camera platform and recovery
 

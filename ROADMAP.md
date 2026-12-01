@@ -1,14 +1,15 @@
 # Silver Lantern development roadmap
 
-**Status snapshot: 2026-12-01 (Central time), master consolidation integration.** This document is based on reported commits and host test results on `integration/master-consolidation`, not a fresh camera validation. Reconcile with current branches before publishing. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
+**Status snapshot: 2026-12-01 (Central time), pending-issue audit `audit/pending-issues-20261201-doc`, base `6728c57`.** This document is the milestone ledger. Statuses below were re-checked against `PROJECT_STATE.md`, `VERIFICATION.md` and the tree at the audit base; no row changed status in this audit. It is not a fresh camera validation. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
 
 **2026-12-01, reconciled ARM alpha executable (offline):** the portable runtime, 30D adapter,
 GUI, MPU key decoder, emulated service body and simulated storage platform link and run as one
 acceptance executable on host and `armv5te`/qemu (`arm_alpha/`, `tools/arm_alpha_build.py`).
 The two earlier alpha builds were reconciled into this single authoritative target. Two
-byte-identical builds are required; 66/66 checks pass per architecture, 10/10 negative controls
-are rejected, the dependency surface is gated, and the size report separates emulated platform
-memory from portable runtime memory. Photography is frozen, and no camera service body exists.
+byte-identical builds are required; 82 checks (89 with a CR2 fixture) pass per architecture,
+17/17 negative controls are rejected, the dependency surface is gated, and the size report
+separates emulated platform memory from portable runtime memory. Photography is frozen, and
+no camera service body exists.
 This is `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED.
 Details: `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
 
@@ -20,6 +21,8 @@ Details: `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
 - **PLANNED:** the stated acceptance condition has not yet been met.
 
 Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and PLANNED count as zero. This measures milestone coverage, not effort, release readiness, time remaining or probability of success. Category totals do not overlap. Evidence: `[DOC]` documentation; `[RE]` firmware analysis; `[SRC]` compilation/source; `[HOST]` host test; `[EMU]` emulator; `[EXEC]` physical execution; `[FEAT]` physical feature; `[PHOTO]` photographic validation. Evidence tags describe the claimed scope, not independent verification by the author of this snapshot.
+
+Audit items are not milestones: SL-002–SL-007 (control and documentation) and the SL-015–SL-018 residuals (R-42/R-43) are tracked in `ISSUES.md` and `RISK_REGISTER.md`. Milestone IDs are `Pnn`/`Unn`/`Snn`/`Rnn`/`Fnn`/`Enn`/`Nnn`/`Xnn`/`Lnn`; a risk ID always has a hyphen (`R-28`), a milestone never does (`R01`).
 
 ## Platform (P)
 
@@ -170,7 +173,9 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
 
 ## Immediate work queue
 
-1. Preserve the existing corrected stack diagnostic; reconcile 17 rejected mutants plus one acceptance check, complete documentation and review. Do not discard uncommitted work.
+1. Integrate verified worker branches into `master` (SL-001), starting with
+   `fix/runtime-lifetime-sl015-018-4b97` (SL-017/SL-018). Keep each branch's tests and do not
+   merge unverified work or discard uncommitted work.
 2. Review recovery evidence and independent recovery limitations. If unavailable, record a no-go for persistent integration rather than promising safety.
 3. Finish CF storage assessment from existing evidence; do not assume normal-firmware file APIs are available in the updater.
 4. Complete film integration and end-to-end RAW/JPEG memory accounting. Fix actual full-input allocation and duplicate buffers before claiming strict bounded memory.
