@@ -5,9 +5,9 @@
     "make -C runtime clean && make -C runtime arm",
     "python3 tools/fir_release.py (this run)"
   ],
-  "build_time_utc": "2026-12-01T17:34:51Z",
-  "git_branch": "release/fir-alpha-f725",
-  "git_commit": "604b6055118263419277675812170290b59d1c11",
+  "build_time_utc": "2026-12-01T20:23:21Z",
+  "git_branch": "integration/alpha-architecture-d41c",
+  "git_commit": "0f7207ee3cb39d2f51391843962fceae37e66884",
   "inputs": {
     "keystream_period": 262656,
     "official_decrypted_sha256": "2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f",
@@ -29,7 +29,7 @@
       "SOURCE_DATE_EPOCH only affects these records, never an artifact."
     ]
   },
-  "source_date_epoch": "1796146491",
+  "source_date_epoch": "1796156601",
   "toolchain": {
     "arm_gcc": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
     "make": "GNU Make 4.3",

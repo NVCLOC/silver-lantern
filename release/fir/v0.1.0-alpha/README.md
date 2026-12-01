@@ -30,7 +30,7 @@ Two independent blockers, both recorded in `GATE.json`:
 | Stock container | Canon 1.0.6 decrypt/re-encrypt **byte-identical** through the fw2 key tables; ModelID `0x80000234`; 12-item directory; checksum; Canon's own FIR check accepts it and rejects a corrupted copy |
 | Compatibility | FIR load base `0x00800000` re-derived from the stock flasher's cstart; payload run base `0x00800030`; 4/4 identity fingerprint points match `MAIN_FIRMWARE` (one-word control rejected); version `1.0.7 > 1.0.6` |
 | Container build | Two clean builds byte-identical; 432-byte payload, 480-byte container |
-| ARM executable | `make -C runtime arm` twice, byte-identical; `armv5te`, soft-float, Version5 EABI; stack gate (≤1 KB/frame) and libc gate passed |
+| ARM executable | `make -C runtime arm` + `make -C arm_alpha arm` twice, byte-identical; `armv5te`, soft-float, Version5 EABI; stack gate (≤1 KB/frame) and libc gate passed |
 | Artifact integrity | Payload region byte-exact, checksum recomputed, self-re-encryption identical, no image-absolute literals; transition audit: 10/10 facts, 10/10 fact controls, 10/10 synthetic controls live; the container trips only rule `S` (it replaces Canon's flasher), with **0 flash writes and no boot handover** in emulation |
 | Reproducibility | Rebuilt container equals the archived hardware-verified diagnostic `dfb5dc6f…9dbf`; the committed records reproduce byte-for-byte across runs |
 
@@ -40,9 +40,9 @@ Two independent blockers, both recorded in `GATE.json`:
 |---|---|---|
 | `reference/30D00107.FIR` | `dfb5dc6f2a1b38ecdda70c0124787491e1ec62dc2f9507464caa00ecf1029dbf` | withheld research fixture; **not the alpha** |
 | `reference/sl_diag.bin` | `7d228a38d62a7009f5c6b5a243f1d78ec2727c5fa9302c532758e45156169533` | reference diagnostic payload |
-| `arm/libslruntime.a` | `647b5a6db6cbb170fad79cb851f68b2f435f534abbf646e10015de718b200270` | integrated runtime, armv5te |
-| `arm/runtime_demo.elf` | `a3a88940ca51de66c1740b4960e99e90af647160cc0cfd0358269e9b75047b6c` | integrated ARM executable |
-| `arm/sl_30d.o` | `90072beb071d6eb297404bb6454833721b1353d402b9ddeada41dd3f69638c38` | 30D platform adapter |
+| `arm/libslruntime.a` | `2226fbe393671af8e5750bae87c8c7bd56ed603bacb14051088eafc7b7e9664f` | portable runtime library, armv5te |
+| `arm/sl_30d.o` | `419beaee0fa0d2ff7b2a05b3f34634abe1ee1b45948d84091d79c79bfa31a0e6` | 30D platform adapter |
+| `arm/sl_alpha.elf` | `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae` | integrated alpha executable (qemu-arm, SIMULATED services); not firmware |
 
 ## Reproduce
 

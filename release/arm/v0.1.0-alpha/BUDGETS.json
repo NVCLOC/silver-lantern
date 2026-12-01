@@ -1,6 +1,6 @@
 {
   "camera_image_reserve_bytes": 8192,
-  "camera_reserve_multiple": 63.11,
+  "camera_reserve_multiple": 49.13,
   "deployable_firmware": false,
   "limits": {
     "bss_bytes": 360448,
@@ -13,64 +13,66 @@
     "undefined_symbols": 0
   },
   "measured": {
-    "bss_bytes": 348528,
+    "bss_bytes": 206148,
     "data_bytes": 2024,
-    "static_total_bytes": 516960,
-    "text_bytes": 166408
+    "static_total_bytes": 402464,
+    "text_bytes": 194292
   },
   "measured_from": "bin/sl_alpha.elf (loadable sections), its symbol table and the .su stack records",
   "memory": {
     "ambiguous_symbols": [],
     "camera_comparison": {
       "camera_image_reserve_bytes": 8192,
-      "emulated_platform_memory_bytes": 334792,
+      "emulated_platform_memory_bytes": 148384,
       "note": "Emulated platform memory (the SIMULATED LCD, reserve and storage bodies) is simulator state and never ships; it must not be read as a runtime requirement. Neither figure is a camera fit claim.",
-      "portable_runtime_memory_bytes": 5132
+      "portable_runtime_memory_bytes": 12640
     },
     "device_state": {
       "symbols": {
-        "g_emu": 104264,
-        "g_sim": 230524
+        "g_cf": 2780,
+        "g_co": 2812,
+        "g_emu": 142752,
+        "g_stock": 40
       },
-      "total_bytes": 334788
+      "total_bytes": 148384
     },
     "groups": {
       "application-harness": {
-        "bss_bytes": 7613,
+        "bss_bytes": 44140,
         "data_bytes": 4,
-        "memory_bytes": 7617,
-        "text_bytes": 6040
+        "memory_bytes": 44144,
+        "text_bytes": 9737
       },
       "c-library": {
         "bss_bytes": 952,
         "data_bytes": 1720,
         "memory_bytes": 2672,
-        "text_bytes": 66109
+        "text_bytes": 66193
       },
       "emulated-platform": {
-        "bss_bytes": 334792,
+        "bss_bytes": 148384,
         "data_bytes": 0,
-        "memory_bytes": 334792,
-        "text_bytes": 3488
+        "memory_bytes": 148384,
+        "text_bytes": 8100
       },
       "portable-runtime": {
-        "bss_bytes": 5132,
+        "bss_bytes": 12640,
         "data_bytes": 0,
-        "memory_bytes": 5132,
-        "text_bytes": 75354
+        "memory_bytes": 12640,
+        "text_bytes": 93174
       }
     },
     "method": "linked ELF symbol sizes in loadable sections, charged to the group of the defining object; unattributed bytes are linker output no symbol covers",
     "schema": "silver-lantern.arm-alpha-memory-report.v1",
     "totals": {
-      "bss_bytes": 348528,
+      "bss_bytes": 206148,
       "data_bytes": 2024,
-      "text_bytes": 166408
+      "text_bytes": 194292
     },
     "unattributed": {
-      "bss_bytes": 39,
+      "bss_bytes": 32,
       "data_bytes": 300,
-      "text_bytes": 15417
+      "text_bytes": 17088
     },
     "unattributed_symbols": []
   },
