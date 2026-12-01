@@ -129,7 +129,7 @@ static void mainctrl(int m) {
     if (kind == M_TOGGLE) {
         if (W.with_sl) {
             sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-            if (cx.state == SL_CX_FOREGROUND) W.sl_may_draw = 1;
+            if (sl_cx_state(&cx) == SL_CX_FOREGROUND) W.sl_may_draw = 1;
         }
         return;
     }
@@ -171,7 +171,7 @@ static void done(int i) {
         if (--W.mq_len > 0 && W.t[T_MAIN].busy == 0) ready(T_MAIN, COST_MSG);
         break;
     case T_GUI:
-        if (W.with_sl && cx.state == SL_CX_FOREGROUND) W.canon_drew_over_sl++;
+        if (W.with_sl && sl_cx_state(&cx) == SL_CX_FOREGROUND) W.canon_drew_over_sl++;
         if (--W.gui_pending > 0) ready(T_GUI, COST_GUI);
         break;
     case T_SCAP:
@@ -206,8 +206,8 @@ static void done(int i) {
 }
 
 static void record_state(void) {
-    if (W.ntrace == 0 || W.trace[W.ntrace - 1] != cx.state)
-        if (W.ntrace < 16) { W.trace_at[W.ntrace] = W.now; W.trace[W.ntrace++] = cx.state; }
+    if (W.ntrace == 0 || W.trace[W.ntrace - 1] != sl_cx_state(&cx))
+        if (W.ntrace < 16) { W.trace_at[W.ntrace] = W.now; W.trace[W.ntrace++] = sl_cx_state(&cx); }
 }
 
 static void run(int with_sl, int sl_prio, int power_mode) {
@@ -271,7 +271,7 @@ static void run(int with_sl, int sl_prio, int power_mode) {
                 pick = i;
         }
         if (pick == T_SL && W.t[T_SL].busy < 0) {                  /* SL's task wakes: one iteration */
-            int fg = cx.state == SL_CX_FOREGROUND && !cx.shooting;
+            int fg = sl_cx_state(&cx) == SL_CX_FOREGROUND && !cx.shooting;
             unsigned long st0 = cx.rt.steps;
             W.sl_sleep = sl_cx_iterate(&cx);
             if (W.canon_shooting && cx.rt.steps != st0) W.shoot_steps++;
@@ -328,7 +328,7 @@ static void test_display_revocation(void) {
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
     revoke_calls = 0; revoke_after = 2;
     CHECK(cx.pf.display_present_rect(cx.pf.ctx, &f, 0, 0, 1, 3) == SL_ERR_BUSY);
-    CHECK(revoke_calls == 2 && cx.state == SL_CX_BACKGROUND);   /* row 2 refused, row 3 never sent */
+    CHECK(revoke_calls == 2 && sl_cx_state(&cx) == SL_CX_BACKGROUND);   /* row 2 refused, row 3 never sent */
     CHECK(cx.refused_presents == 1);
 }
 
@@ -339,27 +339,27 @@ static void test_policy_units(void) {
     simpf = sl_simpf_platform(&sim);
     sl_cx_init(&cx, &simpf);
     f = (SlFrame){ sim.fb, 1, 1, 3, SL_PIXEL_FMT_RGB888 };
-    CHECK(cx.state == SL_CX_WAIT_CANON && sl_cx_filter_key(&cx, SL_INPUT_SET) == 0);
+    CHECK(sl_cx_state(&cx) == SL_CX_WAIT_CANON && sl_cx_filter_key(&cx, SL_INPUT_SET) == 0);
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_WAIT_CANON);                         /* no SL before Canon is up */
+    CHECK(sl_cx_state(&cx) == SL_CX_WAIT_CANON);                         /* no SL before Canon is up */
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND);
     CHECK(cx.pf.display_present_rect(cx.pf.ctx, &f, 0, 0, 1, 1) == SL_ERR_BUSY && sim.present_calls == 0);
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     for (int i = 0; i < SL_CX_KEYQ + 4; i++) sl_cx_filter_key(&cx, SL_INPUT_DOWN);
     CHECK(cx.consumed == SL_CX_KEYQ + 4 && cx.dropped == 4);     /* full ring: SL's loss, not Canon's */
     /* A half press alone returns the screen and never invents a capture. */
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_HALF) == 0 &&
-          cx.state == SL_CX_BACKGROUND && !cx.shooting);
+          sl_cx_state(&cx) == SL_CX_BACKGROUND && !cx.shooting);
     /* Capture priority is a notification from Canon's capture task, not a key (K10). */
     sl_cx_notify(&cx, SL_CX_EV_SHOOT_BEGIN);
-    CHECK(cx.state == SL_CX_YIELD && cx.shooting);
+    CHECK(sl_cx_state(&cx) == SL_CX_YIELD && cx.shooting);
     CHECK(cx.pf.display_present_rect(cx.pf.ctx, &f, 0, 0, 1, 1) == SL_ERR_BUSY);
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_YIELD);                              /* no SL screen while shooting */
+    CHECK(sl_cx_state(&cx) == SL_CX_YIELD);                              /* no SL screen while shooting */
     sl_cx_notify(&cx, SL_CX_EV_SHOOT_END);
-    CHECK(cx.state == SL_CX_BACKGROUND && !cx.shooting);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !cx.shooting);
     /* Storage is withheld: the gate refuses without touching the base platform. */
     {
         unsigned long before = sim.file_calls;
@@ -368,14 +368,14 @@ static void test_policy_units(void) {
     }
     /* Power-off is synchronous; a second call is a no-op. */
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     sl_cx_notify(&cx, SL_CX_EV_POWER_OFF);
-    CHECK(cx.state != SL_CX_STOPPED);                            /* the notification alone is not enough */
-    CHECK(sl_cx_power_off(&cx) == 0 && cx.state == SL_CX_STOPPED);
+    CHECK(sl_cx_state(&cx) != SL_CX_STOPPED);                            /* the notification alone is not enough */
+    CHECK(sl_cx_power_off(&cx) == 0 && sl_cx_state(&cx) == SL_CX_STOPPED);
     CHECK(sl_cx_power_off(&cx) == -1 && sl_cx_iterate(&cx) == -1);
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_STOPPED && sl_cx_iterate(&cx) == -1);
+    CHECK(sl_cx_state(&cx) == SL_CX_STOPPED && sl_cx_iterate(&cx) == -1);
 }
 
 int main(int argc, char **argv) {

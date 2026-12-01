@@ -346,6 +346,7 @@ static void setup(void) {
     sl_gui_platform_init(&W.stock);
     sl_gui_coexist_init(&W.co, &W.stock);
     sl_cx_init_with_display(&W.cx, &W.pf, sl_gui_coexist_display(&W.co));
+    sl_30d_bind_display(&W.ad, sl_gui_coexist_display(&W.co));   /* the pixel layer re-checks it */
 }
 
 static void teardown(void) {
@@ -370,7 +371,7 @@ static void enter_sl(void) {
     stock_event(SL_GUI_COEX_SET);                            /* stock item opens SL */
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_SL);
     sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);                    /* loader/entry hook */
-    CHECK(W.cx.state == SL_CX_FOREGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_FOREGROUND);
     W.may_draw = 1;
 }
 
@@ -438,7 +439,7 @@ static void test_wiring(void) {
     setup();
     CHECK(W.ad.running && W.ad.grants_live == 0);
     CHECK(sl_cx_display(&W.cx) == sl_gui_coexist_display(&W.co));   /* one authority */
-    CHECK(W.cx.state == SL_CX_WAIT_CANON);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_WAIT_CANON);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
 
     {
@@ -460,7 +461,7 @@ static void test_wiring(void) {
     CHECK(!W.cx.rt.running && W.ad.grants_live == 0 && W.emu.display_begin_calls == 0);
 
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_IDLE_PERIOD_MS);
     CHECK(!W.cx.rt.running && W.ad.grants_live == 0);
     teardown();
@@ -490,7 +491,7 @@ static void test_session(void) {
 
     exit_sl();
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_IDLE_PERIOD_MS);
     CHECK(clean());
     CHECK(W.cx.faults == 0 && W.cx.sessions == 1);
@@ -522,7 +523,7 @@ static void test_async_revocation(void) {
     CHECK(W.presents_at_revoke == 20);
     CHECK(W.bad_draws == 0);                        /* nothing reached Canon's screen */
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     CHECK(W.cx.last == SL_ERR_BUSY && W.cx.faults == 1);
     CHECK(W.cx.refused_presents > 0);
     CHECK(W.emu.lock_depth == 0 && W.emu.lock_errors == 0);
@@ -560,7 +561,7 @@ static void test_owner_gate(void) {
     /* Only the authority changes here: the policy state still says FOREGROUND. */
     CHECK(sl_gui_coexist_revoke(&W.co, &W.stock, "Canon dialog") == SL_GUI_COEX_OK);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
-    CHECK(W.cx.state == SL_CX_FOREGROUND);
+    CHECK(W.cx.state == SL_CX_FOREGROUND && sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     W.may_draw = 0;
 
     /* Keys are Canon's as soon as the authority says so, before any reconcile. */
@@ -578,7 +579,7 @@ static void test_owner_gate(void) {
 
     /* The next step reconciles and closes the session without a step error. */
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_IDLE_PERIOD_MS);
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     CHECK(W.cx.faults == 0);
     CHECK(clean());
     teardown();
@@ -599,10 +600,10 @@ static void test_shutter_priority(void) {
     /* Policy path alone: Canon reports the start, no stock control is routed through
      * the GUI model, and the policy itself must hand the LCD back. */
     sl_cx_notify(&W.cx, SL_CX_EV_SHOOT_BEGIN);
-    CHECK(W.cx.state == SL_CX_YIELD && W.cx.shooting);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_YIELD && W.cx.shooting);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
     shoot_end();
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     (void)sl_cx_iterate(&W.cx);
     CHECK(clean());
 
@@ -612,7 +613,7 @@ static void test_shutter_priority(void) {
     enter_sl();
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_FG_PERIOD_MS);
     CHECK(sl_cx_filter_key(&W.cx, SL_INPUT_SHUTTER_HALF) == 0);
-    CHECK(W.cx.state == SL_CX_BACKGROUND && !W.cx.shooting);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND && !W.cx.shooting);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_IDLE_PERIOD_MS);
     CHECK(clean());
@@ -630,7 +631,7 @@ static void test_shutter_priority(void) {
     consumed = W.cx.consumed;
     {
         shutter(SL_GUI_COEX_SHUTTER_FULL);
-        CHECK(W.cx.state == SL_CX_BACKGROUND && !W.cx.shooting);
+        CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND && !W.cx.shooting);
         CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
         CHECK(W.stock.shutter == SL_GUI_SHUTTER_EXPOSING);
         CHECK(!W.stock.menu.open);
@@ -650,7 +651,7 @@ static void test_shutter_priority(void) {
 
     shoot_end();
     CHECK(!W.cx.shooting);                            /* a key never started a capture */
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);   /* Canon keeps the LCD */
     CHECK(clean());
 
@@ -659,12 +660,12 @@ static void test_shutter_priority(void) {
     enter_sl();
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_FG_PERIOD_MS);
     shutter(SL_GUI_COEX_SHUTTER_HALF);
-    CHECK(W.cx.state == SL_CX_BACKGROUND && !W.cx.shooting);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND && !W.cx.shooting);
     CHECK(W.stock.half_pressed == 1);
     CHECK(W.stock.shutter == SL_GUI_SHUTTER_IDLE);
     CHECK(W.stock.menu.open);
     shoot_end();
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     (void)sl_cx_iterate(&W.cx);
     CHECK(clean());
     teardown();
@@ -685,7 +686,7 @@ static void test_async_shutter_revocation(void) {
     CHECK(W.revoked == 1 && W.rows == 10);
     CHECK(W.ad.present_calls == 10);
     CHECK(W.bad_draws == 0);
-    CHECK(W.cx.state == SL_CX_BACKGROUND && !W.cx.shooting);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND && !W.cx.shooting);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
     CHECK(W.stock.shutter == SL_GUI_SHUTTER_EXPOSING);
     CHECK(W.emu.lock_depth == 0 && W.emu.lock_errors == 0);
@@ -715,7 +716,7 @@ static void test_display_fault(void) {
     W.emu.draw_context = 0;
     CHECK(sl_cx_filter_key(&W.cx, SL_INPUT_DOWN) == 1);   /* force a redraw */
     CHECK(sl_cx_iterate(&W.cx) == SL_CX_FG_PERIOD_MS);
-    CHECK(W.cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
     CHECK(W.cx.last == SL_ERR_BUSY && W.cx.faults == 1);
 
@@ -740,16 +741,16 @@ static void test_power_off(void) {
     CHECK(W.cx.rt.cfg_dirty == 1);
     sl_cx_notify(&W.cx, SL_CX_EV_POWER_OFF);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);   /* released at once */
-    CHECK(W.cx.state != SL_CX_STOPPED);
+    CHECK(sl_cx_state(&W.cx) != SL_CX_STOPPED);
     CHECK(sl_cx_iterate(&W.cx) == -1);
-    CHECK(W.cx.state == SL_CX_STOPPED);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_STOPPED);
     CHECK(W.fs.writes == 0 && memfs_find(&W.fs, "SLCFG.A") == NULL);   /* no card access */
     CHECK(W.cx.storage_refused == 0);                /* nothing even asked below the gate */
     CHECK(clean());
     /* After STOPPED nothing changes. */
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
     sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);
-    CHECK(W.cx.state == SL_CX_STOPPED && sl_cx_iterate(&W.cx) == -1);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_STOPPED && sl_cx_iterate(&W.cx) == -1);
     teardown();
 
     /* Power-off while Canon records: no card write, memory still released. */
@@ -764,7 +765,7 @@ static void test_power_off(void) {
     sl_cx_notify(&W.cx, SL_CX_EV_POWER_OFF);
     CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
     CHECK(sl_cx_iterate(&W.cx) == -1);
-    CHECK(W.cx.state == SL_CX_STOPPED);
+    CHECK(sl_cx_state(&W.cx) == SL_CX_STOPPED);
     CHECK(W.fs.writes == writes);                    /* pending change dropped, not half-written */
     CHECK(clean());
     teardown();

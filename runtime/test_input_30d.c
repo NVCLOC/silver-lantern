@@ -117,10 +117,10 @@ static void test_routing(void) {
 
     memset(&pf, 0, sizeof(pf));
     sl_cx_init(&cx, &pf);
-    CHECK(cx.state == SL_CX_WAIT_CANON);
+    CHECK(sl_cx_state(&cx) == SL_CX_WAIT_CANON);
     CHECK(feed(&cx, 0xA0, 1) == 0);                  /* no SL before Canon is up */
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND);
 
     /* Canon owns the screen: MENU, dials and INFO/PLAY stay Canon's. */
     CHECK(feed(&cx, 0xA0, 1) == 0);
@@ -129,11 +129,11 @@ static void test_routing(void) {
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_INFO) == 0);
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_PLAY) == 0);
     CHECK(feed(&cx, 0xB1, 1) == 0);                  /* unknown class passes */
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND);
 
     /* SL owns the screen: QCD, SET and MENU are consumed. */
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     CHECK(feed(&cx, 0xAA, 3) == 3);
     CHECK(feed(&cx, 0xAA, 0xFE) == 2);               /* 256-0xFE = 2 CCW detents */
     CHECK(feed(&cx, 0xA6, 0) == 1);
@@ -147,19 +147,19 @@ static void test_routing(void) {
 
     /* A Canon key takes the screen back; the key itself must pass. */
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_INFO) == 0);
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND);
     CHECK(feed(&cx, 0xA0, 1) == 0);
 
     /* A shutter key always passes and returns the screen, but never fabricates a capture:
      * capture is a SHOOT_BEGIN notification from Canon's SCap path (K10). */
     sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_HALF) == 0);
-    CHECK(cx.state == SL_CX_BACKGROUND && !cx.shooting);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !cx.shooting);
     sl_cx_notify(&cx, SL_CX_EV_SHOOT_BEGIN);
-    CHECK(cx.state == SL_CX_YIELD && cx.shooting);
+    CHECK(sl_cx_state(&cx) == SL_CX_YIELD && cx.shooting);
     sl_cx_notify(&cx, SL_CX_EV_SHOOT_END);
-    CHECK(cx.state == SL_CX_BACKGROUND && !cx.shooting);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !cx.shooting);
 
     /* Hardware/status classes are never offered as navigation. */
     CHECK(sl_30d_classify_key(0xAE, 0).kind == SL_30D_KEY_HARDWARE);

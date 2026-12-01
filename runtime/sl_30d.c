@@ -171,6 +171,15 @@ static void a_arena_release(void *ctx, SlArena *ar) {
 
 /* ---- display: RGB888 rect -> packed 4bpp LCD ---- */
 
+/* The bound authority names SL (always true when none is bound). */
+static int guest_permitted(const sl_30d_t *a) {
+    return !a->authority || sl_gui_display_owner(a->authority) == SL_GUI_OWNER_SL;
+}
+
+void sl_30d_bind_display(sl_30d_t *a, const sl_gui_display_t *d) {
+    if (a) a->authority = d;
+}
+
 static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int w, int h) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     sl_30d_view_t v;
@@ -196,6 +205,11 @@ static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int
     if (st != SL_OK) {
         a->present_busy++;
         return st;
+    }
+    if (!guest_permitted(a)) {               /* revoked before the lock was taken */
+        a->svc.display_end(a->svc.ctx, v.generation);
+        a->present_busy++;
+        return SL_ERR_BUSY;
     }
     if (!v.fb || v.stride != SL_30D_LCD_STRIDE || v.width != SL_30D_LCD_W ||
         v.height != SL_30D_LCD_H || v.w <= 0 || v.h <= 0 ||
@@ -230,7 +244,7 @@ static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int
     for (int r = 0; r < rh; r++) {
         /* Canon's GUI task has a lower priority number and preempts SL mid-frame.  Ask
          * before every row; if the window is no longer current, stop and report it. */
-        if (!a->svc.display_owned(a->svc.ctx, v.generation)) {
+        if (!a->svc.display_owned(a->svc.ctx, v.generation) || !guest_permitted(a)) {
             a->svc.display_end(a->svc.ctx, v.generation);
             a->present_busy++;
             a_log(a, "display ownership lost mid-frame; stock redraw will repaint");

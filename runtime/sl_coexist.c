@@ -3,16 +3,43 @@
  *
  * Display ownership is one sl_gui_display_t (gui/sl_gui_display.h), shared with the GUI
  * coexistence model when sl_cx_init_with_display is used. The per-row gate and the key
- * dispatch both read that authority; the policy reconciles its session state to it.
+ * dispatch both read that authority. Field ownership (which context writes what) is listed
+ * in sl_coexist.h; every function below says which context runs it.
  */
 #include <string.h>
 #include "sl_coexist.h"
 
-/* ---- the platform SL's runtime sees: the adapter's, with input and display gated ---- */
-#define BASE(c) (((sl_cx_t *)(c))->base)
+/* Orders plain (non-volatile) memory accesses around the rt_busy hand-over. Single core:
+ * a compiler barrier is the whole fence. */
+#if defined(__GNUC__)
+#define CX_BARRIER() __asm__ __volatile__("" ::: "memory")
+#else
+#error "sl_coexist.c needs a compiler barrier for its cross-task hand-over"
+#endif
 
-static sl_contract_version_t fw_version(void *c) { return BASE(c)->contract_version(BASE(c)->ctx); }
+#ifdef SL_CX_TEST_SEAMS
+#define CX_SEAM(cx, p) sl_cx_test_seam((cx), (p))
+#else
+#define CX_SEAM(cx, p) ((void)0)
+#endif
+
+/* ---- the platform SL's runtime sees: the adapter's, with input and display gated ---- */
+#define CX(c)   ((sl_cx_t *)(c))
+#define BASE(c) (CX(c)->base)
+
+/* After power-off SL's runtime reaches no Canon service except arena_release, which returns
+ * memory it already holds; everything else refuses without calling the base platform. */
+static sl_contract_version_t fw_version(void *c) {
+    sl_contract_version_t none = { 0, 0 };
+    return CX(c)->power_off ? none : BASE(c)->contract_version(BASE(c)->ctx);
+}
 static void fw_caps(void *c, SlCapabilitySet *o) {
+    if (CX(c)->power_off) {
+        size_t n = o->struct_size;
+        memset(o, 0, sizeof(*o));
+        o->struct_size = n;
+        return;
+    }
     BASE(c)->get_capabilities(BASE(c)->ctx, o);
     /* Concurrent mode withholds storage. Canon's SRec_Cf writes the card at priority 25 and
      * shares no file-level lock with SL; a job that opened an output could be interrupted by a
@@ -25,12 +52,15 @@ static void fw_caps(void *c, SlCapabilitySet *o) {
                           SL_STORAGE_WRITE_SAFE | SL_STORAGE_ATOMIC_RENAME);
     o->max_path_bytes = 0;
 }
-static sl_status_t fw_arena_init(void *c, SlArena *a, size_t n, SlAllocClass k) { return BASE(c)->arena_init(BASE(c)->ctx, a, n, k); }
+static sl_status_t fw_arena_init(void *c, SlArena *a, size_t n, SlAllocClass k) {
+    if (CX(c)->power_off) return SL_ERR_BUSY;
+    return BASE(c)->arena_init(BASE(c)->ctx, a, n, k);
+}
 static void fw_arena_release(void *c, SlArena *a) { BASE(c)->arena_release(BASE(c)->ctx, a); }
 
 /* Every file entry point refuses without touching the base platform, so a caller that ignores
  * the capability set still cannot reach Canon's card. */
-#define FW_REFUSE(c, body) do { ((sl_cx_t *)(c))->storage_refused++; body; return SL_ERR_UNSUPPORTED; } while (0)
+#define FW_REFUSE(c, body) do { CX(c)->storage_refused++; body; return SL_ERR_UNSUPPORTED; } while (0)
 static sl_file_t fw_open(void *c, const char *p, SlFileMode m) { (void)p; (void)m; FW_REFUSE(c, (void)0); }
 static sl_status_t fw_close(void *c, sl_file_t f) { (void)f; FW_REFUSE(c, (void)0); }
 static sl_status_t fw_read(void *c, sl_file_t f, void *b, size_t n, size_t *r) { (void)f; (void)b; (void)n; if (r) *r = 0; FW_REFUSE(c, (void)0); }
@@ -39,7 +69,9 @@ static sl_status_t fw_read_at(void *c, sl_file_t f, uint64_t o, void *b, size_t 
 static sl_status_t fw_sync(void *c, sl_file_t f) { (void)f; FW_REFUSE(c, (void)0); }
 static sl_status_t fw_exists(void *c, const char *p) { (void)p; FW_REFUSE(c, (void)0); }
 static sl_status_t fw_remove(void *c, const char *p) { (void)p; FW_REFUSE(c, (void)0); }
-static void fw_log(void *c, const char *m) { BASE(c)->log(BASE(c)->ctx, m); }
+static void fw_log(void *c, const char *m) {
+    if (!CX(c)->power_off) BASE(c)->log(BASE(c)->ctx, m);
+}
 
 /* The one ownership predicate. Canon-side state is not consulted: if the authority says
  * Canon owns the LCD, SL must not draw, whatever its session state still says. */
@@ -49,47 +81,65 @@ static int cx_guest_owns(const sl_cx_t *cx) {
 }
 
 /* The one ownership writer. grant() is idempotent, so a repeated request is not a
- * transition. */
+ * transition. SL itself only ever passes 0. */
 static void cx_set_owner(sl_cx_t *cx, int slot) {
     if (cx && cx->display)
         (void)sl_gui_display_grant(cx->display,
                                    slot ? SL_GUI_OWNER_SL : SL_GUI_OWNER_STOCK);
 }
 
+/* SL may draw and step: Canon's state says FOREGROUND, the authority names SL, and no
+ * capture or power-off is in progress. */
+static int cx_foreground(const sl_cx_t *cx) {
+    return cx->state == SL_CX_FOREGROUND && !cx->shooting && !cx->power_off && cx_guest_owns(cx);
+}
+
+sl_cx_state_t sl_cx_state(const sl_cx_t *cx) {
+    sl_cx_state_t s;
+    if (!cx) return SL_CX_STOPPED;
+    s = cx->state;
+    return s == SL_CX_FOREGROUND && !cx_guest_owns(cx) ? SL_CX_BACKGROUND : s;
+}
+
 /* SL draws only while it owns the LCD. Canon's GUI task (priority 24) preempts SL (30) at any
  * instruction, so the check is per row, not per call: a multi-row rect is split, the
  * revocation epoch is re-read and the shared display authority re-checked before every row.
- * An event that lands inside one base call can still leave that one row in flight; the next
- * row is refused. */
+ * A revocation that lands after this check and before the base writes the row is refused by
+ * the base itself when it is bound to the same authority (sl_30d_bind_display). SL task. */
 static sl_status_t cx_present(void *c, const SlFrame *f, int x, int y, int w, int h) {
-    sl_cx_t *cx = (sl_cx_t *)c;
+    sl_cx_t *cx = CX(c);
     unsigned epoch;
     if (!cx) return SL_ERR_INVALID_ARG;
     epoch = cx->revoke_epoch;
-    if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->power_off || !cx_guest_owns(cx)) {
+    if (!cx_foreground(cx)) {
         cx->refused_presents++;
         return SL_ERR_BUSY;
     }
     for (int row = 0; row < h; row++) {
         sl_status_t st;
-        if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->power_off ||
-            cx->revoke_epoch != epoch || !cx_guest_owns(cx)) {
+        if (cx->revoke_epoch != epoch || !cx_foreground(cx)) {
             cx->refused_presents++;
             return SL_ERR_BUSY;
         }
+        CX_SEAM(cx, SL_CX_SEAM_ROW);
         st = cx->base->display_present_rect(cx->base->ctx, f, x, y + row, w, 1);
         if (st != SL_OK) return st;
     }
     return SL_OK;
 }
 
-/* SL's runtime sees only the keys MainCtrl handed over (sl_cx_filter_key). */
+/* SL's runtime sees only the keys MainCtrl handed over (sl_cx_filter_key). SL task: the
+ * consumer of a single-producer/single-consumer ring. head, tail and the slots are all
+ * volatile, so the slot is read after the head that published it and before the tail that
+ * frees it. */
 static sl_status_t cx_poll(void *c, SlInputEvent *out, uint32_t *ts) {
-    sl_cx_t *cx = (sl_cx_t *)c;
+    sl_cx_t *cx = CX(c);
+    unsigned tail = cx->keyq_tail;
     if (ts) *ts = 0;
-    if (cx->keyq_tail == cx->keyq_head) { *out = SL_INPUT_NONE; return SL_OK; }
-    *out = cx->keyq[cx->keyq_tail % SL_CX_KEYQ];
-    cx->keyq_tail++;
+    if (tail == cx->keyq_head) { *out = SL_INPUT_NONE; return SL_OK; }
+    CX_SEAM(cx, SL_CX_SEAM_POLL);
+    *out = cx->keyq[tail % SL_CX_KEYQ];
+    cx->keyq_tail = tail + 1;
     return SL_OK;
 }
 
@@ -164,17 +214,30 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
     }
 }
 
+/* Release the session. Runs in exactly one context: SL's (rt_busy set by sl_cx_iterate) or
+ * Canon's sl_cx_power_off when it found rt_busy clear. */
+static void cx_release(sl_cx_t *cx) {
+    if (cx->rt.running) sl_rt_shutdown(&cx->rt);
+}
+
+/* Canon context. */
 int sl_cx_power_off(sl_cx_t *cx) {
     if (!cx || cx->state == SL_CX_STOPPED) return -1;
-    cx->power_off = 1;
+    cx->power_off = 1;                           /* fences every gated service first */
     cx->revoke_epoch++;
+    cx_set_owner(cx, 0);                         /* Canon's screen, with or without notify */
+    CX_BARRIER();
     /* Storage is withheld in concurrent mode, so shutdown closes no file and writes no card,
-     * including while Canon is recording. The arena is the only resource left to release. */
-    if (cx->rt.running) sl_rt_shutdown(&cx->rt);
+     * including while Canon is recording. The arena is the only resource left to release, and
+     * only the side that holds the runtime may release it: freeing it under a suspended
+     * sl_rt_step would hand SL released memory when it resumes. */
+    if (!cx->rt_busy) cx_release(cx);
+    else cx->deferred_releases++;
     cx->state = SL_CX_STOPPED;
     return 0;
 }
 
+/* Canon context. */
 int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
     if (!cx) return 0;
     if (ev == SL_INPUT_SHUTTER_HALF || ev == SL_INPUT_SHUTTER_FULL) {
@@ -192,15 +255,17 @@ int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
     if (cx->state == SL_CX_FOREGROUND && cx_guest_owns(cx)) {
         switch (ev) {
         case SL_INPUT_UP: case SL_INPUT_DOWN: case SL_INPUT_LEFT: case SL_INPUT_RIGHT:
-        case SL_INPUT_SET: case SL_INPUT_MENU:
-            if (cx->keyq_head - cx->keyq_tail < SL_CX_KEYQ) {
-                cx->keyq[cx->keyq_head % SL_CX_KEYQ] = ev;
-                cx->keyq_head++;
+        case SL_INPUT_SET: case SL_INPUT_MENU: {
+            unsigned head = cx->keyq_head;          /* single producer */
+            if (head - cx->keyq_tail < SL_CX_KEYQ) {
+                cx->keyq[head % SL_CX_KEYQ] = ev;   /* slot before the head that publishes it */
+                cx->keyq_head = head + 1;
             } else {
                 cx->dropped++;
             }
             cx->consumed++;
             return 1;
+        }
         default:
             cx->revoke_epoch++;
             cx->state = SL_CX_BACKGROUND;          /* Canon's key: Canon's screen */
@@ -212,55 +277,69 @@ int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
     return 0;
 }
 
-int sl_cx_iterate(sl_cx_t *cx) {
+/* SL task: give the LCD back after SL's own fault. A Canon event since the step began has
+ * already decided ownership and is left alone; if one lands between the check and the
+ * grant, the grant still only ever names STOCK (fail closed). */
+static void cx_yield(sl_cx_t *cx, unsigned epoch) {
+    CX_SEAM(cx, SL_CX_SEAM_YIELD);
+    if (cx->revoke_epoch == epoch) cx_set_owner(cx, 0);
+}
+
+/* SL task, rt_busy set: the runtime is SL's for the whole call. */
+static int cx_step_owned(sl_cx_t *cx) {
     sl_status_t st;
-    if (!cx) return -1;
-    if (cx->state == SL_CX_STOPPED) return -1;
-    if (cx->power_off) {                               /* fallback if the sync entry was missed */
-        cx_set_owner(cx, 0);                           /* no draw while powering off */
-        sl_cx_power_off(cx);
+    unsigned epoch;
+    CX_SEAM(cx, SL_CX_SEAM_ENTERED);
+    if (cx->power_off || cx->state == SL_CX_STOPPED) {
+        cx_release(cx);                            /* deferred from sl_cx_power_off, or missed */
+        cx->state = SL_CX_STOPPED;                 /* SL's only state write; power_off is sticky */
         return -1;
     }
-    if (cx->shooting) return SL_CX_IDLE_PERIOD_MS;    /* YIELD: touch nothing */
+    if (cx->shooting) return SL_CX_IDLE_PERIOD_MS; /* YIELD: touch nothing */
 
-    /* Canon may have revoked the display without a policy notification (its GUI task
-     * preempts SL). Reconcile the session to the one authority before doing anything. */
-    if (cx->state == SL_CX_FOREGROUND && !cx_guest_owns(cx)) {
-        cx->state = SL_CX_BACKGROUND;
-        cx_set_owner(cx, 0);
+    epoch = cx->revoke_epoch;
+    if (!cx_foreground(cx)) {
+        /* BACKGROUND, WAIT_CANON, or a FOREGROUND whose display Canon took back: close the
+         * session. Canon wrote the authority when it decided; SL does not write it here. */
+        CX_SEAM(cx, SL_CX_SEAM_DECIDED);
+        cx_release(cx);                            /* releases the session arena */
+        return SL_CX_IDLE_PERIOD_MS;
     }
-
-    switch (cx->state) {
-    case SL_CX_FOREGROUND:
-        if (!cx->rt.running) {
-            cx->keyq_tail = cx->keyq_head;            /* keys from before this session */
-            if ((st = sl_rt_init(&cx->rt, &cx->pf)) != SL_OK) {
-                cx->last = st;
-                cx->faults++;
-                if (cx->state == SL_CX_FOREGROUND) {
-                    cx->state = SL_CX_BACKGROUND;
-                    cx_set_owner(cx, 0);
-                }
-                return SL_CX_IDLE_PERIOD_MS;
-            }
-            cx->sessions++;
-        }
-        if ((st = sl_rt_step(&cx->rt)) != SL_OK) {
+    CX_SEAM(cx, SL_CX_SEAM_DECIDED);
+    if (!cx->rt.running) {
+        cx->keyq_tail = cx->keyq_head;            /* keys from before this session */
+        if ((st = sl_rt_init(&cx->rt, &cx->pf)) != SL_OK) {
             cx->last = st;
             cx->faults++;
-            /* A step error (including a row refused after a mid-frame revocation) is a
-             * guest fault: give the LCD back and close the session on the next pass. */
-            if (!cx->shooting && !cx->power_off) {
-                cx->state = SL_CX_BACKGROUND;
-                cx_set_owner(cx, 0);
-            }
+            cx_yield(cx, epoch);
+            return SL_CX_IDLE_PERIOD_MS;
         }
-        return SL_CX_FG_PERIOD_MS;
-    case SL_CX_BACKGROUND:
-        if (cx->rt.running) sl_rt_shutdown(&cx->rt);  /* releases the session arena */
-        cx_set_owner(cx, 0);
-        return SL_CX_IDLE_PERIOD_MS;
-    default:
-        return SL_CX_IDLE_PERIOD_MS;                  /* WAIT_CANON: Canon still starting */
+        cx->sessions++;
     }
+    CX_SEAM(cx, SL_CX_SEAM_STEP);
+    if ((st = sl_rt_step(&cx->rt)) != SL_OK) {
+        cx->last = st;
+        cx->faults++;
+        /* A step error is a guest fault: give the LCD back; the session closes next pass. A
+         * row refused after a Canon revocation needs nothing: Canon already took the LCD. */
+        cx_yield(cx, epoch);
+    }
+    return SL_CX_FG_PERIOD_MS;
+}
+
+/* SL task. rt_busy brackets every use of cx->rt, so sl_cx_power_off never releases the
+ * session under a suspended step (SL-015). */
+int sl_cx_iterate(sl_cx_t *cx) {
+    int r;
+    if (!cx) return -1;
+    cx->rt_busy = 1;
+    CX_BARRIER();
+    r = cx_step_owned(cx);
+    CX_BARRIER();
+    cx->rt_busy = 0;
+    CX_SEAM(cx, SL_CX_SEAM_LEFT);
+    /* A power-off that found SL inside the runtime left the release to SL. Re-entering is
+     * bounded: power_off is sticky, so the inner call releases, stops and returns -1. */
+    if (r >= 0 && cx->power_off) return sl_cx_iterate(cx);
+    return r;
 }

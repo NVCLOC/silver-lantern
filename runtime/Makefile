@@ -11,6 +11,9 @@
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
 #   make normal-input  normal-operation 30D key map: routing and custom-menu navigation
+#   make interleave    Canon events injected at every SL preemption point (SL-015..018; ASan)
+#   make interleave-opt / interleave-controls / interleave-repro   the same at -O0/-O2/-O3/-Os /
+#                      its mutants / against the 4b97028 sources (must fail)
 
 ENGINE := ../engine/src
 GUI    := ../gui
@@ -85,6 +88,39 @@ normal-input: $(HOST)/test_input_30d
 $(HOST) $(ARM):
 	mkdir -p $@
 
+# Deterministic preemption tests (SL-015..018): the real policy and 30D adapter with the
+# policy's interleaving seams, AddressSanitizer on every object so released memory is caught.
+# IL_OPT=-O0/-O2/-O3/-Os rebuilds the whole set at that level (make interleave-opt runs all).
+IL     ?= build/interleave
+IL_OPT ?= -O1
+IL_FLAGS := $(IL_OPT) -g -std=c99 -Wall -Wextra -Wno-unused-parameter -fsanitize=address \
+            -fno-omit-frame-pointer -DSL_CX_TEST_SEAMS
+IL_SRC := $(PORTABLE) sl_30d.c sl_30d_emu.c sl_input.c
+IL_OBJ  = $(addprefix $(IL)/,$(IL_SRC:.c=.o))
+
+$(IL):
+	mkdir -p $@
+
+$(IL)/%.o: %.c | $(IL)
+	$(CC) $(IL_FLAGS) $(CPPFLAGS) -c -o $@ $<
+
+$(IL)/test_cx_interleave: test_cx_interleave.c $(IL_OBJ)
+	$(CC) $(IL_FLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
+interleave: $(IL)/test_cx_interleave
+	./$(IL)/test_cx_interleave
+
+interleave-opt:
+	set -e; for o in -O0 -O2 -O3 -Os; do \
+	  $(MAKE) --no-print-directory interleave IL=build/interleave$$o IL_OPT=$$o | tail -2; done
+
+interleave-controls: $(IL)/test_cx_interleave
+	IL=$(IL) bash controls_interleave.sh
+
+# The same test against the 4b97028 policy and adapter: must reproduce SL-015..018.
+interleave-repro:
+	bash repro_4b97028.sh
+
 test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d $(HOST)/test_integrated
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
@@ -119,7 +155,7 @@ ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unu
 STACK_LIMIT ?= 1024
 A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
 
-$(H_OBJ) $(A_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h sl_fio.h sl_coexist.h $(GUI)/sl_gui_display.h
+$(H_OBJ) $(A_OBJ) $(IL_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h sl_fio.h sl_coexist.h $(GUI)/sl_gui_display.h
 $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o: sl_30d.h sl_30d_emu.h sl_fio.h
 $(HOST)/sl_cf_emu.o: sl_cf_emu.h
 $(HOST)/sl_gui_coexist.o: $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h
@@ -177,4 +213,5 @@ arm-run: $(ARM)/runtime_demo.elf demo
 clean:
 	rm -rf build
 
-.PHONY: all test integrated controls demo arm arm-run coexist coexist-controls coexist-arm-run clean
+.PHONY: all test integrated controls demo arm arm-run coexist coexist-controls coexist-arm-run \
+        interleave interleave-opt interleave-controls interleave-repro clean

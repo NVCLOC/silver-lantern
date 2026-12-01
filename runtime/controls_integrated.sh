@@ -30,7 +30,7 @@ mutant() {   # name, source file (runtime/ or gui/), sed expression
 }
 
 mutant "display gate ignores the authority" sl_coexist.c \
-    's/ || !cx_guest_owns(cx)//'
+    's/ \&\& cx_guest_owns(cx);/;/'
 mutant "key dispatch ignores the authority" sl_coexist.c \
     's/if (cx->state == SL_CX_FOREGROUND \&\& cx_guest_owns(cx)) {/if (cx->state == SL_CX_FOREGROUND) {/'
 mutant "shutter key fabricates a capture" sl_coexist.c \
@@ -42,9 +42,9 @@ mutant "shutter begin keeps the display" sl_coexist.c \
 mutant "power-off keeps the display" sl_coexist.c \
     '/case SL_CX_EV_POWER_OFF:/,/break;/ s/cx_set_owner(cx, 0);/;/'
 mutant "no reconcile before the step" sl_coexist.c \
-    's/if (cx->state == SL_CX_FOREGROUND \&\& !cx_guest_owns(cx)) {/if (0) {/'
+    '/static int cx_step_owned/,/^}/ s/    if (!cx_foreground(cx)) {/    if (cx->state != SL_CX_FOREGROUND || cx->shooting) {/'
 mutant "session survives a revoked display" sl_coexist.c \
-    's/if (!cx->shooting \&\& !cx->power_off) {/if (0) {/'
+    's/    if (cx->revoke_epoch == epoch) cx_set_owner(cx, 0);/    ;/'
 
 mutant "GUI render ignores the authority" sl_gui_coexist.c \
     's/if (!co || !rgb || !guest_owns(co)) return 0;/if (!co || !rgb) return 0;/'
