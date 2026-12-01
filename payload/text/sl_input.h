@@ -17,8 +17,8 @@
 #define SL_INPUT_H
 
 #define SL_KEY_SET   0xA6
-#define SL_KEY_DIAL1 0xA9   /* which of 0xA9/0xAA is the Quick Control Dial is unverified;  */
-#define SL_KEY_DIAL2 0xAA   /* Canon handles both alike, so both navigate                    */
+#define SL_KEY_DIAL1 0xA9   /* not seen on hardware: the Main Dial sent nothing in this mode */
+#define SL_KEY_DIAL2 0xAA   /* the Quick Control Dial (hardware, 2026-11-30): CW 01, CCW FF  */
 #ifndef SL_KEY_MENU
 #define SL_KEY_MENU  (-1)   /* unassigned: no MPU code is negative, so MENU maps to nothing */
 #endif
@@ -30,11 +30,15 @@ void sl_input_key(int code, int param);
 /* Implemented by the client: one decoded button event. */
 void sl_input_event(int btn);
 
-/* The key callback installed in place of Canon's 0x805D7C (by tools/sl_input_fir.py). It
- * forwards to Canon's callback unchanged, decodes, then asks the GUI to redraw the dialog. */
-void sl_key(int code, int param, int zero);
+/* Runs in Canon's message task (0x806210), never in the SIO3 interrupt that calls the MPU key
+ * callback. Canon's callback 0x805D7C stays installed and posts every key message as {7, code,
+ * param}. tools/sl_input_fir.py points the task's case-7 jump-table word (0x806280) at sl_msg7,
+ * which calls sl_msg(msg) and then continues into Canon's case 7 (0x806420). sl_msg records the
+ * message, decodes it, and asks the GUI to redraw the dialog. */
+void sl_msg(const int *msg);
+void sl_msg7(void);
 
-/* Set by sl_key: the last raw message (code << 8 | param) and the number of messages seen. */
+/* Set by sl_msg: the last raw message (code << 8 | param) and the number of messages seen. */
 extern unsigned sl_input_raw, sl_input_msgs;
 
 #endif

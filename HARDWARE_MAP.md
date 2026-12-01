@@ -152,14 +152,20 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
   (not 5×/10× crop) frames to a RAM buffer. This is the Phase 1 gate.
 
 ## Flasher key input (flasher RAM, 1.0.6) `[RE]` + `[EMU]`
+- Runs in the SIO3 interrupt: `SIO3_ISR` `0x8BBD98` (interrupt `0x36`) → byte handler
+  `0x8BA0DC` → MPU dispatcher `0x8B99B8`. No semaphores in this context (`*0x5050` = nesting).
 - MPU dispatcher `0x8B99B8`: class byte `msg[1]` `0xA0..0xBF` → key callback `*0x4534`
   as `cb(code, param, 0)`. Setter `0x8B9CE0`; Canon's callback `0x805D7C` (literal `0x80156C`,
   registered at `0x801318` on the error path) posts message `{7, code, param}` to `*0x1BDC`.
-- Message task `0x806210`, case 7 `0x806420`: `0xA9`/`0xAA` (dials; param signed detents) →
+- Message task `0x806210` (created at `0x801378` on the error path; type jump table `0x806264`,
+  case-7 word `0x806280`), case 7 `0x806420`: `0xA9`/`0xAA` (dials; param signed detents) →
   CtrlSrv `0x870084` events `0x80B` (param > 0x7F, ×256−param) / `0x80D` (×param);
   `0xA6` → `0x812` (SET). Other codes dropped. MENU code: not in the flasher.
 - CtrlSrv handler chain `*0x2950` (push `0x86F854`); the error dialog has none.
-- Redraw: `0x88BAB0(win)` show + invalidate, `0x88F6D0()` GUI update. See `docs/SL_INPUT.md`.
+- Redraw (task context only): `0x88BAB0(win)` show + invalidate (sem `*0x2C4C`), `0x88F6D0()`
+  GUI update (sems `*0x9268`, `*0x926C`, `*0x9278`). See `docs/SL_INPUT.md`.
+- Keys on hardware (2026-11-30): Quick Control Dial `0xAA` (CW `01`, CCW `FF`), SET `0xA6`.
+  Main Dial and MENU send nothing to this callback in the flasher dialog.
 
 ## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
 - Warm-reset block `0xFF81017C–0xFF810244` (caches/MPU off, INTC `0xC0200000` all-masked,

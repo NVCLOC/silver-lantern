@@ -2,8 +2,8 @@
  * it. Run through test_menu.sh, which also runs the negative controls. GPLv2. Part of Silver Lantern.
  *
  * sl_text_line() is replaced by a recorder (on the camera it calls Canon's GUI); sl_str() is a
- * copy of sl_text.c's. sl_menu.c and sl_input_key() are the real code; sl_key() (Canon glue) is
- * not called. test_menu.sh builds with -DSL_KEY_MENU=0xA0, a stand-in: the 30D's MENU code is
+ * copy of sl_text.c's. sl_menu.c and sl_input_key() are the real code; sl_msg() and sl_msg7
+ * (Canon glue) are not called. test_menu.sh builds with -DSL_KEY_MENU=0xA0, a stand-in: the 30D's MENU code is
  * not known yet (docs/SL_INPUT.md). This is [HOST] evidence only.
  */
 #include <stdio.h>

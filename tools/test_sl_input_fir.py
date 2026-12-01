@@ -9,8 +9,8 @@ GPLv2. Part of Silver Lantern.
 import struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cfw_fir
-from cfw_fir import LOAD
-from sl_input_fir import KEY_POOL, CANON_KEY, place, verify
+from cfw_fir import LOAD, u32
+from sl_input_fir import KEY_POOL, MSG7_JT, RELAY, place, verify
 
 
 def image(enc, dec, blob, mutate=None):
@@ -48,13 +48,17 @@ if __name__ == "__main__":
     enc, dec, blob = (open(p, "rb").read() for p in sys.argv[1:4])
     verify(image(enc, dec, blob), dec)
     print("ok   %-36s accepted" % "unmodified build")
-    rejects("key callback not patched", image(enc, dec, blob,
-            lambda img, t: struct.pack_into("<I", img, KEY_POOL - LOAD, CANON_KEY)), dec)
-    rejects("Canon key callback not forwarded", image(enc, dec, blob, swap("e59f304c e12fff33", "e59f304c e1a00000")), dec)
+    rejects("case-7 hook not patched", image(enc, dec, blob,
+            lambda img, t: struct.pack_into("<I", img, MSG7_JT - LOAD, RELAY)), dec)
+    rejects("redraw in the ISR (key callback -> blob)", image(enc, dec, blob,
+            lambda img, t: struct.pack_into("<I", img, KEY_POOL - LOAD, u32(blob, 4))), dec)
+    rejects("Canon's case 7 skipped", image(enc, dec, blob, swap("00806420", "00806544")), dec)
+    rejects("message read from wrong frame slot", image(enc, dec, blob, swap("e51b0010", "e51b0014")), dec)
+    rejects("no invalidate (show skipped)", image(enc, dec, blob, swap("e59f3014 e12fff33", "e59f3014 e1a00000")), dec)
     rejects("no redraw (flush skipped)", image(enc, dec, blob, swap("e12fff13", "e12fff1e")), dec)
     rejects("dial direction swapped", image(enc, dec, blob, swap("e1a002a0", "e1b003a4")), dec)
     rejects("SET code 0xA7 instead of 0xA6", image(enc, dec, blob, swap("e35000a6", "e35000a7")), dec)
     rejects("dial count 255-param", image(enc, dec, blob, swap("12655c01", "126550ff")), dec)
     rejects("MENU guessed as 0xA0", image(enc, dec, blob, swap("e3700001", "e35000a0")), dec)
-    rejects("variables moved into Canon RAM", image(enc, dec, blob, swap("0000ffff 00904e24", "0000ffff 00002c00")), dec)
+    rejects("variables moved into Canon RAM", image(enc, dec, blob, swap("0000ffff 00904e1c", "0000ffff 00002c00")), dec)
     print("all negative controls rejected")

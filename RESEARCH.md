@@ -78,7 +78,8 @@ demonstrated** and is the open risk (R-07). Our plan:
 
 ## 4a. Button input in the flasher (trace) `[RE]`
 
-Traced 2026-11-30 on the decrypted 1.0.6 flasher (Capstone, ARM): MPU dispatcher `0x8B99B8`
+Traced 2026-11-30 on the decrypted 1.0.6 flasher (Capstone, ARM): SIO3 interrupt `0x36`
+(`SIO3_ISR` `0x8BBD98`, registered at `0x8BBC9C`) → byte handler `0x8BA0DC` → MPU dispatcher `0x8B99B8`
 (class routing at `0x8B9ACC..0x8B9AE8`) → key slot `0x4534` (setter `0x8B9CE0`, registered at
 `0x801318`) → Canon `0x805D7C` (posts message 7) → message task jump table `0x806444`
 (codes `0xA0..0xAC`; only `0xA6`, `0xA9`, `0xAA` handled) → CtrlSrv `0x870084` → handler chain
@@ -87,6 +88,14 @@ move the selection), popup widgets `0x87FD18`/`0x884D48` (`0x812` with `0x818`/`
 relay semantics are re-checked on every build by running `0x806420` in Unicorn
 (`tools/sl_input_fir.py`). No related-model data is used; MENU's code is left unknown. Details:
 `docs/SL_INPUT.md`.
+
+Context: the key callback runs **in the SIO3 interrupt** (the kernel's interrupt entry
+`0x8DD130` counts nesting in `*0x5050`). TakeSemaphore `0x8C16AC` and GetSelfTaskHandle
+`0x8C26B4` report "call from interrupt handler" there, and the GUI update takes
+`*0x9268`/`*0x926C`/`*0x9278` and show takes `*0x2C4C`. A redraw from the callback (the
+hardware-tested key log) violates this. That is the identified cause of its intermittent
+freezes. SL input therefore hooks the message task's case-7 jump-table word `0x806280`
+(task context). Trace: `docs/SL_INPUT.md` §7.
 
 ## 5. Open research threads
 

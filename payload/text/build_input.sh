@@ -11,6 +11,6 @@ for f in sl_text sl_input keytest; do ${CROSS}gcc $CFLAGS -c $f.c -o "$OUT/$f.o"
 # No -lgcc: any helper call (division, memcpy) fails the link instead of pulling in code.
 ${CROSS}ld -T link_input.ld "$OUT/sl_text.o" "$OUT/sl_input.o" "$OUT/keytest.o" -o "$OUT/sl_input.elf"
 ${CROSS}objcopy -O binary "$OUT/sl_input.elf" "$OUT/sl_input.bin"
-${CROSS}nm -n "$OUT/sl_input.elf" | grep -E " (sl_draw|sl_key|sl_text_render|sl_input_event)$"
+${CROSS}nm -n "$OUT/sl_input.elf" | grep -E " (sl_draw|sl_msg7|sl_msg|sl_text_render|sl_input_event)$"
 cat "$OUT"/*.su
 sha256sum "$OUT/sl_input.bin"

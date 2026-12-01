@@ -104,7 +104,20 @@ reviews" below.
 | Fits the blob unchanged: only `sl_str` and `sl_text_line` are external; no libgcc helper; no forbidden instruction | ARM compile with `build.sh`'s flags, `nm -u`, objdump scan; a `%` mutant shows `__aeabi_idivmod` (control for the guard) | `[SRC]` |
 | Verified blob untouched | `build.sh` still produces `77debf11…73c3` with the menu files present | `[HOST]` |
 
-Not covered: the menu has not run on the camera, and there is no camera button input yet.
+Not covered: the menu has not run on the camera. Camera button input: see "SL input" below.
+
+## SL input (2026-11-30): key log ran on hardware, freeze fix offline
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Quick Control Dial and SET reach SL code in the flasher dialog: CW `AA01` → DOWN, CCW `AAFF` → UP, SET `A600` → SET; 12 messages and 13 draws (`M0C`, `U03 D06 S03 B00`, `N0D`) | operator-run, FIR `3206788a…1990` (tag `sl-input-keylog-1`), read off the LCD | `[EXEC]` `[FEAT]` |
+| Main Dial and MENU send no key message there | same run; no visible change | `[EXEC]` (negative) |
+| The key log is not stable: intermittent freezes, recovered by battery pull; stock 1.0.6 and normal photography work afterwards | same run, operator report | observation |
+| Cause: the key callback runs in the SIO3 interrupt (`0x8BBD98` → `0x8BA0DC` → `0x8B99B8`), and the GUI update and show it called take semaphores, which TakeSemaphore reports as an error in an interrupt | disassembly (`docs/SL_INPUT.md` §7) | `[RE]` |
+| Fix: SL input runs only in Canon's message task (case-7 word `0x806280` → `sl_msg7`); the key callback stays Canon's | `tools/sl_input_fir.py`: ISR exclusion check; 1000 messages run from `sl_msg7` through Canon's real case 7, posts equal the standalone oracle, decode equals Canon's relay | `[EMU]` |
+| The checks detect the defect | `tools/test_sl_input_fir.py`: 11/11 mutants rejected, including the key callback pointed at the blob; the real key-log FIR `3206788a…1990` is rejected ("SL code would run in the ISR") | `[EMU]` |
+
+Not proven: that the message-task candidate `84d85890…4432` is free of freezes on the camera.
 
 ## Camera feature `[FEAT]`
 
@@ -314,3 +327,32 @@ Handover for the physical test (2026-11-30, at `90e0793`): a clean rebuild into 
 gave blob `74905eef…db4cc` and FIR `3206788a…1990`, byte-identical (`cmp`) to the candidate copy.
 `sl_input_fir.py` passed, `test_sl_input_fir.py` rejected 8/8, and `test_menu.sh` passed. The FIR
 was copied to `E:\30D00107.FIR`, and its hash on the card matches. It has not been run on the camera.
+
+### SL input freeze fix, offline (2026-11-30)
+
+Lead self-review against the AGENTS.md checklist, for the redesigned input candidate (M1: a
+payload design before a physical test). No subagent was used, per the user's directive.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** The key codes and the freeze come from the 30D hardware run. The interrupt context and the semaphore rules are read from the 30D 1.0.6 flasher. |
+| 2 | Addresses traced | **Pass.** `SIO3_ISR` `0x8BBD98`, `0x8BA0DC`, nesting count `*0x5050`, TakeSemaphore `0x8C16AC`, message task `0x806210` and its case-7 word `0x806280`, owner marker `*0x2C54`. Trace in `RESEARCH.md` §4a and `docs/SL_INPUT.md` §7. |
+| 3 | No carry-over from related models | **Pass.** No other model's data is used. |
+| 4 | Performance estimates | n/a. Stack figures are `-fstack-usage` measurements of SL frames only. The message task's stack size is unknown (R-16). |
+| 5 | Reversibility | **Pass.** FIR only, through Canon's error path. Two flasher words change, and the key-callback literal is now unchanged. There is no flash/NVRAM/bootflag path. Worst case: a hang, recovered by a battery pull, as on 2026-11-30. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** Each message runs through the packaged blob and on into Canon's real case-7 code. Canon's GUI and kernel are stubs, so semaphore behaviour and stack depth are not emulated. The fix's stability claim stays `[RE]`+`[EMU]` until it runs on the camera. |
+| 7 | Tags | **Pass.** Hardware results carry `[EXEC]`/`[FEAT]` only for what the LCD showed. The fix is `[RE]` `[EMU]` `[HOST]`. |
+
+Regression and controls (WSL Bash and Windows Python): `tools/sl_input_fir.py` passes.
+`tools/test_sl_input_fir.py`: 11/11 mutants rejected, and the hardware key-log FIR is rejected.
+`payload/text/test_menu.sh`: passes, 14/14 mutants rejected. SL text: `tools/test_sl_text_fir.py`
+7/7 rejected, and the blob is still `77debf11…73c3`. The key-log baseline rebuilds to
+`74905eef…db4cc` with the same toolchain.
+
+Reproducible build (arm-none-eabi-gcc 13.2.1, WSL; Python 3 with unicorn 2.1.4 and capstone
+5.0.7): blob `build/input/sl_input.bin` is 1,080 B, sha256 `1b6c28fd…88958`. FIR `30D00107.FIR`
+is 1,068,600 B, sha256 `84d85890…94432`. A clean rebuild into an empty directory, packaged by
+WSL Python, is byte-identical (`cmp`) to the Windows Python build. Not deployed: the CF card still
+holds the key-log FIR.
+
+Open: R-16 (hardware confirmation of the fix, message-task stack), R-17 (MENU), H5.

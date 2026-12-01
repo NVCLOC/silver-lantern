@@ -11,7 +11,7 @@
 set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-# 0xA0 stands in for the unknown MENU code; sl_key's Canon addresses are only cast, never called.
+# 0xA0 stands in for the unknown MENU code; sl_msg's Canon addresses are only cast, never called.
 run() { gcc -std=c99 -Wall -Wextra -Werror -Wno-int-to-pointer-cast -DSL_KEY_MENU=0xA0 -I.         -o "$T/t" "$1" "$2" test_menu.c && "$T/t"; }
 
 run sl_menu.c sl_input.c

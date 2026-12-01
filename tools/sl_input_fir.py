@@ -2,12 +2,15 @@
 """sl_input_fir.py -- package Silver Lantern's input blob (payload/text, build_input.sh) into a
 write-free FIR: the SL text container (sl_text_fir.py) plus one more flasher word.
 
-Flasher changes (two literal words, nothing else):
+Flasher changes (two words, nothing else):
   * 0x801C60 dialog draw callback 0x8019F0 -> sl_draw   (as sl_text_fir.py)
-  * 0x80156C MPU key callback     0x805D7C -> sl_key    (registered at 0x801318 via 0x8B9CE0,
-    called by the MPU dispatcher 0x8B99B8 for message classes 0xA0..0xBF as cb(code, param, 0))
-The blob starts with the two target words (link_input.ld). sl_key calls Canon's 0x805D7C first,
-so Canon's message flow is unchanged, then decodes, then invalidates + flushes the dialog.
+  * 0x806280 message-task jump table, case 7: 0x806420 -> sl_msg7
+The MPU key callback (0x805D7C at 0x80156C) stays Canon's. It runs in the SIO3 interrupt
+(0x8BBD98 -> 0x8BA0DC -> dispatcher 0x8B99B8), where TakeSemaphore is an error, so no SL code
+may run there. Canon's callback posts each key message as {7, code, param} to the message task
+0x806210; sl_msg7 decodes it there, invalidates + flushes the dialog, then continues into
+Canon's case 7 (0x806420), so Canon's relay is unchanged. The blob starts with the two target
+words (link_input.ld).
 
 Usage: sl_input_fir.py <30d00106.fir> <30d00106 decrypted> <sl_input.bin> <out 30D00107.FIR>
 
@@ -19,9 +22,13 @@ Offline verification (aborts on any failure):
   * decode == oracle: for every param of 0xA6/0xA9/0xAA and edge params of all other codes
     0xA0..0xBF, the decoded UP/DOWN/SET counts on the LCD equal Canon's 0x80B/0x80D/0x812 counts;
     no code produces BACK while SL_KEY_MENU is unassigned;
-  * each key call makes exactly: Canon's key callback (same args), show(dialog), flush; then a
+  * ISR exclusion: Canon's key callback word is unchanged, and no flasher word other than the
+    two patched ones points into the blob;
+  * each message runs from sl_msg7 through Canon's real case 7 to the loop (0x806544): exactly
+    show(dialog), flush, then Canon's own posts, which must equal the standalone oracle; then a
     draw makes Canon's draw call pattern with the expected text; r4-r11/sp preserved; code
-    confined to the blob + 6 Canon entry points; writes only stack + blob; no forbidden insns.
+    confined to the blob, Canon's case 7 and 7 Canon entry points; writes only stack + blob;
+    no forbidden insns.
 GPLv2. Part of Silver Lantern.
 """
 import hashlib, struct, sys, os
@@ -30,33 +37,36 @@ from cfw_fir import LOAD, u32, load, finish, selfcheck
 import sl_text_fir as T
 from sl_text_fir import CB_POOL, CANON_CB, SL_BASE, WIN, CTX, USER, FONT_H, FULL, FORBIDDEN
 
-KEY_POOL, CANON_KEY = 0x80156C, 0x805D7C       # MPU key callback literal [RE]
+KEY_POOL, CANON_KEY = 0x80156C, 0x805D7C       # MPU key callback literal (SIO3 ISR) [RE]
+MSG7_JT = 0x806280                             # message-task jump table, case 7 [RE]
 SHOW, FLUSH = 0x88BAB0, 0x88F6D0               # window show/invalidate, GUI update [RE]
-PRIMS = {**T.PRIMS, CANON_KEY: ("key", 3), SHOW: ("show", 1), FLUSH: ("flush", 0)}
 STACK_TOP, STOP = T.STACK_TOP, T.STOP
 EV = {0x80B: "U", 0x80D: "D", 0x812: "S"}      # Canon GUI events -> SL_BTN UP/DOWN/SET
 RELAY, RELAY_END, GUI_POST, TIMESTAMP = 0x806420, 0x806544, 0x870084, 0x8C9964
+PRIMS = {**T.PRIMS, SHOW: ("show", 1), FLUSH: ("flush", 0), GUI_POST: ("post", 4),
+         TIMESTAMP: ("ts", 1)}
 
 
 def place(img, blob):
-    """Patch both callback words; return the tail (padding + blob) to append after the index."""
-    draw, key = struct.unpack_from("<II", blob)
-    for a in (draw, key):
+    """Patch the draw callback and case-7 words; return the tail (padding + blob) to append."""
+    draw, msg7 = struct.unpack_from("<II", blob)
+    for a in (draw, msg7):
         assert SL_BASE + 8 <= a < SL_BASE + len(blob) and a % 4 == 0, "bad vector 0x%X" % a
     assert u32(img, KEY_POOL - LOAD) == CANON_KEY, "key callback literal moved"
-    refs = [o for o in range(0x30, u32(img, 0x28), 4) if u32(img, o) == CANON_KEY]
-    assert refs == [KEY_POOL - LOAD], "key callback 0x805D7C referenced elsewhere: %s" % refs
+    assert u32(img, MSG7_JT - LOAD) == RELAY, "case-7 jump-table word moved"
+    refs = [o for o in range(0x30, u32(img, 0x28), 4) if u32(img, o) == RELAY]
+    assert refs == [MSG7_JT - LOAD], "case 7 0x806420 referenced elsewhere: %s" % refs
     tail = T.place(img, blob)                     # checks the draw literal, appends at SL_BASE
     struct.pack_into("<I", img, CB_POOL - LOAD, draw)
-    struct.pack_into("<I", img, KEY_POOL - LOAD, key)
+    struct.pack_into("<I", img, MSG7_JT - LOAD, msg7)
     return tail
 
 
 class Emu:
     """One Unicorn instance holding the image, so state persists across key and draw calls.
     Canon entry points in PRIMS are stubs that record their arguments and clobber r1-r3/ip/flags.
-    With `confine` = (lo, hi), code may only run in [lo, hi) or a stub and may only write the
-    stack and [lo, hi)."""
+    With `confine` = (lo, hi), code may only run in [lo, hi), Canon's case 7 or a stub and may
+    only write the stack and [lo, hi)."""
 
     def __init__(self, img, confine=None, stubs=PRIMS):
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
@@ -95,7 +105,7 @@ class Emu:
         elif self.confine:
             if self.confine[0] <= addr < self.confine[1]:
                 self.seen.add(addr)
-            elif addr != STOP:
+            elif addr != STOP and not RELAY <= addr < RELAY_END:
                 self.bad.append("exec 0x%X" % addr)
                 uc.emu_stop()
 
@@ -122,6 +132,30 @@ class Emu:
         assert mu.reg_read(A.UC_ARM_REG_SP) == sp, "0x%X did not restore sp" % entry
         assert [mu.reg_read(r) for r in self.SAVED] == [0xCA4A0000 + k for k in range(8)], \
             "0x%X did not preserve r4-r11" % entry
+        return list(self.calls)
+
+    def msg(self, entry, code, param):
+        """Run `entry` as the message task's case 7 for message {7, code, param}, until Canon's
+        loop at RELAY_END. The frame is 0x806210's: fp-0x10 holds the message pointer."""
+        A, mu = self.A, self.mu
+        del self.calls[:]
+        fp, m = STACK_TOP - 0x200, STACK_TOP - 0x300
+        sp = fp - 0x40
+        mu.mem_write(m, struct.pack("<III", 7, code, param))
+        mu.mem_write(fp - 0x10, struct.pack("<I", m))
+        mu.reg_write(A.UC_ARM_REG_R11, fp)
+        mu.reg_write(A.UC_ARM_REG_SP, sp)
+        mu.reg_write(A.UC_ARM_REG_LR, STOP)
+        for k, r in enumerate(self.SAVED[:-1]):          # r4-r10; r11 is the frame pointer
+            mu.reg_write(r, 0xCA4A0000 + k)
+        mu.emu_start(entry, RELAY_END, count=200_000)
+        assert not self.bad, "confinement violated: %s" % self.bad[:4]
+        assert mu.reg_read(A.UC_ARM_REG_PC) == RELAY_END, "case 7 did not reach Canon's loop"
+        assert mu.reg_read(A.UC_ARM_REG_R11) == fp and mu.reg_read(A.UC_ARM_REG_SP) == sp, \
+            "case 7 did not keep the task frame"
+        assert [mu.reg_read(r) for r in self.SAVED[:-1]] == [0xCA4A0000 + k for k in range(7)], \
+            "case 7 did not preserve r4-r10"
+        assert bytes(mu.mem_read(m, 12)) == struct.pack("<III", 7, code, param), "message overwritten"
         return list(self.calls)
 
     def check_insns(self):
@@ -168,8 +202,14 @@ def verify(img, dec):
     got = canon_relay(dec, list(known))
     assert got == list(known.values()), "control: oracle disagrees with the RE: %r" % got
 
-    draw, key = struct.unpack_from("<II", img, SL_BASE - LOAD)
-    assert u32(img, CB_POOL - LOAD) == draw and u32(img, KEY_POOL - LOAD) == key, "pointers"
+    # ISR exclusion: the SIO3 interrupt's key callback stays Canon's, and no other flasher word
+    # can reach the blob.
+    assert u32(img, KEY_POOL - LOAD) == CANON_KEY, "key callback patched: SL code would run in the ISR"
+    into = [LOAD + o for o in range(0x30, u32(img, 0x28), 4)
+            if SL_BASE <= u32(img, o) < LOAD + len(img)]
+    assert into == [CB_POOL, MSG7_JT], "flasher words into the blob: %s" % [hex(a) for a in into]
+    draw, msg7 = struct.unpack_from("<II", img, SL_BASE - LOAD)
+    assert u32(img, CB_POOL - LOAD) == draw and u32(img, MSG7_JT - LOAD) == msg7, "pointers"
     emu = Emu(img, confine=(SL_BASE, LOAD + len(img)))
     edges = (0x00, 0x01, 0x02, 0x7F, 0x80, 0x81, 0xFE, 0xFF)
     cases = [(c, p) for c in (0xA6, 0xA9, 0xAA) for p in range(256)]
@@ -185,9 +225,13 @@ def verify(img, dec):
 
     prev, n = counters(lines()[0][1]), 0
     for (code, param), events in zip(cases, oracle):
-        calls = emu.call(key, code, param, 0)
-        assert calls == [("key", (code, param, 0)), ("show", (WIN,)), ("flush", ())], \
-            "key 0x%02X,0x%02X: %r" % (code, param, calls)
+        calls = emu.msg(msg7, code, param)
+        assert calls[:2] == [("show", (WIN,)), ("flush", ())], \
+            "key 0x%02X,0x%02X: %r" % (code, param, calls[:3])
+        assert all(name in ("post", "ts") for name, _ in calls[2:]), calls
+        posts = [a[0] for name, a in calls[2:] if name == "post"]
+        assert posts == events, "key 0x%02X,0x%02X: Canon's case 7 posted %r, standalone %r" \
+            % (code, param, posts, events)
         n += 1
         txt, _ = lines()
         now = counters(txt[1])
@@ -201,7 +245,7 @@ def verify(img, dec):
     # A short sequence on a fresh instance: the full lines, as the operator will read them.
     emu = Emu(img, confine=(SL_BASE, LOAD + len(img)))
     for code, param in ((0xA9, 0x01), (0xA9, 0xFF), (0xAA, 0x02), (0xA6, 0x00)):
-        emu.call(key, code, param, 0)
+        emu.msg(msg7, code, param)
     txt, text = lines()
     assert txt == [b"KEYS M04 RAW A600", b"U01 D03 S01 B00", b"LAST SET N01"], txt
     font = T.Font(img)
@@ -218,15 +262,16 @@ if __name__ == "__main__":
     img, ks = load(enc, dec)
     assert SL_BASE - LOAD + len(blob) <= len(enc), "blob ends beyond Canon's own FIR extent"
     out, img, ks = finish(img, ks, place(img, blob))
-    n = selfcheck(out, img, dec, ks, allowed=[(CB_POOL, CB_POOL + 4), (KEY_POOL, KEY_POOL + 4)])
+    n = selfcheck(out, img, dec, ks, allowed=[(CB_POOL, CB_POOL + 4), (MSG7_JT, MSG7_JT + 4)])
     text, ncases = verify(img, dec)
     open(sys.argv[4], "wb").write(out)
     T.preview(img, text, sys.argv[4] + ".preview.png")
     print("blob   %d B  sha256 %s" % (len(blob), hashlib.sha256(blob).hexdigest()))
     print("wrote  %s  %d B  sha256 %s" % (sys.argv[4], len(out), hashlib.sha256(out).hexdigest()))
     print("self-check OK: %d flasher bytes changed (words 0x%X, 0x%X only); FIR check -> error"
-          " dialog path" % (n, CB_POOL, KEY_POOL))
-    print("emulation OK: Canon relay oracle matches the RE; decode == Canon relay for %d key"
-          " messages; key call = forward + show + flush; confined; glyphs fit" % ncases)
+          " dialog path" % (n, CB_POOL, MSG7_JT))
+    print("emulation OK: Canon relay oracle matches the RE; key callback (ISR) stays Canon's;"
+          " decode == Canon relay for %d key messages; case 7 = show + flush + Canon's relay;"
+          " confined; glyphs fit" % ncases)
     for _, (_, _, x, y, s, *_r) in text:
         print("  (%3d,%3d) %s" % (x, y, s.decode()))

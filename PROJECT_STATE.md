@@ -39,13 +39,14 @@ kept as the verified baseline, tag `sl-text-verified-1`. Method and tests: `docs
 (`payload/text/sl_menu.h`) on the text interface, tested with simulated buttons. It is not linked
 into the verified blob.
 
-**2026-11-30, SL input: offline only (`[RE]` `[EMU]` `[HOST]`).** Button input in the dialog
-environment comes from the flasher's MPU key callback (`0x805D7C`, slot `0x4534`). Our `sl_key`
-replaces it, forwards to Canon unchanged, and decodes dial rotation to UP/DOWN and SET to SET,
-exactly as Canon's own relay does (checked against that code in emulation over 1000 messages).
-MENU maps to BACK, but its MPU code is not in the flasher and stays unassigned. A key-log
-candidate (FIR `3206788a…1990`) is built and verified, not deployed. Hardware dependencies
-H1–H6: `docs/SL_INPUT.md` §4.
+**2026-11-30, SL input: dial and SET work on hardware `[EXEC]` `[FEAT]`; freeze fix offline.**
+The key log (FIR `3206788a…1990`, tag `sl-input-keylog-1`) ran on the 30D. Rear dial CW `AA01` →
+DOWN, CCW `AAFF` → UP, SET `A600` → SET, up to `M0C`, `U03 D06 S03 B00`, `N0D`. The Main Dial
+and MENU sent nothing. There were intermittent freezes; stock 1.0.6 and photography still work.
+Cause `[RE]`: the MPU key callback runs in the SIO3 interrupt, and the redraw took GUI
+semaphores there. Fix: SL input now runs in Canon's message task (case-7 word `0x806280`) and
+the interrupt path is Canon's own (FIR `84d85890…4432`, `[RE]` `[EMU]` `[HOST]`, not deployed).
+Details: `docs/SL_INPUT.md` §6–§8.
 
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
@@ -70,7 +71,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[RE]`/`[EMU]`/`[HOST]` button input: dial and SET decode verified against Canon's relay, MENU code unknown, not run on hardware (`docs/SL_INPUT.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[RE]`/`[EMU]` freeze fix in the message task, not yet on hardware; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)
