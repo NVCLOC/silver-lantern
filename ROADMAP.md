@@ -51,7 +51,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | U01 | Portable text menu and logical input state machine tested | DONE | [HOST] existing three-entry prototype |
 | U02 | Original six-tile design and navigation requirements recorded | DONE | [DOC] design concept in README; not implemented |
 | U03 | Six-tile graphical simulator implemented and tested | PLANNED | U01/U02 |
-| U04 | Camera graphics backend and palette/format validated | PLANNED | P09/P12 |
+| U04 | Camera graphics backend and palette/format validated | PARTIAL (offline) | `[SRC]`/`[HOST]` callback-side display adapter maps the canonical GUI through the live palette and window, with per-row ownership and capture gates (`docs/GUI_DISPLAY_30D.md`); the real palette values, callback installation and blit cost are unmeasured (R-26/R-27) |
 | U05 | Reopenable menu coexists with shooting and playback | BLOCKED | P10/U04; host-only display/input arbitration emulated (`docs/GUI_COEXISTENCE.md`); startup policy `[EMU]` only; no camera claim |
 | U06 | Functional settings editor and capability-gated controls | PLANNED | U03; storage S03 for persistence |
 | U07 | Physical shortcut mapping and ergonomic validation | PLANNED | U05; page/arrow button identity unverified |

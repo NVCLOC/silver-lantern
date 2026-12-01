@@ -112,6 +112,8 @@ Each linked translation unit belongs to exactly one list in `arm_alpha/Makefile`
 | `sl_gui_model.c` | portable-runtime | GUI model and navigation |
 | `sl_gui_render.c` | portable-runtime | RGB renderer, one present per row |
 | `sl_gui_display.c` | portable-runtime | the display-ownership authority |
+| `sl_gui_d30.c` | portable-runtime | normal-operation GUI display adapter: renders the canonical GUI inside Canon's window callback, clips to the window, maps through the live palette, gates on ownership and capture per row |
+| `sl_30d_pixel.c` | portable-runtime | the one RGB888 -> packed 4bpp mapping and live-palette nearest entry, shared by both present paths |
 | `jpeg.c` `film.c` `color.c` `grain.c` `profile_io.c` `config.c` | portable-runtime | engine (photography frozen; `config.c` is settings) |
 | `raw_dev.c` `cr2_decode.c` `cr2_meta.c` `lj92.c` `image.c` | portable-runtime | RAW decode; the stdio developer is linked but unreachable |
 | `sl_30d_emu.c` | emulated-platform | SIMULATED 30D services |

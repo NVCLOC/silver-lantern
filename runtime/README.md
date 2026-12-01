@@ -76,16 +76,25 @@ host stdio. It is the same adapter a camera build would link; only the service b
 | Storage (normal operation) | Optional `sl_fio` service: all eight file calls go to `sl_fio`, SL names map into an SL-only root (`A:/SL/`), handles are owned, reads/writes are bounded to 4 KB, and read_at keeps the sequential position. `sl_store` arbitrates the card against Canon's capture path: a capture signal makes the adapter touch nothing, queues writes (whole, up to 4 KB) and drains them in order afterwards. No sync or rename is claimed. See `docs/PLATFORM_ADAPTER_CF.md`. |
 | Disabled | Live View, full-field preview, RAW capture, exposure info, timing. |
 
-`sl_30d_emu.c` is the emulated body used by `test_30d`: packed 4bpp LCD, current draw window,
-live 16-entry palette, per-row ownership loss, stock redraw, MPU queue, 64 KB reserve (the
-documented, unmeasured target), CF presence flag, and fault injection for draw context,
-stride, reserve size and card state. `sl_cf_emu.c` is the emulated card used by `test_cf`:
+`sl_gui_d30.c` is the callback-side display adapter for the canonical GUI: the camera
+integration calls `sl_gui_d30_present()` from Canon's window draw callback, and it renders the
+portable GUI through the same packed-4bpp mapping (`sl_30d_pixel.c`). It draws nothing unless
+the display authority says SL owns the screen, nothing while a capture is active, clips to the
+window, re-checks ownership and capture before every row, releases the GUI lock on every path,
+and returns the display to Canon when it stops. `close()` disables all further drawing; Canon's
+next redraw restores its own screen. Missing display services or a missing capture signal make
+init fail closed. See `docs/GUI_DISPLAY_30D.md`; it is host-tested only (R-26).
+
+`sl_30d_emu.c` is the emulated body used by `test_30d` and `test_gui_d30`: packed 4bpp LCD,
+current draw window, live 16-entry palette, per-row ownership loss, stock redraw, MPU queue,
+64 KB reserve (the documented, unmeasured target), CF presence flag, and fault injection for
+draw context, stride, reserve size and card state. `sl_cf_emu.c` is the emulated card used by `test_cf`:
 512-byte blocks, block chains, `A:/` paths, open handles and I/O fault injection. Both are
 labelled SIMULATED and are host only.
 
 ```
-make test       # test_runtime + test_30d + test_cf + test_input_30d checks
-make controls   # runtime + 30D adapter + file adapter + integrated mutants
+make test       # test_runtime + test_30d + test_cf + test_input_30d + test_gui_d30 checks
+make controls   # runtime + 30D adapter + file adapter + integrated + GUI display mutants
 make normal-input  # normal-operation key map, routing and custom-menu navigation
 make arm        # the adapters are also cross-compiled and gated (stack <= 1 KB, contract only)
 ```
