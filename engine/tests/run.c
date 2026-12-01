@@ -30,6 +30,7 @@
 #include "../src/cr2_meta.h"
 #include "../src/raw_dev.h"
 #include "../src/lj92.h"
+#include "../src/jpeg.h"
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, msg) do { \
@@ -709,6 +710,69 @@ static void test_raw_dev(void) {
     (void)raw; (void)w; (void)h;
 }
 
+/* ---- JPEG encoder ---- */
+static void test_jpeg(void) {
+    printf("jpeg\n");
+    {
+        int w = 16, h = 16;
+        unsigned char *rgb = malloc(w * h * 3);
+        for (int i = 0; i < w * h * 3; i++) rgb[i] = (unsigned char)(i % 256);
+        size_t peak_before = sl_jpeg_peak_memory();
+        int ok = sl_jpeg_write("/tmp/sl_test.jpg", rgb, w * 3, w, h, 75, NULL);
+        CHECK(ok == 1, "jpeg write ok");
+        CHECK(sl_jpeg_peak_memory() > peak_before || sl_jpeg_peak_memory() > 0, "jpeg peak memory");
+        /* check magic */
+        FILE *f = fopen("/tmp/sl_test.jpg", "rb");
+        CHECK(f != NULL, "jpeg file exists");
+        if (f) {
+            unsigned char hdr[2];
+            size_t n = fread(hdr, 1, 2, f);
+            CHECK(n == 2 && hdr[0] == 0xFF && hdr[1] == 0xD8, "jpeg SOI");
+            /* seek end */
+            fseek(f, -2, SEEK_END);
+            unsigned char tail[2];
+            fread(tail, 1, 2, f);
+            CHECK(tail[0] == 0xFF && tail[1] == 0xD9, "jpeg EOI");
+            fclose(f);
+        }
+        free(rgb);
+    }
+    /* streaming row-by-row */
+    {
+        int w = 8, h = 12;
+        unsigned char *rgb = malloc(w * h * 3);
+        for (int i = 0; i < w * h * 3; i++) rgb[i] = (unsigned char)((i * 7) % 256);
+        sl_jpeg_encoder_t *e = sl_jpeg_begin("/tmp/sl_stream.jpg", w, h, 60, NULL);
+        CHECK(e != NULL, "jpeg begin");
+        if (e) {
+            for (int y = 0; y < h; y++) sl_jpeg_row(e, rgb + y * w * 3);
+            int ok = sl_jpeg_end(e);
+            CHECK(ok == 1, "jpeg stream ok");
+        }
+        free(rgb);
+    }
+    /* quality affects size */
+    {
+        int w = 32, h = 32;
+        unsigned char *rgb = malloc(w * h * 3);
+        for (int i = 0; i < w * h * 3; i++) rgb[i] = (unsigned char)(i % 256);
+        sl_jpeg_write("/tmp/sl_q10.jpg", rgb, w * 3, w, h, 10, NULL);
+        sl_jpeg_write("/tmp/sl_q90.jpg", rgb, w * 3, w, h, 90, NULL);
+        FILE *a = fopen("/tmp/sl_q10.jpg", "rb");
+        FILE *b = fopen("/tmp/sl_q90.jpg", "rb");
+        if (a && b) {
+            fseek(a, 0, SEEK_END); fseek(b, 0, SEEK_END);
+            long sa = ftell(a), sb = ftell(b);
+            CHECK(sb >= sa, "higher quality not smaller file");
+            /* just ensure both >0 */
+            CHECK(sa > 0 && sb > 0, "quality files nonempty");
+        }
+        if (a) fclose(a);
+        if (b) fclose(b);
+        free(rgb);
+    }
+}
+
 int main(void) {
     sl_color_init();
     test_fixed();
@@ -732,6 +796,7 @@ int main(void) {
     test_align();
     test_lj92_entropy();
     test_cr2_meta();
+    test_jpeg();
     test_raw_dev();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

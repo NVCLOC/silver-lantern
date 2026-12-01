@@ -11,7 +11,8 @@ LDLIBS  := -lm
 
 SRC := src/color.c src/image.c src/film.c src/grain.c src/expo.c \
        src/denoise.c src/profile_io.c src/preview.c src/simulator.c \
-       src/tile.c src/calib.c src/lut3d.c src/align.c src/cr2_meta.c src/lj92.c
+       src/tile.c src/calib.c src/lut3d.c src/align.c src/cr2_meta.c src/lj92.c \
+       src/jpeg.c
 HOST_SRC := src/platform_host.c src/cr2_decode.c src/raw_dev.c
 OBJ := $(SRC:.c=.o) $(HOST_SRC:.c=.o)
 
@@ -39,7 +40,7 @@ test: tests/run
 # (the DIGIC II target). PPM file I/O (image.c) is host-only; on the camera it is
 # replaced by Canon FIO_*, so it is excluded here.
 CROSS ?= arm-none-eabi-gcc
-CROSS_SRC := src/color.c src/film.c src/grain.c src/expo.c src/denoise.c src/profile_io.c src/preview.c src/simulator.c src/tile.c src/calib.c src/lut3d.c src/align.c src/cr2_meta.c src/lj92.c src/raw_dev.c
+CROSS_SRC := src/color.c src/film.c src/grain.c src/expo.c src/denoise.c src/profile_io.c src/preview.c src/simulator.c src/tile.c src/calib.c src/lut3d.c src/align.c src/cr2_meta.c src/lj92.c src/raw_dev.c src/jpeg.c
 cross:
 	@ok=0; for f in $(CROSS_SRC); do \
 	  $(CROSS) -march=armv5te -mfloat-abi=soft -std=c99 -Wall -c $$f -I src -o /tmp/$$(basename $$f .c).arm.o \
