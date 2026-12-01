@@ -30,6 +30,17 @@ Run `python -m pytest engine/tests` (or `engine/tests/run.py`). Status recorded 
 `engine/tests/RESULTS.md` after each run. These validate **portable image math only** and
 are explicitly **not** evidence of camera behaviour.
 
+**Lifecycle model (2026-12-01, `[HOST]`, synthetic):** `python3 tools/test_lifecycle_model.py`
+(WSL, Python 3, stdlib only) → 24 passed. It covers normal startup, SL init failure
+(error, flash write, hang, corrupt image), install and uninstall interrupted at every step
+(isolated 8 KB and shared 64 KB flag block), a double fault during journal replay, and
+restoration after an official FIR. Negative controls fail as required: no boot marker
+(hangs), no CRC check (hangs), no journal (255 of 272 / 262 steps end `canon-fault`), and
+the flag page programmed first (255 of 392). Results and the unverified 30D recovery
+assumptions U1–U12 are in `docs/LIFECYCLE_MODEL.md`. Self-review: mock storage only. Items
+1–3 and 5 are recorded as U-assumptions, not claims. Item 6: the tests exercise a model,
+so nothing here supports any tag above `[HOST]`.
+
 ## FIR build / payload `[HOST]`
 
 | Claim | How verified | Artifact |
