@@ -50,6 +50,12 @@ the alpha payload. No deployable FIR, no updater-menu substitute, no hardware ac
 Release record `release/fir/v0.1.0-alpha/`; method `docs/FIR_RELEASE.md`; controls
 `tools/test_fir_release.py` (12 container mutants, 1 acceptance check, 6 gate controls). Risk
 R-28.
+*Audit 2026-12-01 (`audit/release-readiness-3f84941`):* three gate bypasses closed: criteria
+fixed in code, payload and form relabel rejected, and startup and shooting criteria added.
+There are now 8 gate controls and 2 relabel controls, and the records are rebuilt from a clean
+commit. The authoritative readiness record is `docs/RELEASE_READINESS_LEDGER.md`: tier I
+(container) is met, tiers II–IV (startup, normal operation, recovery) are not, and the release
+stays WITHHELD.
 
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.

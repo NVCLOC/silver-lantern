@@ -14,8 +14,8 @@ Two independent blockers, both recorded in `GATE.json`:
 1. **Loading architecture.** `LOADING_EVIDENCE.json` lists all four candidates from
    `docs/NORMAL_BOOT_FEASIBILITY.md`. Route A (menu-launched FIR) has no power-on trigger and
    cannot be resident while Canon shoots. Route B (bootflag / `AUTOEXEC.BIN`) is the only
-   normal-boot candidate, and six of its seven required prerequisites are `SIBLING`,
-   `UNKNOWN` or `BLOCKED`. Route C is structurally rejected. Route D failed three times on
+   normal-boot candidate, and all nine of its required criteria lack `[EXEC]`
+   (`docs/RELEASE_READINESS_LEDGER.md` §3). Route C is structurally rejected. Route D failed three times on
    hardware. The gate accepts only a normal-boot entry whose required prerequisites all carry
    `[EXEC]` evidence, so route A can never qualify, even if relabelled.
 2. **Payload.** The container carries the reference diagnostic, not the alpha payload. The
@@ -70,7 +70,8 @@ that field. `SHA256SUMS` lists the staged files; its paths are relative to
 
 1. Route B evidence, all at `[EXEC]`, each cited: bootloader marker semantics, card markers,
    MPU acknowledgement in a bootloader-started session, the card-removal fallback, an observed
-   `DisableBootDisk`, a sector-0/sector-1/ROM-manager backup, and shooting coexistence.
+   `DisableBootDisk`, a sector-0/sector-1/ROM-manager backup, shooting coexistence, the alpha
+   payload itself starting at normal power-on, and Canon's own shooting preserved.
 2. The alpha payload built into a loader form that entry accepts (an autoload binary, not a FIR
    updater payload), with measured code space, RAM and stack (R-24).
 3. Every persistent step behind the M4 gate (`AGENTS.md`), with a reversible path.

@@ -61,13 +61,18 @@ each. The gate is structural, not a flag:
 5. The declared artifact form must be the form that entry requires.
 6. The container must carry the **alpha** payload (`runtime-arm`). A container carrying the
    reference diagnostic — or any menu or updater-session payload — is not the alpha.
+7. The normal-operation entry's minimum acceptance criteria (`ALPHA_CRITERIA`,
+   `docs/RELEASE_READINESS_LEDGER.md` §3) are fixed in code. Each must be listed in the
+   evidence file, counts as required whatever its `required` flag says, and must carry `EXEC`.
+8. The request must declare what the pipeline actually builds (`reference-diag`, `fir-updater`).
+   Relabelling the payload or the form is a check failure, in full and `--gate-only` mode.
 
 Today: route A (menu-launched FIR) starts only inside Canon's update session and cannot be
 resident while Canon shoots; route B (bootflag/AUTOEXEC.BIN) is the only normal-boot candidate
-but six of its required prerequisites are `SIBLING`, `UNKNOWN` or `BLOCKED`; route C is
+but all nine of its required criteria lack `EXEC` (`UNKNOWN`, `SIBLING`, `RE` or `BLOCKED`); route C is
 structurally rejected; route D failed three times on hardware. **No route passes, so no
 deployable alpha is produced.** `GATE.json` records the verdict, the per-route missing
-evidence and six controls, including one that proves the gate *can* pass (a synthetic route B
+evidence and eight controls, including one that proves the gate *can* pass (a synthetic route B
 with all prerequisites at `EXEC`) and one that proves a fully evidenced route still does not
 publish the reference container. `--gate-only` re-evaluates the committed record and fails if
 `GATE.json` no longer agrees with the evidence file; it needs no Canon inputs.
@@ -99,9 +104,10 @@ change an artifact hash. The method document stays in `docs/FIR_RELEASE.md`.
 ```
 
 The directory name is the same whether the gate passes or withholds; `GATE.json` and
-`MANIFEST.json` carry the verdict, and a deployable run is the only one that adds
-`bin/30D00107.FIR`. The reference container is staged under `reference/` precisely so it is
-never mistaken for a deliverable.
+`MANIFEST.json` carry the verdict. The pipeline never stages a deployable container: it can
+only build the reference diagnostic, so a deployable verdict is unreachable until an alpha
+payload builder and its autoload form exist. The reference container is staged under
+`reference/` precisely so it is never mistaken for a deliverable.
 
 ## 5. Reproducibility
 

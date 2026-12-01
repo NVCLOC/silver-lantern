@@ -68,6 +68,20 @@
           "source": "docs/NORMAL_BOOT_FEASIBILITY.md"
         },
         {
+          "id": "alpha_payload_startup",
+          "required": true,
+          "evidence": "UNKNOWN",
+          "claim": "The alpha payload, in the autoload form, has never started at normal power-on on this body. The startup lifecycle emulation (1dffbcf) is EMU with drivers, scheduler and imaging runtime stubbed, and assumes a loader entry that is not evidenced.",
+          "source": "docs/RELEASE_READINESS_LEDGER.md"
+        },
+        {
+          "id": "stock_shooting_preserved",
+          "required": true,
+          "evidence": "UNKNOWN",
+          "claim": "No run shows Canon's own capture, CR2/JPEG writing and menus working unchanged with Silver Lantern loaded at normal boot, nor with the card removed afterwards.",
+          "source": "docs/RELEASE_READINESS_LEDGER.md"
+        },
+        {
           "id": "recovery_card_removal_fallback",
           "required": true,
           "evidence": "SIBLING",
