@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -81,10 +82,11 @@ def git_env() -> dict:
     return env
 
 
-def run(cmd: list[str], cwd: Path = ROOT, check: bool = False) -> subprocess.CompletedProcess:
+def run(cmd: list[str], cwd: Path = ROOT, check: bool = False,
+        env: dict | None = None) -> subprocess.CompletedProcess:
     print("  $ " + " ".join(cmd))
     return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check,
-                          env=git_env())
+                          env=env if env is not None else os.environ.copy())
 
 
 def sha256(path: Path) -> str:
@@ -98,8 +100,16 @@ def sha256_text(path: Path) -> str:
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def git(*args: str) -> str:
-    return run(["git", "-c", "core.autocrlf=true", *args]).stdout.strip()
+def git_exe() -> str:
+    """Prefer native git in a WSL checkout: the shared repo's packed-refs is tolerated by
+    git.exe but not by every Linux git build. Never modify the shared git metadata."""
+    return shutil.which("git.exe") or "git"
+
+
+def git(*args: str) -> subprocess.CompletedProcess:
+    exe = git_exe()
+    env = None if exe.lower().endswith(".exe") else git_env()
+    return run([exe, "-c", "core.autocrlf=true", *args], env=env)
 
 
 # ---------------------------------------------------------------- freeze
@@ -296,14 +306,15 @@ def manifest(gates: list[dict], toolchain: dict, detail: dict) -> None:
     for p, kind in ((HOST_BIN, "host"), (ARM_BIN, "armv5te")):
         if p.is_file():
             arts.append({"path": str(p.relative_to(ROOT)), "kind": kind, "sha256": sha256(p)})
-    head = git("rev-parse", "HEAD")
-    epoch = git("log", "-1", "--format=%ct")
+    head = git("rev-parse", "HEAD").stdout.strip()
+    epoch = git("log", "-1", "--format=%ct").stdout.strip()
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     data = {
         "release": "v0.1.0-alpha-embedded",
         "kind": "offline-executable-integration-target",
         "not_a_firmware_installer": True,
         "contract": {"major": 0, "minor": 2},
-        "git": {"head": head, "branch": git("rev-parse", "--abbrev-ref", "HEAD")},
+        "git": {"head": head, "branch": branch},
         "source_date_epoch": int(epoch) if epoch.isdigit() else 0,
         "toolchain": toolchain,
         "photography_freeze": {
@@ -349,9 +360,18 @@ def main() -> int:
     ok = True
 
     def provenance():
-        head = git("rev-parse", "HEAD")
-        branch = git("rev-parse", "--abbrev-ref", "HEAD")
-        dirty = bool(git("status", "--porcelain"))
+        rh = git("rev-parse", "HEAD")
+        rb = git("rev-parse", "--abbrev-ref", "HEAD")
+        rs = git("status", "--porcelain")
+        head = rh.stdout.strip()
+        branch = rb.stdout.strip()
+        if rh.returncode != 0 or not head:
+            return False, "git HEAD resolution failed: " + (rh.stderr.strip() or "no output")
+        if rb.returncode != 0 or not branch:
+            return False, "git branch resolution failed: " + (rb.stderr.strip() or "no output")
+        if rs.returncode != 0:
+            return False, "git status failed: " + (rs.stderr.strip() or "no output")
+        dirty = bool(rs.stdout.strip())
         if args.require_clean and dirty:
             return False, f"tracked changes present (commit before release run); head {head[:12]}"
         return True, f"branch {branch} at {head[:12]}, tracked changes: {'yes' if dirty else 'no'}"
