@@ -130,68 +130,220 @@ static void screen_clamp(sl_gui_tile_screen_t *sc) {
     sc->scroll = clamp_int(sc->scroll, 0, max_scroll);
 }
 
-static sl_gui_help_t H(const char *what, const char *when, const char *affects,
-                       const char *tradeoffs, const char *unavailable) {
-    sl_gui_help_t h;
-    h.what = what ? what : "";
-    h.when = when ? when : "";
-    h.affects = affects ? affects : "";
-    h.tradeoffs = tradeoffs ? tradeoffs : "";
-    h.unavailable = unavailable ? unavailable : "";
-    return h;
-}
+/* Immutable item definition separated from mutable app state. */
+typedef struct {
+    const char *key;
+    const char *label;
+    sl_gui_item_kind_t kind;
+    int default_value;
+    const char *const *options;
+    int capability;
+    const char *capability_note;
+    const char *description;
+    sl_gui_help_t help;
+    int host_only;
+} sl_gui_item_def_t;
 
-static sl_gui_item_t make_choice(const char *key, const char *label, int value_index,
-                                 const char *const *options, int cap, const char *cap_note,
-                                 const char *desc, sl_gui_help_t help) {
-    sl_gui_item_t it;
-    memset(&it, 0, sizeof(it));
-    it.key = key; it.label = label; it.kind = SL_GUI_ITEM_CHOICE;
-    it.value_index = value_index;
-    it.options = options; it.option_count = opt_count(options);
-    it.capability = cap; it.capability_note = cap_note ? cap_note : "";
-    it.description = desc; it.help = help; it.host_only = 1;
-    return it;
-}
+#define H(w,wn,a,t,u) {(w),(wn),(a),(t),(u)}
 
-static sl_gui_item_t make_toggle(const char *key, const char *label, int on,
-                                 int cap, const char *cap_note,
-                                 const char *desc, sl_gui_help_t help) {
-    sl_gui_item_t it;
-    memset(&it, 0, sizeof(it));
-    it.key = key; it.label = label; it.kind = SL_GUI_ITEM_TOGGLE;
-    it.value_index = on ? 1 : 0;
-    it.capability = cap; it.capability_note = cap_note ? cap_note : "";
-    it.description = desc; it.help = help; it.host_only = 1;
-    return it;
-}
+static const sl_gui_item_def_t EMULSION_DEFS[] = {
+    {"profile","Profile",SL_GUI_ITEM_CHOICE,0,OPT_PROFILES,-1,"","Film-inspired profile",
+     H("Selects a film-inspired color and tone profile.",
+       "Use when you want a specific film look as a starting point.",
+       "Color response, contrast, and tonal rendering in the preview/develop path.",
+       "Stronger looks can reduce neutrality. Profiles are host previews; camera pipeline is not connected.",""),1},
+    {"grain","Film Grain",SL_GUI_ITEM_CHOICE,2,OPT_GRAIN,-1,"","Grain rendering amount",
+     H("Controls the amount of Film Grain added by the look.",
+       "Use for a textured film aesthetic or to mask minor noise.",
+       "Visible texture, especially in midtones and shadows.",
+       "More grain reduces fine detail clarity. Off keeps the cleanest image.",""),1},
+    {"halation","Halation",SL_GUI_ITEM_TOGGLE,0,NULL,-1,"","Red glow near highlights",
+     H("Halation simulates a soft reddish glow around bright highlights.",
+       "Use for cinematic highlight character in high-contrast scenes.",
+       "Bright edges and highlights gain a warm halo effect.",
+       "Can reduce edge clarity and look unnatural if overused.",""),1},
+    {"bloom","Highlight Bloom",SL_GUI_ITEM_TOGGLE,0,NULL,-1,"","Soft highlight spread",
+     H("Highlight Bloom softly spreads bright highlights into nearby areas.",
+       "Use for gentle highlight rolloff or a dreamy bright look.",
+       "Highlight transitions become softer and less harsh.",
+       "Too much bloom lowers perceived sharpness and can hide detail.",""),1},
+    {"push_pull","Push/Pull",SL_GUI_ITEM_CHOICE,2,OPT_PUSH_PULL,-1,"","Development push/pull",
+     H("Push/Pull simulates developing film brighter (push) or darker (pull).",
+       "Use push for underexposed scenes; pull for bright scenes or softer contrast.",
+       "Overall brightness, contrast, and grain/tonal character.",
+       "Pushing increases contrast and noise/grain appearance; pulling can flatten highlights.",""),1},
+};
 
-static sl_gui_item_t make_info(const char *key, const char *label, const char *const *value_slot,
-                               const char *desc, sl_gui_help_t help) {
-    sl_gui_item_t it;
-    memset(&it, 0, sizeof(it));
-    it.key = key; it.label = label; it.kind = SL_GUI_ITEM_INFO;
-    it.options = value_slot; it.option_count = value_slot ? 1 : 0;
-    it.capability = -1; it.capability_note = "";
-    it.description = desc; it.help = help; it.host_only = 1;
-    return it;
-}
+static const sl_gui_item_def_t FUSION_DEFS[] = {
+    {"fusion_mode","Mode",SL_GUI_ITEM_CHOICE,0,OPT_FUSION_MODE,SL_GUI_CAP_FUSION,
+     "Fusion unavailable: planned objective, not implemented","Multi-frame fusion output",
+     H("Selects the Fusion output mode for multi-frame capture.",
+       "Use when combining multiple frames for cleaner or higher-detail output.",
+       "Output size, capture workflow, and processing requirements.",
+       "More frames need steadier capture and more processing. Unavailable until implemented.",
+       "Fusion unavailable: planned objective, not implemented"),1},
+    {"super_resolution","Super Resolution",SL_GUI_ITEM_TOGGLE,0,NULL,SL_GUI_CAP_FUSION,
+     "Fusion unavailable: planned objective, not implemented","Detail enhancement mode",
+     H("Super Resolution combines frames to recover finer detail than a single frame.",
+       "Use on static subjects with careful alignment for extra detail.",
+       "Detail rendering, processing cost, and artifact risk.",
+       "Motion or misalignment can cause artifacts. Unavailable until implemented.",
+       "Fusion unavailable: planned objective, not implemented"),1},
+    {"alignment","Frame Alignment",SL_GUI_ITEM_CHOICE,0,OPT_ALIGNMENT,SL_GUI_CAP_FUSION,
+     "Fusion unavailable: planned objective, not implemented","Frame alignment mode",
+     H("Frame Alignment compensates for movement between frames before merging.",
+       "Use Stationary for tripod shots; Aligned for small hand movement.",
+       "Merge sharpness and ghosting/artifact behavior.",
+       "Alignment can fail on complex motion. Unavailable until implemented.",
+       "Fusion unavailable: planned objective, not implemented"),1},
+    {"capture_count","Frames",SL_GUI_ITEM_CHOICE,0,OPT_FRAMES_248,SL_GUI_CAP_FUSION,
+     "Fusion unavailable: planned objective, not implemented","Captured frames for fusion",
+     H("Sets how many frames Fusion captures and combines.",
+       "Use more frames for noise reduction; fewer for speed and less motion risk.",
+       "Capture time, memory/processing load, and merge quality.",
+       "More frames increase motion blur/ghost risk. Unavailable until implemented.",
+       "Fusion unavailable: planned objective, not implemented"),1},
+    {"status","Status",SL_GUI_ITEM_INFO,0,INFO_FUSION_STATUS,-1,"","Roadmap status",
+     H("Reports the current implementation status of Fusion.",
+       "Check before expecting multi-frame features to work.",
+       "No camera behavior; informational only.",
+       "Fusion is a planned objective, not an implemented camera feature.",
+       "Fusion unavailable: planned objective, not implemented"),1},
+};
 
-static sl_gui_item_t make_action(const char *key, const char *label, const char *desc, sl_gui_help_t help) {
-    sl_gui_item_t it;
-    memset(&it, 0, sizeof(it));
-    it.key = key; it.label = label; it.kind = SL_GUI_ITEM_ACTION;
-    it.options = INFO_ABOUT; it.option_count = 1; /* display "Open" like Python */
-    it.capability = -1; it.capability_note = "";
-    it.description = desc; it.help = help; it.host_only = 1;
-    return it;
+static const sl_gui_item_def_t EXPOSURE_DEFS[] = {
+    {"ev_comp","EV Comp",SL_GUI_ITEM_CHOICE,3,OPT_EV,-1,"","Exposure compensation",
+     H("EV Comp biases exposure brighter (+) or darker (-).",
+       "Use +EV for dark subjects/backlight; -EV to protect highlights.",
+       "Overall image brightness and highlight/shadow clipping risk.",
+       "Too much +EV clips highlights; too much -EV deepens shadow noise. Host-only setting.",""),1},
+    {"metering","Metering",SL_GUI_ITEM_CHOICE,0,OPT_METERING,-1,"","Metering display mode",
+     H("Metering selects how the scene is evaluated for exposure.",
+       "Evaluative for general scenes; Partial/Spot for difficult light.",
+       "Which scene areas influence exposure decisions.",
+       "Spot can miss overall balance; Evaluative can be fooled by strong backlight. Host-only setting.",""),1},
+    {"highlight_tone","Highlight Tone",SL_GUI_ITEM_TOGGLE,0,NULL,-1,"","Preserve bright highlights",
+     H("Highlight Tone prioritizes preserving detail in bright areas.",
+       "Use in high-contrast scenes with important highlights.",
+       "Highlight rolloff and clipping behavior.",
+       "May darken midtones slightly. Host-only setting; no camera control connected.",""),1},
+    {"zebra","Zebras",SL_GUI_ITEM_TOGGLE,0,NULL,-1,"","Clipping warning overlay",
+     H("Zebras overlay stripes on areas near or at clipping.",
+       "Use when setting exposure to avoid losing highlight detail.",
+       "A warning overlay only; it does not change image pixels.",
+       "Zebras indicate risk, not final output. Host-only preview aid.",""),1},
+};
+
+static const sl_gui_item_def_t LOW_LIGHT_DEFS[] = {
+    {"nr_strength","NR Strength",SL_GUI_ITEM_CHOICE,2,OPT_NR,-1,"","Noise reduction strength",
+     H("NR Strength controls how aggressively noise is reduced.",
+       "Use higher values in dark, high-ISO scenes.",
+       "Luminance noise, fine detail, and texture.",
+       "Higher NR can smear detail and look waxy. Low/Off preserves texture.",""),1},
+    {"chroma_nr","Chroma NR",SL_GUI_ITEM_TOGGLE,1,NULL,-1,"","Color noise reduction",
+     H("Chroma NR reduces color speckles while keeping luminance detail.",
+       "Use in low light where color blotches appear in shadows.",
+       "Color noise in shadows and midtones.",
+       "Too much can dull subtle color. Usually safer than strong luminance NR.",""),1},
+    {"hot_pixel","Hot Pixel",SL_GUI_ITEM_TOGGLE,1,NULL,-1,"","Hot-pixel removal",
+     H("Hot Pixel removal detects and replaces bright stuck pixels.",
+       "Use for long exposures or high ISO where hot pixels appear.",
+       "Isolated bright pixel artifacts.",
+       "Overly aggressive removal can affect tiny star-like details. Host-only setting.",""),1},
+    {"multi_frame","Multi-Frame Merge",SL_GUI_ITEM_CHOICE,0,OPT_MERGE,-1,"","Multi-frame noise merge",
+     H("Multi-Frame Merge combines multiple exposures to reduce noise.",
+       "Use on static scenes or with alignment for cleaner low-light images.",
+       "Noise level, detail retention, and capture time.",
+       "More frames reduce noise but increase motion/ghost risk and processing. Host-only setting.",""),1},
+};
+
+static const sl_gui_item_def_t DEVELOP_DEFS[] = {
+    {"white_balance","White Balance",SL_GUI_ITEM_CHOICE,0,OPT_WB,-1,"","White balance preset",
+     H("White Balance sets the neutral color temperature/tint reference.",
+       "Match the light source, or choose creatively for mood.",
+       "Overall color cast and neutral tones.",
+       "Wrong WB causes blue/orange or green/magenta casts. Custom needs careful tuning. Host-only.",""),1},
+    {"contrast","Contrast",SL_GUI_ITEM_CHOICE,2,OPT_CONTRAST,-1,"","Contrast adjustment",
+     H("Contrast adjusts separation between dark and bright tones.",
+       "Increase for punch; decrease for flat/log-like or soft scenes.",
+       "Tonal separation, shadow depth, and highlight intensity.",
+       "High contrast can clip shadows/highlights; low contrast can look dull.",""),1},
+    {"saturation","Saturation",SL_GUI_ITEM_CHOICE,2,OPT_SAT,-1,"","Saturation adjustment",
+     H("Saturation controls color intensity.",
+       "Increase for vivid color; decrease for muted or neutral looks.",
+       "Color vividness across the image.",
+       "Too high causes unnatural skin tones and clipping; too low can look washed out.",""),1},
+    {"tone_curve","Tone Curve",SL_GUI_ITEM_CHOICE,0,OPT_TONE,-1,"","Tone curve selection",
+     H("Tone Curve shapes how shadows, midtones, and highlights map.",
+       "Standard for normal use; Soft for portraits; Hard for punch; Filmic for rolloff.",
+       "Contrast shape, highlight rolloff, and shadow response.",
+       "Aggressive curves can clip or crush detail. Filmic may reduce midtone contrast.",""),1},
+};
+
+static const sl_gui_item_def_t SYSTEM_DEFS[] = {
+    {"version","Version",SL_GUI_ITEM_INFO,0,INFO_VERSION,-1,"","Silver Lantern version",
+     H("Shows the current Silver Lantern software version.",
+       "Check when reporting issues or comparing builds.",
+       "Informational only; no image settings change.",
+       "Host simulator build identifier; not camera firmware version.",""),1},
+    {"display","Display",SL_GUI_ITEM_INFO,0,INFO_DISPLAY,-1,"","Simulator display target",
+     H("Shows the logical display size used by the UI.",
+       "Use to confirm layout targets the EOS 30D LCD constraints.",
+       "Informational only; rendering is fixed to this logical size.",
+       "This is a host simulator target, not a claim of camera framebuffer access.",""),1},
+    {"live_view_cap","Live View",SL_GUI_ITEM_INFO,0,INFO_LV_CAP,-1,"","Capability status",
+     H("Reports whether genuine sensor Live View is available.",
+       "Check before expecting live sensor preview.",
+       "No behavior unless hardware capability becomes verified and implemented.",
+       "Unavailable on EOS 30D until genuine sensor Live View is supported with evidence.",
+       "Unavailable until genuine sensor Live View is supported"),1},
+    {"fusion_cap","Fusion",SL_GUI_ITEM_INFO,0,INFO_FUSION_CAP,-1,"","Capability status",
+     H("Reports whether Fusion multi-frame features are available.",
+       "Check before planning multi-frame workflows.",
+       "No behavior; gated Fusion controls remain unavailable.",
+       "Fusion is a planned objective, not implemented in this build.",
+       "Fusion unavailable: planned objective, not implemented"),1},
+    {"host_mode","Host Only",SL_GUI_ITEM_INFO,0,INFO_HOST,-1,"","No camera controls connected",
+     H("Indicates settings are host-simulator state, not camera controls.",
+       "Read this to avoid assuming camera behavior from UI changes.",
+       "Prevents over-claiming: UI changes do not drive camera hardware.",
+       "Camera connectivity, storage, and sensor paths are not connected in this simulator.",""),1},
+    {"about","About",SL_GUI_ITEM_ACTION,0,INFO_ABOUT,-1,"","Project information",
+     H("Shows project information for Silver Lantern.",
+       "Use to confirm this is the host GUI simulator.",
+       "Displays a status message; no files or hardware are touched.",
+       "Host-only simulator. No camera payloads, no sensor simulation.",""),1},
+};
+
+static const struct { const char *id; const char *title; const sl_gui_item_def_t *defs; int count; } SCREEN_DEFS[] = {
+    {"emulsion", "Emulsion", EMULSION_DEFS, 5},
+    {"fusion",   "Fusion",   FUSION_DEFS,   5},
+    {"exposure", "Exposure", EXPOSURE_DEFS, 4},
+    {"low_light","Low Light",LOW_LIGHT_DEFS,4},
+    {"develop",  "Develop",  DEVELOP_DEFS,  4},
+    {"system",   "System",   SYSTEM_DEFS,   6},
+};
+
+#undef H
+
+static void init_item(sl_gui_item_t *it, const sl_gui_item_def_t *d) {
+    memset(it, 0, sizeof(*it));
+    it->key = d->key;
+    it->label = d->label;
+    it->kind = d->kind;
+    it->value_index = d->default_value;
+    it->options = d->options;
+    it->option_count = opt_count(d->options);
+    it->capability = d->capability;
+    it->capability_note = d->capability_note ? d->capability_note : "";
+    it->description = d->description;
+    it->help = d->help;
+    it->host_only = d->host_only;
 }
 
 /* ---- init ---- */
 void sl_gui_init(sl_gui_app_t *app) {
-    sl_gui_tile_screen_t *sc;
-    const char *fusion_na = "Fusion unavailable: planned objective, not implemented";
-
+    int s, i;
     memset(app, 0, sizeof(*app));
     app->tile_count = 6;
     app->tiles[0] = (sl_gui_tile_t){"emulsion", "Emulsion", "Film looks & grain"};
@@ -212,176 +364,14 @@ void sl_gui_init(sl_gui_app_t *app) {
     app->capabilities[SL_GUI_CAP_FUSION] = 0;
     set_status(app, "Ready");
 
-    /* Emulsion */
-    sc = &app->screens[0];
-    memset(sc, 0, sizeof(*sc));
-    sc->tile_id = "emulsion"; sc->title = "Emulsion"; sc->item_count = 5;
-    sc->items[0] = make_choice("profile","Profile",0,OPT_PROFILES,-1,"","Film-inspired profile",
-        H("Selects a film-inspired color and tone profile.",
-          "Use when you want a specific film look as a starting point.",
-          "Color response, contrast, and tonal rendering in the preview/develop path.",
-          "Stronger looks can reduce neutrality. Profiles are host previews; camera pipeline is not connected.",""));
-    sc->items[1] = make_choice("grain","Film Grain",2,OPT_GRAIN,-1,"","Grain rendering amount",
-        H("Controls the amount of Film Grain added by the look.",
-          "Use for a textured film aesthetic or to mask minor noise.",
-          "Visible texture, especially in midtones and shadows.",
-          "More grain reduces fine detail clarity. Off keeps the cleanest image.",""));
-    sc->items[2] = make_toggle("halation","Halation",0,-1,"","Red glow near highlights",
-        H("Halation simulates a soft reddish glow around bright highlights.",
-          "Use for cinematic highlight character in high-contrast scenes.",
-          "Bright edges and highlights gain a warm halo effect.",
-          "Can reduce edge clarity and look unnatural if overused.",""));
-    sc->items[3] = make_toggle("bloom","Highlight Bloom",0,-1,"","Soft highlight spread",
-        H("Highlight Bloom softly spreads bright highlights into nearby areas.",
-          "Use for gentle highlight rolloff or a dreamy bright look.",
-          "Highlight transitions become softer and less harsh.",
-          "Too much bloom lowers perceived sharpness and can hide detail.",""));
-    sc->items[4] = make_choice("push_pull","Push/Pull",2,OPT_PUSH_PULL,-1,"","Development push/pull",
-        H("Push/Pull simulates developing film brighter (push) or darker (pull).",
-          "Use push for underexposed scenes; pull for bright scenes or softer contrast.",
-          "Overall brightness, contrast, and grain/tonal character.",
-          "Pushing increases contrast and noise/grain appearance; pulling can flatten highlights.",""));
-
-    /* Fusion */
-    sc = &app->screens[1];
-    memset(sc, 0, sizeof(*sc));
-    sc->tile_id = "fusion"; sc->title = "Fusion"; sc->item_count = 5;
-    sc->items[0] = make_choice("fusion_mode","Mode",0,OPT_FUSION_MODE,SL_GUI_CAP_FUSION,fusion_na,"Multi-frame fusion output",
-        H("Selects the Fusion output mode for multi-frame capture.",
-          "Use when combining multiple frames for cleaner or higher-detail output.",
-          "Output size, capture workflow, and processing requirements.",
-          "More frames need steadier capture and more processing. Unavailable until implemented.",fusion_na));
-    sc->items[1] = make_toggle("super_resolution","Super Resolution",0,SL_GUI_CAP_FUSION,fusion_na,"Detail enhancement mode",
-        H("Super Resolution combines frames to recover finer detail than a single frame.",
-          "Use on static subjects with careful alignment for extra detail.",
-          "Detail rendering, processing cost, and artifact risk.",
-          "Motion or misalignment can cause artifacts. Unavailable until implemented.",fusion_na));
-    sc->items[2] = make_choice("alignment","Frame Alignment",0,OPT_ALIGNMENT,SL_GUI_CAP_FUSION,fusion_na,"Frame alignment mode",
-        H("Frame Alignment compensates for movement between frames before merging.",
-          "Use Stationary for tripod shots; Aligned for small hand movement.",
-          "Merge sharpness and ghosting/artifact behavior.",
-          "Alignment can fail on complex motion. Unavailable until implemented.",fusion_na));
-    sc->items[3] = make_choice("capture_count","Frames",0,OPT_FRAMES_248,SL_GUI_CAP_FUSION,fusion_na,"Captured frames for fusion",
-        H("Sets how many frames Fusion captures and combines.",
-          "Use more frames for noise reduction; fewer for speed and less motion risk.",
-          "Capture time, memory/processing load, and merge quality.",
-          "More frames increase motion blur/ghost risk. Unavailable until implemented.",fusion_na));
-    sc->items[4] = make_info("status","Status",INFO_FUSION_STATUS,"Roadmap status",
-        H("Reports the current implementation status of Fusion.",
-          "Check before expecting multi-frame features to work.",
-          "No camera behavior; informational only.",
-          "Fusion is a planned objective, not an implemented camera feature.",fusion_na));
-
-    /* Exposure */
-    sc = &app->screens[2];
-    memset(sc, 0, sizeof(*sc));
-    sc->tile_id = "exposure"; sc->title = "Exposure"; sc->item_count = 4;
-    sc->items[0] = make_choice("ev_comp","EV Comp",3,OPT_EV,-1,"","Exposure compensation",
-        H("EV Comp biases exposure brighter (+) or darker (-).",
-          "Use +EV for dark subjects/backlight; -EV to protect highlights.",
-          "Overall image brightness and highlight/shadow clipping risk.",
-          "Too much +EV clips highlights; too much -EV deepens shadow noise. Host-only setting.",""));
-    sc->items[1] = make_choice("metering","Metering",0,OPT_METERING,-1,"","Metering display mode",
-        H("Metering selects how the scene is evaluated for exposure.",
-          "Evaluative for general scenes; Partial/Spot for difficult light.",
-          "Which scene areas influence exposure decisions.",
-          "Spot can miss overall balance; Evaluative can be fooled by strong backlight. Host-only setting.",""));
-    sc->items[2] = make_toggle("highlight_tone","Highlight Tone",0,-1,"","Preserve bright highlights",
-        H("Highlight Tone prioritizes preserving detail in bright areas.",
-          "Use in high-contrast scenes with important highlights.",
-          "Highlight rolloff and clipping behavior.",
-          "May darken midtones slightly. Host-only setting; no camera control connected.",""));
-    sc->items[3] = make_toggle("zebra","Zebras",0,-1,"","Clipping warning overlay",
-        H("Zebras overlay stripes on areas near or at clipping.",
-          "Use when setting exposure to avoid losing highlight detail.",
-          "A warning overlay only; it does not change image pixels.",
-          "Zebras indicate risk, not final output. Host-only preview aid.",""));
-
-    /* Low Light */
-    sc = &app->screens[3];
-    memset(sc, 0, sizeof(*sc));
-    sc->tile_id = "low_light"; sc->title = "Low Light"; sc->item_count = 4;
-    sc->items[0] = make_choice("nr_strength","NR Strength",2,OPT_NR,-1,"","Noise reduction strength",
-        H("NR Strength controls how aggressively noise is reduced.",
-          "Use higher values in dark, high-ISO scenes.",
-          "Luminance noise, fine detail, and texture.",
-          "Higher NR can smear detail and look waxy. Low/Off preserves texture.",""));
-    sc->items[1] = make_toggle("chroma_nr","Chroma NR",1,-1,"","Color noise reduction",
-        H("Chroma NR reduces color speckles while keeping luminance detail.",
-          "Use in low light where color blotches appear in shadows.",
-          "Color noise in shadows and midtones.",
-          "Too much can dull subtle color. Usually safer than strong luminance NR.",""));
-    sc->items[2] = make_toggle("hot_pixel","Hot Pixel",1,-1,"","Hot-pixel removal",
-        H("Hot Pixel removal detects and replaces bright stuck pixels.",
-          "Use for long exposures or high ISO where hot pixels appear.",
-          "Isolated bright pixel artifacts.",
-          "Overly aggressive removal can affect tiny star-like details. Host-only setting.",""));
-    sc->items[3] = make_choice("multi_frame","Multi-Frame Merge",0,OPT_MERGE,-1,"","Multi-frame noise merge",
-        H("Multi-Frame Merge combines multiple exposures to reduce noise.",
-          "Use on static scenes or with alignment for cleaner low-light images.",
-          "Noise level, detail retention, and capture time.",
-          "More frames reduce noise but increase motion/ghost risk and processing. Host-only setting.",""));
-
-    /* Develop */
-    sc = &app->screens[4];
-    memset(sc, 0, sizeof(*sc));
-    sc->tile_id = "develop"; sc->title = "Develop"; sc->item_count = 4;
-    sc->items[0] = make_choice("white_balance","White Balance",0,OPT_WB,-1,"","White balance preset",
-        H("White Balance sets the neutral color temperature/tint reference.",
-          "Match the light source, or choose creatively for mood.",
-          "Overall color cast and neutral tones.",
-          "Wrong WB causes blue/orange or green/magenta casts. Custom needs careful tuning. Host-only.",""));
-    sc->items[1] = make_choice("contrast","Contrast",2,OPT_CONTRAST,-1,"","Contrast adjustment",
-        H("Contrast adjusts separation between dark and bright tones.",
-          "Increase for punch; decrease for flat/log-like or soft scenes.",
-          "Tonal separation, shadow depth, and highlight intensity.",
-          "High contrast can clip shadows/highlights; low contrast can look dull.",""));
-    sc->items[2] = make_choice("saturation","Saturation",2,OPT_SAT,-1,"","Saturation adjustment",
-        H("Saturation controls color intensity.",
-          "Increase for vivid color; decrease for muted or neutral looks.",
-          "Color vividness across the image.",
-          "Too high causes unnatural skin tones and clipping; too low can look washed out.",""));
-    sc->items[3] = make_choice("tone_curve","Tone Curve",0,OPT_TONE,-1,"","Tone curve selection",
-        H("Tone Curve shapes how shadows, midtones, and highlights map.",
-          "Standard for normal use; Soft for portraits; Hard for punch; Filmic for rolloff.",
-          "Contrast shape, highlight rolloff, and shadow response.",
-          "Aggressive curves can clip or crush detail. Filmic may reduce midtone contrast.",""));
-
-    /* System */
-    sc = &app->screens[5];
-    memset(sc, 0, sizeof(*sc));
-    sc->tile_id = "system"; sc->title = "System"; sc->item_count = 6;
-    sc->items[0] = make_info("version","Version",INFO_VERSION,"Silver Lantern version",
-        H("Shows the current Silver Lantern software version.",
-          "Check when reporting issues or comparing builds.",
-          "Informational only; no image settings change.",
-          "Host simulator build identifier; not camera firmware version.",""));
-    sc->items[1] = make_info("display","Display",INFO_DISPLAY,"Simulator display target",
-        H("Shows the logical display size used by the UI.",
-          "Use to confirm layout targets the EOS 30D LCD constraints.",
-          "Informational only; rendering is fixed to this logical size.",
-          "This is a host simulator target, not a claim of camera framebuffer access.",""));
-    sc->items[2] = make_info("live_view_cap","Live View",INFO_LV_CAP,"Capability status",
-        H("Reports whether genuine sensor Live View is available.",
-          "Check before expecting live sensor preview.",
-          "No behavior unless hardware capability becomes verified and implemented.",
-          "Unavailable on EOS 30D until genuine sensor Live View is supported with evidence.",
-          "Unavailable until genuine sensor Live View is supported"));
-    sc->items[3] = make_info("fusion_cap","Fusion",INFO_FUSION_CAP,"Capability status",
-        H("Reports whether Fusion multi-frame features are available.",
-          "Check before planning multi-frame workflows.",
-          "No behavior; gated Fusion controls remain unavailable.",
-          "Fusion is a planned objective, not implemented in this build.",fusion_na));
-    sc->items[4] = make_info("host_mode","Host Only",INFO_HOST,"No camera controls connected",
-        H("Indicates settings are host-simulator state, not camera controls.",
-          "Read this to avoid assuming camera behavior from UI changes.",
-          "Prevents over-claiming: UI changes do not drive camera hardware.",
-          "Camera connectivity, storage, and sensor paths are not connected in this simulator.",""));
-    sc->items[5] = make_action("about","About","Project information",
-        H("Shows project information for Silver Lantern.",
-          "Use to confirm this is the host GUI simulator.",
-          "Displays a status message; no files or hardware are touched.",
-          "Host-only simulator. No camera payloads, no sensor simulation.",""));
+    for (s = 0; s < 6; s++) {
+        sl_gui_tile_screen_t *sc = &app->screens[s];
+        memset(sc, 0, sizeof(*sc));
+        sc->tile_id = SCREEN_DEFS[s].id;
+        sc->title = SCREEN_DEFS[s].title;
+        sc->item_count = SCREEN_DEFS[s].count;
+        for (i = 0; i < sc->item_count; i++) init_item(&sc->items[i], &SCREEN_DEFS[s].defs[i]);
+    }
 }
 /* ---- queries ---- */
 sl_gui_screen_t sl_gui_get_screen(const sl_gui_app_t *app) { return app ? app->screen : SL_GUI_SCREEN_HOME; }

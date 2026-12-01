@@ -332,7 +332,7 @@ static void clamp_text(const char *in, int max_px, int scale, int spacing, char 
     out[0] = '\0';
     len = (int)strlen(in);
     for (i = len; i >= 0; i--) {
-        char tmp[512];
+        char tmp[96];
         int n = i;
         if (n > (int)sizeof(tmp) - 4) n = (int)sizeof(tmp) - 4;
         memcpy(tmp, in, (size_t)n);
@@ -346,11 +346,11 @@ static void clamp_text(const char *in, int max_px, int scale, int spacing, char 
 }
 
 /* wrap_text: returns number of lines, writes into lines[][line_cap] */
-#define WRAP_MAX_LINES 16
-#define WRAP_LINE_CAP  128
+#define WRAP_MAX_LINES 8
+#define WRAP_LINE_CAP  64
 static int wrap_text_lines(const char *text, int max_px, int scale, int spacing,
                            char lines[WRAP_MAX_LINES][WRAP_LINE_CAP]) {
-    char buf[1024];
+    char buf[256];
     int nlines = 0;
     int i = 0;
     if (!text || !text[0]) { lines[0][0]=0; return 1; }
@@ -359,17 +359,17 @@ static int wrap_text_lines(const char *text, int max_px, int scale, int spacing,
     lines[0][0] = '\0';
     i = 0;
     while (buf[i] && nlines < WRAP_MAX_LINES) {
-        char word[256];
+        char word[64];
         int wlen = 0;
-        char trial[WRAP_LINE_CAP];
+        char trial[WRAP_LINE_CAP * 2];
         while (buf[i] == ' ') i++;
         if (!buf[i]) break;
         while (buf[i] && buf[i] != ' ' && wlen < (int)sizeof(word) - 1) word[wlen++] = buf[i++];
         word[wlen] = '\0';
-        if (lines[nlines][0] == '\0') snprintf(trial, sizeof(trial), "%.127s", word);
-        else snprintf(trial, sizeof(trial), "%.63s %.63s", lines[nlines], word);
+        if (lines[nlines][0] == '\0') snprintf(trial, sizeof(trial), "%s", word);
+        else snprintf(trial, sizeof(trial), "%s %s", lines[nlines], word);
         if (text_width_px(trial, scale, spacing) <= max_px) {
-            snprintf(lines[nlines], WRAP_LINE_CAP, "%s", trial);
+            snprintf(lines[nlines], WRAP_LINE_CAP, "%.63s", trial);
         } else {
             if (lines[nlines][0] != '\0') {
                 nlines++;
@@ -381,7 +381,7 @@ static int wrap_text_lines(const char *text, int max_px, int scale, int spacing,
                 nlines++;
                 if (nlines < WRAP_MAX_LINES) lines[nlines][0] = '\0';
             } else {
-                snprintf(lines[nlines], WRAP_LINE_CAP, "%.127s", word);
+                snprintf(lines[nlines], WRAP_LINE_CAP, "%s", word);
             }
         }
     }
@@ -1170,9 +1170,11 @@ static int section_height(const char *text, int max_w, int line_h) {
     return line_h + n * line_h + 2;
 }
 
-static int total_h_sections(detail_section_t *secs, int nsec, int max_w, int line_h, int gap) {
+static int total_h_sections(const detail_section_t *secs, const uint8_t *drop, int nsec,
+                             int max_w, int line_h, int gap) {
     int i, total = 0;
     for (i = 0; i < nsec; i++) {
+        if (drop[i]) continue;
         if (!secs[i].text || !secs[i].text[0]) continue;
         total += section_height(secs[i].text, max_w, line_h) - 2 + gap;
     }
@@ -1183,13 +1185,11 @@ static void draw_detail_screen(const sl_gui_backend_t *be, const sl_gui_app_t *a
     const sl_gui_tile_screen_t *sc = sl_gui_get_active_screen(app);
     const sl_gui_item_t *item = sl_gui_get_detail_item(app);
     int available, badge_x, y, max_w, line_h, footer_top, bottom_limit;
-    char buf[160], vbuf[64];
+    char buf[96], vbuf[64];
     detail_section_t sections[6];
+    uint8_t drop[6];
     int nsec = 0;
     int has_diag, diag_h, available_h, gap, i;
-    int nactive = 0;
-    /* for fitting */
-    detail_section_t active[6];
 
     if (!sc || !item) { draw_text(be, 12, 40, "No detail", C_RED_DIM, 1, 1); return; }
     available = sl_gui_item_is_available(app, item);
@@ -1235,9 +1235,7 @@ static void draw_detail_screen(const sl_gui_backend_t *be, const sl_gui_app_t *a
 
     available_h = bottom_limit - y;
     gap = 2;
-    /* build active list */
-    for (i = 0; i < nsec; i++) { active[i] = sections[i]; }
-    nactive = nsec;
+    for (i = 0; i < 6; i++) drop[i] = 0;
 
     {
         int gaps[2] = {2,1};
@@ -1246,40 +1244,31 @@ static void draw_detail_screen(const sl_gui_backend_t *be, const sl_gui_app_t *a
             static const char *drop_order[3] = {"WHEN","AFFECTS","TRADEOFFS"};
             int di;
             gap = gaps[gi];
-            /* reset active */
-            nactive = 0;
-            for (i = 0; i < nsec; i++) active[nactive++] = sections[i];
-                        for (di = 0; di < 3; di++) {
-                int j, k;
-                if (total_h_sections(active, nactive, max_w, line_h, gap) + diag_h <= available_h) break;
-                /* drop optional section with this label */
-                for (j = 0; j < nactive; j++) {
-                    if (!active[j].required && streq(active[j].label, drop_order[di])) {
-                        for (k = j; k < nactive - 1; k++) active[k] = active[k+1];
-                        nactive--;
+            for (i = 0; i < nsec; i++) drop[i] = 0;
+            for (di = 0; di < 3; di++) {
+                int j;
+                if (total_h_sections(sections, drop, nsec, max_w, line_h, gap) + diag_h <= available_h) break;
+                for (j = 0; j < nsec; j++) {
+                    if (!drop[j] && !sections[j].required && streq(sections[j].label, drop_order[di])) {
+                        drop[j] = 1;
                         break;
                     }
                 }
             }
-            if (total_h_sections(active, nactive, max_w, line_h, gap) + diag_h <= available_h) break;
+            if (total_h_sections(sections, drop, nsec, max_w, line_h, gap) + diag_h <= available_h) break;
         }
-        if (total_h_sections(active, nactive, max_w, line_h, gap) + diag_h > available_h) {
-            /* keep only required or WHAT */
-            int j = 0; detail_section_t tmp[6]; int nt = 0;
-            for (j = 0; j < nactive; j++) {
-                if (active[j].required || streq(active[j].label, "WHAT")) tmp[nt++] = active[j];
+        if (total_h_sections(sections, drop, nsec, max_w, line_h, gap) + diag_h > available_h) {
+            for (i = 0; i < nsec; i++) {
+                if (!sections[i].required && !streq(sections[i].label, "WHAT")) drop[i] = 1;
             }
-            for (j = 0; j < nt; j++) active[j] = tmp[j];
-            nactive = nt;
         }
     }
 
-    /* render sections */
-    for (i = 0; i < nactive; i++) {
+    for (i = 0; i < nsec; i++) {
         char lines[WRAP_MAX_LINES][WRAP_LINE_CAP];
         int nlines, li, needed, remaining, max_lines;
-        detail_section_t *sec = &active[i];
-        if (!sec->text || !sec->text[0]) continue;
+        const detail_section_t *sec = &sections[i];
+        if (drop[i] || !sec->text || !sec->text[0]) continue;
         nlines = wrap_text_lines(sec->text, max_w, 1, 1, lines);
         needed = line_h + nlines * line_h + gap;
         if (!sec->required && y + needed > bottom_limit - (has_diag ? diag_h : 0)) {
@@ -1388,10 +1377,15 @@ int sl_gui_write_ppm(const char *path, const uint8_t *rgb, int width, int height
 }
 
 int sl_gui_render_ppm(const sl_gui_app_t *app, const char *path) {
-    uint8_t fb[SL_GUI_FB_SIZE];
+    uint8_t *fb;
+    int rc;
     if (!app || !path) return -1;
+    fb = (uint8_t *)malloc(SL_GUI_FB_SIZE);
+    if (!fb) return -1;
     sl_gui_render_rgb(app, fb);
-    return sl_gui_write_ppm(path, fb, SL_GUI_WIDTH, SL_GUI_HEIGHT);
+    rc = sl_gui_write_ppm(path, fb, SL_GUI_WIDTH, SL_GUI_HEIGHT);
+    free(fb);
+    return rc;
 }
 
 sl_gui_memory_report_t sl_gui_memory_report(void) {
@@ -1405,11 +1399,13 @@ sl_gui_memory_report_t sl_gui_memory_report(void) {
     r.icon_bytes = sizeof(ICON_EMULSION) + sizeof(ICON_FUSION) + sizeof(ICON_EXPOSURE) +
                    sizeof(ICON_LOW_LIGHT) + sizeof(ICON_DEVELOP) + sizeof(ICON_SYSTEM);
     /* Scratch: render uses backend callbacks; no full framebuffer required.
-     * ARM armv5te -O2 -fstack-usage worst measured own frames:
-     *   draw_detail_screen 2640, wrap_text_lines 1448, sl_gui_render 312.
-     * Worst call-chain stack (render->detail->wrap) < 5 KiB, excluding
-     * host-only sl_gui_render_ppm which owns a 320x240 RGB888 stack buffer. */
-    r.render_scratch_bytes = 5120u;
+     * ARM armv5te -O2 -fstack-usage worst measured own frames (gui/Makefile cross):
+     *   draw_detail_screen 920, draw_tile_screen 680, section_height 520,
+     *   wrap_text_lines 488, sl_gui_render 312.
+     * Worst measured call chain:
+     *   render(312)+detail(920)+total_h_sections(24)+section_height(520)+wrap(488)=2264 B.
+     * Host-only sl_gui_render_ppm heap-allocates the RGB888 framebuffer. */
+    r.render_scratch_bytes = 2304u;
     r.render_state_bytes = r.font_bytes + r.icon_bytes;
     return r;
 }
