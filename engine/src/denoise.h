@@ -27,6 +27,18 @@ void sl_denoise_chroma(struct sl_image *img, fx_t strength);
  * luma, so edges survive. strength Q16 scales the blend. */
 void sl_denoise_luma(struct sl_image *img, fx_t strength, int edge);
 
+/* Fixed-pattern noise (column/row) reduction. strength Q16. */
+void sl_denoise_fpn(struct sl_image *img, fx_t strength);
+
+/* Banding (low-frequency stripes) reduction. strength Q16. */
+void sl_denoise_banding(struct sl_image *img, fx_t strength);
+
+/* Noise-aware sharpening (unsharp mask, edge-gated). amount Q16, edge threshold. */
+void sl_denoise_sharpen(struct sl_image *img, fx_t amount, int edge);
+
+/* Apply profile NR plus FPN/banding/sharpen based on ISO (effective push). */
+void sl_denoise_apply_ex(struct sl_image *img, const sl_profile_t *p, int iso);
+
 /* Apply the profile's NR settings in order (hotpixel -> chroma -> luma). */
 void sl_denoise_apply(struct sl_image *img, const sl_profile_t *p);
 
