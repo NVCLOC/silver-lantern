@@ -2,7 +2,7 @@
 
 > **FEATURE FREEZE (2026-12-01).** Photography is frozen for the offline ARM alpha build. No
 > new photography feature, profile, calibration or rendering path is part of this alpha. The
-> frozen surface is recorded in `docs/PHOTOGRAPHY_FREEZE.sha256` (35 files) and enforced by the
+> frozen surface is recorded in `docs/PHOTOGRAPHY_FREEZE.sha256` (37 files) and enforced by the
 > photography-freeze gate in `tools/arm_alpha_build.py`; it covers the film/color/grain/
 > profile/RAW/JPEG/image/CR2 sources, their headers, `runtime/sl_cr2src.[ch]` and all 13
 > `.film` profiles. A photography change must be an explicit re-freeze with a recorded
@@ -30,9 +30,11 @@ retained as the pre-freeze backlog and must not start until the freeze is explic
 6. Memory-efficient tiled processing benchmarks.
 
 ## Dependencies on platform thread
-- Platform contract v0.1 (provided).
-- Frame acquisition unavailable until platform proves it; use simulated (labelled) frames.
-- `platform_free_ram()` needed for memory budgets.
+- Platform contract v0.2 (`runtime/sl_contract.h`, normative; rationale
+  `docs/handover/PLATFORM_CONTRACT_V2.md`).
+- Frame acquisition unavailable until the platform proves it; use simulated (labelled) frames.
+- A measured RAM budget is needed for memory work; the runtime reads it from the platform's
+  capability set (`ram_budget_bytes`) and refuses to start at zero.
 
 ## Test results
 - Host regression suite (`make test`): 112 passed, 0 failed (`[HOST]`).

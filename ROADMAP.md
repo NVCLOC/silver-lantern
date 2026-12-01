@@ -1,16 +1,21 @@
 # Silver Lantern development roadmap
 
-**Status snapshot: 2026-12-01 (Central time), master consolidation integration.** This document is based on reported commits and host test results on `integration/master-consolidation`, not a fresh camera validation. Reconcile with current branches before publishing. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
+**Status snapshot: 2026-12-01 (Central time), embedded alpha architecture at `6728c57`.** The
+six accepted branches (platform `4b97028`, imaging `9fed738`, storage `b2f22cb`, startup
+`1dffbcf`, ARM alpha `e8c015d`, FIR `3f84941`) are integrated on
+`integration/alpha-architecture-d41c`, and `6728c57` records the alpha artifacts from that tree.
+This ledger is reconciled with that base and with `VERIFICATION.md`; it is not a fresh camera
+validation, and a completed offline milestone does not imply a working camera feature.
 
-**2026-12-01, reconciled ARM alpha executable (offline):** the portable runtime, 30D adapter,
-GUI, MPU key decoder, emulated service body and simulated storage platform link and run as one
-acceptance executable on host and `armv5te`/qemu (`arm_alpha/`, `tools/arm_alpha_build.py`).
-The two earlier alpha builds were reconciled into this single authoritative target. Two
-byte-identical builds are required; 66/66 checks pass per architecture, 10/10 negative controls
-are rejected, the dependency surface is gated, and the size report separates emulated platform
-memory from portable runtime memory. Photography is frozen, and no camera service body exists.
-This is `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED.
-Details: `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
+**2026-12-01, embedded alpha (offline):** the portable runtime, 30D adapter, GUI, MPU key
+decoder, emulated service body and simulated storage link and run as one embedded application
+on host and `armv5te`/qemu (`arm_alpha/`, `tools/arm_alpha_build.py`). Gates A0–A7 cover init,
+Canon's menus, SL's menu, photography first, resources, shutdown and the frozen develop path:
+82 checks per architecture, 17/17 negative controls (five of them behavioural mutants of the
+product), two byte-identical builds, and emulated platform memory reported separately from
+portable runtime memory. Photography is frozen, and no camera service body exists.
+`[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED. Details:
+`docs/EMBEDDED_ARCHITECTURE.md`, `docs/ARM_ALPHA.md`.
 
 ## Status and scoring
 
@@ -74,7 +79,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | R04 | Row/tile output without full decoded RAW array | DONE | [HOST][SRC] `4d16ec8`; compressed input still buffered |
 | R05 | Black-level, demosaic, WB and CCM development pipeline | DONE | [HOST][SRC] `9584571`; smoke tests, not color calibration |
 | R06 | Streaming baseline JPEG encoder and independent decode validation | DONE | [HOST][SRC] `c9d35b2` |
-| R07 | Entire pipeline memory accounting and strict bounded input/output | OPEN | Memory audit `da3b9ba`; eliminate full compressed segment and duplicated buffers. 2026-12-01: planar 4:2:0 JPEG band (`27*mcu_w`) and 1 KB encoder output replace the `48*width` RGB band; 30D job 224 KB -> 137 KB, output byte-identical. 64 KB needs a changed JPEG stream or a storage-backed band. |
+| R07 | Entire pipeline memory accounting and strict bounded input/output | OPEN | Memory audit `da3b9ba`; eliminate full compressed segment and duplicated buffers. 2026-12-01: planar 4:2:0 JPEG band (`27*mcu_w`) and 1 KB encoder output replace the `48*width` RGB band, output byte-identical. Consolidated measurement at `6728c57` (`9fed738` + streaming NR): a 3596-wide 30D CR2 job needs 305,496 B of arenas on host and 303,416 B under qemu-arm (9,664 B session + job), so the 147,584 B NR workspace now dominates and the 64 KB arena target cannot hold a full-width job. Bounded accounting remains OPEN. |
 | R08 | Reference RAW-to-JPEG end-to-end integration, regression reconciliation | OPEN | R05/R06; reported test counts 109 vs 108 |
 | R09 | Sensor crop, CFA phase, white level, color and tile-boundary accuracy | PLANNED | R03/R05/R08 |
 | R10 | DIGIC II memory and throughput acceptance | BLOCKED | R07/R09/P12 |
@@ -170,13 +175,21 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
 
 ## Immediate work queue
 
-1. Preserve the existing corrected stack diagnostic; reconcile 17 rejected mutants plus one acceptance check, complete documentation and review. Do not discard uncommitted work.
-2. Review recovery evidence and independent recovery limitations. If unavailable, record a no-go for persistent integration rather than promising safety.
-3. Finish CF storage assessment from existing evidence; do not assume normal-firmware file APIs are available in the updater.
-4. Complete film integration and end-to-end RAW/JPEG memory accounting. Fix actual full-input allocation and duplicate buffers before claiming strict bounded memory.
-5. Implement the original six-tile portable interface independently of camera integration.
-6. Reconcile API aliases, test counts and progress on every documentation refresh.
-7. Keep photography frozen for the embedded alpha; do not expand the frozen module/profile set
-   without an explicit re-freeze and a recorded rationale (`docs/EMBEDDED_ARCHITECTURE.md` §3).
-8. Replace the emulated 30D service body only when a loader/RAM/stack context exists; the
-   alpha target is not a firmware installer.
+1. Review recovery and startup evidence (SL-008–SL-014) independently; keep the no-go for
+   persistent integration until independent recovery exists (P08/P09, R-18, R-22).
+2. Integrate `fix/runtime-lifetime-sl015-018-4b97` — its adapter-side authority binding, field
+   ownership inventory and interleaving test (SL-017/SL-018, R-42). SL-015/SL-016 are already
+   fixed at `5f2d170` on this baseline; do not re-open the warm-restart experiments (R-14).
+3. Split SL-026–SL-033 (storage ownership and durability) and SL-034–SL-040 (build and
+   verification evidence) among isolated workers with owned-file boundaries (`AGENTS.md`,
+   `ISSUES.md`).
+4. Measure a RAM/code/stack budget in a real loader context before any residency claim; the
+   305 KB RAW job peak rules out the 64 KB reserve (R-24, R-28).
+5. Replace the emulated 30D service body only when a loader/RAM/stack context exists; the alpha
+   target is not a firmware installer (R-37, R-39).
+6. Implement the original six-tile portable interface independently of camera integration
+   (U03).
+7. Keep photography frozen; no new profile, calibration or rendering path without an explicit
+   re-freeze and a recorded rationale (R-38, `docs/PHOTOGRAPHY_STATE.md`).
+8. Keep this ledger, `PROJECT_STATE.md` and `VERIFICATION.md` consistent on every refresh;
+   risk and issue IDs follow the namespaces in `RISK_REGISTER.md`.

@@ -1,6 +1,9 @@
 # Platform Contract v0.2 — Silver Lantern (Proposed)
 
-**Status:** `[DOC]` proposal only. No camera-side implementation exists for the v0.2 additions. No hardware validation.  
+**Status:** `[DOC]` design proposal. No camera-side implementation of the v0.2 additions exists.
+The **normative** v0.2 interface is `runtime/sl_contract.h` (a function table, major 0 minor 2);
+this document supplies the rationale and the capability/property model, and the header wins
+wherever the two differ in names, shapes or status. No hardware validation.  
 **Date:** 2026-11-30  
 **Supersedes:** `docs/PLATFORM_CONTRACT.md` (v0.1 draft)  
 **Audience:** Platform (camera/firmware) and Photography (portable engine) workstreams.

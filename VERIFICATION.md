@@ -1909,6 +1909,10 @@ RAM or stack context), R-17 (MENU code unknown).
 
 ## Reconciled ARM alpha executable for offline emulation (2026-12-01): `[SRC]` `[HOST]` `[EMU]`
 
+> Historical record: superseded by "Embedded alpha architecture" below (82 checks per
+> architecture, 17/17 controls). The 66-check and 10-control counts here are the counts at that
+> commit and are not current.
+
 **Scope.** Two alpha builds on sibling branches were reconciled into one authoritative target:
 the standalone ARM executable at `fd9ea6a` and the embedded integration target at `6447c89`,
 both descending from `master` `604b605`. `arm_alpha/` now links the portable runtime, the
@@ -2097,6 +2101,10 @@ evidence):
 | SL-014, SL-039 | FIR records regenerated, release still withheld; ARM records `deployable_firmware: false` |
 | SL-002, SL-020, SL-021, SL-024, SL-025, SL-042–SL-046 | Not addressed here |
 
+Those states are the states on the branch that recorded them. `audit/pending-issues-20261201`
+resolves SL-002–SL-007 and imports the SL-015–SL-018 resolutions; see "Pending-issue
+resolutions" at the end of this file.
+
 ### Self-review: embedded alpha architecture (AGENTS.md checklist)
 
 | # | Check | Result |
@@ -2112,4 +2120,57 @@ evidence):
 Open: R-41 (host stdio in the frozen engine's closure), R-24/R-28 (no granted memory; 305 KB
 per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40
 (no loader; FIR withheld).
+
+## Pending-issue resolutions (2026-12-01, `audit/pending-issues-20261201`): `[DOC]`
+
+**Scope.** Base `6728c57b0649114f1fb4862fe30eba120b57c7ec`; isolated worktree and branch;
+documentation only — no product, test or build input changed. This closes SL-002–SL-007 from
+`ISSUES.md` and imports the SL-015–SL-018 resolutions recorded at `334ce91` (`bc12fb5`, written
+on `4b97028`).
+
+| Issue | Resolution | Evidence in this commit |
+|---|---|---|
+| SL-002 | Isolated worker branches required; `master` reserved for the coordinator | `AGENTS.md`, "Branches and worktrees": fresh unique worktree and branch per assignment, explicit base SHA, owned paths; obsolete shared-master and fixed `photography/engine` worktree rules removed |
+| SL-003 | One display authority and one lifecycle owner recorded; competing implementations superseded | `gui/sl_gui_display.c`, `runtime/sl_coexist.c`; `docs/EMBEDDED_ARCHITECTURE.md` §6; `runtime/test_integrated.c` 1342 checks (re-run below) |
+| SL-004 | Contract v0.2 declared canonical; v0.1 doc superseded; queue reconciled | `runtime/sl_contract.h` (0.2, normative), design rationale `docs/handover/PLATFORM_CONTRACT_V2.md`; `docs/PLATFORM_CONTRACT.md` now non-normative with a v0.1→v0.2 mapping; `docs/INTEGRATION_QUEUE.md` |
+| SL-005 | Unique risk IDs R-01–R-43, namespaces separated, cross-reference map incl. 334ce91 R-41/R-42 → R-42/R-43 | `RISK_REGISTER.md`, "Risk ID reconciliation" and "Identifier namespaces" |
+| SL-006 | State, roadmap, verification, freeze manifest and release hashes reconciled with `6728c57` | `ROADMAP.md` (82 checks, 17/17 controls, current memory figures, queue), `PROJECT_STATE.md` (duplicated block removed, superseded 66-check record qualified), `docs/CAPABILITIES.md` 82/17, `docs/PHOTOGRAPHY_STATE.md` 37 files and contract v0.2; freeze 37/37 no drift; `release/arm/v0.1.0-alpha` 6/6 record hashes match `SHA256SUMS` |
+| SL-007 | Clean-tree audit recorded | `ISSUES.md` appendix D: 454 tracked files, clean worktree, static checks and suites below; no new issue reproduced |
+
+**Imported SL-015–SL-018.** The rows and their residuals are now in `ISSUES.md`, with the risk
+IDs remapped to R-42/R-43. `bc12fb5` is not in this baseline: `5f2d170` already fixes SL-015 and
+SL-016 here, while SL-017's `sl_30d_bind_display` and SL-018's field inventory remain to be
+integrated from `fix/runtime-lifetime-sl015-018-4b97`. No code was taken on this branch.
+
+**Re-run in this audit** (clean tree, WSL Ubuntu 24.04, gcc 13.3.0, 2026-12-01).
+
+| Suite | Result |
+|---|---|
+| runtime `make test` | `test_runtime` 452, `test_30d` 502, `test_cf` 396, `test_integrated` 1342, `test_input_30d` PASS; 0 failed |
+| runtime `make controls` | 18/18, 15/15, 26/26, 15/15 mutants rejected |
+| runtime `make coexist` / `coexist-controls` / `normal-input` | PASS / 5/5 rejected / PASS |
+| GUI `make test` / `controls` | 279 + 661 passed; 14/14 mutants rejected |
+| engine `make test` | 158 + 654 + 392 + 16 passed; 0 failed |
+| `arm_alpha` `make check` | 82 checks, 0 failures; ARM == host for both artifacts (clean-tree run) |
+| static | `python3 -m compileall -q tools` OK; `bash -n` OK on every script; no conflict markers; six release-record hashes match `SHA256SUMS` |
+
+`arm_alpha controls`, the offline FIR release pipeline and the firmware RE checks were not
+re-run here (they need the ARM control harness path, the operator's 1.0.6 files or git-ignored
+firmware dumps). Their `6728c57` records stand and none is re-claimed.
+
+### Self-review: audit reconciliation (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No hardware claim added, changed or promoted. |
+| 2 | Identities and addresses traced | **Pass.** No address or identity added; the rows cite constants already traced by the RE checks. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** 305,496 B host / 303,416 B qemu-arm are the recorded `9fed738` measurements; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Documentation only; no build input, FIR, bootflag, flash or NVRAM path touched. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The suites and alpha gates run real product code, but they remain `[HOST]`/`[EMU]`; items not re-run are named as not run. |
+| 7 | Evidence tags | **Pass.** `[DOC]` for this change; imported rows keep the `[HOST]` tag earned at `bc12fb5`. |
+
+Residual after this change: R-42 (per-row check under a modelled GUI lock) and R-43 (grant live
+across a mid-step power cut) stay open until `fix/runtime-lifetime-sl015-018-4b97` is
+integrated; R-33's fail-safe split-update window is unchanged.
 

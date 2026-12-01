@@ -1,6 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (embedded alpha architecture, `integration/alpha-architecture-d41c`)_
+_Last updated: 2026-12-01 (embedded alpha architecture at `6728c57`; audit reconciliation on
+`audit/pending-issues-20261201`, SL-002–SL-007)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -30,6 +31,7 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - Fixed: power-off left the display with SL (SL-016) and could free the session under a suspended step (SL-015, segfault reproduced, then fixed with one lifetime owner); the startup payload no longer linked after the display-authority merge.
 - Identified: the product closure (104,568 B text) still needs host stdio/`realloc` from the frozen JPEG/LJ92 FILE modes and `pow` (R-41); semihosting exists only in the alpha image.
 - Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
+- Project control (2026-12-01, `audit/pending-issues-20261201`): every assignment runs in its own fresh worktree and branch (SL-002); one canonical contract v0.2 (`runtime/sl_contract.h`, SL-004); risk IDs unique with separate namespaces, R-01–R-43 (SL-005); and this page, `ROADMAP.md`, `VERIFICATION.md`, the photography-freeze manifest and the ARM release records reconciled with `6728c57` (SL-003, SL-006). SL-015–SL-018 carry the resolutions imported from `334ce91`.
 
 **2026-12-01, normal-operation input map: MENU/INFO/PLAY/SET named `[RE]` `[EMU]`, offline.**
 - The normal firmware's own path (`0xFFA6684C` → `0xFF81DA68` → `MainMessQueue` → MainCtrl
@@ -232,21 +234,13 @@ are split per row with a revocation epoch. `tools/coexist_check.py` re-derives 1
 ARM run identical. No camera claim; U05 stays BLOCKED. Details:
 `docs/COEXISTENCE_ARCHITECTURE.md`.
 
-**2026-12-01, guest-coexistence policy audited against the 1.0.6 image `[RE]` `[SRC]` `[HOST]`
-`[EMU]`:** `runtime/sl_coexist.[ch]` now follows the power switch as MPU class `0x5C` into
-`MainCtrl`'s synchronous handler (K8/K9; cleanup runs inside it, not in a deferred SL task),
-takes capture priority from the `CaptureEventFlag`/SCap path rather than an MPU key (K10), and
-withholds storage because no file/card interlock with `SRec_Cf` exists (R-29). Display presents
-are split per row with a revocation epoch. `tools/coexist_check.py` re-derives 11 facts with
-19 word-level controls; `make coexist` 37 checks, `make coexist-controls` 5/5 mutants rejected;
-ARM run identical. No camera claim; U05 stays BLOCKED. Details:
-`docs/COEXISTENCE_ARCHITECTURE.md`.
-
-**2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
-firmware recovery assessment, native display verify), stack diagnostic corrections, native
-GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch
-corrections, JPEG reliability (begin/data/dest safety), film row adapter, and streaming
-spatial film effects consolidated on `integration/master-consolidation` from current master.
+**2026-12-01, master consolidation (host-side integration, historical):** platform research
+(CF readonly, firmware recovery assessment, native display verify), stack diagnostic
+corrections, native GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92
+header/scratch corrections, JPEG reliability (begin/data/dest safety), film row adapter, and
+streaming spatial film effects were consolidated on `integration/master-consolidation` from the
+then-current master; that work is contained in the integrated base `604b605` and is not a
+separate integration step any more.
 Host verification: engine `tests/run` 157 pass, `test_jpeg_stream` 654 pass,
 `test_film_stream` 317 pass, `test_film_jpeg` 154 pass (1282 total, 0 fail); GUI parity 23/23;
 engine ARM cross-compile OK; `cf_startup_check` PASS 4/4, `cf_readonly_check` PASS 6/6,
@@ -263,8 +257,9 @@ this single authoritative target: its acceptance gates (contract, input, fail-cl
 now run inside the same image, and its dependency gates moved into the one driver. The
 driver builds twice with an identical SHA-256, gates the ELF, budgets, stack, memory split and
 dependencies, runs the image twice under qemu-arm with identical transcripts and artifacts,
-and requires the host build to produce byte-identical artifacts. Result: PASS, 66/66 checks on
-host and armv5te, 10/10 negative controls rejected. The size report separates emulated
+and requires the host build to produce byte-identical artifacts. Result at that time: PASS,
+66/66 checks on host and armv5te, 10/10 negative controls rejected (superseded by the embedded
+alpha architecture: 82 checks per architecture, 17/17 controls). The size report separates emulated
 platform memory (334,792 B, simulator state) from portable runtime memory (5,132 B) instead of
 reporting one inflated total. Photography is frozen (`docs/PHOTOGRAPHY_FREEZE.sha256`). The
 target contains no FIR, bootflag, flash or card write path and is not an installer. No camera

@@ -46,6 +46,9 @@ Severity: 🟥 high / 🟧 medium / 🟨 low. Status: open / mitigated / accepte
 | R-40 | **No deployable FIR alpha can be produced from an evidenced loading architecture.** The v0.1.0-alpha release pipeline (`tools/fir_release.py`) builds and verifies a container, but the loading gate withholds publication. Route A (menu-launched FIR) has no power-on trigger and no shooting coexistence; route B (bootflag/`AUTOEXEC.BIN`), the only normal-boot candidate, leaves five required prerequisites at `SIBLING`/`UNKNOWN`/`BLOCKED`; route C is rejected on structure; route D failed on hardware (`release/fir/v0.1.0-alpha/LOADING_EVIDENCE.json`). Separately, the container carries the reference diagnostic, not the runtime ARM payload, because no loader accepts that payload (R-24). A menu, text or diagnostic FIR displayed through Canon's updater therefore cannot be offered as the alpha. | 🔴 | The gate is structural, not a flag: it requires a normal-boot entry (never `updater-menu`), `[EXEC]` on every required prerequisite, a citation file that exists, the artifact form that the entry requires, and the alpha payload in the container. `GATE.json` records the per-route missing evidence and six controls, including a synthetic fully-evidenced route that does pass, so the gate is not hardcoded false. `tools/test_fir_release.py` rejects 12 container mutants and includes one acceptance check. Do not publish, distribute or deploy a withheld stage; do not relabel a diagnostic as the alpha. | open (blocks the camera alpha) |
 | R-41 | **The frozen engine keeps host stdio in the product closure.** Linked alone from its entry points, the product still needs `fwrite`/`realloc` (`jpeg_flush`), `fclose`/`fflush` (`sl_jpeg_end`) and `fread`/`fseek` (`lj92` `bs_file_fill`): the encoder's FILE sink and the LJ92 FILE bitstream share functions with the streaming paths the runtime uses. The runtime never passes a FILE, but a camera link must resolve them, and in the alpha image they resolve to newlib over rdimon semihosting. `pow` (colour/film init) needs a libm. | 🟨 | `tools/arm_alpha_build.py` gates the closure: every external symbol must be in a recorded class and an emulator symbol fails (controls 2/2). Removing the FILE modes from the camera build is a photography-module change: it needs a re-freeze with rationale and its own byte-identity tests, so it is deferred with the freeze. | open (identified) |
 
+| R-42 | **The per-row display re-check runs under a Canon GUI lock that is modelled.** The 30D adapter re-checks the shared display authority after `display_begin` and before every row inside Canon's GUI lock (`sl_30d_bind_display`, SL-017). The lock's exclusion of Canon's own redraw is a model, and a base without the lock keeps a one-row window. This is the residual of R-33 and was numbered R-41 on `fix/runtime-lifetime-sl015-018-4b97`. | 🟨 | Fail closed: no row is written unless the authority still names SL. The interleaving test replays one Canon event to completion at each of 257 preemption points (0 stale rows; residual R-41 of that branch) and rejects the "adapter ignores the authority" mutant. `[HOST]` only; re-check on a camera context before any `[EXEC]`/`[FEAT]` claim. | open (`[HOST]`, off-camera) |
+| R-43 | **A power cut with SL suspended mid-step leaves the RAM grant live.** The single-lifetime-owner fix makes the release happen outside the runtime (or on SL's way out of the same iterate), so a cut inside a step leaves the arena granted until the next iterate, which may not run. Nothing persistent is written; after the switch the gated platform refuses everything except `arena_release`. Numbered R-42 on `fix/runtime-lifetime-sl015-018-4b97`. | 🟨 | The failure direction is a retained grant, never a double release or a write after power-off; the gated platform enforces it and the interleaving test covers it. Bounded to volatile memory; no camera timing is claimed. | open (bounded, fail-closed) |
+
 ## Risk ID reconciliation (2026-12-01, `integration/alpha-architecture-d41c`)
 
 The six accepted branches each extended the register from the same base and reused IDs
@@ -64,4 +67,25 @@ reference added by a branch was rewritten with the same map when it was merged.
 | `e8c015d` ARM alpha | R-29 | R-38 | photography freeze bypass |
 | `e8c015d` ARM alpha | R-30 | R-39 | emulated service body taken for camera code |
 | `3f84941` FIR | R-28 | R-40 | no deployable FIR alpha |
+| `334ce91` lifetime (`fix/runtime-lifetime-sl015-018-4b97`) | R-41 | R-42 | per-row authority re-check under Canon's GUI lock |
+| `334ce91` lifetime (`fix/runtime-lifetime-sl015-018-4b97`) | R-42 | R-43 | RAM grant live across a mid-step power cut |
 | this branch | — | R-41 | host stdio in the frozen engine's product closure |
+
+## Identifier namespaces (2026-12-01)
+
+IDs are unique within one namespace only. A cross-reference is written with its prefix, so a
+bare number is never ambiguous.
+
+| Prefix | Namespace | Authority |
+|---|---|---|
+| `R-nn` | project risks (this register, R-01–R-43) | `RISK_REGISTER.md` |
+| `Rnn` (no hyphen) | roadmap milestones, e.g. R04, R07 | `ROADMAP.md` |
+| `Pnn`, `Unn`, `Snn`, `Fnn`, `Enn`, `Nnn`, `Xnn`, `Lnn` | roadmap platform, interface, storage, film, exposure, low-light, fusion, Live View milestones | `ROADMAP.md` |
+| `B-Rn` | boot and recovery evidence blockers | `docs/NORMAL_BOOT_FEASIBILITY.md`, `docs/FIRMWARE_RECOVERY_ASSESSMENT.md` |
+| `Kn` | coexistence facts re-derived from the 1.0.6 image (K8/K9/K10) | `tools/coexist_check.py`, `docs/COEXISTENCE_ARCHITECTURE.md` |
+| `SL-nnn` | audit findings and requirements | `ISSUES.md` |
+
+Rules: a new risk takes the next free `R-nn`; a branch that renumbers risks records every
+change in the table above; a milestone never carries a hyphen, so `R-07` (risk) and `R07`
+(milestone) cannot collide. `R-41` was already the product-closure risk on this baseline when
+`334ce91` used `R-41`/`R-42` for its two lifetime residuals, hence the shift to R-42/R-43.
