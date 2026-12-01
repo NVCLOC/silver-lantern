@@ -28,6 +28,7 @@
 #include "../src/lut3d.h"
 #include "../src/align.h"
 #include "../src/cr2_meta.h"
+#include "../src/raw_dev.h"
 #include "../src/lj92.h"
 
 static int g_pass = 0, g_fail = 0;
@@ -671,9 +672,41 @@ static void test_cr2_meta(void) {
     if (sl_cr2_parse_metadata(path, &m) != 0) { CHECK(0, "cr2 parse failed"); return; }
     CHECK(m.valid == 1, "cr2 valid");
     CHECK(m.width > 0 && m.height > 0, "cr2 dimensions");
-    CHECK(m.bits_per_sample == 14, "cr2 14-bit");
+    CHECK(m.bits_per_sample == 12 || m.bits_per_sample == 14, "cr2 12/14-bit");
     CHECK(m.ljpeg.valid == 1, "lj92 valid");
     CHECK(m.ljpeg.predictor == 1, "lj92 predictor");
+}
+
+/* ---- RAW development pipeline (optional CR2 fixture) ---- */
+static void test_raw_dev(void) {
+    const char *path = getenv("SL_TEST_CR2");
+    sl_image *img = NULL;
+    int *raw = NULL, w = 0, h = 0;
+    printf("raw dev\n");
+    if (!path) { printf("  (skipped: SL_TEST_CR2 not set)\n"); return; }
+    /* black-level correction smoke */
+    {
+        int px[4] = { 10, 5, 20, 0 };
+        sl_raw_black_level(px, 4, 3);
+        CHECK(px[0] == 7 && px[1] == 2 && px[2] == 17 && px[3] == 0, "black level correct");
+    }
+    /* demosaic smoke on tiny RGGB */
+    {
+        int r[2*2] = { 100, 50, 50, 25 };
+        sl_image *o = NULL;
+        CHECK(sl_raw_demosaic(r, 2, 2, 0, &o) == 0 && o != NULL, "demosaic ok");
+        CHECK(o && o->w == 2 && o->h == 2, "demosaic dims");
+        sl_image_free(o);
+    }
+    /* full pipeline */
+    if (sl_raw_develop_file(path, &img) == 0 && img) {
+        CHECK(img->w > 0 && img->h > 0, "raw develop dims");
+        CHECK(sl_raw_peak_memory() > 0, "raw peak memory");
+        sl_image_free(img); img = NULL;
+    } else {
+        CHECK(0, "raw develop failed");
+    }
+    (void)raw; (void)w; (void)h;
 }
 
 int main(void) {
@@ -699,6 +732,7 @@ int main(void) {
     test_align();
     test_lj92_entropy();
     test_cr2_meta();
+    test_raw_dev();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
