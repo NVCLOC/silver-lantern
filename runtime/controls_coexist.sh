@@ -44,7 +44,7 @@ mutant() {
 }
 
 mutant "display gate removed" \
-    perl -0pi -e 's/if \(cx->state != SL_CX_FOREGROUND \|\| cx->shooting \|\| cx->power_off \|\|\r?\n\s*cx->revoke_epoch != epoch \|\| !cx_guest_owns\(cx\)\) \{/if (0) {/s' \
+    perl -0pi -e 's/if \(cx->revoke_epoch != epoch \|\| !cx_foreground\(cx\)\) \{/if (0) {/' \
          "$OUT/sl_coexist.c"
 
 mutant "capture gate removed" \
@@ -57,7 +57,7 @@ mutant "storage gate removed" \
            "$OUT/sl_coexist.c"
 
 mutant "power cleanup removed" \
-    perl -0pi -e 's/(int sl_cx_power_off\(sl_cx_t \*cx\) \{.*?)if \(!cx->in_step && cx->rt\.running\) sl_rt_shutdown\(&cx->rt\);/$1/s' \
+    perl -0pi -e 's/if \(!cx->rt_busy\) cx_release\(cx\);/if (0) cx_release(cx);/' \
          "$OUT/sl_coexist.c"
 
 mutant "shutter key eaten" \

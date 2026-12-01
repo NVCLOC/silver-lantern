@@ -2255,3 +2255,62 @@ integration point), R-45 (a retained failed close can leak a bounded fd and bloc
 R-46 (no evidenced create-if-absent in the FIO shape, so a camera build refuses outputs), R-47
 (no sync, so durability is unproven), plus R-29 (no file/card interlock: concurrent storage is
 still withheld) and R-30 (status derivation untraced).
+## Coexistence preemption inside a step: SL-015..SL-018 (2026-12-01, fix/runtime-lifetime-sl015-018-4b97): offline
+
+Base 4b97028. Status `[SRC]` `[HOST]` (`[EMU]` for the unchanged qemu coexist run). No camera, card or flash was
+touched; no claim above `[HOST]` follows. Design and field inventory: `docs/COEXISTENCE_ARCHITECTURE.md` §4.2.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| SL-015 reproduced at 4b97028: power-off while SL is suspended in `sl_rt_step`/`sl_rt_init` releases the session under SL | `make interleave-repro`: 173/188 power-off replays end in an ASan use-after-poison on the released arena; 15 leak or double-release; 9 reach Canon after power-off | `runtime/repro_4b97028.sh`, `runtime/test_cx_interleave.c` |
+| SL-015 fixed: one lifetime owner (`rt_busy`), deferred release by SL, fenced platform after power-off | `make interleave`: 0 violations in 2570 replays (10 Canon event kinds x 257 points covering all 49 phase/site classes of 80302) | same |
+| SL-016 reproduced / fixed: direct `sl_cx_power_off` left the authority naming SL | directed test code 18 and OWNER/FROZEN 13 at 4b97028; clean after; mutant rejected | same |
+| SL-017 reproduced / fixed: revocation between row check and base call wrote over Canon's redrawn screen | STALE 86/188 replays per revoking event at 4b97028; 0 with the adapter re-checking the bound authority inside the GUI lock | `runtime/sl_30d.c` `guest_permitted`, `sl_30d_bind_display` |
+| SL-018 reproduced / fixed: SL's close path overwrote a Canon re-grant; ring fields not volatile | DECISION 2 at 4b97028; after: one writer per field, compile-time volatile checks, ring wrap/overflow/preempted-consumer tests, two-event fault give-back test | same |
+| Compiler-level ordering | replays clean at -O0, -O1, -O2, -O3, -Os (`make interleave-opt`); armv5te -O2 `sl_coexist.o` inspected: `cx_poll` loads the slot before storing the tail, `sl_cx_iterate` stores `rt_busy` before reading `power_off`; the tail-recursive deferred release compiles to a loop | `objdump -d build/arm/sl_coexist.o` |
+
+### Commands and results (WSL, `runtime/`)
+
+| Command | Result |
+|---|---|
+| `make test` | PASS (154 `ok`, all five binaries) |
+| `make controls` | 11/11, 15/15, 18/18, 12/12 mutants rejected (mutant texts retargeted to the new policy and adapter lines; same behaviours removed) |
+| `make coexist` / `make coexist-controls` / `make coexist-arm-run` / `make normal-input` | PASS / 5/5 rejected / PASS under qemu-arm / PASS |
+| `make interleave` | PASS, 2570 replays clean, ASan on |
+| `make interleave-opt` | PASS at -O0, -O2, -O3, -Os |
+| `make interleave-repro` | REPRODUCED (expected failure at 4b97028) |
+| `make interleave-controls` | 11/11 correction mutants rejected |
+| `make arm` | stack budget OK (<= 1024 B/frame), libc gate OK |
+
+Not exhaustive by default: each (phase, site) class is replayed at its first three and last occurrences plus every
+499th point (`SL_CX_EXHAUSTIVE=1` replays all 80302 points per event; not run for this record). Only single
+preemptions are explored, plus one directed two-event case.
+
+### Hashes (SHA-256; sources LF-normalized)
+
+| Artifact | SHA-256 |
+|---|---|
+| `runtime/sl_coexist.c` | `2aca2620838a2f9efac0f15871c47616f3a89a91e6d514bac52b8f151acdbfe9` |
+| `runtime/sl_coexist.h` | `3ef91132e496493d885c526e622abc50bef9f226b55723ca540e837c5ee754fd` |
+| `runtime/sl_30d.c` | `7767dd905732cf095bac649768de895433a9306b46f422e8d05880525e140b88` |
+| `runtime/sl_30d.h` | `85ae59bad2382f6b6a44af1fddc6fda6285b4ecc9939169ee2308e4b4484cd0f` |
+| `runtime/test_cx_interleave.c` | `577b0fb2390a34582baed2631f306d3443f8ca272a5db87f3a02140f0586d8b0` |
+| `build/arm/libslruntime.a` (two clean builds, identical) | `2bbcc2355ec8d4fbe52cac39e7bc6cecca0c8ab94142c2df3767a6b86037184b` |
+| `build/arm/sl_coexist.o` | `9a4722240d484802b87714c8acb7f281000482b3001a3af5d639a5dbd4bd09db` |
+
+Toolchain: `cc` 13.3.0 (Ubuntu 24.04, AddressSanitizer), `arm-none-eabi-gcc` 13.2.1 20231009, `qemu-arm`.
+
+### Self-review: SL-015..SL-018 (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Priorities (K2) are `[RE]`; single core with Canon outranking SL and no policy call from an interrupt are stated assumptions (R-16, R-43). That Canon's redraw needs the GUI lock the adapter holds is modelled, not observed (R-42). |
+| 2 | Identities/addresses traced | **N/A.** No new firmware address or register. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing claim; the fence adds O(1) checks. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu only. |
+| 6 | Tests exercise real behaviour | **Pass, `[HOST]`.** Real policy, runtime and 30D adapter over the labelled emulated services; each positive check has a demonstrated failing control (4b97028 reproduction and 11 mutants). |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` (`[EMU]` unchanged). |
+
+Unresolved findings are logged as R-42 and R-43; R-33's earlier "never an SL write after revocation" was wrong and is
+annotated.

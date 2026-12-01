@@ -103,8 +103,10 @@ queues are up and eating a key Canon was about to receive.
 5. SL must never run in interrupt context: the key path is an interrupt, and the policy
    entry points are `O(1)` field updates only (R-16).
 6. SL must be able to be preempted at any instruction by any Canon task with a lower priority
-   number (K2). Any shared state is word-sized and single-writer; Canon's side bumps a
-   revocation epoch that SL re-reads before every row.
+   number (K2). Every shared field has exactly one writing context (§4.2); Canon's side bumps a
+   revocation epoch that SL re-reads before every row. Word size and a single core are not
+   enough on their own: SL may not read, get preempted, and write back a decision Canon has
+   since changed, and the runtime may not be released by Canon while SL is suspended in it.
 7. On power-off the task must exit, not linger: no further steps, no allocations, no files.
    **SL must not rely on being scheduled after the power switch** (K8/K9): the cleanup is a
    synchronous entry point called from Canon's `0x5C` handler before it returns.
@@ -120,8 +122,11 @@ still live.
 9. Ownership must be re-checked **per row** (or per bounded chunk), not per frame: `GuiMainTask`
    (24) preempts SL (30) mid-frame, so a frame-level check can still overwrite a Canon dialog.
    A multi-row rect is split by the policy, and the revocation epoch is re-read before each
-   row. An event that lands inside one base `present` call can still leave that one row in
-   flight; the next row is refused. That is the bound, not "zero pixels".
+   row. Because SL can be preempted between that check and the base call, the layer that
+   writes the pixels re-checks the same authority inside Canon's GUI lock
+   (`sl_30d_bind_display`, §4.2): a revocation that lands in the window is refused there, and
+   a row already inside the lock finishes before Canon's redraw, which needs the lock. On a
+   base without such a lock (the host simulator) the one-row window remains (R-41).
 10. Canon always wins: any Canon key, dialog, playback, card-door event or capture start
     returns the LCD to Canon before Canon draws, and SL stops drawing immediately.
 11. The GUI context is used only inside the callback that provides it, its lock is released on
@@ -276,10 +281,56 @@ through to the context's platform, so the same policy runs over the 30D adapter
 ownership. They now share one `sl_gui_display_t` (`gui/sl_gui_display.h`):
 `sl_cx_init_with_display` binds the model's authority, the policy writes it on Canon-side
 events (including a shutter key and power-off), and the per-row gate and key dispatch read it.
-The policy's `state` is the session lifecycle only; before each step it reconciles to the
-authority (`FOREGROUND` without the LCD becomes `BACKGROUND`) and a step error is a guest fault
-that releases the display. A Canon-side revocation therefore stops SL within one row even if
-the notification arrives while `sl_rt_step` is drawing.
+The policy's `state` is the session lifecycle only, written by Canon's entry points; SL reads
+the effective state (`sl_cx_state`: `FOREGROUND` without the LCD is `BACKGROUND`) and closes
+the session on its next step without writing `state` itself. A step error is a guest fault
+that gives the display back unless a Canon event has decided ownership since the step began. A
+Canon-side revocation therefore stops SL within one row even if the notification arrives while
+`sl_rt_step` is drawing.
+
+### 4.2 Preemption inside a step (SL-015..SL-018)
+
+Canon outranks SL, so a Canon entry point runs to completion relative to SL, but SL can be
+suspended at any instruction, including inside `sl_rt_step`. Four defects followed from the
+earlier code assuming otherwise; `runtime/test_cx_interleave.c` reproduces each one against
+the 4b97028 sources (`make interleave-repro`) and shows it gone (`make interleave`).
+
+| Issue | Defect at 4b97028 | Correction |
+|---|---|---|
+| SL-015 | `sl_cx_power_off` (Canon) called `sl_rt_shutdown` while SL could be suspended in `sl_rt_step`/`sl_rt_init`: the session arena was released and `gui`/`disp_row` cleared under SL, which resumed into released memory or a NULL row; a power-off during init leaked the new arena; a power-off during SL's own close released it twice | One lifetime owner. `sl_cx_iterate` brackets every use of `cx->rt` with `rt_busy`. Power-off releases the session only when `rt_busy` is clear; otherwise it leaves the release to SL, which takes it on its way out of the same iterate and returns -1. After power-off the gated platform refuses every service except `arena_release` (version, capabilities, arena grant, display, log), so a suspended runtime unwinds on refusals and never reaches Canon again |
+| SL-016 | A direct `sl_cx_power_off` without the `POWER_OFF` notification left the authority naming SL: Canon's UI stayed suppressed after power-off | `sl_cx_power_off` writes STOCK itself, before it returns |
+| SL-017 | Revocation between the policy's per-row check and the base call let SL write a row over a Canon screen Canon had already redrawn | The 30D adapter re-checks the bound authority after `display_begin` and before every row, inside Canon's GUI lock (§R3.9) |
+| SL-018 | SL wrote `state` and the authority from read-then-write decisions that a Canon event could make stale: closing a session overwrote a Canon toggle that reopened SL (lost toggle); a step error after a Canon re-grant did the same. The key ring's slots and tail were not volatile, so only the head's order was guaranteed by the language | One writer per field (`sl_coexist.h`). SL never writes `state` (except `STOPPED` after power-off) and writes the authority only to STOCK, only after its own fault, only if no Canon event intervened. Ring slots, head and tail are volatile; `rt_busy` hand-over is fenced with a compiler barrier |
+
+Field inventory (writers; every field is read by both sides):
+
+| Field | Written by | Notes |
+|---|---|---|
+| `state` | Canon (`notify`, `filter_key`, `power_off`); SL only `STOPPED`, only with `power_off` set | sticky `power_off` makes SL's one write idempotent |
+| `shooting`, `power_off`, `revoke_epoch` | Canon | `power_off` sticky |
+| `keyq_head`, `keyq[]` | Canon (`filter_key`) | slot written before the head that publishes it |
+| `keyq_tail` | SL (`cx_poll`, session start flush) | slot read before the tail that frees it |
+| `rt_busy` | SL | Canon reads it before touching `rt` |
+| `rt` | SL while `rt_busy`; Canon only in `power_off` with `rt_busy` clear | exactly one release per session |
+| `consumed`, `passed`, `dropped`, `deferred_releases` | Canon | counters |
+| `refused_presents`, `storage_refused`, `sessions`, `faults`, `last` | SL | counters |
+| authority (`sl_gui_display_t.owner`) | Canon (SL or STOCK), GUI model; SL only STOCK | grant is a read-compare-write; SL's STOCK write can at worst drop a newer re-grant (fail closed, R-42) |
+
+The cross-task fields are `volatile`, which the test checks at compile time
+(`__builtin_types_compatible_p`), so their accesses keep program order at every optimization
+level; the plain runtime fields are ordered around the `rt_busy` hand-over by a GCC compiler
+barrier (`CX_BARRIER`, the whole fence on one core). The armv5te `-O2` object was inspected:
+`cx_poll` loads the slot before it stores the tail, and `sl_cx_iterate` stores `rt_busy`
+before it reads `power_off`.
+
+`test_cx_interleave` stacks the real policy, the real 30D adapter and the emulated services,
+records every preemption point of a scripted session (each platform and display-service call
+SL makes, plus seven policy seams compiled in with `-DSL_CX_TEST_SEAMS`) and replays the
+session with one Canon event run to completion at a chosen point: power-off with and without
+the notification, Canon GUI, capture start, shutter key, Canon key, toggle, toggle twice, a
+GUI-model revocation and a key burst. Each replay is a forked child built with
+AddressSanitizer, and released arenas are poisoned. It does not use `test_coexist.c`'s
+scheduler model, which runs a whole iterate atomically.
 
 `runtime/test_integrated.c` runs the 30D adapter, this policy and the GUI ownership model
 together over simulated services and checks asynchronous revocation, shutter priority, storage
@@ -354,6 +405,10 @@ lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUN
   emulation made.
 - `make coexist-controls` rejects five policy mutants: display gate removed, capture gate
   removed, storage gate removed, power cleanup removed, shutter key eaten.
+- In this model SL is never preempted inside a step, so the power-off releases the arena
+  synchronously. When SL is suspended inside the runtime at power-off, the release is SL's,
+  after the handler returns (§4.2); if the power is cut first, the arena is RAM that the cut
+  discards and no file is open (storage withheld). `test_cx_interleave` covers that case.
 
 ## 6. What is not proven
 
@@ -390,6 +445,10 @@ No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim follows from any of this.
 cd runtime
 make coexist                  # host lifecycle emulation
 make coexist-controls         # five policy mutants must fail it
+make interleave               # preemption inside a step (SL-015..018), ASan
+make interleave-repro         # the same test must fail against the 4b97028 sources
+make interleave-controls      # eleven correction mutants must fail it
+make interleave-opt           # the same at -O0/-O2/-O3/-Os
 make coexist-arm-run          # the same test built armv5te, under qemu-arm
 make test && make controls    # runtime + adapter regression and mutants
 cd .. && python3 tools/coexist_check.py \

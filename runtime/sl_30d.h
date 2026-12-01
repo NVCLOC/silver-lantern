@@ -95,6 +95,7 @@
 #include "sl_contract.h"
 #include "sl_fio.h"
 #include "sl_store.h"
+#include "sl_gui_display.h"
 
 /* Rear LCD, packed 4bpp.  GUI_CTX stride is the pixel stride; a row is stride/2 bytes. */
 #define SL_30D_LCD_W            320
@@ -175,6 +176,7 @@ typedef struct {
     uint8_t *reserve;
     size_t reserve_size;
     int has_cf;
+    const sl_gui_display_t *authority;  /* sl_30d_bind_display; NULL = service ownership only */
 
     /* state */
     int running;
@@ -207,6 +209,14 @@ sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc);
 /* The Platform Contract v0.2 table backed by this adapter.  Before init or after
  * shutdown every function returns SL_ERR_UNSUPPORTED and the capability set is empty. */
 sl_platform_t sl_30d_platform(sl_30d_t *a);
+
+/* Bind the shared display authority (gui/sl_gui_display.h, the coexistence policy's). Once
+ * bound, a present also requires the authority to name SL, checked after display_begin and
+ * before every row, inside Canon's GUI lock. A policy-level revocation (shutter, capture,
+ * power-off, Canon key) that lands after the policy's own row check is then refused by the
+ * layer that writes the pixels, and Canon's redraw, which needs the GUI lock, always comes
+ * after SL's last row (SL-017). Call after sl_30d_init; NULL unbinds. */
+void sl_30d_bind_display(sl_30d_t *a, const sl_gui_display_t *d);
 
 /* End the adapter session.  Returns SL_ERR_BUSY, changing nothing, while an arena grant is
  * live (shut the runtime down first) or while the storage arbiter still owns a handle,
