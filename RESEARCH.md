@@ -118,8 +118,9 @@ Without an internal flash/NVRAM change there is no route to autoload from the ca
 firmware and flasher name no `AUTOEXEC`/`BOOTDISK`/`EOS_DEVELOP`, and the card files the
 firmware opens are data. The only trigger is the bootflag, and `EnableBootDisk` copies its flash
 block to RAM, erases it and programs it back (power-loss window; erased = enabled). Canon's
-flasher erases the main firmware from `0xF8010000` and the bootloader at `0xF87F0000`, so an
-official FIR does not clear the flag in any traced step. The first 64 KB of flash also holds
+flasher erases the main firmware from `0xF8010000`. It rewrites the flag's block to set and clear
+its update marker, keeping the flag, so an official FIR does not clear the flag. *Corrected
+2026-12-01, §4d:* 1.0.6 does not erase the bootloader. The first 64 KB of flash also holds
 board adjustment data (`0xF8002000`) and ROM-manager regions (`0xF8004000`, `0xF8008000`).
 Working route: the Firmware-update menu each session (nothing persistent).
 
@@ -133,6 +134,18 @@ the main firmware. All our warm-restart and resident payloads replaced the flash
 the main firmware inside this open session, which is the established cause of their failures.
 SL can coexist with photography only sequentially: an SL session, then the power switch. The
 intercom that would be needed to probe an MPU resume also writes the MPU's ROM and EEPROM.
+
+## 4d. Recovery of an unbootable main firmware `[RE]`
+
+Assessed 2026-12-01 (`docs/FIRMWARE_RECOVERY_ASSESSMENT.md`, checked by
+`tools/recovery_check.py`). **Not established.** Canon's flasher arms an update marker
+(`0xF8000000 := 0xFFFFFFFF`) before writing and clears it only after every item succeeds. It
+dispatches items by type: 3 main firmware, 4 resource, 5 bootloader, 8 bind resource, 9–12 MPU/LPU
+ROM, EEPROM and patch over the intercom. `30d00106.fir` carries only types 8, 3 and 4. So an
+interrupted 1.0.6 update leaves the bootloader and the MPU intact, and the flasher needs nothing
+from the main firmware. What is missing is the bootloader's reaction at power-on (it is not in
+1.0.6) and the MPU's acknowledgement, which the flasher waits for with no timeout. Recovery of a
+modified image that installs cleanly but does not boot has no known mechanism.
 
 ## 5. Open research threads
 

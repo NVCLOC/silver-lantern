@@ -22,7 +22,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | P05 | Previous runtime-transition failures classified offline | DONE | [RE][EMU] `501a929` |
 | P06 | Sustained input soak and valid stack watermark on hardware | OPEN | P03/P04; corrected diagnostic only offline |
 | P07 | Clean updater exit through Canon's normal lifecycle demonstrated | OPEN | P05; physical exit unconfirmed |
-| P08 | Independently accessible recovery after an unbootable main image established | BLOCKED | Recovery assessment; bootloader and MPU behavior not fully evidenced |
+| P08 | Independently accessible recovery after an unbootable main image established | BLOCKED | `docs/FIRMWARE_RECOVERY_ASSESSMENT.md` (2026-12-01): bootloader/MPU untouched by 1.0.6 [RE]; bootloader update-mode entry (B-R1) and MPU ack (B-R2) unevidenced |
 | P09 | Supported normal-runtime integration architecture established | BLOCKED | P08 or a separately proven nonpersistent route |
 | P10 | Normal photography with Silver Lantern resident demonstrated | BLOCKED | P09 |
 | P11 | Automatic startup and stock fallback demonstrated | BLOCKED | P08/P09; no bootflag change assumed |

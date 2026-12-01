@@ -43,9 +43,9 @@ Reference: entry.S warm-reset block + 0xFFB2FE40-0xFFB2FF2C cache routines.
 ## 5. Bootflag integration (M4 gate — requires authorization)
 - EnableBootDisk (0xFF9373C8) sets 0xF8000004 = 0xFFFFFFFF by erasing/reprogramming the
   flash sector. Persistent. Reversible via DisableBootDisk (0xFF9374AC).
-- Recovery: **not** an official FIR re-flash. Canon's flasher erases the main firmware from
-  0xF8010000 and the bootloader at 0xF87F0000; neither covers the flag (`[RE]`,
-  `docs/CF_STARTUP_LOADING.md` §2.4). Only DisableBootDisk (effect unverified) or a non-bootable
+- Recovery: **not** an official FIR re-flash. Canon's flasher rewrites the flag's block only to
+  set and clear its update marker, and copies the flag unchanged (`[RE]`,
+  `docs/CF_STARTUP_LOADING.md` §2.4, corrected 2026-12-01; 1.0.6 never erases the bootloader). Only DisableBootDisk (effect unverified) or a non-bootable
   card (sibling assumption) are candidate recoveries.
 - Authorization: granted by user (2026-11-30). Execution pending resident payload completion.
 
