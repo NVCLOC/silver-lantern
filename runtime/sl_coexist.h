@@ -90,6 +90,7 @@ typedef struct {
     sl_gui_display_t *display;       /* own_display, or the GUI model's authority */
     volatile sl_cx_state_t state;
     volatile int shooting, power_off;
+    volatile int in_step;            /* 1 while SL's task is inside sl_cx_iterate (SL-015) */
     volatile unsigned revoke_epoch;  /* bumped by every Canon-side event (K8/K10 ordering) */
     volatile unsigned keyq_head;     /* written by filter_key only */
     unsigned keyq_tail;              /* written by iterate only */
@@ -117,9 +118,14 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev);
 
 /* Synchronous power-off, called from Canon's MPU 0x5C handler before it saves settings and
  * powers the camera off (MainCtrl, priority 21; K8/K9). Bounded platform calls, no wait:
- * with concurrent storage withheld this closes no file and writes no card. Returns 0 when it
- * stopped SL, -1 when SL was already stopped. sl_cx_notify(POWER_OFF) alone is not enough:
- * MainCtrl outranks SL, so a deferred cleanup may never run before the power cut. */
+ * with concurrent storage withheld this closes no file and writes no card. Before it returns
+ * the display belongs to Canon and SL is STOPPED, so no gated entry reaches Canon again.
+ * The session arena is released here when SL's task is outside a step; when the handler
+ * preempted a step (in_step), freeing it would pull memory from under the suspended step, so
+ * SL's task releases it on its next sl_cx_iterate, which then returns -1 (SL-015).
+ * Returns 0 when it stopped SL, -1 when SL was already stopped. sl_cx_notify(POWER_OFF)
+ * alone is not enough: MainCtrl outranks SL, so a deferred cleanup may never run before the
+ * power cut. */
 int sl_cx_power_off(sl_cx_t *cx);
 
 /* MainCtrl's key dispatch asks before Canon handles a key (task context, O(1)).

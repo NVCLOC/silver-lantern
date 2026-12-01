@@ -41,6 +41,12 @@ mutant "shutter begin keeps the display" sl_coexist.c \
     '/case SL_CX_EV_SHOOT_BEGIN:/,/break;/ s/cx_set_owner(cx, 0);/;/'
 mutant "power-off keeps the display" sl_coexist.c \
     '/case SL_CX_EV_POWER_OFF:/,/break;/ s/cx_set_owner(cx, 0);/;/'
+mutant "direct power-off keeps the display" sl_coexist.c \
+    '/^int sl_cx_power_off/,/^}/ s/cx_set_owner(cx, 0);/;/'
+mutant "power-off frees under a suspended step" sl_coexist.c \
+    's/if (!cx->in_step \&\& cx->rt.running) sl_rt_shutdown/if (cx->rt.running) sl_rt_shutdown/'
+mutant "deferred release never runs" sl_coexist.c \
+    '/^static int cx_stop/,/^}/ s/if (cx->rt.running) sl_rt_shutdown(\&cx->rt);/;/'
 mutant "no reconcile before the step" sl_coexist.c \
     's/if (cx->state == SL_CX_FOREGROUND \&\& !cx_guest_owns(cx)) {/if (0) {/'
 mutant "session survives a revoked display" sl_coexist.c \

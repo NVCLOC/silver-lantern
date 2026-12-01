@@ -57,7 +57,7 @@ mutant "storage gate removed" \
            "$OUT/sl_coexist.c"
 
 mutant "power cleanup removed" \
-    perl -0pi -e 's/(int sl_cx_power_off\(sl_cx_t \*cx\) \{.*?)if \(cx->rt\.running\) sl_rt_shutdown\(&cx->rt\);/$1/s' \
+    perl -0pi -e 's/(int sl_cx_power_off\(sl_cx_t \*cx\) \{.*?)if \(!cx->in_step && cx->rt\.running\) sl_rt_shutdown\(&cx->rt\);/$1/s' \
          "$OUT/sl_coexist.c"
 
 mutant "shutter key eaten" \

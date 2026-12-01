@@ -164,13 +164,33 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
     }
 }
 
+/* Keeps the compiler from moving session accesses across an in_step store. Single core: a
+ * Canon task that preempts SL sees in_step as SL last wrote it. */
+#if defined(__GNUC__)
+#define CX_BARRIER() __asm__ __volatile__("" ::: "memory")
+#else
+#define CX_BARRIER() ((void)0)
+#endif
+
+/* The one session-lifetime rule (SL-015): the session is released by whichever side holds
+ * the CPU while SL is outside a step. Canon's handler releases it when SL is asleep between
+ * steps; when the handler preempted SL inside a step, SL's own task releases it on its next
+ * pass, after the step has returned. Either way the display goes back to Canon before the
+ * handler returns (SL-016), and every gated entry refuses from then on. */
+static int cx_stop(sl_cx_t *cx) {
+    if (cx->rt.running) sl_rt_shutdown(&cx->rt);
+    cx->state = SL_CX_STOPPED;
+    return -1;
+}
+
 int sl_cx_power_off(sl_cx_t *cx) {
     if (!cx || cx->state == SL_CX_STOPPED) return -1;
     cx->power_off = 1;
     cx->revoke_epoch++;
+    cx_set_owner(cx, 0);                             /* Canon's screen before the handler returns */
     /* Storage is withheld in concurrent mode, so shutdown closes no file and writes no card,
      * including while Canon is recording. The arena is the only resource left to release. */
-    if (cx->rt.running) sl_rt_shutdown(&cx->rt);
+    if (!cx->in_step && cx->rt.running) sl_rt_shutdown(&cx->rt);
     cx->state = SL_CX_STOPPED;
     return 0;
 }
@@ -212,14 +232,26 @@ int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
     return 0;
 }
 
+static int cx_iterate(sl_cx_t *cx);
+
 int sl_cx_iterate(sl_cx_t *cx) {
-    sl_status_t st;
+    int d;
     if (!cx) return -1;
-    if (cx->state == SL_CX_STOPPED) return -1;
-    if (cx->power_off) {                               /* fallback if the sync entry was missed */
+    cx->in_step = 1;                                   /* claim the session before reading state */
+    CX_BARRIER();
+    d = cx_iterate(cx);
+    CX_BARRIER();
+    cx->in_step = 0;
+    return d;
+}
+
+static int cx_iterate(sl_cx_t *cx) {
+    sl_status_t st;
+    /* STOPPED with a live session: the handler preempted a step and left the release to SL's
+     * task. power_off without STOPPED: only the notification arrived (fallback). */
+    if (cx->state == SL_CX_STOPPED || cx->power_off) {
         cx_set_owner(cx, 0);                           /* no draw while powering off */
-        sl_cx_power_off(cx);
-        return -1;
+        return cx_stop(cx);
     }
     if (cx->shooting) return SL_CX_IDLE_PERIOD_MS;    /* YIELD: touch nothing */
 

@@ -233,6 +233,7 @@ typedef struct {
     int revoke_kind;                /* 0 none, 1 Canon GUI, 2 shutter full */
     int revoked;
     unsigned long presents_at_revoke;
+    int power_rc, grants_at_power, owner_at_power;   /* revoke_kind 3 */
 } world_t;
 
 static world_t W;
@@ -288,6 +289,13 @@ static sl_status_t w_present(void *c, const SlFrame *f, int x, int y, int pw, in
             /* A shutter key interrupts SL mid-frame; photography wins. */
             (void)sl_cx_filter_key(&w->cx, SL_INPUT_SHUTTER_FULL);
             sl_gui_coexist_event(&w->co, &w->stock, SL_GUI_COEX_SHUTTER_FULL);
+        } else if (w->revoke_kind == 3) {
+            /* The power switch: Canon's 0x5C handler (MainCtrl, priority 21) preempts SL
+             * inside sl_rt_step and calls the synchronous power-off. SL's step is
+             * suspended here and resumes after the handler returns (SL-015). */
+            w->power_rc = sl_cx_power_off(&w->cx);
+            w->grants_at_power = w->ad.grants_live;
+            w->owner_at_power = sl_gui_display_owner(sl_cx_display(&w->cx));
         }
     }
     return st;
@@ -770,6 +778,55 @@ static void test_power_off(void) {
     teardown();
 }
 
+/* ---- W7: the synchronous power-off owns shutdown, and never frees under a step ----
+ * SL-016: the direct sl_cx_power_off path (Canon's 0x5C handler) must return the display
+ * to Canon itself, not rely on a later iterate. SL-015: the handler can preempt SL inside
+ * sl_rt_step; releasing the session there would free the arena and GUI the suspended step
+ * is still using. The session is released by exactly one owner: the handler when SL is
+ * outside a step, SL's own task (the next iterate) when the handler preempted a step. */
+
+static void test_power_off_direct(void) {
+    printf("synchronous power-off from the foreground\n");
+    setup();
+    sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
+    enter_sl();
+    CHECK(sl_cx_iterate(&W.cx) == SL_CX_FG_PERIOD_MS && W.cx.rt.running);
+    W.may_draw = 0;                                  /* Canon owns the screen from here */
+    CHECK(sl_cx_power_off(&W.cx) == 0);              /* no notification, no iterate first */
+    CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
+    CHECK(W.cx.state == SL_CX_STOPPED);
+    CHECK(clean());                                  /* SL was asleep: released at once */
+    {   /* nothing SL still holds can draw on Canon's screen */
+        SlFrame f = { W.emu.fb, 1, 1, 3, SL_PIXEL_FMT_RGB888 };
+        unsigned long calls = W.ad.present_calls;
+        CHECK(W.cx.pf.display_present_rect(W.cx.pf.ctx, &f, 0, 0, 1, 1) == SL_ERR_BUSY);
+        CHECK(W.ad.present_calls == calls && W.bad_draws == 0);
+    }
+    CHECK(sl_cx_power_off(&W.cx) == -1 && sl_cx_iterate(&W.cx) == -1);
+    CHECK(sl_cx_filter_key(&W.cx, SL_INPUT_DOWN) == 0);   /* every key is Canon's again */
+    teardown();
+}
+
+static void test_power_off_preempts_step(void) {
+    printf("power-off preempting a step (SL-015)\n");
+    setup();
+    sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
+    enter_sl();
+    W.revoke_at_rows = 20;
+    W.revoke_kind = 3;
+    CHECK(sl_cx_iterate(&W.cx) == SL_CX_FG_PERIOD_MS);   /* the suspended step resumes safely */
+    CHECK(W.revoked == 1 && W.power_rc == 0);
+    CHECK(W.owner_at_power == SL_GUI_OWNER_STOCK);       /* display back inside the handler */
+    CHECK(W.grants_at_power == 1);                       /* not freed under the live step */
+    CHECK(W.ad.present_calls == 20 && W.bad_draws == 0); /* no row after the handler */
+    CHECK(W.cx.state == SL_CX_STOPPED);
+    CHECK(W.emu.lock_depth == 0 && W.emu.display_begin_calls == W.emu.display_end_calls);
+    CHECK(sl_cx_iterate(&W.cx) == -1);                   /* SL's task releases, then exits */
+    CHECK(clean());
+    CHECK(W.fs.writes == 0 && W.fs.opens == 0);
+    teardown();
+}
+
 /* ---- W6: repeated sessions ---- */
 
 static void test_repeated_sessions(void) {
@@ -844,6 +901,8 @@ int main(void) {
     test_async_shutter_revocation();
     test_display_fault();
     test_power_off();
+    test_power_off_direct();
+    test_power_off_preempts_step();
     test_config_round_trip();
     test_repeated_sessions();
     printf("test_integrated: %d passed, %d failed\n", g_pass, g_fail);

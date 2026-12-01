@@ -343,12 +343,13 @@ static void test_jobs(const char *root) {
 
 /* Resident-budget boundary (docs/MEMORY_ARCHITECTURE.md): the runtime needs a fixed
  * session arena plus one job arena sized by the image width. At 3596 samples (the 30D CR2
- * width recorded in runtime/README.md) a PPM job needs 167,856 B, so the platform peak is
- * 9,664 + 167,856 = 177,520 B. A RAW job adds sl_cr2src's 27,600 B, making the full-width
- * CR2 requirement 205,120 B. The platform must admit exactly the requirement, refuse one
- * byte less, and return every byte at shutdown. */
+ * width recorded in runtime/README.md) a PPM job needs 271,304 B on host since the planar
+ * JPEG band and streaming NR were consolidated (9fed738; 147,584 B of it is the NR
+ * workspace), so the platform peak is 9,664 + 271,304 = 280,968 B. A RAW job adds
+ * sl_cr2src's 24,528 B, making the full-width CR2 requirement 305,496 B. The platform must
+ * admit exactly the requirement, refuse one byte less, and return every byte at shutdown. */
 static void test_budget_boundary(const char *root) {
-    const size_t session_want = 9664, ppm_job_want = 167856, total_want = 177520;
+    const size_t session_want = 9664, ppm_job_want = 271304, total_want = 280968;
     fresh_dir(root, "budget");
     put_ppm("WIDE8.PPM", "P6", 3596, 8, 8);
 
@@ -359,7 +360,7 @@ static void test_budget_boundary(const char *root) {
     CHECK(develop("WIDE8.PPM", "WIDE8.JPG") == SL_OK);
     CHECK(rt.job_bytes_peak == ppm_job_want);
     CHECK(sim.arena_peak == total_want);          /* session and job live together */
-    CHECK(sl_cr2src_footprint(3596) == 27600 && total_want + 27600 == 205120);
+    CHECK(sl_cr2src_footprint(3596) == 24528 && total_want + 24528 == 305496);
     CHECK(sl_rt_shutdown(&rt) == SL_OK && all_released());
 
     new_sim(g_dir, NULL, 0);
