@@ -150,6 +150,13 @@ Ownership rules that follow, and that any design must enforce:
 **Display is the one device SL provably drives** — through Canon's callback, inside Canon's dialog.
 That matters for G-8 (§8): it is the only evidenced byte-exfiltration channel.
 
+The merged v0.2 adapter (`runtime/sl_30d.c`, `604b605`) is consistent with this: it writes packed
+4bpp nibbles into the surface a draw callback hands it, requires the GUI task and current window,
+and validates the rect before writing (`[RE]` `[EMU]`, `docs/PLATFORM_ADAPTER_30D.md`). The
+nibble→visible-colour mapping is **not** proven (R-26), so its RGB→luma-nibble conversion is a
+labelled convention, and nothing in it is camera evidence. It needs the same RAM, stack and storage
+that no context has (§3.1, §4).
+
 ## 4. Filesystem availability
 
 | Context | FAT volume | Driver | CF controller | Read | Write | State | Evidence |
@@ -212,6 +219,9 @@ known way back**, and no ordering or card-side design removes the armed window a
 (`3c01c8b`, 45 host tests).
 
 ## 6. Consolidated evidence register
+
+**Naming.** Firmware facts are `R1`–`R17`, no hyphen. Risk IDs are `R-01`…`R-27`, with a hyphen
+(`RISK_REGISTER.md`); they are a different namespace and must not be confused.
 
 Checked today by `tools/recovery_check.py` on the decrypted 1.0.6 FIR (sha256
 `2f6c14d6…591a5f`): `positive: PASS`, **22/22 controls rejected**. `cf_startup_check` 4/4,
@@ -323,7 +333,9 @@ need no hardware; never let a persistent write precede the evidence that makes i
 ### Not requirements (recorded so they are not re-litigated)
 
 - **Concurrent coexistence with Canon's shooting application.** Canon ends an update session only by
-  MPU power-off; there is no session resume to design against (R-14, R-20).
+  MPU power-off; there is no session resume to design against (R-14, R-20). `master`'s coexistence
+  scheduler (`docs/COEXISTENCE_ARCHITECTURE.md`, `604b605`) models the arbitration policy and leaves
+  this unchanged: it is `[SRC]`/`[HOST]` over a labelled Canon model, and U05 stays BLOCKED.
 - **Restoring the bootloader, MPU/LPU ROM or EEPROM.** No FIR carries them and no tool here writes
   them.
 - **A CFI/autoselect probe to identify the flash part.** It is a flash command write.
