@@ -42,7 +42,10 @@ HOST_OBJ := $(addprefix $(HOSTBUILD)/,$(SRC:.c=.o))
 DEP := $(RUNTIME)/sl_contract.h $(RUNTIME)/sl_runtime.h $(RUNTIME)/sl_cr2src.h        $(RUNTIME)/sl_coexist.h $(RUNTIME)/sl_denoise_stream.h $(RUNTIME)/sl_30d.h        $(RUNTIME)/sl_fio.h $(RUNTIME)/sl_store.h $(RUNTIME)/sl_input_30d.h        $(RUNTIME)/sl_30d_emu.h $(RUNTIME)/sl_cf_emu.h        $(GUI)/sl_gui.h $(GUI)/sl_gui_display.h $(GUI)/sl_gui_coexist.h $(INPUT)/sl_input.h
 
 ARM_FLAGS  := -march=armv5te -marm -mfloat-abi=soft -ffunction-sections -fdata-sections -fstack-usage
-ARM_CFLAGS := $(ARM_FLAGS) $(CFLAGS) -fno-pie
+# Extra flags for analysis builds only (tools/resource_report.py uses -fno-inline so the
+# call graph follows source boundaries). Empty for the production image.
+ARM_ANALYSIS ?=
+ARM_CFLAGS := $(ARM_FLAGS) $(ARM_ANALYSIS) $(CFLAGS) -fno-pie
 ARM_LDFLAGS := --specs=rdimon.specs -no-pie -Wl,--gc-sections -Wl,--build-id=none \
                -Wl,-Map=$(BUILD)/sl_alpha.map
 

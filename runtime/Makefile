@@ -80,6 +80,16 @@ $(HOST)/test_integrated: test_integrated.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl
 $(HOST)/test_input_30d: test_input_30d.c $(H_OBJ)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
+# Offline resource probe (SL-023): measures the real runtime's session and job arenas over
+# the SIMULATED platform for tools/resource_report.py. Host-only; never part of the ARM build.
+$(HOST)/resource_probe: ../tools/resource_probe.c $(H_OBJ)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
+
+probe: $(HOST)/resource_probe
+	rm -rf build/probe_storage && mkdir -p build/probe_storage
+	cp ../engine/profiles/*.film build/probe_storage/
+	$(HOST)/resource_probe build/probe_storage $(SL_TEST_CR2)
+
 normal-input: $(HOST)/test_input_30d
 	./$(HOST)/test_input_30d
 # Offline embedded alpha integration target lives in arm_alpha/ (one authoritative build);
@@ -161,4 +171,4 @@ coexist-arm-run: $(ARM)/test_coexist.elf
 clean:
 	rm -rf build
 
-.PHONY: all test integrated controls arm coexist coexist-controls coexist-arm-run clean
+.PHONY: all test integrated controls arm coexist coexist-controls coexist-arm-run probe clean

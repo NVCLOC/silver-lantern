@@ -31,6 +31,19 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - Identified: the product closure (104,568 B text) still needs host stdio/`realloc` from the frozen JPEG/LJ92 FILE modes and `pow` (R-41); semihosting exists only in the alpha image.
 - Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
 
+**2026-12-01, offline resource budget: SL-020–SL-023 offline portions resolved `[SRC]` `[HOST]`, no camera claim.**
+- `tools/resource_report.py` measures the portable application from the ARM objects and a
+  `-fno-inline` analysis build: linked product closure 104,568 B text, 5,132 B closure bss plus
+  7,508 B instances; menu-only configuration 53,105 B of code, photographic 82,771 B
+  (source-boundary split); worst static stack chain 2,160 B, not the 920 B single frame.
+- Arenas are measured by `tools/resource_probe.c` through the real runtime over the SIMULATED
+  platform: 9,664 B session; 264,376 / 271,304 / 611,288 B PPM jobs at 3504 / 3596 / 8192 wide
+  (peaks with session 274,040 / 280,968 / 620,952 B); 295,832 B CR2 job at 3596 (305,496 B peak).
+- Emulator and harness overhead is separated: 8,100 B + 148,384 B for the emulated platform and
+  9,737 B + 44,144 B for the harness, none of it a product requirement. No heap capacity is
+  assumed; physical timing, camera stack headroom and free memory remain unmeasured (R-24, R-27,
+  R-28). Details: `docs/OFFLINE_RESOURCES.md`, `docs/OFFLINE_RESOURCE_REPORT.json`.
+
 **2026-12-01, normal-operation input map: MENU/INFO/PLAY/SET named `[RE]` `[EMU]`, offline.**
 - The normal firmware's own path (`0xFFA6684C` → `0xFF81DA68` → `MainMessQueue` → MainCtrl
   type 2 → `0xFF822E84` → `0xFF81B8A4` → `0xFF82A954` → `0xFF8252C8` → `0xFF90F0F4` →
