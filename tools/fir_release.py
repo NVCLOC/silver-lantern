@@ -147,8 +147,10 @@ LS_LINE = re.compile(r"^-[rwx-]{9}\s")          # `ls -l` output carries a wall-
 
 
 def sanitize_log(text: str) -> str:
-    """Keep build logs reproducible: drop the only wall-clock output (`ls -l`)."""
-    return "\n".join(line for line in text.splitlines() if not LS_LINE.match(line)) + "\n"
+    """Keep build logs reproducible: drop the only wall-clock output (`ls -l`) and the
+    checkout path that make prints on entering a directory."""
+    return "\n".join(line.replace(str(REPO), "<repo>") for line in text.splitlines()
+                     if not LS_LINE.match(line)) + "\n"
 
 
 def parse_version(img, off=0x10):
