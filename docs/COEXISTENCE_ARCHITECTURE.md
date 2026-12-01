@@ -326,7 +326,6 @@ lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUN
 | **Task CPU costs are placeholders** | The timing results are a model, not a measurement; only the priorities and the queue depth are `[RE]` |
 | **SL's stack is not checked against a known Canon task stack** | The 1 KB/frame gate is a target, not a fact |
 | **The GUI context's callable lifetime on hardware** | Drawing is proven for the flasher's callback, not for `GuiMainTask` (R-25) |
-<<<<<<< HEAD
 | **MENU has no code in this context** (R-17) | SL cannot be opened from a physical MENU press; the entry gesture is still a design question |
 | **The 0x5C handler's duration and nested calls** (R-31) | K9 covers its direct body only; the synchronous cleanup must fit whatever budget the whole handler has, which is unmeasured |
 | **No file-level interlock with `SRec_Cf`** (R-29) | Concurrent storage is withheld; settings and develop jobs wait for a proven lock/queue |

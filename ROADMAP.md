@@ -23,7 +23,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | P06 | Sustained input soak and valid stack watermark on hardware | OPEN | P03/P04; corrected diagnostic only offline |
 | P07 | Clean updater exit through Canon's normal lifecycle demonstrated | OPEN | P05; physical exit unconfirmed |
 | P08 | Independently accessible recovery after an unbootable main image established | BLOCKED | `docs/FIRMWARE_RECOVERY_ASSESSMENT.md` (2026-12-01): bootloader/MPU untouched by 1.0.6 [RE]; bootloader update-mode entry (B-R1) and MPU ack (B-R2) unevidenced; flash geometry and type-4 target closed [RE] (`docs/NORMAL_BOOT_FEASIBILITY.md`) |
-| P09 | Supported normal-runtime integration architecture established | BLOCKED | No-go recorded 2026-12-01 (`docs/NORMAL_BOOT_FEASIBILITY.md`, `tools/lifecycle_check.py`): bootflag route recovers only on unverified edges; modified main image has a dead end at any evidence level; needs P08 |
+| P09 | Supported normal-runtime integration architecture established | BLOCKED | No-go recorded 2026-12-01 (`docs/NORMAL_BOOT_FEASIBILITY.md`, `tools/lifecycle_check.py`): bootflag route recovers only on unverified edges; modified main image has a dead end at any evidence level; needs P08. Loader mechanisms audited (`docs/LOADER_MECHANISMS_30D.md`): first-task hook pinned, cache hook withdrawn, route-B blockers unchanged |
 | P10 | Normal photography with Silver Lantern resident demonstrated | BLOCKED | P09 |
 | P11 | Automatic startup and stock fallback demonstrated | BLOCKED | P08/P09; no bootflag change assumed; card-removal fallback is sibling-only and observable only after a flag write (M4) |
 | P12 | Camera resource and scheduling budget measured | PLANNED | P09/P10 |

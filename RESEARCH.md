@@ -364,9 +364,39 @@ drives the real coexist policy and GUI model from raw classes. Details:
 `[RE]`/`[EMU]`; MENU is still unknown in the updater (R-17), and a resident context still
 needs its loader (R-14, R-20).
 
+## 4l. Normal-startup loader mechanisms and blockers `[RE]`
+
+Reviewed 2026-12-01 (`docs/LOADER_MECHANISMS_30D.md`, checked by `tools/loader_check.py`,
+13 checks + 12 mutation controls + 1 logic control).
+
+**Boot chain.** `0xFF810000` -> `0xFF81008C` (cold start) -> `usrInit 0xFF810B6C` ->
+`kernelInit(usrRoot 0xFF810A10, stack 0x4000)` -> `usrRoot` -> `0xFF8112E4` (heap
+`[0x200000,0x800000)`) -> `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
+`0xFF811328`. `Startup` then installs the flash at `0xF8000000` and creates `ShootMain` and
+`MainCtrl`. The hook therefore runs in the root task before `Startup` installs the flash device
+and creates Canon's main tasks.
+
+**Blocker closures.** The 30D has no VxWorks shell task; `Startup` is the only `usrRoot` task,
+so the 5Dc `create_task_cmd_shell` hijack has no name-identifiable 30D counterpart. A `bl` at
+`0xFF811328` reaches `0x00800000` through the 32-bit wrap, so branch reach is not a constraint.
+Canon's c9 lockdown sequence *does* exist, at `0xFF81017C` in the uncalled warm-reset block; it
+locks what is already cached before self-refresh and gives no way to install new instructions.
+The bootflag address is built only by `EnableBootDisk`/`DisableBootDisk`; no other code reads
+it. A previously unrecorded dispatcher at `0xFF810408` can continue at `0xFF810004` or a
+`0x00810000` image selected by a two-word header check (`0x00810000`, `+8`); no writer of that
+image exists in the image.
+
+**Consequences.** The cache hook is withdrawn from the 30D normal-boot critical path. As a
+mechanism it was never evidenced; as a primitive it needs an instruction-side install path that
+nothing in the image provides. Route B (bootloader transfer + replay Canon's cold start) stays
+the only normal-boot candidate, still behind B-R1/B-R3 and M4. The `0x00800000`+`0x30` base is
+FIR-only and does not evidence the `AUTOEXEC.BIN` base.
+
 ## 5. Open research threads
 
-- Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
+- Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the
+  read-only dump FIR (B-R1, H-6).
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
   LUT hardware for Phase 3 instead of a pure software pipeline.
 - Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).
+- Establish an instruction-side install path for a cached hook, or keep it withdrawn.
