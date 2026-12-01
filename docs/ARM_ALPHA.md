@@ -84,3 +84,24 @@ stays withheld (R-40).
 | 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; nothing written to a camera, card, flash or NVRAM. |
 | 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code end to end; the platform and Canon's side are labelled emulations; behavioural controls prove the gates fail without the behaviour. |
 | 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only. |
+
+## 7. Independent acceptance suite (SL-024, SL-025)
+
+`arm_alpha/accept_minimal.c` is a second executable over the same PORTABLE and EMULATED
+objects. It shares no helper or expected value with `sl_alpha.c`: it has its own MainCtrl
+driver, stock-event accounting and LCD oracle (each packed nibble is checked against the
+nearest live palette entry for the frame the runtime says it is showing). It changes no
+product source and is not linked into `sl_alpha.elf`.
+
+| Run | Result |
+|---|---|
+| `make -C arm_alpha accept` | 172 checks, 0 failures (host): INIT 18, MENU 39, STOCK 35, CAPS 39, MEMORY 19, SHUTDOWN 22 |
+| `make -C arm_alpha accept-check` | host and qemu-arm transcripts identical |
+| `make -C arm_alpha accept-controls` | 12/12 behavioural mutants rejected, each in its named area |
+
+The suite accepts initialisation, normal-context menu entry/exit with the expected palette,
+preservation of Canon's control events, capability-gated features (storage withheld, Live
+View/Fusion disabled with a reason, no invented physical control), insufficient-memory
+refusal and orderly shutdown. Residuals: R-42 (GUI capability flags remain product-local),
+R-43 (the integrated exit is the entry hook's gesture, not a physical key). Results and the
+self-review are in `VERIFICATION.md`, "Minimal-alpha acceptance suite".

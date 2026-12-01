@@ -33,7 +33,9 @@ table in section 3 is read by the inventory gate: a linked module missing from i
                  |  sl_gui_coexist   SIMULATED Canon side: stock menu and shutter state
  ----------------+-------------------------------------------------------------------
   HARNESS        |  arm_alpha/sl_alpha.c   plays Canon's tasks through the product's entry
-                 |  points and checks the acceptance gates; stdio artifacts via semihosting
+                 |  points and checks the acceptance gates; stdio artifacts via semihosting.
+                 |  accept_minimal.c is a second, independent application over the same
+                 |  objects (acceptance suite, §8.4).
 ```
 
 The product has exactly one runtime (`runtime/sl_runtime.c`), one lifecycle owner
@@ -122,6 +124,9 @@ Each linked translation unit belongs to exactly one list in `arm_alpha/Makefile`
 The memory report charges the harness-declared device state (`g_emu`, `g_cf`, `g_stock`,
 `g_co`) to the emulated platform and the product instances (`g_ad`, `g_pf`, `g_cx`, `g_rt`) to
 the product, so emulator memory is never read as a product requirement.
+`arm_alpha/accept_minimal.c` is a second application over the same PORTABLE and EMULATED
+object lists for independent acceptance testing (§8.4); it is not linked into `sl_alpha.elf`
+and does not appear in this table.
 
 ## 4. Dependencies: semihosting, host libc, simulated services
 
@@ -226,12 +231,34 @@ make the executable's own gate fail.
 
 ### 8.3 Suites that must stay green
 `make -C engine test`, `make -C gui test`, `make -C runtime test controls coexist
-coexist-controls normal-input arm`, and with the git-ignored ROM: `tools/coexist_check.py`,
-`tools/memory_map_check.py`, `tools/loader_check.py`, `tools/normal_input_check.py`,
-`tools/verify_native_gui.py`, `payload/startup/check.sh`. Results are in `VERIFICATION.md`,
-"Embedded alpha architecture".
+coexist-controls normal-input arm`, `make -C arm_alpha accept-check accept-controls`, and with
+the git-ignored ROM: `tools/coexist_check.py`, `tools/memory_map_check.py`,
+`tools/loader_check.py`, `tools/normal_input_check.py`, `tools/verify_native_gui.py`,
+`payload/startup/check.sh`. Results are in `VERIFICATION.md`, "Embedded alpha architecture"
+and "Minimal-alpha acceptance suite".
 
-### 8.4 What the alpha does not claim
+### 8.4 Independent acceptance suite (`arm_alpha/accept_minimal.c`)
+
+A second executable over the same PORTABLE and EMULATED objects, built only for testing. It
+adds no runtime, platform or product behaviour, and it shares no helper or expected value
+with `sl_alpha.c`; it has its own Canon-side driver, stock-event accounting and LCD oracle
+(the packed nibble is checked per pixel against the nearest live palette entry). It accepts
+the minimum alpha by area, addressing SL-024 and SL-025:
+
+| Area | Acceptance |
+|---|---|
+| INIT | one card probe, contract table, no Live View/timing claim, `WAIT_CANON` touches nothing, Canon owns the screen after `CANON_READY` |
+| MENU | normal-context entry from Canon's item, LCD equals the GUI frame through the palette after each draw, dial/SET/MENU-as-BACK, exit returns the display and the arena, Canon's state unchanged; the updater map stays silent on MENU |
+| STOCK | Canon consumes each of its classes once, SL takes only navigation while it owns the screen, Canon key/dialog/shutter returns the screen, no invented capture, no card write |
+| CAPS | file capabilities withheld at the policy and every entry refused without a card call, develop refused before the card, Live View/Fusion disabled with a reason and no platform operation, no LEFT/RIGHT or physical UP/DOWN |
+| MEMORY | exact session size accepted; one byte short and no reserve refused as `SL_ERR_NOMEM` with the display returned, nothing held, Canon still usable |
+| SHUTDOWN | synchronous power-off, deferred release under a suspended step, no draw or key after `STOPPED`, no card write during a shot, adapter refuses to close with a live grant |
+
+`make -C arm_alpha accept-check` requires identical transcripts from the host and qemu-arm;
+`make -C arm_alpha accept-controls` runs 12 behavioural mutants, each of which the suite must
+reject. Results: `VERIFICATION.md`, "Minimal-alpha acceptance suite".
+
+### 8.5 What the alpha does not claim
 No `[EXEC]`, `[FEAT]` or `[PHOTO]`. Every physical service in section 5 is unavailable; the FIR
 release stays withheld by its loading gate (R-40); P0 evidence gates SL-008..SL-013 and SL-019
 remain open. The executable proves the product's behaviour over its declared interfaces, not

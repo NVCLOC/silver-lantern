@@ -2113,3 +2113,59 @@ Open: R-41 (host stdio in the frozen engine's closure), R-24/R-28 (no granted me
 per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40
 (no loader; FIR withheld).
 
+## Minimal-alpha acceptance suite (SL-024, SL-025) `[SRC]` `[HOST]` `[EMU]`
+
+**2026-12-01, branch `test/alpha-acceptance-sl024-025`, base `6728c57`, isolated worktree.**
+Lead only, no subagent. The suite is `arm_alpha/accept_minimal.c`: a second executable over
+the **same** PORTABLE and EMULATED objects as `sl_alpha.elf` (`arm_alpha/Makefile`), with its
+own Canon-side driver, stock-event accounting and LCD oracle. No new runtime, platform or
+product code was added, and no product source was changed.
+
+**What it accepts.** INIT (18 checks), MENU (39), STOCK (35), CAPS (39), MEMORY (19),
+SHUTDOWN (22): 172 checks. MENU checks the LCD per pixel against the nearest live palette
+entry after every draw, and distinguishes the normal-operation map (MENU = `0xA0`) from the
+updater map (MENU silent, R-17). CAPS proves the policy's file capability set is empty and
+every gated entry refuses without a card call, that Live View and Fusion are disabled with a
+reason and no platform operation, and that only the dials produce UP/DOWN (no LEFT/RIGHT, no
+physical UP/DOWN). MEMORY accepts exactly the measured session size and refuses one byte
+short or no reserve as `SL_ERR_NOMEM` faults that return the display and leak nothing.
+SHUTDOWN covers synchronous power-off, deferred release under a suspended step, no draw or
+key after `STOPPED`, no card write during a shot, and an adapter that refuses to close with a
+live grant.
+
+**Results (WSL Ubuntu 24.04; gcc 13.3.0, arm-none-eabi-gcc 13.2.1, qemu-arm 8.2.2).**
+
+| Run | Result |
+|---|---|
+| `make -C arm_alpha accept` | 172 checks, 0 failures (host) |
+| `make -C arm_alpha accept-check` | ARM (qemu-arm) and host transcripts identical; 172 checks each |
+| `make -C arm_alpha accept-controls` | 12/12 behavioural mutants rejected, each in its named area (display gate, key filter, logical Canon event, storage gate, power-off display, deferred release, failed-session fault, entry gesture, MENU-as-BACK, Fusion capability, disabled item, packed nibble order) |
+| `make -C arm_alpha check` | unchanged: 82 checks, 0 failures each; `sl_alpha.elf` `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae`; artifacts `ALPHA_CHART.JPG` `bc7a4af2…35b51ba8`, `ALPHA_30D_LCD.PPM` `ae54b828…7fae3c71`, ARM == host |
+| `make -C arm_alpha controls` | 17/17 rejected (the alpha's own gates are unaffected) |
+| `make -C arm_alpha gate` | gate result OK: ELF, budgets, stack, memory attribution, inventory, freeze, service boundary, persistence, core dependencies and product closure |
+| `make -C runtime test` | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342; 0 failed |
+
+**Disposition of the assigned issues.**
+
+| Issue | State here |
+|---|---|
+| SL-024 (P1 BLOCKED: normal-context display lifetime and controls unverified) | **Addressed offline.** Acceptance now covers normal-context initialisation, entry from Canon's item, per-pixel expected LCD under the live palette, dial/SET/MENU-as-BACK navigation, exit, stock-event preservation, and the normal-vs-updater map distinction, with 12 controls. Physical controls remain `[RE]`/`[EMU]` (R-34) and the integrated exit is the entry-hook gesture, not a physical key (R-43). |
+| SL-025 (P1 CANDIDATE: GUI may expose operations the platform refuses) | **Addressed offline.** The policy withholds storage and all eight file entry points refuse without a card call; develop is refused before the card; Live View and Fusion are disabled with an explicit reason, accept no adjustment, and reach no platform operation; no LEFT/RIGHT or physical UP/DOWN is mapped. The GUI capability flags remain product-local and are pinned unavailable (R-42). |
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No hardware assumption added; every service is emulated and remains listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md` §5). |
+| 2 | Identities and addresses traced | **Pass.** No address or register added. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** The session size is measured and used as the MEMORY boundary; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; the suite writes no file and touches no camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code through its entry points over labelled emulations; every positive area has mutants that fail in the named area (12/12). |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open after this suite: R-24/R-28 (no granted memory; job arenas), R-29/R-35 (storage),
+R-31/R-32/R-33 (hooks and the one-row window), R-34 (control names `[RE]` only), R-41 (host
+stdio in the frozen closure), R-42 (GUI capability flags are product-local), R-43 (no
+physical exit control in the integrated path), R-36/R-40 (no loader; FIR withheld).
+

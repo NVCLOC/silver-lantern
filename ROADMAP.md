@@ -9,6 +9,9 @@ The two earlier alpha builds were reconciled into this single authoritative targ
 byte-identical builds are required; 66/66 checks pass per architecture, 10/10 negative controls
 are rejected, the dependency surface is gated, and the size report separates emulated platform
 memory from portable runtime memory. Photography is frozen, and no camera service body exists.
+An independent acceptance suite (`arm_alpha/accept_minimal.c`) judges the same product with its
+own driver and LCD oracle: 172 checks, identical host/qemu-arm transcripts, 12/12 controls
+(SL-024, SL-025; residuals R-42/R-43).
 This is `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED.
 Details: `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
 

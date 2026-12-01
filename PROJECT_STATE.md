@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (embedded alpha architecture, `integration/alpha-architecture-d41c`)_
+_Last updated: 2026-12-01 (embedded alpha architecture and its independent acceptance suite, `test/alpha-acceptance-sl024-025`)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -29,6 +29,7 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `arm_alpha/sl_alpha.elf` links exactly that product over SIMULATED services and checks the minimum alpha as gates A0–A7 (init, Canon's menus, SL's menu, photography first, resources, shutdown, frozen develop path): 82 checks under qemu-arm and on the host, identical artifacts, 17/17 controls (five of them behavioural mutants of the product). `runtime_demo` is retired; the FIR pipeline's ARM stage builds the alpha (still WITHHELD).
 - Fixed: power-off left the display with SL (SL-016) and could free the session under a suspended step (SL-015, segfault reproduced, then fixed with one lifetime owner); the startup payload no longer linked after the display-authority merge.
 - Identified: the product closure (104,568 B text) still needs host stdio/`realloc` from the frozen JPEG/LJ92 FILE modes and `pow` (R-41); semihosting exists only in the alpha image.
+- Independent acceptance: `arm_alpha/accept_minimal.c` is a second executable over the same product/emulator objects, with its own driver and oracle. 172 checks (init, menu entry/exit, stock event preservation, capability gating, insufficient memory, orderly shutdown), identical on host and qemu-arm, 12/12 behavioural controls (SL-024, SL-025; residuals R-42/R-43). The alpha image and its 82 checks are unchanged (`8edbcfa5…`).
 - Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
 
 **2026-12-01, normal-operation input map: MENU/INFO/PLAY/SET named `[RE]` `[EMU]`, offline.**
