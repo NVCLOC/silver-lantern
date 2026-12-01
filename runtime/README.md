@@ -159,8 +159,8 @@ exists (R-29), not because the adapter could not serve it.
   - A 30D CR2 (3596 x 2360 samples) needs a 284 KB base job arena (planar JPEG band + 147.6 KB
     streaming NR workspace + RAW decoder) plus an 11 KB stream arena: 296 KB total, 305 KB
     platform peak on host. With halation+bloom on (default 3 px radius) the stream arena is
-    173 KB: 458 KB total, 467 KB platform peak on host (465 KB measured ARM peak in the demo).
-    It is refused at 64 KB; the tests and the demo grant a SIMULATED 512 KB.
+    173 KB: 458 KB total, 467 KB platform peak on host (465 KB measured ARM peak, 9fed738).
+    It is refused at 64 KB; the tests and the alpha's RAW job grant a SIMULATED 512 KB.
   - The stream footprint is `align(struct) + align(3*width) + sum(stage)`, where a stage is
     `align((r+1)*3*width) + align((2r+1)*width) + align(width)`. It grows with width and radius
     only, never with height.
@@ -184,18 +184,18 @@ exists (R-29), not because the adapter could not serve it.
 
     make test       # host checks across runtime, 30D adapter, CF adapter and integration
     make controls   # every mutant (runtime, adapters, policy, integration) must fail `test`
-    make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
-    make arm        # libslruntime.a + runtime_demo.elf + the adapter objects; stack and libc gates
-    make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
+    make arm        # libslruntime.a + the adapter objects; stack and libc gates
     make coexist    # SL's task next to modelled Canon tasks; lifecycle, timing and shutdown checks
     make coexist-controls  # five policy mutants must fail the coexistence test
     make integrated # 30D adapter + policy + GUI ownership over simulated services
 
-`demo` and `arm-run` also take `SL_TEST_CR2`, which adds a RAW job. Private CR2 files stay
-outside Git (under `artifacts/`).
+`test` also takes `SL_TEST_CR2`, which adds RAW jobs. Private CR2 files stay outside Git
+(under `artifacts/`).
 
-`sl_simpf.c` is the simulated platform. Its log lines and demo files are labelled `SIMULATED`.
-It maps the 30D controls (Quick Control Dial -> DOWN/UP, Main Dial -> RIGHT/LEFT, SET, MENU,
+`sl_simpf.c` is the simulated platform used by the unit tests; it is not linked into the alpha.
+Its log lines are labelled `SIMULATED`. The one integrated executable is `arm_alpha/`
+(`docs/EMBEDDED_ARCHITECTURE.md`); the former `runtime_demo` was retired into its gate A7.
+The simulator maps the 30D controls (Quick Control Dial -> DOWN/UP, Main Dial -> RIGHT/LEFT, SET, MENU,
 INFO; JUMP is unmapped). The LEFT/RIGHT part remains a proposal and has not been verified on
 hardware; the normal-operation map (`docs/NORMAL_INPUT_30D.md`) evidences both dials as
 next/previous (`UP`/`DOWN`) and MENU as `0xA0`. `sl_simpf_key` feeds 30D MPU key messages

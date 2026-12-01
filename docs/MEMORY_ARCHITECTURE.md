@@ -175,6 +175,13 @@ nothing about whether the camera can supply them.
 | task stack | worst single frame **920 B**; total depth **unmeasured** | `make arm` stack gate (limit 1024 B/frame); R-16 |
 | code | **105,390 B** text, 4 B data | `size -t build/arm/libslruntime.a`, before link-time garbage collection |
 
+> **Superseded 2026-12-01 (consolidation `integration/alpha-architecture-d41c`).** The table
+> above predates the planar JPEG band and streaming NR of `9fed738`. The consolidated figures
+> at `w=3596` are a 271,304 B PPM job, a 280,968 B peak with the session and **305,496 B for a
+> CR2** on host (303,416 B under qemu-arm), pinned by `test_runtime`'s budget boundary and the
+> alpha's A7 RAW job. The 8192-wide maximum was not re-measured. The derivation below is kept
+> as recorded.
+
 So a resident Silver Lantern is a **~205 KiB RAM (200.3 KiB of arenas + 5 KiB static bss) plus
 ~103 KiB of code** proposition before its stack, using the 3596-sample CR2 width; at the
 largest image the runtime accepts it is ~420 KiB of arenas. That is not the 8 KB / 64 KB

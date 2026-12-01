@@ -14,7 +14,8 @@ Cross-thread coordination. Changes to the shared contract require review by both
 - [x] Photography: tiled processing, calibration, enhanced denoise, improved downscaling, benchmark, interactive simulator.
 - [x] Photography: bounded-memory RAW development pipeline (black-level, bilinear demosaic, WB, color conversion) integrating streaming CR2 decoder; validated on EOS 30D fixture.
 - [ ] Photography: preview-to-final consistency tests.
-- [ ] Both: review platform contract v0.1; bump version on breaking changes.
+- [ ] Both: review platform contract v0.2 (`runtime/sl_contract.h`, the one versioned header);
+      bump version on breaking changes.
 
 ## Completed (M3)
 - [x] Platform: one authoritative offline ARM alpha executable + acceptance checklist

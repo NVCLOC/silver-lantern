@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (platform branch consolidation, `integration/platform-consolidate-9f21`)_
+_Last updated: 2026-12-01 (embedded alpha architecture, `integration/alpha-architecture-d41c`)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -23,6 +23,13 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-01, one embedded application architecture and one integrated alpha executable `[SRC]` `[HOST]` `[EMU]`, offline.** The six accepted branches (`4b97028` platform, `9fed738` imaging, `b2f22cb` storage, `1dffbcf` startup, `e8c015d` ARM build, `3f84941` FIR) are integrated from `604b605` on `integration/alpha-architecture-d41c`.
+- One product: `sl_coexist` owns the lifecycle, the display authority, the key filter and shutdown; `sl_runtime` is the one session; `sl_30d` (+ `sl_fio`/`sl_store`) is the one platform. Emulator infrastructure and the harness are separate link groups, and every physical service is listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md`).
+- `arm_alpha/sl_alpha.elf` links exactly that product over SIMULATED services and checks the minimum alpha as gates A0–A7 (init, Canon's menus, SL's menu, photography first, resources, shutdown, frozen develop path): 82 checks under qemu-arm and on the host, identical artifacts, 17/17 controls (five of them behavioural mutants of the product). `runtime_demo` is retired; the FIR pipeline's ARM stage builds the alpha (still WITHHELD).
+- Fixed: power-off left the display with SL (SL-016) and could free the session under a suspended step (SL-015, segfault reproduced, then fixed with one lifetime owner); the startup payload no longer linked after the display-authority merge.
+- Identified: the product closure (104,568 B text) still needs host stdio/`realloc` from the frozen JPEG/LJ92 FILE modes and `pow` (R-41); semihosting exists only in the alpha image.
+- Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
 
 **2026-12-01, normal-operation input map: MENU/INFO/PLAY/SET named `[RE]` `[EMU]`, offline.**
 - The normal firmware's own path (`0xFFA6684C` → `0xFF81DA68` → `MainMessQueue` → MainCtrl
@@ -390,7 +397,7 @@ exposure, and low-light remain the primary objectives.
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
 - [ ] Before any residency claim, measure Canon's heap occupancy read-only with its own
       memory-reporting commands (`memShow`/`GetMemoryInformation`; name strings at
-      `0xFFB291FC`/`0xFFB29220`) and prove that a ~205 KB request succeeds while Canon is
+      `0xFFB291FC`/`0xFFB29220`) and prove that a ~305 KB request succeeds while Canon is
       shooting (`docs/MEMORY_ARCHITECTURE.md` §7, R-28).
 - [x] Offline FIR release pipeline built and verified; alpha **withheld** by the loading gate
       (2026-12-01). Record: `release/fir/v0.1.0-alpha/GATE.json`.

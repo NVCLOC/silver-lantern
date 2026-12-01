@@ -2022,3 +2022,94 @@ Lead self-review against the AGENTS.md checklist. No subagent was used.
 Open: R-40 (the alpha is blocked by the loading architecture), R-24 (no loader context for the
 runtime: code space, RAM and stack), R-22 (no evidenced recovery for an unbootable image).
 `release/fir/v0.1.0-alpha/` contains no deployable artifact by design.
+
+## Embedded alpha architecture (2026-12-01, integration/alpha-architecture-d41c): offline
+
+**Scope.** Integrate the accepted `4b97028`, `9fed738`, `b2f22cb`, `1dffbcf`, `e8c015d` and
+`3f84941` from `604b605`; establish one embedded application architecture; produce one
+reproducible offline integrated executable with explicit acceptance gates; review
+`ISSUES.md` (`audit/pending-issues-20261201`). Photography feature set frozen. Isolated
+worktree, lead only, no subagent.
+
+**Integration.** Merged in the order `b2f22cb`, `4b97028`, `9fed738`, `1dffbcf`, `e8c015d`,
+`3f84941`. Code conflicts were resolved toward `4b97028`'s single display authority with
+`sl_store` and `sl_denoise_stream` kept in the portable set, stack gate and libc gate. Colliding
+risk IDs were renumbered with a recorded map (`RISK_REGISTER.md`, SL-005). `9fed738` had
+rewritten other dated entries in this file and dropped four sections; those are kept as recorded
+and its own results are a separate dated section. `.gitattributes` makes every text file LF in
+every checkout (SL-037), and a tracked host test binary was removed.
+
+**Defects found and fixed.**
+
+| Defect | Reproducer before the fix | Fix | Controls |
+|---|---|---|---|
+| SL-016: `sl_cx_power_off` left the display owned by SL | `test_integrated` W7 direct power-off: `FAIL owner == STOCK` | power-off grants the display to Canon before returning | `direct power-off keeps the display`; alpha A6 behavioural |
+| SL-015: power-off freed the session under a suspended `sl_rt_step` | W7 power-off injected between two rows: **segfault** | one lifetime owner: release in the handler only when SL is outside a step, otherwise on SL's next iterate (`in_step`, single writer) | `power-off frees under a suspended step` (crashes), `deferred release never runs`; alpha A6 behavioural |
+| budget-boundary test pinned pre-`9fed738` arenas | `test_runtime` 4 failures | measured figures: 271,304 B PPM job, 280,968 B peak, 305,496 B CR2 at 3596 wide | one byte less is still refused |
+| startup payload stopped linking after `4b97028` | `payload/startup/check.sh`: undefined `sl_gui_display_*` | link `gui/sl_gui_display.c` | its 7 controls |
+
+**Architecture.** `docs/EMBEDDED_ARCHITECTURE.md` (replaces `docs/ALPHA_INTEGRATION.md`):
+product vs emulator vs harness, entry surface, ownership rules, module inventory, product
+closure and its external dependencies, unavailable physical services, disposition of competing
+implementations (`runtime_demo` removed; `sl_simpf` test-only; `host_alpha` host reference;
+historical payloads frozen), photography freeze, acceptance gates.
+
+**Results (WSL Ubuntu 24.04; gcc 13.3.0, arm-none-eabi-gcc 13.2.1, qemu-arm 8.2.2).**
+
+| Suite | Result |
+|---|---|
+| engine `make test` | 158, 654, 392, 154, 16 passed, 0 failed |
+| GUI `make test` / `controls` | 279 + 661 passed; 14/14 mutants rejected |
+| runtime `make test` | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342; 0 failed |
+| runtime `make test SL_TEST_CR2=` each of IMG_8676/9013/9955/9963 | test_runtime 483, test_cf 421, others as above; 0 failed (12-bit 30D files; no 14-bit claim, SL-036) |
+| runtime `make controls` | 18/18, 15/15, 26/26, 15/15 mutants rejected |
+| runtime `coexist` / `coexist-controls` / `normal-input` / `coexist-arm-run` | PASS / 5/5 rejected / PASS / PASS |
+| runtime `make arm` | stack <= 1 KB/frame (worst 920 B), libc gate OK; `libslruntime.a` `2226fbe3…79664f` |
+| RE checks with the 1.0.6 MAIN_FIRMWARE (git-ignored) | coexist 11/11 + 19/19, memory map 9/9 + 17/17, loader PASS + 11 controls, normal input 8 + 7/7, native GUI 19/19 + 11/11 |
+| `payload/startup/check.sh` | 14 checks, 7/7 controls; image 5,560 B in the 8 KB reserve |
+| `arm_alpha` check (+ CR2) | 82 (89) checks, 0 failures, ARM == host artifacts |
+| `tools/arm_alpha_build.py --require-clean` (commit `0f7207e`) | all gates pass; `sl_alpha.elf` `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae`, two builds identical |
+| `arm_alpha` controls | 17/17 rejected |
+| `tools/fir_release.py` (operator's 1.0.6 files, read-only) | stages 1–6 pass, container `dfb5dc6f…b9dbf` matches the archived reference, verdict WITHHELD (exit 2); `test_fir_release.py` all controls behave |
+
+**ISSUES.md status on this branch** (states as in the audit; nothing is promoted beyond its
+evidence):
+
+| Issue | Status here |
+|---|---|
+| SL-001, SL-040, SL-041 | Integrated and run together on one clean tree (table above); master integration remains the coordinator's step |
+| SL-003 | One display authority and one session-lifetime owner; `c98235c`/`743a8a1` superseded |
+| SL-004 | Queue now cites contract v0.2, the one versioned header `runtime/sl_contract.h`; no new structure-size test |
+| SL-005 | Reconciled with a cross-reference map |
+| SL-006 | Photography freeze re-recorded for exactly the `9fed738` files and the NR stage; state/roadmap updated |
+| SL-015, SL-016 | CONFIRMED by reproducers, fixed, controlled |
+| SL-017, SL-018 | Open: the one-row in-flight window stays documented (R-33); no full field inventory yet |
+| SL-019, SL-008–SL-013 | BLOCKED, unchanged; every missing service and hook is listed in `docs/EMBEDDED_ARCHITECTURE.md` §5 |
+| SL-022 | Allocator churn and boundary tests pass on the consolidated tree |
+| SL-023 | Code, closure, product state, emulator state, harness and job arenas reported separately |
+| SL-026 | Fail-closed storage preserved and now gated in the executable (A1/A4) with a behavioural control |
+| SL-027–SL-033 | Open; concurrent storage stays withheld, the arbiter runs only in the sequential A7 context |
+| SL-034 | Canonical offline build from the accepted baseline; harness, emulator and product separated; semihosting and host-libc dependencies enumerated (R-41) |
+| SL-035 | Open; the host-alpha records are untouched on this branch |
+| SL-036 | Unchanged; 12-bit 30D fixtures only |
+| SL-037 | Resolved: tracked LF normalization; this Windows `autocrlf=true` worktree builds with no workaround |
+| SL-038 | Behavioural mutants must compile and hit the named gate line, or crash |
+| SL-014, SL-039 | FIR records regenerated, release still withheld; ARM records `deployable_firmware: false` |
+| SL-002, SL-020, SL-021, SL-024, SL-025, SL-042–SL-046 | Not addressed here |
+
+### Self-review: embedded alpha architecture (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new hardware assumption; services absent on a camera are listed as unavailable, not modelled as present. |
+| 2 | Identities and addresses traced | **Pass.** No address added; the five RE checks re-derive every constant the product uses. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** Arena peaks, image sizes and the closure are measured; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; the Canon files were read, never written; nothing touched a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code end to end over labelled emulations; every new gate has a failing control, including behavioural mutants. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` (and existing `[RE]`); no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-41 (host stdio in the frozen engine's closure), R-24/R-28 (no granted memory; 305 KB
+per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40
+(no loader; FIR withheld).
+

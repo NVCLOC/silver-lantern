@@ -34,7 +34,7 @@
  *            SL_ALLOC_NONE and 0 bytes.  No reserve exists in normal operation today and
  *            Canon's heap occupancy is unmeasured (docs/MEMORY_ARCHITECTURE.md); the 64 KB
  *            figure used by the emulator is a test reserve, and the runtime's measured
- *            requirement is 205,120 B of arenas for a 3596-sample CR2 job (R-24, R-28).
+ *            requirement is 305,496 B of arenas for a 3596-sample CR2 job on host (R-24, R-28).
  *
  * What is explicitly disabled (the services may exist; the adapter never calls them):
  *

@@ -183,7 +183,7 @@ uniform palette and forced chroma).
 - **RAM budget.** No measured on-camera reserve exists, so the real adapter reports 0
   bytes / `SL_ALLOC_NONE` and the runtime refuses to start (`SL_ERR_NOMEM`). The emulated
   64 KB is a labelled test reserve, not a camera budget: the runtime's measured peak is
-  205,120 B at the 3596-sample CR2 width (430,224 B at the largest accepted image), so the
+  305,496 B at the 3596-sample CR2 width since 9fed738 (205,120 B before it), so the
   emulated reserve cannot host one (`docs/MEMORY_ARCHITECTURE.md` §5, R-28).
 - **Storage.** Still none in any SL context (R-23). The adapter serves the normal-operation
   FIO interface when a service supplies it, but no SL context runs alongside the main
