@@ -73,6 +73,19 @@ engine ARM cross-compile OK; `cf_startup_check` PASS 4/4, `cf_readonly_check` PA
 negative controls rejected, `test_sl_input_fir` 17/17 rejected. No camera access, no deploy.
 Prior volatile-coexistence/platform state remains as below.
 
+**2026-12-01, embedded alpha integration build `[SRC]` `[HOST]` `[EMU]`, offline executable
+only:** the portable runtime, the EOS 30D v0.2 adapter, the portable GUI, the hardware-tested
+MPU key decoder and the emulated service body now link as one acceptance target
+(`runtime/alpha_integration.c`; `make -C runtime alpha`, `alpha-arm`, `alpha-symbols`).
+`tools/alpha_integration.py` runs eight gates: provenance; a 20-module inventory; a 35-file
+photography freeze; the seven-entry service boundary (emulated body only, camera body absent,
+15/15 contract entries set); a persistence-free source scan; the host target (48 checks); the
+armv5te target under qemu-arm (48 checks); and the symbol surface (fully resolved, contract/
+libc only). Result: PASS, 48/48 on both architectures. Photography is frozen
+(`docs/PHOTOGRAPHY_FREEZE.sha256`). The target contains no FIR, bootflag, flash or card write
+path and is not an installer. No camera claim. Details: `docs/ALPHA_INTEGRATION.md`,
+`VERIFICATION.md`.
+
 **2026-11-30, volatile coexistence: cause of the failed runtime transitions established `[RE]`
 `[EMU]`.** A firmware update is an MPU-supervised session: the menu sends `{0x61,0}`, the main CPU
 saves settings and resets itself by watchdog, and Canon's code ends the session only by an MPU
@@ -179,6 +192,11 @@ exposure, and low-light remain the primary objectives.
 - [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started
       inside the MPU's open update session (`docs/VOLATILE_COEXISTENCE.md` §3). No warm restart
       or other handover is to be re-run: Canon defines no session resume (R-14, R-20).
+- [x] Establish the offline embedded alpha integration target and gate runner
+      (`runtime/Makefile` `alpha`/`alpha-arm`/`alpha-symbols`, `tools/alpha_integration.py`,
+      `docs/ALPHA_INTEGRATION.md`); photography frozen.
+- [ ] Replace the emulated 30D service body with a camera-side implementation and measure the
+      on-camera RAM/code/stack context. Blocked by a loader context and M4 (R-24).
 - [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record
       whether the camera powers off without a battery pull (`docs/VOLATILE_COEXISTENCE.md` §8).
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
@@ -204,6 +222,9 @@ exposure, and low-light remain the primary objectives.
   (`docs/CF_STARTUP_LOADING.md`, R-18).
 - Genuine RAW fixture tests were not run in this consolidation: no `.CR2` fixture was present in
   the accessible artifacts/workspace paths; engine tests skip those cases when `SL_TEST_CR2` is unset.
+- The embedded alpha integration target is an **offline executable**, not a persistent firmware
+  installer: it writes no FIR/BIN, bootflag, flash or card. Its only camera service body is the
+  explicitly labelled emulator; no camera-side service implementation exists.
 - Useful branch work not fully merged into this consolidation is tracked, not silently discarded:
   `test/lj92-restart-stuffing-boundary` (restart/FF00 stuffing buffer-boundary regression tests)
   has run.c base divergence vs integrated engine; `audit/bounded-raw-56f4d91` and
