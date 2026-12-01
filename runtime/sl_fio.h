@@ -28,9 +28,15 @@
  *   - Accepted names are 1..SL_FIO_NAME_MAX-1 bytes of [A-Za-z0-9._-], not starting with
  *     '.'. '/', '\\', ':' and control/space bytes are refused, so no traversal and no drive
  *     or directory syntax reaches the service.
- *   - Every handle belongs to the caller that opened it: close releases it, a failed close
- *     releases it too (the service state is unknown, and the SL handle is not reused), and
- *     shutdown refuses while a handle is live so a leak is surfaced instead of hidden.
+ *   - Every handle belongs to the caller that opened it: close releases it, and a failed
+ *     close *retains* it unless the service reports the handle already gone (SL_ERR_NOT_FOUND
+ *     or SL_ERR_INVALID_ARG). The service's error mapping is untraced (R-30), so an uncertain
+ *     failure keeps SL's ownership and allows one retry: a leak is bounded and visible, while
+ *     a double close of a reused Canon fd could close another caller's handle (SL-031).
+ *     Shutdown refuses while a handle is live so a leak is surfaced instead of hidden.
+ *   - SL_FILE_CREATE_EXCL is create-if-absent and uses the optional `create_excl` service.
+ *     When the service has none the mode is refused (SL_ERR_UNSUPPORTED); this adapter never
+ *     emulates it with exists+create, which would truncate a file another writer just made.
  *   - Reads and writes are bounded to SL_FIO_MAX_IO bytes per service call; short reads and
  *     short writes are legal (v0.2 S6.4) and callers loop. out_read is 0 on any failed read;
  *     out_written reports the bytes that landed even when a write then fails (FIO_WriteFile
@@ -64,13 +70,16 @@
 typedef enum { SL_FIO_SEEK_SET = 0, SL_FIO_SEEK_CUR = 1, SL_FIO_SEEK_END = 2 } SlFioWhence;
 
 /* The eight evidenced wrappers, plus the root the SL namespace maps into. A service the
- * context lacks is passed as NULL and adapter init fails: a partial filesystem is not one. */
+ * context lacks is passed as NULL and adapter init fails: a partial filesystem is not one.
+ * `create_excl` is the one optional wrapper: create-if-absent, atomic in the service. A
+ * platform without it simply does not advertise SL_CAP_FILE_CREATE_EXCL. */
 typedef struct {
     void *ctx;
     const char *root;          /* "A:/SL/": absolute, slash-terminated, below the card root */
 
     sl_status_t (*open)(void *ctx, const char *path, int32_t *out_fd);   /* FIO_OpenFile, read */
     sl_status_t (*create)(void *ctx, const char *path, int32_t *out_fd); /* FIO_CreateFile */
+    sl_status_t (*create_excl)(void *ctx, const char *path, int32_t *out_fd); /* optional */
     sl_status_t (*read)(void *ctx, int32_t fd, void *buf, size_t len, size_t *out_read);
     sl_status_t (*write)(void *ctx, int32_t fd, const void *buf, size_t len, size_t *out_written);
     sl_status_t (*seek)(void *ctx, int32_t fd, int32_t offset, int whence, uint32_t *out_pos);
@@ -95,6 +104,8 @@ typedef struct {
 
     /* service calls made, by wrapper */
     unsigned long opens, creates, closes, reads, writes, seeks, sizes, removes;
+    unsigned long excl_creates;          /* creates issued as create-if-absent */
+    unsigned long close_retained;        /* failed closes that kept the handle (retry allowed) */
     /* calls refused before any service call (bad name, bad handle, unsupported mode) */
     unsigned long rejects, unsupported;
     unsigned long io_errors;

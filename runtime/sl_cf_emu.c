@@ -160,6 +160,32 @@ static sl_status_t emu_create(void *ctx, const char *path, int32_t *out_fd) {
     return SL_OK;
 }
 
+/* Create-if-absent: an existing file is never truncated (SL-029). */
+static sl_status_t emu_create_excl(void *ctx, const char *path, int32_t *out_fd) {
+    sl_cf_emu_t *e = (sl_cf_emu_t *)ctx;
+    int idx, slot;
+    if (!e || !out_fd) return SL_ERR_INVALID_ARG;
+    *out_fd = -1;
+    if (!e->card) return SL_ERR_IO;
+    if (card_taken(e)) return SL_ERR_BUSY;
+    if (!path_ok(path)) return SL_ERR_INVALID_ARG;
+    if (find_file(e, path) >= 0) { e->creates++; return SL_ERR_EXISTS; }
+    idx = file_alloc(e);
+    if (idx < 0) { e->creates++; return SL_ERR_NO_SPACE; }
+    memset(&e->files[idx], 0, sizeof(e->files[idx]));
+    e->files[idx].used = 1;
+    e->files[idx].first = e->files[idx].last = -1;
+    memcpy(e->files[idx].path, path, strlen(path) + 1);
+    if ((slot = handle_alloc(e, idx, 1)) < 0) {
+        e->files[idx].used = 0;
+        e->creates++;
+        return SL_ERR_BUSY;
+    }
+    e->creates++;
+    *out_fd = slot;
+    return SL_OK;
+}
+
 static sl_status_t emu_read(void *ctx, int32_t fd, void *buf, size_t len, size_t *out_read) {
     sl_cf_emu_t *e = (sl_cf_emu_t *)ctx;
     sl_cf_handle_t *h;
@@ -354,6 +380,7 @@ sl_fio_services_t sl_cf_emu_services(sl_cf_emu_t *e) {
     s.root = e ? e->root : NULL;
     s.open = emu_open;
     s.create = emu_create;
+    s.create_excl = emu_create_excl;
     s.read = emu_read;
     s.write = emu_write;
     s.seek = emu_seek;

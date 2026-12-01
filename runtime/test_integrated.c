@@ -265,7 +265,7 @@ static void w_caps(void *c, SlCapabilitySet *out) {
     w->adpf.get_capabilities(w->adpf.ctx, out);
     if (!out || out->struct_size < sizeof(*out)) return;
     out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC;
-    out->storage_flags |= SL_STORAGE_FS_MOUNTED | SL_STORAGE_WRITE_SAFE;
+    out->storage_flags |= SL_STORAGE_FS_MOUNTED | SL_STORAGE_NAMESPACE_SAFE;
     out->max_path_bytes = MEMFS_NAME_MAX;
 }
 
@@ -456,8 +456,10 @@ static void test_wiring(void) {
         W.cx.pf.get_capabilities(W.cx.pf.ctx, &c);
         CHECK(c.display_width == 320 && c.display_height == 240);
         CHECK((c.flags & (SL_CAP_DISPLAY | SL_CAP_INPUT)) == (SL_CAP_DISPLAY | SL_CAP_INPUT));
-        CHECK((c.flags & (SL_CAP_FILE_READ | SL_CAP_FILE_WRITE)) == 0);  /* withheld, R-29 */
-        CHECK((c.storage_flags & (SL_STORAGE_FS_MOUNTED | SL_STORAGE_WRITE_SAFE)) == 0);
+        CHECK((c.flags & (SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_CREATE_EXCL)) == 0);
+        CHECK((c.storage_flags & (SL_STORAGE_FS_MOUNTED | SL_STORAGE_NAMESPACE_SAFE |
+                                  SL_STORAGE_CAPTURE_ARBITRATED | SL_STORAGE_EXCLUSIVE_CREATE |
+                                  SL_STORAGE_DURABLE_SYNC | SL_STORAGE_ATOMIC_RENAME)) == 0);
         CHECK(c.max_path_bytes == 0);
         CHECK(c.ram_budget_bytes == SL_30D_EMU_RESERVE_MAX);
         CHECK(c.has_live_view == 0 && (c.flags & SL_CAP_RAW_CAPTURE) == 0);

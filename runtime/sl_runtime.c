@@ -88,10 +88,18 @@ static int platform_complete(const sl_platform_t *pf) {
            pf->file_read_at && pf->file_sync && pf->file_exists && pf->file_remove && pf->log;
 }
 
+/* Reading needs the file read capability and a mounted filesystem. Writing needs the write
+ * capability and a namespace confined to the SL root; concurrency and durability are separate
+ * properties (SL-030) and are not folded into this test. Creating an output additionally needs
+ * atomic create-if-absent, checked where the output is opened (SL-029). */
 static int storage_ok(const sl_runtime_t *rt, int write) {
     uint32_t caps = SL_CAP_FILE_READ | (write ? SL_CAP_FILE_WRITE : 0u);
-    uint32_t fs = SL_STORAGE_FS_MOUNTED | (write ? SL_STORAGE_WRITE_SAFE : 0u);
+    uint32_t fs = SL_STORAGE_FS_MOUNTED | (write ? SL_STORAGE_NAMESPACE_SAFE : 0u);
     return (rt->caps.flags & caps) == caps && (rt->caps.storage_flags & fs) == fs;
+}
+
+static int output_create_ok(const sl_runtime_t *rt) {
+    return storage_ok(rt, 1) && (rt->caps.flags & SL_CAP_FILE_CREATE_EXCL) != 0;
 }
 
 static int valid_name(const sl_runtime_t *rt, const char *name) {
@@ -148,6 +156,14 @@ static sl_status_t write_full(sl_runtime_t *rt, sl_file_t fd, const uint8_t *buf
 
 /* ---- configuration (v0.2 S7: dual slot, checksum-validated, defaults on any failure) ---- */
 
+/* A close that failed but kept the handle is retryable. OK and UNTRUSTED mean the platform
+ * released it: UNTRUSTED is a released output whose bytes may have raced (SL-027), and
+ * INVALID_ARG means it no longer owns the handle (spent), so the runtime must not hold the
+ * slot forever. */
+static int close_done(sl_status_t st) {
+    return st == SL_OK || st == SL_ERR_UNTRUSTED || st == SL_ERR_INVALID_ARG;
+}
+
 static int active_profile(const sl_runtime_t *rt) {
     return sl_rt_profile_file(rt->cfg.profile_index) ? rt->cfg.profile_index : 0;
 }
@@ -180,18 +196,37 @@ static sl_status_t config_save(sl_runtime_t *rt) {
     int slot, n;
     sl_file_t fd;
     sl_status_t st, cst;
-    if (!rt->cfg_dirty) return SL_OK;
+    if (!rt->cfg_dirty && !rt->cfg_pending && rt->cfg_fd < 0) return SL_OK;
     if (!storage_ok(rt, 1)) { logf_(rt, "configuration not saved: storage unavailable"); return SL_ERR_UNSUPPORTED; }
+    if (rt->cfg_pending) {                    /* resume the same record, never a new sequence */
+        slot = rt->cfg_pending_slot;
+    } else {
+        slot = rt->cfg_slot == 0 ? 1 : 0;     /* never overwrite the slot holding the live config */
+        rt->cfg_pending_seq = rt->cfg.sequence + 1;
+        rt->cfg_pending_slot = slot;
+        rt->cfg_pending = 1;
+    }
+    /* A retained handle from a previous attempt is closed first; until that succeeds nothing
+     * else is opened, so the slot cannot be truncated under a handle we still own (SL-031). */
+    if (rt->cfg_fd >= 0) {
+        st = pf->file_close(pf->ctx, rt->cfg_fd);
+        if (!close_done(st)) return st;
+        rt->cfg_fd = -1;
+        if (st != SL_OK) return st;           /* released, but the save still has to be retried */
+    }
     c = rt->cfg;
-    c.sequence++;
-    slot = rt->cfg_slot == 0 ? 1 : 0;   /* never overwrite the slot holding the live config */
+    c.sequence = rt->cfg_pending_seq;
     n = sl_config_serialize(&c, rt->scratch, SL_CONFIG_MAX_BYTES);
     if (n <= 0) return SL_ERR_CORRUPT;
     fd = pf->file_open(pf->ctx, CFG_SLOT[slot], SL_FILE_WRITE);
-    if (fd < 0) return fd;
+    if (fd < 0) return fd;                    /* nothing retained, the record is still pending */
     st = write_full(rt, fd, rt->scratch, (size_t)n);
     if (st == SL_OK && (rt->caps.flags & SL_CAP_FILE_SYNC)) st = pf->file_sync(pf->ctx, fd);
     cst = pf->file_close(pf->ctx, fd);
+    if (!close_done(cst)) {                   /* retained: retry the close before anything new */
+        rt->cfg_fd = fd;
+        return cst;
+    }
     if (st == SL_OK) st = cst;
     if (st != SL_OK) {
         logf_(rt, "config save to %s failed (%d); previous slot kept", CFG_SLOT[slot], (int)st);
@@ -201,6 +236,7 @@ static sl_status_t config_save(sl_runtime_t *rt) {
     rt->cfg = c;
     rt->cfg_slot = slot;
     rt->cfg_dirty = 0;
+    rt->cfg_pending = 0;
     return SL_OK;
 }
 
@@ -344,25 +380,66 @@ static int stream_emit_jpeg(int y, const unsigned char *rgb, int width, void *us
     return sl_jpeg_ok(rt->job.enc) ? 0 : -1;
 }
 
-static void job_finish(sl_runtime_t *rt, sl_status_t st) {
+/* Teardown of the current job, resumable: every handle and the output name stay owned until the
+ * platform confirms the close (and, for a failed or untrusted job, the removal). Returns SL_OK
+ * when the job is fully released, the blocking status otherwise. Called again on a later step. */
+static sl_status_t job_cleanup(sl_runtime_t *rt) {
     const sl_platform_t *pf = rt->pf;
     sl_rt_job_t *job = &rt->job;
-    if (job->in >= 0) pf->file_close(pf->ctx, job->in);
-    if (job->out >= 0) {
-        sl_status_t cst = pf->file_close(pf->ctx, job->out);
-        if (st == SL_OK) st = cst;
+    sl_status_t st;
+    if (!job->cleanup) return SL_OK;
+    if (job->in >= 0) {
+        st = pf->file_close(pf->ctx, job->in);
+        if (!close_done(st)) return st;          /* retained: retry, never forget the handle */
+        job->in = -1;
     }
-    if (st != SL_OK && job->out_opened) pf->file_remove(pf->ctx, job->req.out);  /* no partial JPEG */
+    if (job->out >= 0) {
+        st = pf->file_close(pf->ctx, job->out);
+        if (!close_done(st)) return st;
+        job->out = -1;
+        /* A close that reports the output untrustworthy after releasing it (a raced write,
+         * SL-027) turns a "successful" job into a failed one. */
+        if (st != SL_OK && job->result == SL_OK) job->result = st;
+    }
+    if (job->out_opened && job->result != SL_OK) {
+        st = pf->file_remove(pf->ctx, job->req.out);   /* no partial or failed JPEG */
+        if (st != SL_OK && st != SL_ERR_NOT_FOUND) return st;
+    }
+    job->out_opened = 0;
+    job->cleanup = 0;
+    job->active = 0;
+    job->enc = NULL;
+    job->stream = NULL;
+    job->dn = NULL;
+    job->film = NULL;
+    job->profile = NULL;
+    job->row = NULL;
+    rt->last_job_id = job->req.id;
+    rt->last_job_status = job->result;
+    if (job->result == SL_OK)
+        snprintf(rt->gui->status, sizeof(rt->gui->status), "Developed %s", job->req.out);
+    else
+        snprintf(rt->gui->status, sizeof(rt->gui->status), "Job %d failed (%d)", job->req.id,
+                 (int)job->result);
+    logf_(rt, "job %d %s -> %s: %d", job->req.id, job->req.in, job->req.out, (int)job->result);
+    rt->redraw = 1;
+    return SL_OK;
+}
+
+/* Start the teardown. The outcome is recorded now; the resources are released on this or a
+ * later step. A platform that cannot close/remove yet (Canon owns the card) leaves the job in
+ * cleanup, so sl_rt_idle() stays 0 and no new job can start. */
+static sl_status_t job_finish(sl_runtime_t *rt, sl_status_t st) {
+    const sl_platform_t *pf = rt->pf;
+    sl_rt_job_t *job = &rt->job;
     if (rt->job_aux.base) pf->arena_release(pf->ctx, &rt->job_aux);
     if (rt->job_mem.base) pf->arena_release(pf->ctx, &rt->job_mem);
+    job->active = 0;
+    job->result = st;
+    job->cleanup = 1;
     rt->last_job_id = job->req.id;
     rt->last_job_status = st;
-    if (st == SL_OK) snprintf(rt->gui->status, sizeof(rt->gui->status), "Developed %s", job->req.out);
-    else snprintf(rt->gui->status, sizeof(rt->gui->status), "Job %d failed (%d)", job->req.id, (int)st);
-    logf_(rt, "job %d %s -> %s: %d", job->req.id, job->req.in, job->req.out, (int)st);
-    memset(job, 0, sizeof(*job));
-    job->in = job->out = -1;
-    rt->redraw = 1;
+    return job_cleanup(rt);
 }
 
 /* Base recipe (custom, or the selected profile file) + the configured develop settings. */
@@ -461,11 +538,10 @@ static sl_status_t job_start(sl_runtime_t *rt) {
         if (!job->dn) return SL_ERR_NOMEM;
     }
 
-    st = pf->file_exists(pf->ctx, job->req.out);
-    if (st == SL_OK) return SL_ERR_EXISTS;   /* never overwrite */
-    if (st != SL_ERR_NOT_FOUND) return st;
-    job->out = pf->file_open(pf->ctx, job->req.out, SL_FILE_WRITE);
-    if (job->out < 0) return job->out;
+    st = output_create_ok(rt) ? SL_OK : SL_ERR_UNSUPPORTED;
+    if (st != SL_OK) return st;                       /* no atomic create-if-absent (SL-029) */
+    job->out = pf->file_open(pf->ctx, job->req.out, SL_FILE_CREATE_EXCL);
+    if (job->out < 0) return job->out;                /* SL_ERR_EXISTS never overwrites */
     job->out_opened = 1;
     job->enc = sl_jpeg_begin_sink(enc_mem, enc_bytes, jpeg_sink, rt, w, h, SL_RT_JPEG_QUALITY);
     if (!job->enc) return job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
@@ -496,8 +572,9 @@ static void job_step(sl_runtime_t *rt) {
     sl_rt_job_t *job = &rt->job;
     sl_status_t st = SL_OK;
     if (!job->active) {
+        if (job->cleanup) { (void)job_cleanup(rt); return; }   /* finish the interrupted job first */
         if (rt->q_count == 0) return;
-        if ((st = job_start(rt)) != SL_OK) { job_finish(rt, st); return; }
+        if ((st = job_start(rt)) != SL_OK) { (void)job_finish(rt, st); return; }
     }
     for (int k = 0; k < SL_RT_ROWS_PER_STEP && job->y < job->h; k++) {
         uint8_t *p = job->row;
@@ -528,7 +605,7 @@ static void job_step(sl_runtime_t *rt) {
         if (st == SL_OK && !sl_jpeg_end(job->enc))
             st = job->io_err != SL_OK ? job->io_err : SL_ERR_IO;
     }
-    if (st != SL_OK || job->y == job->h) job_finish(rt, st);
+    if (st != SL_OK || job->y == job->h) (void)job_finish(rt, st);
 }
 
 /* ---- lifecycle ---- */
@@ -540,6 +617,7 @@ sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf) {
     if (!rt) return SL_ERR_INVALID_ARG;
     memset(rt, 0, sizeof(*rt));
     rt->cfg_slot = -1;
+    rt->cfg_fd = -1;
     rt->job.in = rt->job.out = -1;
     if (!platform_complete(pf)) return SL_ERR_INVALID_ARG;
     rt->pf = pf;
@@ -633,7 +711,7 @@ sl_status_t sl_rt_step(sl_runtime_t *rt) {
 int sl_rt_submit_develop(sl_runtime_t *rt, const char *in_name, const char *out_name) {
     sl_rt_req_t *r;
     if (!rt || !rt->running) return SL_ERR_INVALID_ARG;
-    if (!storage_ok(rt, 1)) return SL_ERR_UNSUPPORTED;
+    if (!output_create_ok(rt)) return SL_ERR_UNSUPPORTED;   /* no atomic create-if-absent */
     if (!valid_name(rt, in_name) || !valid_name(rt, out_name)) return SL_ERR_INVALID_ARG;
     if (rt->q_count == SL_RT_QUEUE) return SL_ERR_BUSY;
     r = &rt->queue[(rt->q_head + rt->q_count) % SL_RT_QUEUE];
@@ -645,15 +723,21 @@ int sl_rt_submit_develop(sl_runtime_t *rt, const char *in_name, const char *out_
 }
 
 int sl_rt_idle(const sl_runtime_t *rt) {
-    return !rt || (!rt->job.active && rt->q_count == 0);
+    return !rt || (!rt->job.active && !rt->job.cleanup && rt->q_count == 0);
 }
 
 sl_status_t sl_rt_shutdown(sl_runtime_t *rt) {
     sl_status_t st;
     if (!rt || !rt->running) return SL_OK;
-    if (rt->job.active) job_finish(rt, SL_ERR_BUSY);   /* aborted: partial output removed */
+    if (rt->job.active) (void)job_finish(rt, SL_ERR_BUSY);   /* aborted: partial output removed */
+    if (rt->job.cleanup) {
+        st = job_cleanup(rt);
+        if (st != SL_OK) return st;                 /* retained: keep running, retry later */
+        if (rt->job.cleanup) return SL_ERR_BUSY;
+    }
     rt->q_count = 0;
     st = config_save(rt);
+    if (rt->cfg_fd >= 0) return st != SL_OK ? st : SL_ERR_BUSY;  /* retained: retry the close */
     rt->pf->arena_release(rt->pf->ctx, &rt->session);
     rt->gui = NULL;
     rt->disp_row = rt->scratch = NULL;

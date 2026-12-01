@@ -216,8 +216,10 @@ sl_status_t sl_30d_shutdown(sl_30d_t *a);
 /* Canon's capture path: 1 when a shot starts, 0 when the last image is recorded.  This is the
  * storage arbitration signal (sl_store.h): while it is 1 the adapter makes no card call and
  * SL's writes are queued; clearing it lets the next file call drain them.  O(1) and safe in
- * Canon task context; it is an integration point, not a proven hook (R-32).  No-op when the
- * adapter is stopped or has no mounted filesystem. */
-void sl_30d_capture_signal(sl_30d_t *a, int active);
+ * Canon task context; it is an integration point, not a proven hook (R-32).  Returns 1 when a
+ * card call was in flight at the moment of the signal (exclusion could not be guaranteed, and
+ * that write handle's close reports SL_ERR_IO); 0 otherwise, including when the adapter is
+ * stopped or has no mounted filesystem. */
+int sl_30d_capture_signal(sl_30d_t *a, int active);
 
 #endif /* SL_30D_H */

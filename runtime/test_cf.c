@@ -433,8 +433,10 @@ static void test_adapter_storage(void) {
     c = caps();
     CHECK(c.flags & (SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK | SL_CAP_FILE_READ_AT));
     CHECK((c.flags & SL_CAP_FILE_SYNC) == 0);         /* the interface has no sync */
+    CHECK((c.flags & SL_CAP_FILE_CREATE_EXCL) != 0);  /* the emulated service creates atomically */
     CHECK(c.storage_flags == (SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
-                              SL_STORAGE_WRITE_SAFE));
+                              SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED |
+                              SL_STORAGE_EXCLUSIVE_CREATE));
     CHECK((c.storage_flags & (SL_STORAGE_UPDATER_CONTEXT | SL_STORAGE_ATOMIC_RENAME)) == 0);
     CHECK(c.has_cf == 1 && c.max_path_bytes == SL_FIO_NAME_MAX);
 
@@ -854,7 +856,11 @@ static void test_store_interrupt(void) {
 
     capture_off();
     CHECK(sl_store_drain(&store) == SL_OK && sl_store_pending_bytes(&store) == 0);
-    CHECK(sl_store_file_close(&store, fd) == SL_OK);
+    /* The shot was signalled inside the first chunk's service call, so that write could have
+     * interleaved with Canon's: the handle closes but reports the output untrustworthy. */
+    CHECK(store.exclusion_lost == 1 && store.suspect[fd] == 1);
+    CHECK(sl_store_file_close(&store, fd) == SL_ERR_UNTRUSTED);
+    CHECK(sl_store_files_live(&store) == 0);
     CHECK(sl_cf_emu_get(&cf, "A:/SL/MID.BIN", out, sizeof(out), &got) == SL_OK && got == 3072);
     CHECK(memcmp(out, a, sizeof(a)) == 0);
     CHECK(memcmp(out + sizeof(a), b, sizeof(b)) == 0);
@@ -923,6 +929,336 @@ static void test_store_ownership(void) {
     CHECK(sl_store_shutdown(&store) == SL_OK);
 }
 
+/* ---- SL-026..SL-033: storage defects, reproduced over the emulated services ---- */
+
+/* A service table wrapped for one test. `wrapped` keeps the untouched emulator calls. */
+static sl_fio_services_t wrapped;
+static long g_capture_at = -1;         /* cf.written threshold that starts a shot */
+static int g_race_create;              /* 1: a competitor creates the output first */
+static int g_close_fail_once;          /* 1: the next service close fails, fd retained */
+static int g_signal_in_write;          /* 1: the capture signal arrives inside the next write */
+static int g_handshake;                /* what sl_store_set_capture reported */
+
+/* Bind the adapter to a service table derived from the emulator, then expose its platform. */
+static void mount_wrapped(const sl_fio_services_t *svc) {
+    sl_30d_services_t s;
+    sl_30d_emu_init(&emu);
+    s = sl_30d_emu_services(&emu);
+    s.fio = *svc;
+    memset(&ad, 0, sizeof(ad));
+    if (sl_30d_init(&ad, &s) != SL_OK) {
+        printf("adapter init failed\n");
+        exit(2);
+    }
+    pf = sl_30d_platform(&ad);
+}
+
+/* A shot starts while SL is inside a service write: the adapter's signal is delivered from
+ * inside the call, exactly the preemption the model permits. */
+static sl_status_t w_capture_write(void *ctx, int32_t fd, const void *buf, size_t len, size_t *out) {
+    sl_status_t st = wrapped.write(ctx, fd, buf, len, out);
+    if (st == SL_OK && g_capture_at >= 0 && cf.written >= (uint32_t)g_capture_at) {
+        g_capture_at = -1;
+        sl_30d_capture_signal(&ad, 1);
+    }
+    return st;
+}
+
+/* The same signal, delivered from inside a store-level write, to observe the handshake. */
+static sl_status_t w_signal_write(void *ctx, int32_t fd, const void *buf, size_t len, size_t *out) {
+    sl_status_t st = wrapped.write(ctx, fd, buf, len, out);
+    if (g_signal_in_write) {
+        g_signal_in_write = 0;
+        g_handshake = sl_store_set_capture(&store, 1);
+    }
+    return st;
+}
+
+/* Another creator wins at the instant the runtime asks for create-if-absent. */
+static sl_status_t w_race_excl(void *ctx, const char *path, int32_t *out_fd) {
+    if (g_race_create && strcmp(path, "A:/SL/RACE.JPG") == 0) {
+        g_race_create = 0;
+        (void)sl_cf_emu_put(&cf, path, "COMPETITOR", 10);
+    }
+    return wrapped.create_excl(ctx, path, out_fd);
+}
+
+/* The service reports a close failure but keeps its fd open (an untraced mapping). */
+static sl_status_t w_close_once(void *ctx, int32_t fd) {
+    if (g_close_fail_once) {
+        g_close_fail_once = 0;
+        return SL_ERR_IO;
+    }
+    return wrapped.close(ctx, fd);
+}
+
+static void test_repro_interrupted_job(void) {
+    static uint8_t ppm[256];
+    sl_fio_services_t svc;
+    size_t ppm_len;
+    int id, steps = 0;
+
+    card_new(2048);
+    load_profiles();
+    ppm_len = make_ppm(ppm, 8, 6);
+    CHECK(sl_cf_emu_put(&cf, "A:/SL/IN.PPM", ppm, ppm_len) == SL_OK);
+    wrapped = sl_cf_emu_services(&cf);
+    svc = wrapped;
+    svc.write = w_capture_write;
+    mount_wrapped(&svc);
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+
+    g_capture_at = (long)cf.written + 1;      /* the shot starts inside the first output write */
+    id = sl_rt_submit_develop(&rt, "IN.PPM", "RACE.JPG");
+    CHECK(id > 0);
+    while (steps++ < 100000 && !sl_rt_idle(&rt)) (void)sl_rt_step(&rt);
+
+    printf("  interrupted job: idle=%d live=%d pending=%lu last=%d\n",
+           sl_rt_idle(&rt), sl_store_files_live(&ad.store),
+           (unsigned long)sl_store_pending_bytes(&ad.store), (int)rt.last_job_status);
+    /* The job cannot be called finished while its handles and buffered bytes are still
+     * owned: the runtime must keep the teardown pending and keep running. */
+    CHECK(!sl_rt_idle(&rt));
+    CHECK(sl_store_files_live(&ad.store) == 2);       /* input and output both retained */
+    CHECK(sl_rt_shutdown(&rt) == SL_ERR_BUSY && rt.running);
+
+    /* Canon finishes: the retained handle is closed, the untrusted output removed. */
+    sl_30d_capture_signal(&ad, 0);
+    steps = 0;
+    while (steps++ < 100000 && !sl_rt_idle(&rt)) (void)sl_rt_step(&rt);
+    CHECK(sl_rt_idle(&rt));
+    CHECK(sl_store_files_live(&ad.store) == 0 && sl_store_pending_bytes(&ad.store) == 0);
+    CHECK(rt.last_job_status == SL_ERR_UNTRUSTED);  /* a raced write is never reported as success */
+    CHECK(sl_cf_emu_size(&cf, "A:/SL/RACE.JPG") == -1);
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+    CHECK(sl_cf_emu_open_handles(&cf) == 0);
+}
+
+static void test_repro_output_race(void) {
+    static uint8_t ppm[256];
+    sl_fio_services_t svc;
+    size_t ppm_len, n = 0;
+    uint8_t got[32];
+
+    card_new(2048);
+    load_profiles();
+    ppm_len = make_ppm(ppm, 8, 6);
+    CHECK(sl_cf_emu_put(&cf, "A:/SL/IN.PPM", ppm, ppm_len) == SL_OK);
+    wrapped = sl_cf_emu_services(&cf);
+    svc = wrapped;
+    svc.create_excl = w_race_excl;
+    mount_wrapped(&svc);
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+
+    g_race_create = 1;
+    CHECK(develop("IN.PPM", "RACE.JPG") == SL_ERR_EXISTS);   /* never overwrite the winner */
+    CHECK(rt.last_job_status == SL_ERR_EXISTS);
+    CHECK(sl_cf_emu_get(&cf, "A:/SL/RACE.JPG", got, sizeof(got), &n) == SL_OK);
+    CHECK(n == 10 && memcmp(got, "COMPETITOR", 10) == 0);
+
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+    CHECK(sl_cf_emu_open_handles(&cf) == 0);
+}
+
+static void test_repro_close_retained(void) {
+    sl_fio_services_t svc;
+    sl_store_t s;
+    sl_file_t fd;
+    size_t n = 0;
+    uint8_t b[4] = {1, 2, 3, 4};
+
+    card_new(64);
+    wrapped = sl_cf_emu_services(&cf);
+    svc = wrapped;
+    svc.close = w_close_once;
+    memset(&fio, 0, sizeof(fio));
+    CHECK(sl_fio_init(&fio, &svc) == SL_OK);
+    memset(&s, 0, sizeof(s));
+    CHECK(sl_store_init(&s, &fio) == SL_OK);
+
+    fd = sl_store_file_open(&s, "OWN.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+    CHECK(sl_store_file_write(&s, fd, b, sizeof(b), &n) == SL_OK && n == sizeof(b));
+    g_close_fail_once = 1;
+    CHECK(sl_store_file_close(&s, fd) == SL_ERR_IO);
+    /* The service kept its fd; losing the SL handle would leak it with no way to retry. */
+    CHECK(sl_store_files_live(&s) == 1 && s.close_retained == 1 && s.fio->close_retained == 1);
+    CHECK(sl_cf_emu_open_handles(&cf) == 1);
+    CHECK(sl_store_shutdown(&s) == SL_ERR_BUSY);
+    CHECK(sl_store_file_close(&s, fd) == SL_OK);              /* retained and retried */
+    CHECK(sl_store_files_live(&s) == 0 && sl_cf_emu_open_handles(&cf) == 0);
+    CHECK(sl_store_shutdown(&s) == SL_OK);
+}
+
+/* SL-027: a capture signal inside a card call cannot be obeyed, so it must be reported and the
+ * handle's output treated as untrusted (close says SL_ERR_IO), not silently counted as clean. */
+static void test_store_handshake(void) {
+    sl_fio_services_t svc;
+    sl_store_t s;
+    sl_file_t fd;
+    size_t n = 0;
+    uint8_t b[64];
+
+    card_new(64);
+    wrapped = sl_cf_emu_services(&cf);
+    svc = wrapped;
+    svc.write = w_signal_write;
+    memset(&fio, 0, sizeof(fio));
+    CHECK(sl_fio_init(&fio, &svc) == SL_OK);
+    memset(&store, 0, sizeof(store));
+    CHECK(sl_store_init(&store, &fio) == SL_OK);
+    fd = sl_store_file_open(&store, "RACE.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+    fill(b, sizeof(b), 8);
+    g_signal_in_write = 1;
+    g_handshake = -1;
+    CHECK(sl_store_file_write(&store, fd, b, sizeof(b), &n) == SL_OK && n == sizeof(b));
+    CHECK(g_handshake == 1);                     /* exclusion was lost inside the call */
+    CHECK(store.exclusion_lost == 1 && store.suspect[fd] == 1);
+    CHECK(cf.blocked == 0);                      /* the bytes did land, which is the problem */
+    sl_store_set_capture(&store, 0);
+    CHECK(sl_store_file_close(&store, fd) == SL_ERR_UNTRUSTED);  /* closed, not trustworthy */
+    CHECK(sl_store_files_live(&store) == 0 && cf.blocked == 0);
+    CHECK(sl_store_shutdown(&store) == SL_OK);
+
+    /* A signal between calls is exact: the card is untouched. */
+    card_new(64);
+    memset(&fio, 0, sizeof(fio));
+    wrapped = sl_cf_emu_services(&cf);
+    CHECK(sl_fio_init(&fio, &wrapped) == SL_OK);
+    memset(&s, 0, sizeof(s));
+    CHECK(sl_store_init(&s, &fio) == SL_OK);
+    fd = sl_store_file_open(&s, "CALM.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0);
+    CHECK(sl_store_set_capture(&s, 1) == 0);
+    CHECK(sl_store_file_write(&s, fd, b, sizeof(b), &n) == SL_OK && n == sizeof(b));
+    CHECK(sl_store_pending_bytes(&s) == sizeof(b) && cf.writes == 0);
+    sl_store_set_capture(&s, 0);
+    CHECK(sl_store_drain(&s) == SL_OK);
+    CHECK(sl_store_file_close(&s, fd) == SL_OK);
+    CHECK(cf.blocked == 0);
+    CHECK(sl_store_shutdown(&s) == SL_OK);
+}
+
+/* The card is pulled immediately after SL creates its output: the first write cannot land. */
+static int g_card_on_create;
+static sl_status_t w_card_create(void *ctx, const char *path, int32_t *out_fd) {
+    sl_status_t st = wrapped.create_excl(ctx, path, out_fd);
+    if (st == SL_OK && g_card_on_create) {
+        g_card_on_create = 0;
+        cf.card = 0;
+    }
+    return st;
+}
+
+static void test_card_removal_cleanup(void) {
+    static uint8_t ppm[256];
+    sl_fio_services_t svc;
+    size_t ppm_len;
+    int id, steps = 0;
+
+    card_new(2048);
+    load_profiles();
+    ppm_len = make_ppm(ppm, 8, 6);
+    CHECK(sl_cf_emu_put(&cf, "A:/SL/IN.PPM", ppm, ppm_len) == SL_OK);
+    wrapped = sl_cf_emu_services(&cf);
+    svc = wrapped;
+    svc.create_excl = w_card_create;
+    mount_wrapped(&svc);
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+
+    g_card_on_create = 1;
+    id = sl_rt_submit_develop(&rt, "IN.PPM", "GONE.JPG");
+    CHECK(id > 0);
+    while (steps++ < 100000 && !sl_rt_idle(&rt)) (void)sl_rt_step(&rt);
+    printf("  card removed: idle=%d live=%d last=%d\n", sl_rt_idle(&rt),
+           sl_store_files_live(&ad.store), (int)rt.last_job_status);
+    CHECK(!sl_rt_idle(&rt));                          /* the partial output cannot be removed */
+    CHECK(sl_cf_emu_open_handles(&cf) == 0);          /* but no handle leaked */
+    CHECK(sl_rt_shutdown(&rt) == SL_ERR_IO && rt.running);
+
+    cf.card = 1;                                      /* the card is back */
+    CHECK(sl_cf_emu_size(&cf, "A:/SL/GONE.JPG") == 0);/* the partial output is still there */
+    steps = 0;
+    while (steps++ < 100000 && !sl_rt_idle(&rt)) (void)sl_rt_step(&rt);
+    CHECK(sl_rt_idle(&rt));
+    CHECK(sl_cf_emu_size(&cf, "A:/SL/GONE.JPG") == -1);
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+}
+
+/* SL-032: a save that cannot reach the media must leave the last valid slot intact. Three
+ * faults: Canon owns the card (no write at all), a torn write, and a close failure whose data
+ * may or may not have landed. No path may leave a corrupt configuration. */
+static void test_config_faults(void) {
+    uint8_t buf[SL_CONFIG_MAX_BYTES];
+    sl_config_t c;
+    size_t n = 0;
+
+    card_new(2048);
+    load_profiles();
+    mount();
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK);
+    rt.cfg.profile_index = 6;
+    rt.cfg_dirty = 1;
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);              /* slot A, sequence 1 */
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+
+    /* Canon is recording: the save must not open, queue or truncate anything. A save with no
+     * retained handle is abandoned at shutdown (its record is invalid, the live slot stands). */
+    mount();
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK && rt.cfg_slot == 0);
+    rt.cfg.profile_index = 7;
+    rt.cfg_dirty = 1;
+    sl_30d_capture_signal(&ad, 1);
+    CHECK(sl_rt_shutdown(&rt) == SL_ERR_BUSY);
+    CHECK(!rt.running && sl_store_pending_bytes(&ad.store) == 0);
+    CHECK(sl_cf_emu_size(&cf, "A:/SL/SLCFG.B") == -1);          /* nothing was written */
+    sl_30d_capture_signal(&ad, 0);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+
+    mount();
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK && rt.cfg_slot == 0 && rt.cfg.profile_index == 6);
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);              /* clean: nothing to save */
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+
+    /* A close failure retains the slot handle; the next shutdown closes it and commits. */
+    wrapped = sl_cf_emu_services(&cf);
+    {
+        sl_fio_services_t svc = wrapped;
+        svc.close = w_close_once;
+        mount_wrapped(&svc);
+    }
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK && rt.cfg.profile_index == 6);
+    rt.cfg.profile_index = 7;
+    rt.cfg_dirty = 1;
+    g_close_fail_once = 1;
+    CHECK(sl_rt_shutdown(&rt) == SL_ERR_IO);
+    CHECK(rt.running && rt.cfg_fd >= 0);              /* the slot handle is still ours */
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);              /* close retried, record committed */
+    CHECK(!rt.running);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+    CHECK(sl_cf_emu_get(&cf, "A:/SL/SLCFG.B", buf, sizeof(buf), &n) == SL_OK && n > 0);
+    CHECK(sl_config_parse(&c, buf, n, NULL) == SL_CFG_OK && c.profile_index == 7 && c.sequence == 2);
+
+    /* A torn write leaves the alternate slot invalid and the live slot intact. */
+    mount();
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK && rt.cfg_slot == 1 && rt.cfg.profile_index == 7);
+    rt.cfg.profile_index = 0;
+    rt.cfg_dirty = 1;
+    cf.fail_write_after = cf.written + 5;
+    CHECK(sl_rt_shutdown(&rt) == SL_ERR_IO);
+    CHECK(!rt.running);                               /* no handle was retained: the save stops */
+    cf.fail_write_after = -1;
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+    mount();
+    CHECK(sl_rt_init(&rt, &pf) == SL_OK && rt.cfg_slot == 1 && rt.cfg.profile_index == 7);
+    CHECK(sl_rt_shutdown(&rt) == SL_OK);
+    CHECK(sl_30d_shutdown(&ad) == SL_OK);
+}
+
 /* The 30D adapter's capture signal is the integration point the arbiter listens on. */
 static void test_adapter_capture(void) {
     sl_30d_services_t svc;
@@ -940,8 +1276,10 @@ static void test_adapter_capture(void) {
                       SL_CAP_TIMING)) == 0);                   /* unproven, never advertised */
     CHECK(!c.has_live_view && !c.has_full_field_preview && c.max_preview_fps == 0);
     CHECK(c.storage_flags == (SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
-                              SL_STORAGE_WRITE_SAFE));
-    CHECK((c.storage_flags & SL_STORAGE_ATOMIC_RENAME) == 0);
+                              SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED |
+                              SL_STORAGE_EXCLUSIVE_CREATE));
+    CHECK((c.storage_flags & (SL_STORAGE_ATOMIC_RENAME | SL_STORAGE_DURABLE_SYNC)) == 0);
+    CHECK((c.flags & SL_CAP_FILE_CREATE_EXCL) != 0);
     CHECK(c.max_path_bytes == SL_FIO_NAME_MAX);
 
     fill(b, sizeof(b), 4);
@@ -1019,6 +1357,12 @@ int main(void) {
     test_store_interrupt();
     test_store_failure();
     test_store_ownership();
+    test_repro_interrupted_job();
+    test_repro_output_race();
+    test_repro_close_retained();
+    test_store_handshake();
+    test_card_removal_cleanup();
+    test_config_faults();
     test_adapter_capture();
     test_cycles();
     if (cr2 && *cr2) test_raw_over_cf(cr2);

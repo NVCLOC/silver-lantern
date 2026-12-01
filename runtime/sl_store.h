@@ -29,12 +29,24 @@
  *     only through a write handle. A write in flight in the queue belongs to the handle that
  *     accepted it; a close is refused until the queue is empty, so queued bytes can never be
  *     attached to a released handle.
+ *   - A failed close *retains* the caller's handle unless the adapter reports it spent
+ *     (SL_ERR_NOT_FOUND or SL_ERR_INVALID_ARG), so a service whose fd outlives an error can be
+ *     retried instead of leaked (SL-031). The handle stays live and shutdown stays refused.
  *   - sl_store_shutdown() refuses while Canon owns the card, while buffered bytes cannot be
  *     written (the caller must retry or call sl_store_abandon() and say so), and while a
  *     handle is live. It is idempotent and makes every later call SL_ERR_UNSUPPORTED.
  *   - The queue is a fixed 4 KB (four 1 KB chunks). That is one full SL_FIO_MAX_IO write and
  *     one full configuration file (SL_CONFIG_MAX_BYTES), so an interruption can never leave a
  *     half-accepted write behind: a write is deferred whole or refused whole.
+ *
+ * Capture handshake (SL-027): coordination with Canon does not exist. A capture signal that
+ * arrives while a card call is in flight cannot recall that call, so sl_store_set_capture()
+ * reports it (return 1), counts it (exclusion_lost) and marks the write handle suspect. A
+ * suspect handle is still closed, but sl_store_file_close() returns SL_ERR_IO for it: the
+ * bytes may have interleaved with Canon's write, so the caller must treat the output as
+ * untrustworthy (sl_store_file_close returns SL_ERR_UNTRUSTED after releasing the handle; the
+ * runtime fails the job and removes it). A signal between calls is exact: the next entry point
+ * refuses before touching the card.
  *
  * What this is not: an interlock with Canon. It is SL quiescing itself on a capture signal.
  * Who calls that signal, and whether Canon can be asked before it writes, is unproven (R-29,
@@ -80,12 +92,21 @@ typedef struct {
     uint8_t wronly[SL_FIO_MAX_FILES];
     int files_live;
 
+    /* capture handshake: a signal delivered while a card call is in flight means exclusion
+     * could not be guaranteed for that call (SL-027). */
+    int in_call;                         /* >0 while a service call is bracketed */
+    int in_call_fd;                      /* handle that call belongs to, -1 for a path call */
+    int call_raced;                      /* the signal arrived during the current call */
+    uint8_t suspect[SL_FIO_MAX_FILES];   /* a write on this handle may have interleaved */
+    unsigned long exclusion_lost;        /* signals delivered inside a card call */
+
     /* counters */
     unsigned long deferred;              /* writes accepted into the queue */
     unsigned long drains;                /* service write calls made by drain */
     unsigned long drain_errors;
     unsigned long refused;               /* calls refused because Canon owned the card */
     unsigned long abandoned;             /* bytes dropped by sl_store_abandon */
+    unsigned long close_retained;        /* failed closes that kept the caller's handle */
 } sl_store_t;
 
 /* Prepare the arbiter over a live file adapter. SL_ERR_INVALID_ARG for NULL arguments or a
@@ -100,8 +121,11 @@ sl_status_t sl_store_shutdown(sl_store_t *s);
 
 /* Capture signal (task context, O(1), no platform call). Set from Canon's capture path when a
  * shot starts and cleared when it finishes, exactly like the policy's SHOOT_BEGIN/SHOOT_END
- * (R-32: this is an integration point, not a proven hook). Ignored when not running. */
-void sl_store_set_capture(sl_store_t *s, int active);
+ * (R-32: this is an integration point, not a proven hook). Ignored when not running. Returns 1
+ * when a card call was in flight at the moment of the signal: exclusion for that call could
+ * not be guaranteed, so the handle it belonged to is now suspect and its close reports
+ * SL_ERR_IO. Returns 0 otherwise. */
+int sl_store_set_capture(sl_store_t *s, int active);
 
 /* Apply the pending queue in order. SL_OK when nothing remains queued; SL_ERR_BUSY without a
  * service call while Canon owns the card; the adapter's status (bytes that landed are
