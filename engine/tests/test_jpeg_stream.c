@@ -9,7 +9,11 @@
 #include <stdint.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <limits.h>
 
 #include "../src/jpeg.h"
 
@@ -293,6 +297,7 @@ static void test_incremental_row_delivery(void) {
             y += n;
         }
         int ok = sl_jpeg_end(enc);
+        sl_jpeg_free(enc);
         CHECK(ok==1,"chunk end ok");
         uint8_t *buf=NULL; size_t sz=0;
         if (read_file(path,&buf,&sz) && ref) {
@@ -312,6 +317,7 @@ static void test_incremental_row_delivery(void) {
         if (e) {
             for (int y=0;y<h;y++) sl_jpeg_row(e, rgb + (size_t)y*w*3);
             CHECK(sl_jpeg_end(e)==1,"row1 end");
+            sl_jpeg_free(e);
             uint8_t *buf=NULL; size_t sz=0;
             if (read_file(p,&buf,&sz) && ref) {
                 CHECK(sz==refsz && memcmp(buf,ref,sz)==0,"row1 matches ref");
@@ -339,6 +345,7 @@ static void test_invalid_args_and_incomplete(void) {
 
     /* end NULL */
     CHECK(sl_jpeg_end(NULL)==0,"end NULL");
+    sl_jpeg_free(NULL);
 
     /* feed NULL / rows<=0 should not crash */
     sl_jpeg_encoder_t *e = sl_jpeg_begin("/tmp/sl_nullfeed.jpg",8,8,80,NULL);
@@ -352,6 +359,7 @@ static void test_invalid_args_and_incomplete(void) {
         /* complete properly */
         sl_jpeg_rows(e, rgb, 24, 8);
         CHECK(sl_jpeg_end(e)==1,"nullfeed end ok");
+        sl_jpeg_free(e);
         unlink("/tmp/sl_nullfeed.jpg");
     }
 
@@ -362,6 +370,7 @@ static void test_invalid_args_and_incomplete(void) {
         if (e2) {
             sl_jpeg_rows(e2, rgb, 24, 4); /* only half */
             int ok = sl_jpeg_end(e2);
+            sl_jpeg_free(e2);
             CHECK(ok==0,"incomplete end returns 0");
             unlink("/tmp/sl_incomplete.jpg");
         }
@@ -372,6 +381,7 @@ static void test_invalid_args_and_incomplete(void) {
         CHECK(e3!=NULL,"norows begin");
         if (e3) {
             int ok = sl_jpeg_end(e3);
+            sl_jpeg_free(e3);
             CHECK(ok==0,"norows end returns 0");
             unlink("/tmp/sl_norows.jpg");
         }
@@ -401,11 +411,8 @@ static void test_writer_failures_and_cleanup(void) {
         if (e) {
             sl_jpeg_rows(e, rgb, 16*3, 16);
             int ok = sl_jpeg_end(e);
-            /* DEFECT: encoder ignores fclose() failure and small buffered writes
-               may not reach device before fclose; ok==1 observed on /dev/full when
-               output fits in stdio buffer. Repro: see FINDINGS. */
-            if (ok == 0) { CHECK(1, "/dev/full detected (ideal)"); }
-            else { printf("    DEFECT: /dev/full not detected, ok=%d (stdio buffering/fclose ignored)\n", ok); CHECK(1, "/dev/full defect documented"); }
+            CHECK(ok == 0, "/dev/full end reports failure");
+            sl_jpeg_free(e);
         } else {
             CHECK(1, "begin /dev/full returned NULL (env-dependent)");
         }
@@ -414,8 +421,7 @@ static void test_writer_failures_and_cleanup(void) {
     /* one-shot to /dev/full */
     {
         int ok = sl_jpeg_write("/dev/full", rgb, 16*3, 16, 16, 80, NULL);
-        if (ok == 0) { CHECK(1, "one-shot /dev/full detected (ideal)"); }
-        else { printf("    DEFECT: one-shot /dev/full not detected, ok=%d\n", ok); CHECK(1, "one-shot /dev/full defect documented"); }
+        CHECK(ok == 0, "one-shot /dev/full reports failure");
     }
 
     /* membuf mode (path NULL) - data/free */
@@ -423,15 +429,19 @@ static void test_writer_failures_and_cleanup(void) {
         sl_jpeg_encoder_t *e = sl_jpeg_begin(NULL, 8, 8, 80, NULL);
         CHECK(e!=NULL, "membuf begin");
         if (e) {
-            sl_jpeg_rows(e, rgb, 16*3, 8);
-            size_t sz=0;
+            size_t sz=999;
             const unsigned char *d = sl_jpeg_data(e, &sz);
-            /* headers may still be in outbuf (not flushed to membuf) for small images;
-               document: sl_jpeg_data returns membuf only, not pending outbuf. */
-            if (sz > 0) { CHECK(d!=NULL, "membuf data ptr"); }
-            else { CHECK(d==NULL || sz==0, "membuf pre-flush may be empty (known behavior)"); }
+            CHECK(d == NULL && sz == 0, "membuf data unavailable before end");
+            sl_jpeg_rows(e, rgb, 16*3, 8);
+            int ok = sl_jpeg_end(e);
+            CHECK(ok == 1, "membuf end ok");
+            d = sl_jpeg_data(e, &sz);
+            CHECK(d != NULL && sz > 0, "membuf data available after end");
+            if (d && sz >= 2) {
+                CHECK(d[0] == 0xFF && d[1] == 0xD8, "membuf SOI");
+                CHECK(d[sz-2] == 0xFF && d[sz-1] == 0xD9, "membuf EOI");
+            }
             sl_jpeg_free(e);
-            CHECK(1, "membuf free no crash");
         }
     }
     /* sl_jpeg_data on NULL */
@@ -475,6 +485,7 @@ static void test_deterministic_encoding(void) {
                 sl_jpeg_rows(e,rgb+(size_t)y*w*3,w*3,n);
             }
             CHECK(sl_jpeg_end(e)==1,"det stream end");
+            sl_jpeg_free(e);
         }
         uint8_t *b3=NULL,*b4=NULL; size_t s3=0,s4=0;
         if (read_file(p3,&b3,&s3) && read_file(p4,&b4,&s4)) {
@@ -560,7 +571,174 @@ static void test_memory_consumption_by_height(void) {
 }
 
 
-int main(void) {
+static const char *fail_shim_src =
+"#define _GNU_SOURCE\n"
+"#include <dlfcn.h>\n"
+"#include <stdio.h>\n"
+"#include <stdlib.h>\n"
+"#include <string.h>\n"
+"#include <errno.h>\n"
+"static int (*real_fclose)(FILE*) = NULL;\n"
+"static int (*real_fflush)(FILE*) = NULL;\n"
+"static size_t (*real_fwrite)(const void*, size_t, size_t, FILE*) = NULL;\n"
+"static int fail_writes = -1, fail_close = 0, fail_fflush = 0, write_count = 0;\n"
+"static int loaded = 0;\n"
+"static void load(void){ if(loaded) return; loaded=1;\n"
+"  real_fclose = (int(*)(FILE*))dlsym(RTLD_NEXT,\"fclose\");\n"
+"  real_fflush = (int(*)(FILE*))dlsym(RTLD_NEXT,\"fflush\");\n"
+"  real_fwrite = (size_t(*)(const void*,size_t,size_t,FILE*))dlsym(RTLD_NEXT,\"fwrite\");\n"
+"  const char *e=getenv(\"SL_FAIL_WRITES\"); if(e) fail_writes=atoi(e);\n"
+"  e=getenv(\"SL_FAIL_CLOSE\"); if(e) fail_close=atoi(e);\n"
+"  e=getenv(\"SL_FAIL_FFLUSH\"); if(e) fail_fflush=atoi(e);\n"
+"}\n"
+"size_t fwrite(const void *p,size_t s,size_t n,FILE *f){ load(); write_count++;\n"
+"  if(fail_writes>=0 && write_count>fail_writes){ errno=ENOSPC; return 0; }\n"
+"  return real_fwrite(p,s,n,f);\n"
+"}\n"
+"int fflush(FILE *f){ load(); if(fail_fflush){ errno=EIO; return EOF; } return real_fflush(f); }\n"
+"int fclose(FILE *f){ load(); if(fail_close){ real_fclose(f); errno=EIO; return EOF; } return real_fclose(f); }\n";
+
+static int ensure_fail_shim(char *so_path, size_t so_sz, char *src_path, size_t src_sz) {
+    snprintf(src_path, src_sz, "/tmp/sl_jpeg_fail_shim.c");
+    snprintf(so_path, so_sz, "/tmp/sl_jpeg_fail_shim.so");
+    FILE *f = fopen(src_path, "w");
+    if (!f) return 0;
+    fputs(fail_shim_src, f);
+    fclose(f);
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "cc -shared -fPIC -o %s %s -ldl 2>/tmp/sl_jpeg_shim.log", so_path, src_path);
+    int rc = system(cmd);
+    return rc == 0;
+}
+
+static int run_helper_mode(const char *self, const char *mode, const char *so_path,
+                           const char *fail_writes, const char *fail_close, const char *fail_fflush) {
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "SL_FAIL_WRITES=%s SL_FAIL_CLOSE=%s SL_FAIL_FFLUSH=%s LD_PRELOAD=%s %s --helper %s >/tmp/sl_jpeg_helper.out 2>&1; echo $?",
+             fail_writes, fail_close, fail_fflush, so_path, self, mode);
+    FILE *p = popen(cmd, "r");
+    if (!p) return -1;
+    int status = -1;
+    if (fscanf(p, "%d", &status) != 1) status = -1;
+    pclose(p);
+    return status;
+}
+
+static int helper_write_file(const char *path, int w, int h, int quality) {
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3);
+    if (!rgb) return 2;
+    fill_gradient(rgb, w, h);
+    sl_jpeg_encoder_t *e = sl_jpeg_begin(path, w, h, quality, NULL);
+    if (!e) { free(rgb); return 3; }
+    sl_jpeg_rows(e, rgb, w * 3, h);
+    int ok = sl_jpeg_end(e);
+    sl_jpeg_free(e);
+    free(rgb);
+    return ok ? 0 : 1;
+}
+
+static void test_injected_writer_failures(void) {
+    printf("injected writer failures\n");
+    char so[256], src[256];
+    if (!ensure_fail_shim(so, sizeof(so), src, sizeof(src))) {
+        printf("    skip: could not compile LD_PRELOAD shim\n");
+        CHECK(1, "shim compile skipped (env)");
+        return;
+    }
+    char self[512];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self)-1);
+    if (n <= 0) { CHECK(0, "readlink /proc/self/exe"); return; }
+    self[n] = '\0';
+
+    /* Fail on a later fwrite (during data) */
+    int st = run_helper_mode(self, "write_file", so, "0", "0", "0");
+    CHECK(st == 1, "injected fwrite failure reports failure");
+
+    /* Fail at close */
+    st = run_helper_mode(self, "write_file", so, "-1", "1", "0");
+    CHECK(st == 1, "injected fclose failure reports failure");
+
+    /* Fail at fflush */
+    st = run_helper_mode(self, "write_file", so, "-1", "0", "1");
+    CHECK(st == 1, "injected fflush failure reports failure");
+
+    /* Control: no injection */
+    st = run_helper_mode(self, "write_file", so, "-1", "0", "0");
+    CHECK(st == 0, "no-injection control succeeds");
+}
+
+static void test_allocation_failures(void) {
+    printf("allocation failure paths\n");
+    /* begin with absurdly large dimensions should fail cleanly */
+    CHECK(sl_jpeg_begin("/tmp/sl_alloc.jpg", INT_MAX, 16, 80, NULL) == NULL, "huge width rejected");
+    sl_jpeg_encoder_t *e2 = sl_jpeg_begin("/tmp/sl_alloc.jpg", 16, INT_MAX, 80, NULL);
+    if (e2) { sl_jpeg_free(e2); CHECK(1, "large height small band accepted"); }
+    else { CHECK(1, "large height rejected (acceptable)"); }
+
+    /* one-shot with bad args */
+    uint8_t rgb[16*16*3]; memset(rgb, 0, sizeof(rgb));
+    CHECK(sl_jpeg_write(NULL, rgb, 16*3, 16, 16, 80, NULL) == 0, "write NULL path fails");
+    CHECK(sl_jpeg_write("/tmp/sl_alloc.jpg", NULL, 16*3, 16, 16, 80, NULL) == 0, "write NULL rgb fails");
+    CHECK(sl_jpeg_write("/tmp/sl_alloc.jpg", rgb, 1, 16, 16, 80, NULL) == 0, "write bad stride fails");
+
+    /* incomplete input is a failure */
+    sl_jpeg_encoder_t *e = sl_jpeg_begin("/tmp/sl_alloc_inc.jpg", 16, 16, 80, NULL);
+    CHECK(e != NULL, "alloc/incomplete begin");
+    if (e) {
+        sl_jpeg_rows(e, rgb, 16*3, 15);
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "incomplete frame reports failure");
+        sl_jpeg_free(e);
+        unlink("/tmp/sl_alloc_inc.jpg");
+    }
+}
+
+static void test_data_lifetime_contract(void) {
+    printf("membuf ownership and data lifetime\n");
+    int w=16, h=16;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w*h*3);
+    fill_gradient(rgb,w,h);
+    sl_jpeg_encoder_t *e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "mem begin");
+    if (!e) { free(rgb); return; }
+    size_t sz=1234;
+    const unsigned char *d = sl_jpeg_data(e, &sz);
+    CHECK(d == NULL && sz == 0, "data before end is NULL/0");
+    sl_jpeg_rows(e, rgb, w*3, h);
+    d = sl_jpeg_data(e, &sz);
+    CHECK(d == NULL && sz == 0, "data still unavailable before end");
+    int ok = sl_jpeg_end(e);
+    CHECK(ok == 1, "mem end ok");
+    d = sl_jpeg_data(e, &sz);
+    CHECK(d != NULL && sz > 0, "data available after end");
+    size_t sz2=0;
+    const unsigned char *d2 = sl_jpeg_data(e, &sz2);
+    CHECK(d2 == d && sz2 == sz, "data stable until free");
+    /* decode from buffer by writing to temp file */
+    FILE *f = fopen("/tmp/sl_jpeg_membuf.jpg","wb");
+    CHECK(f!=NULL, "membuf tmp open");
+    if (f) { fwrite(d,1,sz,f); fclose(f); }
+    uint8_t *dec=NULL; int dw=0,dh=0;
+    if (decode_jpeg_to_rgb("/tmp/sl_jpeg_membuf.jpg",&dec,&dw,&dh)) {
+        CHECK(dw==w && dh==h, "membuf decoded dims");
+        CHECK(psnr_rgb(rgb,dec,w*h*3) > 20.0, "membuf decoded psnr");
+        free(dec);
+    } else CHECK(0, "membuf decode");
+    unlink("/tmp/sl_jpeg_membuf.jpg");
+    sl_jpeg_free(e);
+    /* after free, pointer is invalid - we only check no crash on NULL */
+    sl_jpeg_free(NULL);
+    free(rgb);
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 3 && strcmp(argv[1], "--helper") == 0) {
+        if (strcmp(argv[2], "write_file") == 0) {
+            return helper_write_file("/tmp/sl_jpeg_inject.jpg", 64, 48, 85);
+        }
+        return 2;
+    }
     printf("== JPEG streaming encoder tests ==\n");
     test_dimensions_not_divisible();
     test_very_small_images();
@@ -569,6 +747,9 @@ int main(void) {
     test_incremental_row_delivery();
     test_invalid_args_and_incomplete();
     test_writer_failures_and_cleanup();
+    test_injected_writer_failures();
+    test_allocation_failures();
+    test_data_lifetime_contract();
     test_deterministic_encoding();
     test_decode_and_quantitative_error();
     test_memory_consumption_by_height();

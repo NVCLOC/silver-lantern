@@ -70,41 +70,35 @@ Total checks executed across both suites: **692 passed, 0 failed** (host, no CR2
   1,2,7,8,15,16,17,31,32,64,128,256 produced stable `sl_jpeg_peak_memory()` (no height scaling).
   A larger width (512) increased peak to >=16*512*3, confirming width-dependent band buffer.
 
-## Discovered defects (encoder implementation unchanged)
+## Discovered defects (resolved)
 
-### D1 — Write failures at fclose/stdio-buffer flush not detected
+### D1 — Write failures at fclose/stdio-buffer flush not detected — RESOLVED
 
 **Severity:** correctness/error-reporting.  
-**Observed:** `sl_jpeg_begin(..., "/dev/full", ...)` + normal feed + `sl_jpeg_end()` returns 1
-(success) and one-shot `sl_jpeg_write` to `/dev/full` returns 1 when output is smaller than the
-stdio buffer.  
-**Repro (host Linux/WSL):**
+**Original observed behavior:** `sl_jpeg_begin(..., "/dev/full", ...)` + normal feed +
+`sl_jpeg_end()` returned 1 and one-shot `sl_jpeg_write` to `/dev/full` returned 1 when output
+was smaller than the stdio buffer.
 
-```c
-uint8_t rgb[16*16*3]; memset(rgb,0x80,sizeof(rgb));
-sl_jpeg_encoder_t *e = sl_jpeg_begin("/dev/full",16,16,80,NULL);
-sl_jpeg_rows(e,rgb,16*3,16);
-int ok = sl_jpeg_end(e); /* observed: ok==1, expected: ok==0 */
-```
+**Fix:** `jpeg_flush()` now checks `fwrite` return and `ferror()`. `sl_jpeg_end()` flushes the
+pending output buffer, then performs `fflush`, checks `ferror`, and checks `fclose` return;
+any failure sets `ok=0`. The encoder reports failure when writes/flush/close fail.
 
-**Root-cause evidence:** `jpeg_flush()` writes through `fwrite` to a buffered `FILE*`; small
-outputs (< stdio BUFSIZ) are copied into stdio buffer and `fwrite` returns full count. The data
-reaches `/dev/full` only at `fclose()`. `jpeg_end_common()` ignores `fclose()` return value and
-returns `j->ok && (j->y >= j->height)`. Debug trace showed `fwrite` returning full count,
-`fclose` returning -1, and encoder returning success. `ferror()` is not checked.  
-**Impact:** callers may believe JPEG was written successfully on disk-full/IO-error conditions.  
-**Suggested fix (not applied):** check `ferror(f)`/`fflush`/`fclose` return and set `j->ok=0`.
+**Regression coverage:** `/dev/full` end and one-shot tests assert failure; LD_PRELOAD-injected
+`fwrite`, `fflush`, and `fclose` failures assert failure; a control with no injection succeeds.
+The old encoder still returns success for the /dev/full case (`devfull_end=1`, `devfull_oneshot=1`
+when compiled against the pre-fix `jpeg.c`).
 
-### D2 — `sl_jpeg_data()` exposes only membuf, not pending outbuf
+### D2 — `sl_jpeg_data()` exposes only membuf, not pending outbuf — RESOLVED
 
-**Severity:** API clarity/minor.  
-**Observed:** in membuf mode, before `sl_jpeg_end()`/flush, `sl_jpeg_data()` can return
-size 0/NULL while headers are buffered in `outbuf`. Data becomes available only after
-flush/end.  
-**Repro:** begin with `path=NULL`, feed rows, call `sl_jpeg_data()` before end; size may be 0.  
-**Impact:** callers expecting incremental access to buffered bytes before end may misinterpret
-empty result. `sl_jpeg_end()` frees membuf/encoder, so there is no post-end access path either.
-Documented as behavior to confirm against intended API.
+**Severity:** API clarity/minor.
+
+**Fix / contract:** explicit ownership and lifetime rules are documented in `engine/src/jpeg.h`.
+Memory-mode (`path==NULL`) encoders own a growable buffer. `sl_jpeg_end()` finalizes the JPEG,
+flushes all buffered bytes into the memory buffer, closes file output if present, and reports
+success/failure without freeing the encoder. `sl_jpeg_data()` is valid only after
+`sl_jpeg_end()` and returns the complete finalized JPEG buffer owned by the encoder until
+`sl_jpeg_free()`. Before `sl_jpeg_end()`, `sl_jpeg_data()` returns NULL/size 0. `sl_jpeg_free()`
+releases all resources and is safe on NULL.
 
 ## Regression count investigation (109 -> 108)
 
@@ -122,11 +116,15 @@ The task requested investigation of "regression count changing from 109 to 108".
   not reproduce a 109->108 change in this isolated run; the observed baseline is stable at
   105/0. This should be rechecked with the exact command/env that produced 109/108.
 
-## Files added/changed in this test pass
+## Resolution verification (2026-12-01, photography/jpeg-reliability)
 
-- Added: `engine/tests/test_jpeg_stream.c` (dedicated JPEG encoder tests).
-- Added: `engine/tests/JPEG_STREAM_FINDINGS.md` (this document).
-- Modified: `engine/Makefile` (added `tests/test_jpeg_stream` build/run/clean targets).
-- Build-support copies from sibling uncommitted worktree (not encoder changes): see Build notes.
-
-No changes to `engine/src/jpeg.c`, `engine/src/jpeg.h`, or other encoder implementation files.
+- **Old defective impl demo:** pre-fix `jpeg.c` compiled against the new regression cases returns
+  `devfull_end=1`, `devfull_oneshot=1` for `/dev/full`, demonstrating D1.
+- **New impl:** `engine/tests/test_jpeg_stream` passes (610 passed, 0 failed) including /dev/full,
+  injected fwrite/fflush/fclose failures (LD_PRELOAD shim), allocation/argument/incomplete-frame
+  checks, membuf ownership/lifetime contract, independent PIL decode, PSNR/MAE/MaxErr checks, and
+  deterministic byte comparisons.
+- **Full regression:** `make test` passes (existing `tests/run` + `tests/test_jpeg_stream`).
+- **ARM cross:** `make cross` passes.
+- **Files changed:** `engine/src/jpeg.c`, `engine/src/jpeg.h`, `engine/tests/test_jpeg_stream.c`,
+  `engine/tests/run.c`, `engine/tests/JPEG_STREAM_FINDINGS.md`.
