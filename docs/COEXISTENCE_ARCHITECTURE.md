@@ -58,7 +58,10 @@ Other facts used, from the documents named:
   current window. Packed 4bpp, 2 pixels per byte, odd-edge read-modify-write
   (`docs/handover/NATIVE_DISPLAY.md` §6.1, §6.2; `docs/PLATFORM_ADAPTER_30D.md` §2).
 - **Input.** The rear Quick Control Dial is `0xAA` (CW `01`, CCW `FF`), SET is `0xA6`; the Main
-  Dial and MENU send nothing in this context (`docs/SL_INPUT.md` §6, §11; R-17).
+  Dial and MENU send nothing *in the updater* (`docs/SL_INPUT.md` §6, §11; R-17). Normal
+  operation has its own map: MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials
+  `0xA9`/`0xAA` (`docs/NORMAL_INPUT_30D.md`, `[RE]`/`[EMU]`). The coexist policy passes MENU to
+  Canon whenever Canon owns the screen, so Canon's menu is unchanged.
 - **Capture.** The only capture trigger found is a poll of `0xC0220098`; the capture tasks wait
   on `CaptureEventFlag` (`0x286E0`) and message queues (`0x2C100`/`0x2C104`), not on MPU key
   classes `0xA0..0xBF` (K10). The poll is functionally the shutter switch; the wiring trace is
@@ -66,7 +69,7 @@ Other facts used, from the documents named:
 - **Power.** The power switch (or card door) reaches `MainCtrl` as MPU class `0x5C` — the
   flasher's `TERMINATE` — and is handled by `0xFF824340` in task context (K8), not by a polled
   `PowerMgr` task. The handler's direct body does not yield (K9; its nested calls are
-  unmeasured, R-28), so the policy cannot depend on `SL` at 30 running between the switch and
+  unmeasured, R-31), so the policy cannot depend on `SL` at 30 running between the switch and
   the cut.
 - **Storage.** The updater context has no filesystem (R-23), and concurrent Canon shares no
   file-level lock with SL. Storage is therefore withheld in the policy (R-29), not granted
@@ -188,7 +191,7 @@ burst.
     an SL-only root, 4 KB-bounded I/O, and a capture signal that stops every card call while
     Canon records, queues SL's writes whole (4 KB) and drains them in order. None of that is a
     lock Canon honours. `SRec_Cf` (25) can preempt SL at any instruction, including inside one
-    `FIO_WriteFile`, and the capture signal itself is an untraced integration point (R-30).
+    `FIO_WriteFile`, and the capture signal itself is an untraced integration point (R-32).
 25. Therefore the policy does not use the adapter: it clears every file capability and refuses
     every file entry point, so a caller that ignores the capability set still cannot reach
     Canon's card. Storage is granted only if a card-level interlock is proven and the policy's
@@ -232,16 +235,29 @@ Entry points, one per Canon context (`runtime/sl_coexist.h`):
 | `sl_cx_power_off` | `MainCtrl`'s MPU `0x5C` handler, before it saves/powers off (K8) | bounded platform calls, no wait |
 | `sl_cx_iterate` | SL's own task at priority 30 | one bounded runtime step |
 
-The runtime sees a *gated* platform (`sl_coexist.c`):
+The runtime sees a *gated* platform (`sl_coexist.c`): `display_present_rect` refuses unless SL
+is `FOREGROUND`, not shooting, not powering off and the shared display authority says SL owns
+the LCD (per-row check, R3.9), and `poll_input_event` returns only the keys `MainCtrl` handed
+over (R4.12). Everything else — arenas, log, and files only where a context grants them — passes
+through to the context's platform, so the same policy runs over the 30D adapter
+(`docs/PLATFORM_ADAPTER_30D.md`) or over the host simulator.
 
-- `display_present_rect` refuses unless SL is `FOREGROUND` and not shooting; it splits a
-  multi-row rect and re-checks state and epoch before each row (R3.9).
-- `poll_input_event` returns only the keys `MainCtrl` handed over (R4.12).
-- Every file entry point refuses with `SL_ERR_UNSUPPORTED` and the capability set clears all
-  file flags (`max_path_bytes = 0`), so the runtime's `storage_ok` gate never opens a file
-  (R7, R-29). This is the same refusal the updater context already needs (R-23).
-- Arenas and the log pass through to the context's platform, so the same policy runs over the
-  30D adapter (`docs/PLATFORM_ADAPTER_30D.md`) or over the host simulator.
+### 4.1 One display authority
+
+`state == FOREGROUND` and the GUI coexistence model's owner both used to describe display
+ownership. They now share one `sl_gui_display_t` (`gui/sl_gui_display.h`):
+`sl_cx_init_with_display` binds the model's authority, the policy writes it on Canon-side
+events (including a shutter key and power-off), and the per-row gate and key dispatch read it.
+The policy's `state` is the session lifecycle only; before each step it reconciles to the
+authority (`FOREGROUND` without the LCD becomes `BACKGROUND`) and a step error is a guest fault
+that releases the display. A Canon-side revocation therefore stops SL within one row even if
+the notification arrives while `sl_rt_step` is drawing.
+
+`runtime/test_integrated.c` runs the 30D adapter, this policy and the GUI ownership model
+together over simulated services and checks asynchronous revocation, shutter priority, storage
+withholding, resource cleanup and 64 repeated sessions;
+`docs/INTEGRATION_30D_COEXIST_GUI.md` has the results and the negative controls. Everything
+there is `[SRC]`/`[HOST]`; the camera claims in §6 are unchanged.
 
 Invariants, each with a test and a negative control:
 
@@ -321,9 +337,10 @@ lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUN
 | **SL's stack is not checked against a known Canon task stack** | The 1 KB/frame gate is a target, not a fact |
 | **The GUI context's callable lifetime on hardware** | Drawing is proven for the flasher's callback, not for `GuiMainTask` (R-25) |
 | **MENU has no code in this context** (R-17) | SL cannot be opened from a physical MENU press; the entry gesture is still a design question |
-| **The 0x5C handler's duration and nested calls** (R-28) | K9 covers its direct body only; the synchronous cleanup must fit whatever budget the whole handler has, which is unmeasured |
+| **The 0x5C handler's duration and nested calls** (R-31) | K9 covers its direct body only; the synchronous cleanup must fit whatever budget the whole handler has, which is unmeasured |
 | **No file-level interlock with `SRec_Cf`** (R-29) | Concurrent storage is withheld; settings and develop jobs wait for a proven lock/queue |
-| **The capture notification hook is an integration point** (R-30) | K10 proves where capture starts, not that a loader can call SL from `SCap_Power` before exposure |
+| **The capture notification hook is an integration point** (R-32) | K10 proves where capture starts, not that a loader can call SL from `SCap_Power` before exposure |
+| **MENU has no code in the updater** (R-17) | SL cannot be opened from a physical MENU press in the updater; the entry gesture is still a design question. Normal operation names MENU `0xA0` `[RE]` (`docs/NORMAL_INPUT_30D.md`), but the concurrent context itself stays blocked. |
 
 No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim follows from any of this.
 

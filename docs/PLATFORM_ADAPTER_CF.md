@@ -81,7 +81,7 @@ carries an `sl_status_t` beside each FIO-shaped call.
 
 That is an **SL-side service boundary decision**, not a Canon fact. A camera-side body must
 derive the status (ioLib errno, `DrvMgr` state, or its own bookkeeping); that derivation is
-untraced and is tracked as R-31. The emulated body derives it exactly, so the tests describe
+untraced and is tracked as R-30. The emulated body derives it exactly, so the tests describe
 the contract, not Canon's errno.
 
 Statuses the adapter itself produces: `SL_ERR_INVALID_ARG` (bad name/handle/args, offset
@@ -121,7 +121,7 @@ Consequences that are deliberate, not incidental:
   either fits in the queue or fails cleanly, and the dual-slot protocol still has the live
   slot.
 - **Bounded loss.** Buffered bytes live in RAM. A power cut loses at most 4 KB, which is the
-  window the policy's "no card write while recording" rule exists to keep short (R-32). The
+  window the policy's "no card write while recording" rule exists to keep short (R-35). The
   count is observable (`sl_store_pending_bytes`).
 - **Shutdown is explicit.** `sl_store_shutdown` refuses while Canon owns the card, while
   buffered bytes cannot be written, and while a handle is live. If the card is gone, the
@@ -135,7 +135,7 @@ Consequences that are deliberate, not incidental:
   but not cleaned up automatically during a shot.
 - **The capture signal is an integration point, not evidence.** `sl_30d_capture_signal` is
   O(1) and would be called from Canon's `SCap` path; that a loader may call SL there without
-  delaying Canon is unproven (R-30), and it is still not a lock Canon honours. The guest
+  delaying Canon is unproven (R-32), and it is still not a lock Canon honours. The guest
   policy therefore clears every file capability (R-29); the arbiter is what would make a
   future interlock testable.
 
@@ -282,10 +282,10 @@ links no adapter path, so it is unchanged). Reference: `VERIFICATION.md`.
   called from the updater (its RAM globals overlap the flasher `.bss`), and no SL code runs
   alongside the main firmware. This adapter is ready for such a context; it does not create
   one.
-- **Status derivation is untraced (R-31).** Canon's wrappers return −1; the SL status beside
+- **Status derivation is untraced (R-30).** Canon's wrappers return −1; the SL status beside
   each call is a boundary design. A camera body must map errno/`DrvMgr` state, and that
   mapping has to be measured before any camera claim.
-- **Root provisioning, case and length rules (R-31).** Whether `A:/SL/` can be provisioned
+- **Root provisioning, case and length rules (R-30).** Whether `A:/SL/` can be provisioned
   from Canon's DCF/catalog layer without a directory-create call, whether catFs folds case,
   and whether the name budget fits the card's LFN rules are all untraced. The adapter refuses
   a bare `A:/` root on purpose.
@@ -294,10 +294,10 @@ links no adapter path, so it is unchanged). Reference: `VERIFICATION.md`.
 - **Locking.** The "no lock" rule is respected by never sharing an fd, and `sl_store` keeps
   SL off the card entirely between the capture signal and the end of the drain. But whether a
   foreign task's `FIO_*` call is safe while Canon runs `FR_*`/`FW_*` jobs (blocker B5) is
-  still untraced, and the arbiter trusts a signal Canon does not itself honour (R-29, R-30);
+  still untraced, and the arbiter trusts a signal Canon does not itself honour (R-29, R-32);
   `SL_STORAGE_WRITE_SAFE` is a scoped claim about file naming and SL-side discipline, not
   about Canon concurrency.
-- **Buffered bytes can be lost (R-32).** Up to `SL_STORE_PENDING_BYTES` (4 KB) may be queued
+- **Buffered bytes can be lost (R-35).** Up to `SL_STORE_PENDING_BYTES` (4 KB) may be queued
   when power is cut. The queue is intentional and bounded, but no camera has shown that the
   window is short enough for the policy's 300 ms shutdown budget.
 - **A full RAW job** remains limited by RAM (R-24), not by this adapter.

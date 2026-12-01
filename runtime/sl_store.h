@@ -38,7 +38,7 @@
  *
  * What this is not: an interlock with Canon. It is SL quiescing itself on a capture signal.
  * Who calls that signal, and whether Canon can be asked before it writes, is unproven (R-29,
- * R-30), which is why the guest policy of docs/COEXISTENCE_ARCHITECTURE.md still withholds
+ * R-32), which is why the guest policy of docs/COEXISTENCE_ARCHITECTURE.md still withholds
  * every file capability. Status: [SRC]; tests are [HOST] over the emulated card. GPLv2. Part
  * of Silver Lantern.
  */
@@ -100,7 +100,7 @@ sl_status_t sl_store_shutdown(sl_store_t *s);
 
 /* Capture signal (task context, O(1), no platform call). Set from Canon's capture path when a
  * shot starts and cleared when it finishes, exactly like the policy's SHOOT_BEGIN/SHOOT_END
- * (R-30: this is an integration point, not a proven hook). Ignored when not running. */
+ * (R-32: this is an integration point, not a proven hook). Ignored when not running. */
 void sl_store_set_capture(sl_store_t *s, int active);
 
 /* Apply the pending queue in order. SL_OK when nothing remains queued; SL_ERR_BUSY without a

@@ -219,7 +219,71 @@ traced above.
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
 
-## 4g. File interface for the normal-operation CF adapter `[RE]` `[SRC]`
+## 4g. Normal-operation memory ownership and allocator interfaces `[RE]` `[SRC]` `[HOST]`
+
+Question: where can a resident extension put code and data while Canon's shooting application
+runs, and what must it call to allocate? Method: decode the 1.0.6 image on every run with
+`tools/memory_map_check.py` (9 facts, 17 one-word negative controls) and check
+`runtime/sl_30d_memmap.h` against it. Full derivation: `docs/MEMORY_ARCHITECTURE.md`.
+
+- **The map is contiguous and every byte has an owner.** `.data` `[0x1900,0xEEF0)` and `.bss`
+  `[0xEEF0,0x2CE70)`; the VxWorks system partition `[0x2CE70,0x180000)` (pool end is
+  `sysMemTop()` = `0x180000`, and the boot `.data` word at `0x1994` is 0, so the default path
+  boots); two app-init buffers `[0x180000,0x1C0000)` and `[0x1C0000,0x200000)` given to
+  `0xFFB1F238`; the Canon application heap `[0x200000,0x800000)`. Nothing above `0x800000` is
+  attributed: the FIR load address is a bootloader/flasher fact, not normal-operation memory.
+- **Two allocator families.** The pool is VxWorks 5.5.1's system partition (the ROM carries
+  `VxWorks5.5.1` and the `memPartAlloc`/`memPartFree`/`memPartRealloc`/`memPartShow` strings).
+  The 6 MB region is Canon's own `../Memory/Memory.c`: create `0xFFB17E84` ->
+  `0xFFB18174` (id at `0xDFA8`), allocate `0xFFB17F1C` -> `0xFFB18524` (first-fit, 12-byte
+  header, 4-byte alignment, **returns 0 when full**), free `0xFFB17F38` -> `0xFFB186AC`
+  (**asserts** on a foreign or misaligned block, lines 0x207/0x210), realloc `0xFFB17EF8` ->
+  `0xFFB182E8`, logged `AllocateMemory` `0xFFB1E6B0`. The list walk is bracketed by
+  `intCpuLock`/`intCpuUnlock` (`0xFFB2CF80`/`0xFFB2CF94`), so it cannot sleep.
+- **The heap is in use from init and subdivided.** `0xFF811158` -> `0xFFB1F238` allocates a
+  `0x5C` control block before the shooting screen; FileCache allocates `0x25800` and `0x15400`
+  byte sub-heaps through `AllocateMemory`; PackHeap and SharedBuffer do the same.
+  Counts: 353 direct alloc call sites, 278 `AllocateMemory`, 10 partition creations, 704 frees.
+- **No region is spare, and no grant exists.** The 8 KB `[0x17E000,0x180000)` "reserve" is a
+  `kernelInit memPoolEnd` patch on the retired warm-restart path (and is documented elsewhere
+  as 64 KB at `[0x170000,0x180000)`); it takes memory from Canon's pool rather than being
+  granted. In normal operation there is no loader and no granted range.
+- **The runtime's requirement is ~200 KiB of arenas, not 64 KB.** Session 9,664 B plus a job
+  arena that scales with width. At the 3596-sample CR2 width: 167,856 B PPM, 195,456 B CR2
+  (the `sl_cr2src` share is 27,600 B), so the peak is 205,120 B; at the largest image the
+  runtime accepts (8192) it is 430,224 B. Add 5,136 B of static `.bss`, a stack (worst frame
+  920 B, total unmeasured) and 105,390 B of ARM text before `--gc-sections`.
+- **Offline validation found a real allocator defect.** The adapter's free-range search moved
+  the candidate only past grants that contained its start, so a request larger than a hole was
+  placed across the following grant (two live arenas aliasing). `a_arena_init` now re-tests the
+  whole range; the churn invariant is the regression. Budget boundary: exactly 177,520 B is
+  admitted for a 3596-wide PPM job and 177,519 B is refused with every byte returned.
+
+## 4h. Normal-operation GUI services `[RE]` `[EMU]`
+
+Traced 2026-12-01 in Canon's 1.0.6 `MAIN_FIRMWARE` (`docs/handover/NATIVE_GUI_NORMAL.md`,
+checked by `tools/verify_native_gui.py`, 19 checks and 11/11 controls).
+
+- **Same library, different globals.** The main firmware's GUI core is the flasher's code
+  linked at another base. Globals: magic `*0x5C18`, flag `*0x5C2C`, ctx pointer `*0x5C34`,
+  current window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw`
+  `0xFF9309BC` sets window/task, clips, calls `win->draw(win,user,x-win.x,y-win.y,w,h)` at
+  `win+0x20`, then clears both globals to 7 and restores the clip. `box_fill` `0xFF9303A4`
+  refuses with `0xD` unless task and window match; the fast fill is `0xFF926CB0`.
+- **Lifetime.** The `GUI_CTX` and the draw window exist only inside the callback. A guest
+  must re-check ownership per row because `GuiMainTask` (priority 24) preempts a guest task.
+- **Palette.** The 4-bit pixel is an index, not luma: the fast fill uses `colour&0xF` to read
+  the 64-byte table at `0x1B908`. Canon programs that table with
+  `SetYUVPaletteToDisplayDevice 0xFFA1173C` or `SetRGBPaletteToDisplayDevice 0xFFA119B0`
+  (16 × 4 B `{flag,Y,U,V}` / `{flag,R,G,B}`). The conversion is BT.601 and was exercised
+  under Unicorn. The default table is Canon runtime data, not in the image, so the adapter
+  takes the live palette from its service and maps RGB to the nearest entry; it does not
+  assume a grey ramp.
+- **Ownership.** The guest owns its window, not the screen. It clips to the window, keeps no
+  framebuffer pointer, releases the lock on every path, and leaves a partial frame to
+  Canon's next `gui_redraw` rather than restoring stock pixels itself.
+
+## 4i. File interface for the normal-operation CF adapter `[RE]` `[SRC]`
 
 Traced 2026-12-01 for `runtime/sl_fio.c` (`docs/PLATFORM_ADAPTER_CF.md`). No new address is
 used; the shape is the `FIO_*` set already traced in §4b'.
@@ -233,7 +297,7 @@ used; the shape is the `FIO_*` set already traced in §4b'.
   `SL_ERR_NO_SPACE`, `SL_ERR_EXISTS` and `SL_ERR_IO` to be distinguishable, which a bare −1
   cannot carry. The service boundary therefore adds an SL status beside each call — an SL
   design decision, not a Canon fact. Deriving that status on a real body (errno or `DrvMgr`
-  state) is untraced (R-31).
+  state) is untraced (R-30).
 - **Concurrency.** The wrappers take no lock (§2.1). The adapter keeps one Canon fd per SL
   handle and never shares one, so no two callers can interleave a position. Whether a foreign
   task's `FIO_*` call is safe while Canon's `FR_*`/`FW_*` jobs run (blocker B5) is still
@@ -242,7 +306,7 @@ used; the shape is the `FIO_*` set already traced in §4b'.
   path: a capture signal blocks every card call, writes are queued whole (4 KB) and drained
   in order. That is an SL design, not a Canon fact: nothing in the image shows `SRec_Cf` (25)
   yielding to or locking with a guest (R-29), and the hook that would raise the signal is
-  untraced (R-30). It is tested in simulation only; the policy still withholds storage.
+  untraced (R-32). It is tested in simulation only; the policy still withholds storage.
 - **Scope.** SL names are flat and mapped under a service-supplied root. A bare `A:/` root is
   refused, so SL code cannot address Canon's own card files; the directory's existence and
   the card's case/length rules are the service body's responsibility and are untraced.
@@ -251,7 +315,7 @@ used; the shape is the `FIO_*` set already traced in §4b'.
 
 The adapter and its emulated card are `[SRC]`/`[HOST]`; no camera call has been made.
 
-## 4h. Guest-policy paths audited against the main image `[RE]`
+## 4j. Guest-policy paths audited against the main image `[RE]`
 
 Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run by
 `tools/coexist_check.py` (K8–K10; 11 facts, 19 controls).
@@ -277,9 +341,67 @@ Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run b
 - **Storage.** `SRec_Cf` (priority 25) writes the card; no shared file/card lock between it and
   a guest is visible. Concurrent storage is withheld (R-29), as in the updater context (R-23).
 
+## 4k. Normal-operation button input (trace) `[RE]` `[EMU]`
+
+Traced 2026-12-01 on the 1.0.6 main firmware, because the updater path above sees only the
+keys Canon's flasher relay forwards. Normal operation has a full map: MPU dispatcher
+`0xFFA6684C` → callback `0xFF81DA68` → `{2, class, param}` ring `0xFA20` → `MainMessQueue`
+`*0x2AF20` → MainCtrl `0xFF81B470` (priority 21), type 2 → `0xFF823010` → `0xFF822E84`
+(class switch `0xA2..0xB7`, table `0xFF822EBC`) → `0xFF81B8A4` (GUI table `0xFF81B904`) →
+event sink `0xFF82A954` → GUI queue `*0x2A000` → `0xFF8252C8` (event table `0xFF825368`)
+→ command `0xFF90F0F4` → `0xFF8249E8` → mode `0xFF825930`.
+
+Canon's own strings name four controls: `0xA0` → event 4 → command `0x80F` → MENU mode 2
+(`[GUI] request MENU mode`), `0xA1` → event 6 → `0x829` → INFO mode 4, `0xA4` → event
+`0x0A` → `0x10000000` → PLAY mode 1, and `0xA6` → event 2 (SET). `0xA9`/`0xAA` are dials
+(next/previous by detent count), `0xA3` is a 10-position selector (events `0x30..0x39`),
+`0xA7`/`0xA8` are press/release buttons (`0x20/21`, `0x22/23`), and `0xB0`/`0xB5`/`0xB8` are
+guarded single buttons. `0xA2`, `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are
+intercepted as status/MPU signals before the GUI map; `0xAD`, `0xB1..0xB4`, `0xB9..0xBF`
+produce no GUI event. Physical labels beyond MENU/INFO/PLAY/SET and the dials are not
+established; `0xA9` is the Main Dial only by elimination.
+
+`tools/normal_input_check.py` re-derives every table and runs the real callback, type-2
+dispatch, event handler and command handler under Unicorn (64 class/parameter cases, 16
+event → command, 6 command → mode; 7/7 one-word controls rejected). `runtime/test_input_30d.c`
+drives the real coexist policy and GUI model from raw classes. Details:
+`docs/NORMAL_INPUT_30D.md`. No normal-operation hardware key log exists, so this stays
+`[RE]`/`[EMU]`; MENU is still unknown in the updater (R-17), and a resident context still
+needs its loader (R-14, R-20).
+
+## 4l. Normal-startup loader mechanisms and blockers `[RE]`
+
+Reviewed 2026-12-01 (`docs/LOADER_MECHANISMS_30D.md`, checked by `tools/loader_check.py`,
+13 checks + 12 mutation controls + 1 logic control).
+
+**Boot chain.** `0xFF810000` -> `0xFF81008C` (cold start) -> `usrInit 0xFF810B6C` ->
+`kernelInit(usrRoot 0xFF810A10, stack 0x4000)` -> `usrRoot` -> `0xFF8112E4` (heap
+`[0x200000,0x800000)`) -> `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
+`0xFF811328`. `Startup` then installs the flash at `0xF8000000` and creates `ShootMain` and
+`MainCtrl`. The hook therefore runs in the root task before `Startup` installs the flash device
+and creates Canon's main tasks.
+
+**Blocker closures.** The 30D has no VxWorks shell task; `Startup` is the only `usrRoot` task,
+so the 5Dc `create_task_cmd_shell` hijack has no name-identifiable 30D counterpart. A `bl` at
+`0xFF811328` reaches `0x00800000` through the 32-bit wrap, so branch reach is not a constraint.
+Canon's c9 lockdown sequence *does* exist, at `0xFF81017C` in the uncalled warm-reset block; it
+locks what is already cached before self-refresh and gives no way to install new instructions.
+The bootflag address is built only by `EnableBootDisk`/`DisableBootDisk`; no other code reads
+it. A previously unrecorded dispatcher at `0xFF810408` can continue at `0xFF810004` or a
+`0x00810000` image selected by a two-word header check (`0x00810000`, `+8`); no writer of that
+image exists in the image.
+
+**Consequences.** The cache hook is withdrawn from the 30D normal-boot critical path. As a
+mechanism it was never evidenced; as a primitive it needs an instruction-side install path that
+nothing in the image provides. Route B (bootloader transfer + replay Canon's cold start) stays
+the only normal-boot candidate, still behind B-R1/B-R3 and M4. The `0x00800000`+`0x30` base is
+FIR-only and does not evidence the `AUTOEXEC.BIN` base.
+
 ## 5. Open research threads
 
-- Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
+- Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the
+  read-only dump FIR (B-R1, H-6).
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
   LUT hardware for Phase 3 instead of a pure software pipeline.
 - Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).
+- Establish an instruction-side install path for a cached hook, or keep it withdrawn.

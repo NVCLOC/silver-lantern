@@ -55,10 +55,19 @@ static SlCapabilitySet caps(void) {
     return c;
 }
 
-/* The independent half of the display golden: the adapter's documented convention. */
-static unsigned test_luma4(const uint8_t *p) {
-    unsigned y = (77u * p[0] + 150u * p[1] + 29u * p[2] + 128u) >> 8;
-    return y >> 4;
+/* The independent half of the display golden: nearest entry in the emulator's live palette,
+ * using the adapter's documented 2R+5G+1B metric.  The nibble is an index, not a luma. */
+static unsigned test_index(const uint8_t *p) {
+    unsigned best = 0, bestd = 0xFFFFFFFFu;
+    for (unsigned i = 0; i < SL_30D_PALETTE_ENTRIES; i++) {
+        int dr = (int)p[0] - emu.palette[i * 3 + 0];
+        int dg = (int)p[1] - emu.palette[i * 3 + 1];
+        int db = (int)p[2] - emu.palette[i * 3 + 2];
+        unsigned d = 2u * (unsigned)(dr * dr) + 5u * (unsigned)(dg * dg) +
+                     (unsigned)(db * db);
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    return best;
 }
 
 static void expect_pack(const uint8_t *rgb) {
@@ -67,7 +76,7 @@ static void expect_pack(const uint8_t *rgb) {
         const uint8_t *src = rgb + (size_t)y * SL_30D_LCD_W * 3;
         uint8_t *row = packed_expected + (size_t)y * SL_30D_LCD_ROW_BYTES;
         for (int x = 0; x < SL_30D_LCD_W; x++) {
-            unsigned v = test_luma4(src + (size_t)x * 3);
+            unsigned v = test_index(src + (size_t)x * 3);
             if (x & 1) row[x >> 1] |= (uint8_t)(v << 4);
             else       row[x >> 1] |= (uint8_t)v;
         }
@@ -98,6 +107,7 @@ static void test_init_failures(void) {
         sl_30d_services_t bad;
         bad = svc; bad.display_begin = NULL; CHECK(sl_30d_init(&a, &bad) == SL_ERR_INVALID_ARG && !a.running);
         bad = svc; bad.display_end = NULL;   CHECK(sl_30d_init(&a, &bad) == SL_ERR_INVALID_ARG && !a.running);
+        bad = svc; bad.display_owned = NULL; CHECK(sl_30d_init(&a, &bad) == SL_ERR_INVALID_ARG && !a.running);
         bad = svc; bad.input_pop = NULL;     CHECK(sl_30d_init(&a, &bad) == SL_ERR_INVALID_ARG && !a.running);
         bad = svc; bad.card_present = NULL;  CHECK(sl_30d_init(&a, &bad) == SL_ERR_INVALID_ARG && !a.running);
         bad = svc; bad.log = NULL;           CHECK(sl_30d_init(&a, &bad) == SL_ERR_INVALID_ARG && !a.running);
@@ -216,7 +226,7 @@ static void test_display(void) {
     static const uint8_t grey[3] = {128, 128, 128};
     SlFrame f;
     struct { const uint8_t *px; uint8_t nibble; } colours[] = {
-        {white, 0x0F}, {black, 0x00}, {red, 0x04}, {green, 0x09}, {blue, 0x01}, {grey, 0x08}
+        {white, 0x0F}, {black, 0x00}, {red, 0x04}, {green, 0x09}, {blue, 0x02}, {grey, 0x08}
     };
     unsigned long begins;
 
@@ -233,7 +243,7 @@ static void test_display(void) {
     /* x0 white (low) and x1 black (high) share byte0; x2 red/x3 green byte1; x4 blue/x5 grey byte2 */
     CHECK(emu.fb[0] == 0x0F);
     CHECK(emu.fb[1] == 0x94);
-    CHECK(emu.fb[2] == 0x81);
+    CHECK(emu.fb[2] == 0x82);
     CHECK(emu.fb[3] == 0x5A && emu.fb[SL_30D_LCD_ROW_BYTES] == 0x5A);   /* untouched */
 
     /* negative cases: rejected before the display context is taken, framebuffer untouched */
@@ -292,6 +302,157 @@ static void test_display(void) {
         CHECK(fb_is(packed_expected));
     }
 
+    teardown_all();
+}
+
+/* ---- normal-operation ownership: window clipping, context loss, stock restore ---- */
+
+static unsigned nibble_at(int x, int y) {
+    uint8_t b = emu.fb[(size_t)y * SL_30D_LCD_ROW_BYTES + (size_t)(x >> 1)];
+    return (x & 1) ? (b >> 4) : (b & 0x0F);
+}
+
+static void test_display_clipping(void) {
+    static uint8_t rgb[80 * 80 * 3];
+    SlFrame f;
+    unsigned long begins;
+    int x, y, outside_ok;
+
+    setup();
+    sl_30d_emu_stock_pattern(&emu);
+    emu.win_x = 40; emu.win_y = 30; emu.win_w = 200; emu.win_h = 120;
+    memset(rgb, 255, sizeof(rgb));                     /* white -> the top palette entry */
+    f.pixels = rgb; f.width = 80; f.height = 80; f.stride_bytes = 80 * 3;
+    f.format = SL_PIXEL_FMT_RGB888;
+
+    begins = emu.display_begin_calls;
+    CHECK(pf.display_present_rect(pf.ctx, &f, 0, 0, 80, 80) == SL_OK);
+    CHECK(emu.display_begin_calls == begins + 1);
+    CHECK(emu.display_begin_calls == emu.display_end_calls);
+    CHECK(ad.present_clipped == 1);
+
+    outside_ok = 1;
+    for (y = 0; y < SL_30D_LCD_H; y++)
+        for (x = 0; x < SL_30D_LCD_W; x++) {
+            int inside = (x >= 40 && x < 80 && y >= 30 && y < 80);
+            unsigned stock = emu.stock[(size_t)y * SL_30D_LCD_ROW_BYTES + (size_t)(x >> 1)];
+            stock = (x & 1) ? (stock >> 4) : (stock & 0x0F);
+            if (inside ? (nibble_at(x, y) != 0x0F) : (nibble_at(x, y) != stock))
+                outside_ok = 0;
+        }
+    CHECK(outside_ok);                                 /* window local, no bleed outside */
+
+    /* fully outside the window: accepted as a no-op, no pixels touched */
+    memcpy(fb_before, emu.fb, sizeof(fb_before));
+    emu.win_x = 200; emu.win_y = 150; emu.win_w = 100; emu.win_h = 80;
+    CHECK(pf.display_present_rect(pf.ctx, &f, 0, 0, 80, 80) == SL_OK);
+    CHECK(fb_is(fb_before));
+    CHECK(ad.present_clipped == 2);
+
+    /* partially outside the window on the right/bottom: clipped, never wrapped */
+    memset(emu.fb, 0, sizeof(emu.fb));
+    emu.win_x = 10; emu.win_y = 10; emu.win_w = 40; emu.win_h = 40;
+    CHECK(pf.display_present_rect(pf.ctx, &f, 30, 30, 80, 80) == SL_OK);
+    CHECK(nibble_at(10, 10) == 0x00);                  /* left of the window, untouched */
+    CHECK(nibble_at(30, 30) == 0x0F);                  /* first clipped pixel */
+    CHECK(nibble_at(49, 49) == 0x0F);                  /* last window pixel */
+    CHECK(nibble_at(50, 50) == 0x00);                  /* past the window */
+    CHECK(ad.present_clipped >= 3);
+
+    /* screen bounds are still rejected before the context is taken */
+    begins = emu.display_begin_calls;
+    emu.win_x = 0; emu.win_y = 0; emu.win_w = SL_30D_LCD_W; emu.win_h = SL_30D_LCD_H;
+    CHECK(pf.display_present_rect(pf.ctx, &f, SL_30D_LCD_W - 10, 0, 80, 80) == SL_ERR_INVALID_ARG);
+    CHECK(emu.display_begin_calls == begins);
+    teardown_all();
+}
+
+static void test_display_palette(void) {
+    static const uint8_t colours[5][3] = {
+        {0, 0, 0}, {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}
+    };
+    SlFrame f;
+    memset(&f, 0, sizeof(f));
+    setup();
+    memset(emu.palette, 0, sizeof(emu.palette));
+    for (int i = 0; i < 5; i++)
+        memcpy(emu.palette + i * 3, colours[i], 3);
+    memset(emu.fb, 0, sizeof(emu.fb));
+    for (int i = 0; i < 5; i++) {
+        f.pixels = (void *)colours[i]; f.width = 1; f.height = 1;
+        f.stride_bytes = 3; f.format = SL_PIXEL_FMT_RGB888;
+        CHECK(pf.display_present_rect(pf.ctx, &f, i, 0, 1, 1) == SL_OK);
+    }
+    /* red/green/blue/white pick their exact entries; black stays 0 */
+    CHECK(nibble_at(0, 0) == 0);
+    CHECK(nibble_at(1, 0) == 1);
+    CHECK(nibble_at(2, 0) == 2);
+    CHECK(nibble_at(3, 0) == 3);
+    CHECK(nibble_at(4, 0) == 4);
+
+    /* control: with the grey ramp the same red is no longer index 1 */
+    sl_30d_emu_init(&emu);
+    pf = sl_30d_platform(&ad);
+    memset(emu.fb, 0, sizeof(emu.fb));
+    f.pixels = (void *)colours[1];
+    CHECK(pf.display_present_rect(pf.ctx, &f, 0, 0, 1, 1) == SL_OK);
+    CHECK(nibble_at(0, 0) == 4);
+    teardown_all();
+}
+
+static void test_display_context_loss(void) {
+    static uint8_t rgb[16 * 10 * 3];
+    SlFrame f;
+    setup();
+    memset(rgb, 255, sizeof(rgb));
+    f.pixels = rgb; f.width = 16; f.height = 10; f.stride_bytes = 16 * 3;
+    f.format = SL_PIXEL_FMT_RGB888;
+
+    memset(emu.fb, 0, sizeof(emu.fb));
+    emu.lose_after_rows = 2;                            /* GuiMainTask preempts after 2 rows */
+    CHECK(pf.display_present_rect(pf.ctx, &f, 0, 0, 16, 10) == SL_ERR_BUSY);
+    CHECK(ad.present_busy == 1);
+    CHECK(emu.lock_depth == 0 && emu.display_begin_calls == emu.display_end_calls);
+    CHECK(nibble_at(0, 0) == 0x0F && nibble_at(0, 1) == 0x0F);
+    CHECK(nibble_at(0, 2) == 0x00);                     /* row 2 was never drawn */
+    CHECK(emu.rows_drawn == 2);
+
+    /* Canon takes the whole display back: no further draw is accepted */
+    sl_30d_emu_take_display(&emu);
+    CHECK(pf.display_present_rect(pf.ctx, &f, 0, 0, 16, 10) == SL_ERR_BUSY);
+    CHECK(ad.present_busy == 2 && emu.lock_depth == 0);
+
+    /* stock redraw restores exactly the pristine screen after a partial SL frame */
+    sl_30d_emu_stock_pattern(&emu);
+    memcpy(fb_before, emu.stock, sizeof(fb_before));
+    memset(rgb, 255, sizeof(rgb));
+    emu.lose_after_rows = 3;
+    emu.draw_context = 1;
+    emu.generation++;
+    CHECK(pf.display_present_rect(pf.ctx, &f, 0, 0, 16, 10) == SL_ERR_BUSY);
+    CHECK(memcmp(emu.fb, fb_before, sizeof(fb_before)) != 0);
+    CHECK(sl_30d_emu_stock_redraw(&emu) == sizeof(emu.fb));
+    CHECK(memcmp(emu.fb, fb_before, sizeof(fb_before)) == 0);
+    teardown_all();
+}
+
+static void test_display_restore(void) {
+    static uint8_t rgb[32 * 16 * 3];
+    SlFrame f;
+    setup();
+    sl_30d_emu_stock_pattern(&emu);
+    memcpy(fb_before, emu.stock, sizeof(fb_before));
+    memset(rgb, 255, sizeof(rgb));
+    f.pixels = rgb; f.width = 32; f.height = 16; f.stride_bytes = 32 * 3;
+    f.format = SL_PIXEL_FMT_RGB888;
+
+    CHECK(pf.display_present_rect(pf.ctx, &f, 20, 10, 32, 16) == SL_OK);
+    CHECK(memcmp(emu.fb, fb_before, sizeof(fb_before)) != 0);
+
+    /* control: nothing restores the screen unless Canon redraws its own window */
+    CHECK(memcmp(emu.fb, fb_before, sizeof(fb_before)) != 0);
+    CHECK(sl_30d_emu_stock_redraw(&emu) == sizeof(emu.fb));
+    CHECK(memcmp(emu.fb, fb_before, sizeof(fb_before)) == 0);
     teardown_all();
 }
 
@@ -362,6 +523,25 @@ static void test_input(void) {
 
 /* ---- memory: grants, release, ownership ---- */
 
+/* Every live grant lies inside the reserve, is 8-byte aligned, never overlaps another
+ * grant, and `used` is exactly their sum. This is the adapter's ownership invariant: it
+ * hands out memory only inside the range the service granted it. */
+static int grants_sane(void) {
+    size_t sum = 0;
+    for (int i = 0; i < SL_30D_MAX_GRANTS; i++) {
+        const sl_30d_grant_t *g = &ad.grants[i];
+        if (!g->live) continue;
+        if (g->size == 0 || g->off > ad.reserve_size || g->size > ad.reserve_size - g->off) return 0;
+        if (((uintptr_t)(ad.reserve + g->off) & 7u) != 0) return 0;
+        for (int j = i + 1; j < SL_30D_MAX_GRANTS; j++) {
+            const sl_30d_grant_t *h = &ad.grants[j];
+            if (h->live && g->off < h->off + h->size && h->off < g->off + g->size) return 0;
+        }
+        sum += g->size;
+    }
+    return sum == ad.used;
+}
+
 static void test_memory(void) {
     SlArena a1, a2, a3, a4, unknown;
     setup();
@@ -397,7 +577,58 @@ static void test_memory(void) {
     unknown.base = emu.reserve.bytes + 16;                      /* not a grant this adapter made */
     unknown.size = 32;
     pf.arena_release(pf.ctx, &unknown);
-    CHECK(ad.grants_live == 0 && ad.used == 0);
+    CHECK(ad.grants_live == 0 && ad.used == 0 && grants_sane());
+
+    /* Exact fit: the whole reserve in two grants, then 8 bytes more is refused. */
+    {
+        SlArena x, y, z;
+        CHECK(pf.arena_init(pf.ctx, &x, ad.reserve_size - 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
+        CHECK(pf.arena_init(pf.ctx, &y, 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
+        CHECK(ad.used == ad.reserve_size && grants_sane());
+        CHECK(pf.arena_init(pf.ctx, &z, 8, SL_ALLOC_CLASS_ARENA) == SL_ERR_NOMEM);
+        pf.arena_release(pf.ctx, &x);
+        CHECK(pf.arena_init(pf.ctx, &z, ad.reserve_size - 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
+        CHECK(z.base == emu.reserve.bytes && grants_sane());
+        pf.arena_release(pf.ctx, &z);
+        pf.arena_release(pf.ctx, &y);
+        CHECK(ad.grants_live == 0 && ad.used == 0 && grants_sane());
+    }
+
+    /* The grant table is bounded: eight live grants, the ninth fails even with room. */
+    {
+        SlArena e[SL_30D_MAX_GRANTS], ninth;
+        int made = 0;
+        for (int i = 0; i < SL_30D_MAX_GRANTS; i++)
+            if (pf.arena_init(pf.ctx, &e[i], 8, SL_ALLOC_CLASS_ARENA) == SL_OK) made++;
+        CHECK(made == SL_30D_MAX_GRANTS && ad.grants_live == SL_30D_MAX_GRANTS && grants_sane());
+        CHECK(pf.arena_init(pf.ctx, &ninth, 8, SL_ALLOC_CLASS_ARENA) == SL_ERR_NOMEM);
+        CHECK(ad.grants_live == SL_30D_MAX_GRANTS && grants_sane());
+        for (int i = SL_30D_MAX_GRANTS - 1; i >= 0; i--) pf.arena_release(pf.ctx, &e[i]);
+        CHECK(ad.grants_live == 0 && ad.used == 0 && grants_sane());
+    }
+
+    /* Mixed churn: 256 allocate/release decisions leave no leak and no overlap. */
+    {
+        SlArena ring[4];
+        int live = 0;
+        unsigned seed = 12345;
+        for (int i = 0; i < 256; i++) {
+            seed = seed * 1103515245u + 12345u;
+            if (live == 0 || (seed >> 16) % 3u != 0) {
+                if (live < 4) {
+                    size_t want = 64 + ((seed >> 8) % 1024);
+                    if (pf.arena_init(pf.ctx, &ring[live], want, SL_ALLOC_CLASS_ARENA) == SL_OK) live++;
+                }
+            } else {
+                int k = (int)((seed >> 4) % (unsigned)live);
+                pf.arena_release(pf.ctx, &ring[k]);
+                ring[k] = ring[--live];
+            }
+            CHECK(grants_sane());
+        }
+        while (live) pf.arena_release(pf.ctx, &ring[--live]);
+        CHECK(ad.grants_live == 0 && ad.used == 0 && ad.high_water <= ad.reserve_size && grants_sane());
+    }
 
     /* ownership: shutdown refuses while memory is still held */
     CHECK(pf.arena_init(pf.ctx, &a1, 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
@@ -565,6 +796,10 @@ int main(void) {
     test_init_failures();
     test_capabilities();
     test_display();
+    test_display_clipping();
+    test_display_palette();
+    test_display_context_loss();
+    test_display_restore();
     test_input();
     test_memory();
     test_reserve_alignment();

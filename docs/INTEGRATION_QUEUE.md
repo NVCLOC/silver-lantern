@@ -25,3 +25,12 @@ Cross-thread coordination. Changes to the shared contract require review by both
 ## Completed
 - [x] Platform contract v0.1 drafted.
 - [x] Engine tests 38 passed, 0 failed.
+- [x] Both: integrated 30D adapter, coexistence policy and GUI ownership over one
+      `sl_gui_display_t`; asynchronous revocation, shutter priority, storage withholding,
+      cleanup and 64 repeated sessions on simulated services, 1317 checks, 12/12 integrated
+      controls (`docs/INTEGRATION_30D_COEXIST_GUI.md`). Host-only.
+- [x] Platform: consolidated the seven platform branches (loader research, memory map and
+      allocator fix, display ownership/palette, CF adapter, coexistence audit, integration,
+      normal-input map) on `integration/platform-consolidate-9f21` from `604b605`; one adapter
+      interface, one display authority, storage served below and withheld in concurrent mode,
+      synchronous power-off, and all four host suites green.

@@ -56,21 +56,31 @@ Confirmed by decrypting and dissecting `30d00106.fir`:
 
 ## 3. Loader / boot path `[RE]` + reuse
 
-- **Boot method to adapt:** 40D `cache_hack` (`platform/40d`) — hook `taskCmdShell` creation
-  to insert our init task, run from locked I-cache, then hand control to Canon firmware.
+- **Boot method to adapt:** 40D `cache_hack` (`platform/40d`) — hook the first task creation
+  to insert our init task, then hand control to Canon firmware.
   The ML **5Dc** port (`platform/unmaintained/5DC.111/init.c`) is the closest *working
   template* (DIGIC II/VxWorks): it patches `create_task_cmd_shell` via `cache_fake`,
-  reserves 512 KB of RAM, and starts `ml_init_task`. We adapt its structure; **the 30D
-  cache-patch addresses are not the 5Dc ones** and must be found in the 30D ROM.
+  reserves 512 KB of RAM, and starts `ml_init_task`.
+  *Pinned 2026-12-01 `[RE]` (`docs/LOADER_MECHANISMS_30D.md` §2):* the 30D has no shell task —
+  no `tShell`/`usrShell`/`cmdExec`/`Shell` string exists in the image. The first (and only
+  `usrRoot`) task is **`Startup`**, created by
+  `CreateTask("Startup", prio 0x19, stack 0x2000, entry 0xFF810F9C)` at **`0xFF811328`**. The
+  hook runs in the root task after the heap exists and before the `Startup` task's
+  flash/ROM-manager install; no Canon driver or service installed by `Startup` can be assumed. A `bl` from the site reaches `0x00800000`
+  through the 32-bit wrap, so the transfer needs no trampoline.
+  *Not closed:* the 30D has Canon's c9 lockdown sequence (`0xFF81017C`), but only in the
+  uncalled warm-reset block, and no evidenced way to make a fetch at a ROM address return new
+  instructions (D4). The cache hook is withdrawn from the 30D normal-boot critical path.
 - **FIR flasher / custom-payload load address = `0x00800000`.** `[RE]` The FIR "flasher" runs
   via the in-camera *Firmware update* menu; its `cstart` (flasher offset `0x54`) sets up DIGIC II
   MMIO (`0xC0400000`, `0xC0000000` watchdog/clock), loads `SP = 0x00001900`, then does an
   absolute `LDR PC,=0x008000BC` — i.e. the flasher image is linked/loaded at **`0x00800000`**.
+  The whole FIR file sits at `0x00800000` and code runs at `+0x30` (`docs/CFW_DISPLAY_POC.md` §6).
   So a custom diagnostic FIR = the official 1.0.6 header (`0x30` bytes, ModelID `0x80000234`) +
   our payload linked at `0x00800000` in place of the flasher, re-checksummed (`eos_fsum`) and
-  re-encrypted. This matches the 5Dc precedent ("bootloader copies our code to 0x800000") and
-  is the proven 350D/5Dc custom-code channel. **Verify by round-tripping the official FIR
-  before building a custom one; not yet run on hardware.**
+  re-encrypted. **The `0x00800000` base is FIR-only; it does not evidence the `AUTOEXEC.BIN`
+  load base** (`docs/LOADER_MECHANISMS_30D.md` §3.1). **Verify by round-tripping the official
+  FIR before building a custom one.**
 - **FIR loading mechanism verified on the actual camera (2026-11-30):** the operator's 30D
   accepted Canon's signed 1.0.6 FIR through *Firmware update* and rebooted to 1.0.6. This
   proves the delivery channel our code will use works on this body — but it was **Canon's**
@@ -80,8 +90,16 @@ Confirmed by decrypting and dissecting `30d00106.fir`:
   ROM contains the matching Canon event procedures:
   - `EnableBootDisk` `@0xFF9373C8` `[RE]`
   - `DisableBootDisk` `@0xFF9374AC` `[RE]`
+  `[RE]` 2026-12-01: these two are the **only** sites in the image that build `0xF8000004`
+  (`mov #0xF0000004` + `add #0x08000000`); the literal appears nowhere and no other code reads
+  the flag. The consumer is outside the image.
   These are the reversible levers; **we will not call them until a volatile diagnostic FIR
   has run and reported the card/flag state** (see `RISK_REGISTER.md` R-01).
+- **Boot-glue continuation at `0x00810000` `[RE]`:** the VxWorks boot glue `0xFFB4301C`
+  tail-calls `0xFF810408`, which compares the words at `0x00810000`/`0x00810008` with the
+  ROM's first word and `"Copy"` and continues at `0xFF810004` on a match, else at
+  `0x00810000`. No code in the image writes `0x810000` or the `"Copy"` word; purpose unknown.
+  Recorded, not proposed as a hook (`docs/LOADER_MECHANISMS_30D.md` §3.3).
 - **CF access lamp:** `0xC02200A0`, **bit 1** (`orr #2` on / `bic #2` off, read-modify-write)
   `[EXEC, 30D 1.0.6 — blinked on hardware 2026-11-30]` — ROM `0xFFACD70C` (on) / `0xFFACD6D0` (off), called from `SRec_Cf`,
   `CFTestTask`, `ShootMain` and the `SCap.c` capture-error path. The firmware builds the
@@ -143,10 +161,11 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
 
 ## 5. Known unknowns (must be pinned on hardware before relying on them)
 
-- ~~Exact 30D flasher RAM load address~~ **FOUND: `0x00800000`** (§3). The
-  `create_task_cmd_shell` cache-patch site (needed only for the *resident* runtime, a later
-  phase — not the one-shot volatile diagnostic) is still unpinned (5Dc has `0xFF811218`; the
-  30D equivalent is **not** assumed equal).
+- ~~Exact 30D flasher RAM load address~~ **FOUND: `0x00800000`** (§3). The first-task hook site
+  is **FOUND: `0xFF811328`** (`CreateTask("Startup", ...)`, §3). The `create_task_cmd_shell`
+  name has no 30D counterpart (no shell task); the 5Dc `0xFF811218` value is not assumed equal.
+  Still open: an instruction-side install path for a hook (D4), and the `AUTOEXEC.BIN` load
+  base/entry.
 - The RAM map / free region for the extension (5Dc reserves 512 KB; 30D has less total RAM).
 - Whether `SetLvFrameRateTime` + `LiveviewImagePass` can be driven to deliver **full-field**
   (not 5×/10× crop) frames to a RAM buffer. This is the Phase 1 gate.
@@ -193,6 +212,28 @@ Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md`
   run (2026-11-30) gave the same result: Quick Control Dial and SET work, the Main Dial does
   not.
 
+## Normal-operation key input (main firmware, 1.0.6) `[RE]` + `[EMU]`
+- Path: MPU dispatcher `0xFFA6684C` → key callback `0xFF81DA68` (slot `0xB9A4`, registered
+  `0xFF81D9EC`/`0xFF81D9F8`) → `{2, class, param}` in a 101-slot ring at `0xFA20` →
+  `MainMessQueue` `*0x2AF20` (100) → MainCtrl `0xFF81B470` (priority 21), type 2 →
+  `0xFF823010` → `0xFF822E84` (class switch `0xA2..0xB7`, table `0xFF822EBC`) →
+  `0xFF81B8A4` (GUI key table `0xFF81B904`, `0xA0..0xB8`) → event sink `0xFF82A954`
+  (`{1, event, 0, 0}` to GUI queue `*0x2A000`) → `0xFF8252C8` (event table `0xFF825368`)
+  → `0xFF90F0F4(command)` → `0xFF8249E8` → `0xFF825930(mode)`.
+- Named by Canon's own map: `0xA0` MENU (event 4 → command `0x80F` → MENU mode 2), `0xA1`
+  INFO (event 6 → `0x829` → mode 4), `0xA4` PLAY (event `0x0A` → `0x10000000` → mode 1),
+  `0xA6` SET (event 2 → command `0x812`). Strings: `[GUI] request MENU/INFO/PLAY mode`
+  (`0xFF824850`/`0xFF824868`/`0xFF824880`).
+- Dials: `0xA9`/`0xAA`, param `01..7F` = next ×param, `80..FF` = previous ×(256−param);
+  rear Quick Control Dial is `0xAA` on hardware, the second dial is `0xA9` (Main Dial by
+  elimination, not directly observed here). `0xA3` param `0..9` → events `0x30..0x39`
+  (10-position selector; physical control not established). `0xA7`/`0xA8` are press/release
+  buttons (`0x20/21`, `0x22/23`); `0xB0`/`0xB5` guard event `0x3F`; `0xB8` event `0x3E`.
+- `0xA2`, `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are handled by MainCtrl
+  before the GUI map (status bits / MPU sends); `0xAD`, `0xB1..0xB4`, `0xB9..0xBF` fall to
+  the default and produce no GUI event. MENU is known here but still unknown in the updater
+  (R-17): the two contexts are different. Details and validation: `docs/NORMAL_INPUT_30D.md`.
+
 ## Firmware-update session (ICU ↔ MPU) `[RE]` + `[EMU]`
 Canon names the main CPU "ICU" and the control microcontroller "MPU" (flasher `0x8061E8`).
 Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COEXISTENCE.md` §2.
@@ -207,7 +248,32 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
   (`0x8063CC`) sends `COM_CMD_SHUT_DOWN` `0x52` ICU→MPU.
 - Intercom classes `0xC6` (MPU/LPU ROM) and `0xCB` (EEPROM) are used by the flasher's update writes.
 - `[0x180000, 0x200000)` is not free: `0xFF811158` passes `0x180000`, `0x40000`, `0x1C0000` to
-  `0xFFB1F238` (debug-log setup). Canon heap `[0x200000, 0x800000)` (`0xFF8112E4`).
+  `0xFFB1F238`, which allocates its control block from the application heap. Canon heap
+  `[0x200000, 0x800000)` (`0xFF8112E4`). See "Normal-operation memory ownership" below.
+
+## Normal-operation memory ownership `[RE]`
+Re-derived from the 1.0.6 image on every run by `tools/memory_map_check.py` (9 facts, 17
+negative controls), with the constants in `runtime/sl_30d_memmap.h`. Full derivation,
+allocator semantics and consequences: `docs/MEMORY_ARCHITECTURE.md`.
+
+| Range | Size | Owner |
+|---|---|---|
+| `[0x00001900, 0x0000EEF0)` | `0xD5F0` | RAM image `.data` (cold-boot copy from `0xFFB58FD0`) |
+| `[0x0000EEF0, 0x0002CE70)` | `0x1DF80` | RAM image `.bss` (zeroed by `usrInit`, ends at the pool start) |
+| `[0x0002CE70, 0x00180000)` | `0x153190` | VxWorks system partition (`kernelInit`, `sysMemTop()` = `0x180000`) |
+| `[0x00180000, 0x001C0000)` | `0x40000` | App-init buffer A (`0xFFB1F238`) |
+| `[0x001C0000, 0x00200000)` | `0x40000` | App-init buffer B (same call) |
+| `[0x00200000, 0x00800000)` | `0x600000` | Canon application heap (`../Memory/Memory.c`) |
+| `0x00800000`+ | — | not attributed for normal operation |
+
+- Canon heap interface: create `0xFFB17E84(start,end)` -> `0xFFB18174`, id at `0xDFA8`;
+  allocate `0xFFB17F1C` -> `0xFFB18524` (returns 0 when full, no assert); free `0xFFB17F38`
+  -> `0xFFB186AC` (**asserts** on a foreign/misaligned block); realloc `0xFFB17EF8` ->
+  `0xFFB182E8`; logged `AllocateMemory` `0xFFB1E6B0`. 353/278/704 call sites.
+- It is live from init and subdivided: FileCache carves `0x25800` and `0x15400` sub-heaps via
+  `AllocateMemory` (`0xFF940250`-`0xFF94028C`), as do PackHeap and SharedBuffer.
+- **No region is spare.** The heap's size is a range, not capacity; occupancy at the shooting
+  screen is unmeasured (R-28).
 
 ## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
 > Superseded as an approach (2026-11-30): this restart runs inside the open update session and
@@ -216,10 +282,16 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
   clocks) → cold-boot `.data` copy `0xFF8100BC(0xFFB58FD0→0x1900, 0xD5F0 B)` →
   `usrInit 0xFF810B6C(2)` → `kernelInit(usrRoot 0xFF810A10, 0x4000, 0x2CE70, sysMemTop())`.
 - `sysMemTop()` = `0x180000` (`.data 0x1994`=0 → 128 MB default − `0x7E80000`). Canon heap
-  `[0x200000,0x800000)` (`0xFF8112E4`). `0x800000+` = image buffers (`0x10800000` uncached).
+  `[0x200000,0x800000)` (`0xFF8112E4`). `0x800000+` was recorded as image buffers with an
+  uncached alias at `0x10800000`; that was **not** re-derived by the 2026-12-01 memory work and
+  is treated as unattributed in `docs/MEMORY_ARCHITECTURE.md`.
 - `usrRoot` returns after `0xFF8104B0 → 0xFF8112E4` (Canon app init), so a root wrapper can
   run code after it with no ROM patch.
 - Runtime reserves `[0x170000,0x180000)` by passing `memPoolEnd = sysMemTop() − 64 KB`.
+  *Corrected 2026-12-01:* `payload/runtime/boot.c` actually removes **8 KB** and
+  `link.ld` links at `0x0017E000`, while `entry.S` says `0x00170000`. The three figures are
+  unreconciled. Any such reserve takes memory from Canon's kernel pool and belongs only to
+  this retired path; it is not a normal-operation grant (`docs/MEMORY_ARCHITECTURE.md` §3.3).
 - Services: `CreateTask 0xFFB171C0(name, prio 1..32, stack, entry, arg)`;
   `msleep 0xFFB21D50(ms)` → `taskDelay 0xFFB363C0`; Canon FIO wrappers (as `CFTestTask`):
   remove `0xFFAAEBC4`, create `0xFFAAEBB4`, write `0xFFAAEBF4`, close `0xFFAAEC00`, open
@@ -227,3 +299,9 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
 - Display: `[BmpDDev]`/`[DispCon]` drivers at `0xFFA11xxx–0xFFA13xxx`; DispCon register block
   `0xC0F14000+` (table at RAM `0x8B44`). Bitmap overlay buffer address **not yet known**:
   it's set at runtime, so it'll be found from test A's RAM capture. No blind writes.
+- Normal-operation GUI `[RE]`: GUI magic `*0x5C18`, flag `*0x5C2C`, context pointer `*0x5C34`,
+  current window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw
+  0xFF9309BC`, `box_fill 0xFF9303A4`, fast fill `0xFF926CB0`, `clip_set 0xFF928A3C`.
+  The 4-bit pixel indexes a 16-entry YUV palette at RAM `0x1B908`, programmed by
+  `SetYUVPaletteToDisplayDevice 0xFFA1173C` / `SetRGBPaletteToDisplayDevice 0xFFA119B0`
+  (`docs/handover/NATIVE_GUI_NORMAL.md`).
