@@ -14,6 +14,9 @@ Canon's menus, SL's menu, photography first, resources, shutdown and the frozen 
 82 checks per architecture, 17/17 negative controls (five of them behavioural mutants of the
 product), two byte-identical builds, and emulated platform memory reported separately from
 portable runtime memory. Photography is frozen, and no camera service body exists.
+An independent acceptance suite (`arm_alpha/accept_minimal.c`) judges the same product with its
+own driver and LCD oracle: 172 checks, identical host/qemu-arm transcripts, 12/12 controls
+(SL-024, SL-025; residuals R-48/R-49).
 `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED. Details:
 `docs/EMBEDDED_ARCHITECTURE.md`, `docs/ARM_ALPHA.md`.
 

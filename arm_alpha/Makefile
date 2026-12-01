@@ -8,6 +8,10 @@
 #   make check      build both, run both, compare every produced artifact
 #   make gate       ELF, relocation, stack and memory-attribution gates on the ARM ELF
 #   make controls   negative controls: each gate must reject its mutant
+#   make accept     the independent acceptance suite (host) over the same product objects
+#   make accept-arm run the same suite from an armv5te ELF under qemu-arm
+#   make accept-check  both, with identical transcripts required
+#   make accept-controls  behavioural controls: the suite must reject each mutant
 #   make clean
 
 BUILD    ?= build
@@ -31,7 +35,8 @@ vpath %.c . $(RUNTIME) $(GUI) $(ENGINE) $(INPUT)
 # The link set, grouped by what the code is (docs/EMBEDDED_ARCHITECTURE.md).
 # tools/arm_alpha_build.py parses these three lists to attribute every linked byte and to
 # compute the product's own dependency closure, so emulator memory and harness I/O are never
-# mistaken for product requirements.  Adding a source file means adding it to exactly one list.
+# mistaken for product requirements.  Adding a source file means adding it to exactly one of
+# these lists.  (The separate ACCEPT application below is not linked into the image.)
 #   PORTABLE  the product: coexistence policy, runtime, 30D adapter with its file adapter and
 #             storage arbiter, key decoders, GUI, engine.  What a camera build would link.
 #   EMULATED  SIMULATED services and Canon-side model: 30D services, CF volume, stock menu.
@@ -41,9 +46,26 @@ EMULATED := sl_30d_emu.c sl_cf_emu.c sl_gui_coexist.c
 APP      := sl_alpha.c
 SRC      := $(APP) $(PORTABLE) $(EMULATED)
 
+# The independent acceptance suite is a second application over the same PORTABLE and
+# EMULATED objects. It is not part of the alpha image: it adds no runtime, platform or
+# product behaviour, and the image's link set and gates are unchanged. Its source list is
+# separate so that the build script's group map still describes sl_alpha.elf only.
+ACCEPT   := accept_minimal.c
+LIB_SRC  := $(PORTABLE) $(EMULATED)
+
+# The acceptance suite's own object lives outside the image's build directories: the build
+# driver requires every object in $(BUILD) to belong to the sl_alpha.elf link set, and the
+# suite is deliberately not part of that image.
+ACCEPTBUILD  ?= $(BUILD)-accept
+ACCEPTHOST   ?= $(HOSTBUILD)-accept
+
 OBJ      := $(addprefix $(BUILD)/,$(SRC:.c=.o))
 HOST_OBJ := $(addprefix $(HOSTBUILD)/,$(SRC:.c=.o))
-DEP := $(RUNTIME)/sl_contract.h $(RUNTIME)/sl_runtime.h $(RUNTIME)/sl_cr2src.h        $(RUNTIME)/sl_coexist.h $(RUNTIME)/sl_denoise_stream.h $(RUNTIME)/sl_30d.h        $(RUNTIME)/sl_fio.h $(RUNTIME)/sl_store.h $(RUNTIME)/sl_input_30d.h        $(RUNTIME)/sl_30d_emu.h $(RUNTIME)/sl_cf_emu.h        $(GUI)/sl_gui.h $(GUI)/sl_gui_display.h $(GUI)/sl_gui_coexist.h $(INPUT)/sl_input.h
+LIB_OBJ  := $(addprefix $(BUILD)/,$(LIB_SRC:.c=.o))
+HOST_LIB_OBJ := $(addprefix $(HOSTBUILD)/,$(LIB_SRC:.c=.o))
+ACCEPT_OBJ   := $(ACCEPTHOST)/$(ACCEPT:.c=.o)
+ARM_ACCEPT_OBJ := $(ACCEPTBUILD)/$(ACCEPT:.c=.o)
+DEP := $(RUNTIME)/sl_contract.h $(RUNTIME)/sl_runtime.h $(RUNTIME)/sl_cr2src.h        $(RUNTIME)/sl_coexist.h $(RUNTIME)/sl_denoise_stream.h $(RUNTIME)/sl_30d.h        $(RUNTIME)/sl_fio.h $(RUNTIME)/sl_store.h $(RUNTIME)/sl_input_30d.h        $(RUNTIME)/sl_30d_emu.h $(RUNTIME)/sl_cf_emu.h        $(GUI)/sl_gui.h $(GUI)/sl_gui_display.h $(GUI)/sl_gui_coexist.h $(INPUT)/sl_input.h $(INPUT)/sl_menu.h
 
 ARM_FLAGS  := -march=armv5te -marm -mfloat-abi=soft -ffunction-sections -fdata-sections -fstack-usage
 # Extra flags for analysis builds only (tools/resource_report.py uses -fno-inline so the
@@ -105,7 +127,44 @@ gate: arm
 controls: arm host
 	python3 ../tools/arm_alpha_build.py --controls --build-dir $(BUILD) --host-build-dir $(HOSTBUILD)
 
-clean:
-	rm -rf $(BUILD) $(HOSTBUILD)
+# ---- independent acceptance suite (accept_minimal.c) ------------------------------------
+# Same product and emulator objects as sl_alpha.elf. The suite is a separate executable
+# because it must judge the alpha with its own oracle, not with the alpha's own checks.
 
-.PHONY: all arm host stage run-arm run-host check gate controls clean
+accept: $(ACCEPTHOST)/accept_minimal
+	./$(ACCEPTHOST)/accept_minimal
+
+$(ACCEPTHOST) $(ACCEPTBUILD):
+	mkdir -p $@
+
+$(ACCEPTHOST)/accept_minimal.o: accept_minimal.c $(DEP) | $(ACCEPTHOST)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+
+$(ACCEPTBUILD)/accept_minimal.o: accept_minimal.c $(DEP) | $(ACCEPTBUILD)
+	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+
+$(ACCEPTHOST)/accept_minimal: $(ACCEPT_OBJ) $(HOST_LIB_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ -lm
+	@echo "  built $@"
+
+accept-arm: $(ACCEPTBUILD)/accept_minimal.elf
+
+$(ACCEPTBUILD)/accept_minimal.elf: $(ARM_ACCEPT_OBJ) $(LIB_OBJ)
+	$(CROSS)gcc $(ARM_FLAGS) --specs=rdimon.specs -no-pie -Wl,--gc-sections \
+	    -Wl,--build-id=none -o $@ $^ -lm
+	@echo "  built $@"
+
+accept-check: $(ACCEPTHOST)/accept_minimal $(ACCEPTBUILD)/accept_minimal.elf
+	./$(ACCEPTHOST)/accept_minimal > $(ACCEPTHOST)/accept.txt
+	qemu-arm -cpu arm926 $(ACCEPTBUILD)/accept_minimal.elf > $(ACCEPTBUILD)/accept.txt
+	@cmp $(ACCEPTHOST)/accept.txt $(ACCEPTBUILD)/accept.txt
+	@echo "  ARM == host: acceptance transcript identical"
+
+accept-controls: $(ACCEPTHOST)/accept_minimal
+	bash controls_accept.sh
+
+clean:
+	rm -rf $(BUILD) $(HOSTBUILD) $(ACCEPTBUILD) $(ACCEPTHOST)
+
+.PHONY: all arm host stage run-arm run-host check gate controls accept accept-arm \
+        accept-check accept-controls clean

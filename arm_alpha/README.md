@@ -54,3 +54,31 @@ The harness plays Canon's tasks through the product's own entry points
 Artifacts: `ALPHA_30D_LCD.PPM` (the emulated LCD through the live palette while SL's menu is
 up), `ALPHA_CHART.JPG` (A7) and, with a CR2, `ALPHA_RAW.JPG`. ARM and host must produce the
 same bytes.
+
+## Independent acceptance suite (`accept_minimal.c`)
+
+The alpha harness judges the product with checks written beside it. The acceptance suite is
+the independent second opinion: a separate executable over the **same** product and emulator
+objects (no new runtime, platform or product code), with its own MainCtrl driver, its own
+stock-event accounting and its own LCD oracle. It plays Canon's tasks through the product's
+own entry points and judges only what the product does.
+
+```
+make -C arm_alpha accept            # host; 172 checks
+make -C arm_alpha accept-arm        # the same suite from an armv5te ELF under qemu-arm
+make -C arm_alpha accept-check      # both; the transcripts must be identical
+make -C arm_alpha accept-controls   # 12 behavioural mutants; each must be rejected
+```
+
+| Area | What it accepts (SL-024, SL-025) |
+|---|---|
+| INIT | adapter over the services, one card probe, contract 0.2, no claimed Live View/timing, `WAIT_CANON` touching no display/memory/card, Canon owning the screen after `CANON_READY` |
+| MENU | normal-context entry from Canon's own Silver Lantern item, a per-pixel LCD palette property after every draw, dial/SET/MENU-as-BACK navigation, exit returning the display and the arena, Canon's menu state unchanged, and the normal key map distinguished from the updater map (MENU is silent in the latter) |
+| STOCK | every class Canon owns is consumed exactly once by Canon, SL takes only navigation while it owns the screen, a Canon key or a Canon dialog or a shutter press returns the screen without inventing a capture, and no card write occurs |
+| CAPS | one capability view per layer, every file entry refused without a card call, the develop job refused before the card, Live View/Fusion disabled with an explicit reason and no platform operation, and no invented physical control (no LEFT/RIGHT, UP/DOWN only from the dials) |
+| MEMORY | the exact session size accepted, one byte short and no reserve refused as `SL_ERR_NOMEM` faults that return the display, leak nothing and leave Canon usable |
+| SHUTDOWN | synchronous power-off, deferred release when the handler preempts a step, no draw or key after `STOPPED`, no card write while Canon records, and an adapter that refuses to close while it still owns a grant |
+
+The suite writes no file and touches no card, camera or flash. Its results are `[SRC]`
+`[HOST]` `[EMU]` only; it does not claim that a camera provides any service. Evidence:
+`docs/ARM_ALPHA.md` §7 and `VERIFICATION.md`, "Minimal-alpha acceptance suite".

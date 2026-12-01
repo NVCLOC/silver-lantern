@@ -1,7 +1,8 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (embedded alpha architecture at `6728c57`; audit reconciliation on
-`audit/pending-issues-20261201`, SL-002–SL-007)._
+_Last updated: 2026-12-01 (integration/accepted-baseline-9c41: consolidated accepted platform,
+storage, concurrency, dependency, resource, acceptance, CF-assessment and release-readiness
+work)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -29,7 +30,8 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - One product: `sl_coexist` owns the lifecycle, the display authority, the key filter and shutdown; `sl_runtime` is the one session; `sl_30d` (+ `sl_fio`/`sl_store`) is the one platform. Emulator infrastructure and the harness are separate link groups, and every physical service is listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md`).
 - `arm_alpha/sl_alpha.elf` links exactly that product over SIMULATED services and checks the minimum alpha as gates A0–A7 (init, Canon's menus, SL's menu, photography first, resources, shutdown, frozen develop path): 82 checks under qemu-arm and on the host, identical artifacts, 19/19 controls (five of them behavioural mutants of the product). `runtime_demo` is retired; the FIR pipeline's ARM stage builds the alpha (still WITHHELD).
 - Fixed: power-off left the display with SL (SL-016) and could free the session under a suspended step (SL-015, segfault reproduced, then fixed with one lifetime owner); the startup payload no longer linked after the display-authority merge.
-- Fixed: the product closure (103,680 B text) needs no host stdio and no host allocator (R-41, `integration/product-dep-closure-6728`). The alpha builds the frozen engine with `SL_ENGINE_NO_HOST_IO`, so the JPEG encoder writes only through the caller's sink and the LJ92 bitstream reads only caller memory; the desktop engine keeps every FILE/heap mode and photographic output is byte-identical. `pow` is the one remaining libm dependency; semihosting exists only in the alpha image.
+- Fixed: the product closure (103,680 B text) needs no host stdio and no host allocator (R-41, closed here). The alpha builds the frozen engine with `SL_ENGINE_NO_HOST_IO`, so the JPEG encoder writes only through the caller's sink and the LJ92 bitstream reads only caller memory; the desktop engine keeps every FILE/heap mode and photographic output is byte-identical. `pow` is the one remaining libm dependency; semihosting exists only in the alpha image.
+- Independent acceptance: `arm_alpha/accept_minimal.c` is a second executable over the same product/emulator objects, with its own driver and oracle. 172 checks (init, menu entry/exit, stock event preservation, capability gating, insufficient memory, orderly shutdown), identical on host and qemu-arm, 12/12 behavioural controls (SL-024, SL-025; residuals R-48/R-49). The alpha image and its 82 checks are unchanged (`8edbcfa5…`).
 - Measured: a 30D CR2 job now needs 305,496 B of arenas on host, 303,416 B under qemu-arm (was 205,120 B before `9fed738`). Risk IDs from the branches are reconciled (`RISK_REGISTER.md`). No camera claim. Details: `VERIFICATION.md`, "Embedded alpha architecture".
 - Project control (2026-12-01, `audit/pending-issues-20261201`): every assignment runs in its own fresh worktree and branch (SL-002); one canonical contract v0.2 (`runtime/sl_contract.h`, SL-004); risk IDs unique with separate namespaces, R-01–R-43 (SL-005); and this page, `ROADMAP.md`, `VERIFICATION.md`, the photography-freeze manifest and the ARM release records reconciled with `6728c57` (SL-003, SL-006). SL-015–SL-018 carry the resolutions imported from `334ce91`.
 
