@@ -12,13 +12,13 @@
 | Decrypted 1.0.6 FIR / flasher image | `artifacts/recovered_scratchpad/fw_dl/30d106.dec` | 4,737,149 B | `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f` | Primary RE image. File offset 0 maps to flasher RAM `0x800000` (`LOAD`). |
 | Encrypted 1.0.6 FIR | `artifacts/recovered_scratchpad/fw_dl/fir/30d00106.fir` | 4,737,149 B | (not re-hashed here) | Container reference; decryption/keystream handled by existing tools. |
 
-Reproducible offline verification:
+Reproducible offline verification (WSL/Linux, from worktree root):
 
-```powershell
-python tools/verify_native_display.py C:\Users\Ari\.t3\projects\silver-lantern\artifacts\recovered_scratchpad\fw_dl\30d106.dec
+```bash
+python3 tools/verify_native_display.py /mnt/c/Users/Ari/.t3/projects/silver-lantern/artifacts/recovered_scratchpad/fw_dl/30d106.dec
 ```
 
-The script performs structural disassembly checks and Unicorn emulation with positive and negative controls. It does **not** modify firmware, deploy candidates, or require camera access.
+The script performs structural disassembly checks and Unicorn emulation with positive and mutation-based negative controls. Missing `capstone`/`unicorn` dependencies are hard failures (no silent skip). It does **not** modify firmware, deploy candidates, or require camera access.
 
 ## 2. Executive summary
 
@@ -111,7 +111,7 @@ Observed from `0x88A1CC`, `0x8899CC`, `0x889A70`, `0x887000`, `0x887C40`:
 | Offset | Meaning | Evidence | Confidence |
 |---:|---|---|---|
 | `+0x00` | magic/type | compared against `*0x00002C10` in `0x88A1CC` | Proven |
-| `+0x04` | stride/row bytes | used by fill paths; `half_stride = ctx[4] >> 1` in `0x887C40` | Proven |
+| `+0x04` | stride field | `half_stride = ctx[4] >> 1` in `0x887C40`; row byte offset = `y * (stride>>1)` | Proven |
 | `+0x08` | width | clip clamp/restore | Proven |
 | `+0x0C` | height | clip clamp/restore | Proven |
 | `+0x10` | buffer base pointer | used as base in fill paths | Proven |
@@ -119,16 +119,32 @@ Observed from `0x88A1CC`, `0x8899CC`, `0x889A70`, `0x887000`, `0x887C40`:
 | `+0x18` | post-draw flag/state | checked in `0x887000` after fill | Partial |
 | `+0x1C..0x28` | clip rect x,y,w,h | clip_set/restore | Proven |
 
-### 6.2 Pixel format / stride (demonstrable, semantics partial)
+### 6.2 Pixel format / stride (demonstrable, `[RE]` + `[EMU]`)
 
-- `0x887C40` computes row address as `ctx->buf(+0x10) + (x >> 1) + y * (ctx->stride(+4) >> 1)`.
-- It performs nibble-level read/modify/write of bytes (masks with `0xF`/`0xF0`), indicating **packed 2-pixels-per-byte** storage in this path.
+- `0x887C40` computes row address as `ctx->buf(+0x10) + (x >> 1) + y * (ctx->stride(+4) >> 1)`. Emulation confirms row pitch is `stride>>1` bytes (not `stride` bytes, not pixel width).
+- It performs nibble-level read/modify/write of bytes (masks with `0x0F`/`0xF0`), indicating **packed 4bpp, 2 pixels per byte** storage in this path.
+- Odd-x edges perform nibble RMW: for odd `x`, it writes the color high nibble into the target byte high nibble while preserving the low nibble (`(byte & 0x0F) | (color & 0xF0)`), and vice versa for the trailing odd edge. Confirmed by emulation.
 - `0x888254` has a memcpy fast path for matching stride/byte-aligned copy, consistent with byte-addressed packed rows.
 
-**Proven:** packed nibble addressing, stride in bytes at `ctx+4`, buffer base at `ctx+0x10`.  
-**Not proven here:** exact color encoding (indexed 4bpp palette, YUV packed, or other). The `0x2C24` flag causes coordinate halving in several paths (`0x887000`, `0x889700`, `0x8899CC`), suggesting subsampled/alternate mode; this is a hypothesis pending dedicated RE.
+**Proven:** packed 4bpp nibble addressing, 2 pixels/byte, row pitch `stride>>1`, buffer base at `ctx+0x10`, odd-edge nibble RMW.
 
-### 6.3 Buffer ownership (partial)
+### 6.3 Color encoding (resolved where evidence permits, `[RE]` + `[EMU]`)
+
+- `0x88CCE4` resolves a color object. It checks `*color == *0x00002C70` (color-object magic global, distinct from GUI_CTX magic `*0x2C10`). On success it writes resolved fields: `out[0]=color[0x10]`, `out[4]=color[0x14]`, `out[8]=&color[0x18]`. It calls `0x88C1F8` and `0x88C200` (both return 0 in the observed image).
+- `0x887000` passes the resolved struct through a stack layout consumed by `0x88A274`: `resolved[8] == 2` and `resolved[0xc] == 1` selects the fast solid fill path, and `resolved[0x10]` is a pointer to a color byte.
+- `0x887C40` takes that color byte as `color` arg: it uses `color & 0xF0` for high-nibble writes and `color & 0x0F` / full byte `color & 0xFF` for packed writes. For the solid path exercised here, the same byte is used for both pixel nibbles (`0xCC` fills whole bytes as `0xCC`).
+- Emulation confirms: `88CCE4` resolves a synthetic color object with type=2/subtype=1/data-byte `0x5A`; the real `887000 -> 88A274 -> 887C40` path writes the expected packed nibble bytes.
+
+**Proven:** color object magic `*0x2C70`; resolved type=2/subtype=1 solid-nibble path; color byte written as 4bpp nibbles.  
+**Not proven here:** full palette mapping of nibble values to visible colors, or semantics of other color types/subtypes. The 88E868 transparency table source is in low RAM (not in the firmware image); verification stubs it with a normal-solid table and records the stub.
+
+### 6.4 GUI_FLAG `*0x2C24` (partial, `[RE]` + `[EMU]`)
+
+- `0x887000` reads `*0x2C24`; when non-zero it halves vertical coordinates: `h = (h + (y & 1)) >> 1; y = y >> 1`. `x` and `w` are unchanged in this path. Confirmed by emulation (flag set vs clear mutation control).
+- `0x889700` and `0x8899CC` also reference `*0x2C24` (structural RE observation); their exact halving semantics are not fully characterized here.
+- **Hypothesis:** subsampled/alternate display mode. Not proven.
+
+### 6.5 Buffer ownership (partial)
 
 - GUI_CTX is obtained via `*0x00002C2C` in guarded primitives/redraw. Ownership/lifecycle is managed by Canon GUI code, not by Silver Lantern.
 - Drawing primitives lock/release `ctx+0x14` through `0x88A1CC/0x88A218`. Callers should not bypass this protocol.
@@ -173,7 +189,9 @@ If/when authorized by the normal project gate, the smallest bounded rectangle te
 
 ## 9. Verification
 
-`tools/verify_native_display.py` checks, against the real decrypted 1.0.6 image:
+`tools/verify_native_display.py` checks, against the real decrypted 1.0.6 image (`30d106.dec`, SHA-256 `2f6c14d6...a5f`). It fails hard if `capstone` or `unicorn` are missing (no silent skip).
+
+### 9.1 Structural checks (Capstone, real image)
 
 1. Guard pattern present for six guarded primitives (positive).
 2. `GCTX_CHECK 0x88A1CC` is not misclassified as a guarded draw primitive (negative control).
@@ -185,15 +203,37 @@ If/when authorized by the normal project gate, the smallest bounded rectangle te
 8. No forbidden instructions in scanned guarded primitive prologue/epilogue region.
 9. Bitmap dispatch primitive calls `0x889C14` and `0x889D70`.
 10. `low_box_fill` references `GUI_FLAG *0x2C24`, ctx buffer `+0x10`, and clip intersect.
-11. Unicorn emulation positive/negative controls for box guard (wrong task/win return 0xD, no low fill).
+11. `fill_dispatch 0x88A274` structure: checks color type==2/subtype==1 and dispatches to `887C40/887F38/888254/88A3A4`.
+12. `fast_fill_nibble 0x887C40` structure: half-stride, ctx+0x10 buffer, `mla` row addressing, table/memset helpers.
+13. `color_resolve 0x88CCE4` structure: references `GUI_COLOR_MAGIC *0x2C70`, stores resolved fields, calls `C1F8/C200`.
+14. No-skip guard: script source contains no SKIP-on-missing-unicorn path and requires unicorn for emu checks.
 
-Observed result on 2026-12-01: **PASS: 11 checks**.
+### 9.2 Emulated rendering checks (Unicorn, synthetic GUI_CTX, guarded buffers)
+
+All emu checks execute real firmware code in Unicorn (ARM946). Stubs are used only for OS/lock/post-draw/table helpers and are explicitly recorded; tests assert that expected real functions executed and expected stubs were called.
+
+15. **Clip intersect (real `0x88A5E4`):** inside, partial left/top, partial right/bottom, outside-right/left/bottom return/clip values; mutation control with wide clip shows no clipping. Real clip code executed.
+16. **Box fill coordinate translation (real `0x88BD24`, stubbed low fill):** window origin (20,10) translates local (3,4) to absolute (23,14); mutation control with origin (0,0) gives (3,4). Real box_fill executed; low_box_fill stubbed/distinguished.
+17. **Packed-pixel stride semantics (real `0x887C40`):** stride field 8, half_stride 4 bytes/row; fill at x=2,y=1,w=4,h=2 writes expected packed bytes. Real fast_fill_nibble executed.
+18. **Packed-pixel odd edge (real `0x887C40`):** odd-x nibble RMW preserves low nibble and writes high nibble of color (`0x11 & 0x0F | 0x30 = 0x31`). Real code executed.
+19. **Stride semantics (real `0x887C40`):** row pitch comes from `stride>>1`, not pixel width. Mutation: wrong stride gives different layout.
+20. **Guarded buffer overflow (negative, real `0x887C40`):** in-bounds fill no fault; out-of-bounds write hits unmapped guard page (fault/exception). Guard pages are unmapped around the mapped buffer.
+21. **Low box fill clipping+translation (real `0x887000/88A274/887C40/88A5E4/88A1CC/88A228/88CCE4`):** clipped fill writes only inside clip; pixels outside clip untouched. Real render path executed; lock/post-draw/table stubs distinguished.
+22. **Box fill end-to-end translation (real `0x88BD24 -> 0x887000 -> 0x88A274 -> 0x887C40`):** window-local rect translated and rendered at absolute position.
+23. **GUI_FLAG halving + mutation (real `0x887000`):** flag set halves y/h; flag clear leaves y/h unhalved. Mutation control confirms difference.
+24. **Stride mutation control:** wrong stride produces different output than correct stride.
+25. **Executed vs stubbed distinction:** asserts fast_fill_nibble body PCs executed (>10), and stub addresses recorded as stubbed.
+26. **Color resolve + encoding (real `0x88CCE4`):** resolves synthetic color object to type=2/subtype=1/data pointer; confirms solid-nibble byte feeds 88A274/887C40 path.
+
+Observed result on 2026-12-01: **PASS: 26 checks** (structural + emulated, real image, Unicorn required).
 
 ## 10. Open questions
 
 - Exact semantics of `prim_be84`, `prim_bf20`, `prim_c208` (line, frame, gradient, patterned fill, etc.).
-- Exact color encoding for box/fill and bitmap paths (nibble value meaning).
-- Exact meaning of `*0x2C24` GUI_FLAG (subsampling/alternate mode hypothesis).
+- Full palette mapping of 4bpp nibble values to visible colors on the 30D display (color space/lookup not proven).
+- Semantics of non-solid color types/subtypes in `88CCE4/88A274` (only type=2/subtype=1 solid byte path exercised).
+- Real contents of 88E868 transparency table at low RAM `0x91E8` (not present in image; emu stubs with normal-solid table).
+- Exact meaning of `*0x2C24` GUI_FLAG across all paths (`887000` y/h halving confirmed; `889700/8899CC` not fully characterized).
 - Full GUI_CTX struct layout beyond observed fields.
 - Whether any additional guarded primitives exist outside the scanned `0x88BDxx-0x88C2xx` cluster.
 - Camera-side confirmation of box_fill color semantics and visual correctness.
