@@ -78,6 +78,22 @@ are explicitly **not** evidence of camera behaviour.
 
 Skeptic subagent not run (user directive: no subagents); lead self-review in `docs/CFW_DISPLAY_POC.md` §7.
 
+## SL text: run-time text via the flasher GUI (2026-11-30): offline only, pending hardware
+
+| Claim | How verified | Tag |
+|---|---|---|
+| GUI redraw `0x88C33C` calls `cb(win, win->user, x, y, w, h)` from `win+0x20` and ignores its return value | disassembly (`docs/SL_TEXT.md` §3) | `[RE]` |
+| Canon callback `0x8019F0` = box `0x88BD24` + font `0x874DE0(0xC)` + 3× text `0x88BDB0` at `(x+0x14, y+0x14+0x32·i)` | disassembly + emulated control (stubbed primitives reproduce Canon's strings and arguments) | `[RE]`+`[EMU]` |
+| Candidate `f8f7a27b…fd31` = Canon flasher + the 4-byte callback word `0x801C60` → `0x904A00` + 784 B SL blob after the data index; FIR check still takes the error path | `tools/sl_text_fir.py` self-check | `[HOST]`+`[EMU]` |
+| SL callback makes Canon's exact call pattern with run-time strings; counter advances across draws; partial redraw handled; confined to the blob + 3 primitives; writes only its stack and its own variables; sanitizer cuts and replaces bytes; glyphs and widths fit | Unicorn (ARM946 model), every build; `r4–r11` canaries with clobbering stubs (Canon's callback as control); 7 negative controls rejected (`tools/test_sl_text_fir.py`) | `[EMU]` |
+| Loader copies the file into RAM through EOF | Canon's 1.0.6 data checksum covers bytes up to exactly the file size, and it passed during the official update on this body | `[RE]` |
+| Flasher `.data`/`.bss`/heap/stacks stay below `0x200000`, clear of `0x904A00` | init disassembly `0x8000CC`, `0x800F5C`, `0x800BB8`, `0x8004E0` (Skeptic F2) | `[RE]` |
+| Run-time MPU permissions over the image region | **open** (Skeptic F3) | — |
+| Baseline preserved: `tools/cfw_fir.py` still builds `92fdf14b…b9a1` after the refactor | rebuilt and hashed | `[HOST]` |
+
+Not proven offline: pixel output (the primitives are stubbed in emulation) and the run-time MPU
+state. Skeptic M1: see "Skeptic reviews" below.
+
 ## Camera feature `[FEAT]`
 
 | Claim | How verified | Artifact |
@@ -200,3 +216,21 @@ Independent Skeptic pass completed. Full report: `docs/SKEPTIC_REVIEW_M3.md`.
 **Remaining for unconditional pass:** instrumented warm restart (CreateTask result, sl_task ran, buf found) via LED codes; `DRAW=0` isolation test on hardware; fingerprint version discrimination (no 1.0.4/1.0.5 available).
 
 **Verdict:** conditional. Resident runtime still not functional. No bootflag/NVRAM work.
+
+### M1: SL text candidate `f8f7a27b…fd31` (2026-11-30): APPROVE WITH CONDITIONS
+
+Independent Skeptic (Opus 5.5). Full report: `docs/SKEPTIC_REVIEW_SL_TEXT.md`. It reproduced every
+hash and confirmed every RE claim on its own disassembly. It found no path to a flash, NVRAM or
+bootflag write.
+
+| Finding | Answer |
+|---|---|
+| F1: the loader-through-EOF claim has better evidence than the doc gave | **Accepted.** The data-checksum argument is now in `SL_TEXT.md` §3, tagged `[RE]`. |
+| F2: the memory-safety argument rested on the wrong evidence | **Accepted.** §3 now cites the flasher's `.data`/`.bss`/heap/stack init; the "4.7 MB, so free" argument is dropped. |
+| F3: the run-time MPU state is unresolved; a read-only region would abort our first variable write | **Deferred as a risk.** It is a second cause for "empty box" in the §5 outcome table. Worst case is a hang, recoverable by battery pull, with nothing written. |
+| F4: the harness did not check `r4–r11`, and its stubs did not clobber scratch registers (a mutant was accepted) | **Fixed now**, not deferred: canaries plus clobbering stubs, with Canon's callback as the control, and the mutant is a 7th negative control. This blob passes. The candidate hash is unchanged. |
+| F5: the emulator ran a newer CPU than the camera's | **Fixed:** it now uses the `UC_CPU_ARM_946` model. |
+| F6: limits of the emulation | **Accepted.** They are listed in §4. |
+| F7: flash safety | **Pass.** The §5 wording is now "unreachable from our code and from Canon's error path". |
+| F8: the candidate depended on uncommitted inputs | **Fixed:** committed and tagged `sl-text-candidate-1`; the candidate was re-verified from the tag. |
+| F9: tag wording | **Fixed:** the M1 line, the §3 wording, and "N/x/y/w/h from the photo". |

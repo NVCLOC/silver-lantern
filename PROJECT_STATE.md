@@ -29,6 +29,12 @@ that reuses Canon's own flasher GUI and forces its error dialog (photo:
 `docs/evidence/cfw_lcd_2026-11-30.jpg`; method: `docs/CFW_DISPLAY_POC.md`). Also: the FIR loads
 whole at `0x800000`, so payload code runs at `0x800030`, not `0x800000`.
 
+**Next display step, verified offline only (`[SRC]` `[HOST]` `[EMU]`): SL text.** The dialog's
+draw callback now points at Silver Lantern code, which composes its text when the box is drawn.
+Canon's dialog strings are untouched: the only flasher change is the 4-byte callback word. The
+interface is `payload/text/sl_text.h`; the candidate is `f8f7a27b…fd31`; method and tests are in
+`docs/SL_TEXT.md`. It has not run on hardware yet, so there is no `[EXEC]` for this path.
+
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
 FIR is built and verified offline** `[HOST]` (payload load address `0x00800000` found;

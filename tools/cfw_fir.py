@@ -39,28 +39,36 @@ def fsum(b):  # Canon whole-file checksum: ~sum of bytes, skipping the field at 
     return (~(sum(b) - sum(b[0x20:0x24]))) & 0xFFFFFFFF
 
 
-def build(enc, dec):
+def load(enc, dec):
+    """Verify the pinned Canon inputs; return (header+flasher image as loaded at LOAD, keystream)."""
     if hashlib.sha256(enc).hexdigest() != ENC_SHA or hashlib.sha256(dec).hexdigest() != DEC_SHA:
         sys.exit("refusing: inputs are not Canon's 30D 1.0.6 FIR / its decryption (offsets are pinned)")
     assert u32(dec, 0) == 0x80000234 and u32(dec, 0x20) == fsum(dec), "bad 1.0.6 header"
     ks = bytes(a ^ b for a, b in zip(enc[0x20:], dec[0x20:]))
     assert len(ks) > 2 * KS_PERIOD and ks[:-KS_PERIOD] == ks[KS_PERIOD:], "keystream period mismatch"
-    ks = ks[:KS_PERIOD]
-
-    data_off = u32(dec, 0x28)
-    img = bytearray(dec[:data_off])          # header + Canon flasher, as loaded at LOAD
+    img = bytearray(dec[:u32(dec, 0x28)])
     for pool, target in POOL:
         assert u32(img, pool - LOAD) == target, "dialog literal pool moved"
+    return img, ks[:KS_PERIOD]
+
+
+def build(enc, dec):
+    img, ks = load(enc, dec)
     for addr, old, new in TEXT:
         o = addr - LOAD
         assert img[o:o + len(old) + 1] == old + b"\0", "unexpected text at 0x%X" % addr
         img[o:o + len(old)] = new.ljust(len(old), b"\0")
+    return finish(img, ks)
 
+
+def finish(img, ks, tail=b""):
+    """Append the failing data index (+ `tail`), set version/checksum, encrypt. -> (out, img, ks)."""
+    img = bytearray(img)
     img[0x10:0x20] = b"1.0.7".ljust(16, b"\0")   # > 1.0.6 so the camera offers the update
     # Data index (0x18 B): zero sizes => flasher sums 0x14 zero bytes => ~0 = 0xFFFFFFFF.
     # Stored checksum 0 can never match, forcing Canon's error path. [RE: 0x801624]
     index = bytes(0x18)
-    img += index
+    img += index + tail
     struct.pack_into("<I", img, 0x20, fsum(img))
 
     out = bytearray(img)
@@ -91,18 +99,21 @@ def emulate_check(img):
     return mu.reg_read(UC_ARM_REG_R0)
 
 
-def selfcheck(out, img, dec, ks):
+def selfcheck(out, img, dec, ks, allowed=None):
+    """`allowed`: RAM address ranges [(lo, hi)] the flasher may differ in (default: dialog text)."""
     back = bytearray(out)
     for n in range(0x20, len(back)):
         back[n] ^= ks[(n - 0x20) % KS_PERIOD]
     assert bytes(back) == img and u32(img, 0x20) == fsum(img) and u32(img, 0) == 0x80000234
     data_off = u32(dec, 0x28)
-    assert u32(img, 0x28) == data_off and len(img) == data_off + 0x18
+    assert u32(img, 0x28) == data_off and img[data_off:data_off + 0x18] == bytes(0x18)
     diff = [i for i in range(0x30, data_off) if img[i] != dec[i]]
-    allowed = set()
-    for addr, old, _ in TEXT:
-        allowed |= set(range(addr - LOAD, addr - LOAD + len(old)))
-    assert diff and set(diff) <= allowed, "flasher changed outside the three dialog strings"
+    if allowed is None:
+        allowed = [(a, a + len(old)) for a, old, _ in TEXT]
+    ok = set()
+    for lo, hi in allowed:
+        ok |= set(range(lo - LOAD, hi - LOAD))
+    assert diff and set(diff) <= ok, "flasher changed outside the allowed ranges"
     assert emulate_check(dec) & 1 == 0, "control failed: Canon's own FIR should pass its check"
     assert emulate_check(img) & 1 == 1, "CFW FIR would NOT take the error (dialog) path"
     return len(diff)

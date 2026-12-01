@@ -5,6 +5,7 @@ engine/tests/run
 engine/tests/run.exe
 engine/**/*.o
 payload/**/*.o
+build/text/
 *.elf
 *.BIN
 __pycache__/
