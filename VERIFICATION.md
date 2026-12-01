@@ -2709,8 +2709,10 @@ result is `[SRC]`/`[HOST]`.
 
 ### Defects found and fixed
 
-Two ordering defects were reproduced before the fix with a scratch build against the base
-policy; the regression checks are now `runtime/test_lifecycle.c` L2/L5:
+Two ordering defects were found. The readiness defect was reproduced with a scratch build
+against the base policy before the fix; the init-preemption defect is reproduced by the
+control that removes the post-init re-check (the L5 checks then fail). The regression checks
+are now `runtime/test_lifecycle.c` L2/L5:
 
 | Defect | Observation at `47bde7f` |
 |---|---|
