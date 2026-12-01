@@ -15,6 +15,7 @@
 #include "../src/color.h"
 #include "../src/film.h"
 #include "../src/profile_io.h"
+#include "../src/config.h"
 #include "../src/expo.h"
 #include "../src/image.h"
 #include "../src/grain.h"
@@ -773,6 +774,375 @@ static void test_jpeg(void) {
     }
 }
 
+/* ---- config backend ---- */
+static int cfg_eq(const sl_config_t *a, const sl_config_t *b) {
+    if (a->version != b->version) return 0;
+    if (strncmp(a->profile_name, b->profile_name, SL_PROFILE_NAME_MAX) != 0) return 0;
+    if (a->profile_index != b->profile_index) return 0;
+    if (a->use_custom_recipe != b->use_custom_recipe) return 0;
+    if (memcmp(&a->custom_recipe, &b->custom_recipe, sizeof(sl_profile_t)) != 0) return 0;
+    if (a->me_mode != b->me_mode) return 0;
+    if (a->me_frames != b->me_frames) return 0;
+    if (a->blend_intensity != b->blend_intensity) return 0;
+    if (a->extended_iso_stops != b->extended_iso_stops) return 0;
+    if (a->nr_strength != b->nr_strength) return 0;
+    if (a->raw_preserve != b->raw_preserve) return 0;
+    if (a->output_quality != b->output_quality) return 0;
+    if (a->show_histogram != b->show_histogram) return 0;
+    if (a->show_exposure != b->show_exposure) return 0;
+    if (a->show_profile != b->show_profile) return 0;
+    if (a->downscale_mode != b->downscale_mode) return 0;
+    return 1;
+}
+
+static void test_config(void) {
+    sl_config_t c, d;
+    sl_config_report_t rep;
+    uint8_t buf[SL_CONFIG_MAX_BYTES];
+    int rc;
+    size_t sz;
+    printf("config\n");
+
+    /* defaults */
+    sl_config_defaults(&c);
+    CHECK(c.version == SL_CONFIG_VERSION, "config default version");
+    CHECK(c.profile_index == 0, "config default profile_index");
+    CHECK(c.use_custom_recipe == 0, "config default no custom recipe");
+    CHECK(c.me_mode == (int32_t)SL_BLEND_AVG, "config default me_mode");
+    CHECK(c.me_frames == 2, "config default me_frames");
+    CHECK(c.blend_intensity == FX_ONE, "config default blend_intensity");
+    CHECK(c.extended_iso_stops == 0, "config default iso stops");
+    CHECK(c.nr_strength == FX_HALF, "config default nr");
+    CHECK(c.raw_preserve == 1, "config default raw_preserve");
+    CHECK(c.output_quality == 2, "config default output_quality");
+    CHECK(c.show_histogram == 1, "config default show_histogram");
+    CHECK(c.show_exposure == 1, "config default show_exposure");
+    CHECK(c.show_profile == 1, "config default show_profile");
+    CHECK(c.downscale_mode == 2, "config default downscale");
+
+    /* round-trip */
+    c.profile_index = 3;
+    strcpy(c.profile_name, "portra400");
+    c.me_mode = SL_BLEND_LIGHTEN;
+    c.me_frames = 7;
+    c.extended_iso_stops = 2;
+    c.nr_strength = fx_from_num_den(3,4);
+    c.raw_preserve = 0;
+    c.output_quality = 1;
+    c.show_histogram = 0;
+    c.show_exposure = 0;
+    c.show_profile = 1;
+    c.downscale_mode = 1;
+    c.blend_intensity = fx_from_num_den(1,2);
+    sl_config_set_custom_recipe(&c, &c.custom_recipe);
+    c.custom_recipe.contrast = fx_mul(FX_ONE, 81920); /* 1.25 */
+    c.custom_recipe.is_bw = 1;
+    strcpy(c.custom_recipe.name, "MyRecipe");
+    sz = sl_config_serialized_size(&c);
+    CHECK(sz > SL_CONFIG_HEADER_BYTES && sz <= SL_CONFIG_MAX_BYTES, "config serialized size bounded");
+    rc = sl_config_serialize(&c, buf, sizeof buf);
+    CHECK(rc == (int)sz, "config serialize ok");
+    memset(&d, 0, sizeof d);
+    rc = sl_config_parse(&d, buf, (size_t)rc, &rep);
+    CHECK(rc == SL_CFG_OK, "config parse ok");
+    CHECK(rep.defaults_used == 0, "config parse no defaults");
+    CHECK(rep.bad_checksum == 0, "config parse checksum ok");
+    CHECK(cfg_eq(&c, &d), "config round-trip equal");
+
+    /* forward-compatible unknown trailing fields */
+    {
+        uint8_t buf2[SL_CONFIG_MAX_BYTES + 32];
+        int n = sl_config_serialize(&c, buf2, sizeof buf2);
+        uint32_t old_crc, new_crc;
+        CHECK(n > 0, "config serialize for forward compat");
+        /* extend total_size and append unknown bytes, recompute crc */
+        buf2[n] = 0xAA; buf2[n+1] = 0xBB; buf2[n+2] = 0xCC; buf2[n+3] = 0xDD;
+        /* update total_size */
+        {
+            uint32_t new_total = (uint32_t)n + 4u;
+            buf2[8] = (uint8_t)(new_total & 0xFFu);
+            buf2[9] = (uint8_t)((new_total >> 8) & 0xFFu);
+            buf2[10] = (uint8_t)((new_total >> 16) & 0xFFu);
+            buf2[11] = (uint8_t)((new_total >> 24) & 0xFFu);
+            new_crc = sl_config_crc32(buf2 + SL_CONFIG_HEADER_BYTES, new_total - SL_CONFIG_HEADER_BYTES);
+            buf2[12] = (uint8_t)(new_crc & 0xFFu);
+            buf2[13] = (uint8_t)((new_crc >> 8) & 0xFFu);
+            buf2[14] = (uint8_t)((new_crc >> 16) & 0xFFu);
+            buf2[15] = (uint8_t)((new_crc >> 24) & 0xFFu);
+            old_crc = new_crc; (void)old_crc;
+            memset(&d, 0, sizeof d);
+            rc = sl_config_parse(&d, buf2, new_total, &rep);
+            CHECK(rc == SL_CFG_OK, "config forward-compat parse ok");
+            CHECK(rep.unknown_fields == 1, "config forward-compat unknown fields reported");
+            CHECK(d.me_frames == c.me_frames, "config forward-compat preserves known fields");
+            CHECK(d.custom_recipe.is_bw == 1, "config forward-compat preserves recipe");
+        }
+    }
+
+    /* corruption: bad magic */
+    {
+        uint8_t b2[SL_CONFIG_MAX_BYTES];
+        int n = sl_config_serialize(&c, b2, sizeof b2);
+        b2[0] ^= 1;
+        /* fix crc so failure is magic, not checksum - but magic is checked before checksum? */
+        rc = sl_config_parse(&d, b2, (size_t)n, &rep);
+        CHECK(rc == SL_CFG_ERR_BAD_MAGIC, "config bad magic rejected");
+        CHECK(rep.defaults_used == 1, "config bad magic defaults");
+    }
+
+    /* corruption: bad checksum */
+    {
+        uint8_t b2[SL_CONFIG_MAX_BYTES];
+        int n = sl_config_serialize(&c, b2, sizeof b2);
+        b2[SL_CONFIG_HEADER_BYTES + 2] ^= 0xFF;
+        rc = sl_config_parse(&d, b2, (size_t)n, &rep);
+        CHECK(rc == SL_CFG_ERR_CHECKSUM, "config bad checksum rejected");
+        CHECK(rep.bad_checksum == 1, "config bad checksum reported");
+        CHECK(d.me_frames == 2, "config bad checksum defaults applied");
+    }
+
+    /* truncated */
+    {
+        uint8_t b2[SL_CONFIG_MAX_BYTES];
+        int n = sl_config_serialize(&c, b2, sizeof b2);
+        rc = sl_config_parse(&d, b2, (size_t)n - 1, &rep);
+        CHECK(rc == SL_CFG_ERR_TOO_SMALL || rc == SL_CFG_ERR_MALFORMED, "config truncated rejected");
+        CHECK(rep.defaults_used == 1, "config truncated defaults");
+    }
+
+    /* too small */
+    rc = sl_config_parse(&d, buf, 4, &rep);
+    CHECK(rc == SL_CFG_ERR_TOO_SMALL, "config too small rejected");
+
+    /* unsupported version */
+    {
+        uint8_t b2[SL_CONFIG_MAX_BYTES];
+        int n = sl_config_serialize(&c, b2, sizeof b2);
+        uint32_t new_crc;
+        b2[4] = 99; b2[5] = 0; /* version 99 */
+        new_crc = sl_config_crc32(b2 + SL_CONFIG_HEADER_BYTES, (size_t)n - SL_CONFIG_HEADER_BYTES);
+        b2[12] = (uint8_t)(new_crc & 0xFFu); b2[13] = (uint8_t)((new_crc >> 8) & 0xFFu);
+        b2[14] = (uint8_t)((new_crc >> 16) & 0xFFu); b2[15] = (uint8_t)((new_crc >> 24) & 0xFFu);
+        rc = sl_config_parse(&d, b2, (size_t)n, &rep);
+        CHECK(rc == SL_CFG_ERR_UNSUPPORTED, "config unsupported version rejected");
+        CHECK(rep.unsupported_version == 1, "config unsupported version reported");
+        CHECK(rep.defaults_used == 1, "config unsupported version defaults");
+    }
+
+    /* malformed total_size */
+    {
+        uint8_t b2[SL_CONFIG_MAX_BYTES];
+        int n = sl_config_serialize(&c, b2, sizeof b2);
+        b2[8] = 1; b2[9] = 0; b2[10] = 0; b2[11] = 0; /* total_size = 1 */
+        rc = sl_config_parse(&d, b2, (size_t)n, &rep);
+        CHECK(rc == SL_CFG_ERR_MALFORMED, "config bad total_size rejected");
+    }
+
+    /* boundary values / validation */
+    {
+        sl_config_t b;
+        sl_config_defaults(&b);
+        b.me_mode = 99;
+        b.me_frames = 999;
+        b.extended_iso_stops = -5;
+        b.nr_strength = fx_from_int(5);
+        b.output_quality = -1;
+        b.downscale_mode = 77;
+        b.blend_intensity = fx_from_int(-2);
+        b.profile_index = -10;
+        b.custom_recipe.wb_r = fx_from_int(99);
+        b.custom_recipe.saturation = fx_from_int(-3);
+        b.custom_recipe.grain_intensity = fx_from_int(2);
+        b.custom_recipe.is_bw = 7;
+        rc = sl_config_validate(&b);
+        CHECK(rc > 0, "config validate clamps out-of-range");
+        CHECK(b.me_mode == 4, "config clamp me_mode");
+        CHECK(b.me_frames == 9, "config clamp me_frames");
+        CHECK(b.extended_iso_stops == 0, "config clamp iso stops");
+        CHECK(b.nr_strength == FX_ONE, "config clamp nr_strength");
+        CHECK(b.output_quality == 0, "config clamp output_quality");
+        CHECK(b.downscale_mode == 2, "config clamp downscale");
+        CHECK(b.blend_intensity == 0, "config clamp blend_intensity");
+        CHECK(b.profile_index == 0, "config clamp profile_index");
+        CHECK(b.custom_recipe.wb_r == fx_from_int(4), "config clamp recipe wb_r");
+        CHECK(b.custom_recipe.saturation == 0, "config clamp recipe saturation");
+        CHECK(b.custom_recipe.grain_intensity == FX_ONE, "config clamp recipe grain");
+        CHECK(b.custom_recipe.is_bw == 1, "config clamp recipe is_bw");
+    }
+
+    /* profile selection and custom recipe */
+    {
+        sl_profile_t profiles[3];
+        const sl_profile_t *r;
+        int idx;
+        sl_profile_defaults(&profiles[0]); strcpy(profiles[0].name, "P0");
+        sl_profile_defaults(&profiles[1]); strcpy(profiles[1].name, "P1");
+        sl_profile_defaults(&profiles[2]); strcpy(profiles[2].name, "P2");
+        sl_config_defaults(&c);
+        sl_config_select_profile(&c, 1, profiles, 3);
+        CHECK(c.profile_index == 1, "config select profile index");
+        CHECK(strcmp(c.profile_name, "P1") == 0, "config select profile name");
+        CHECK(c.use_custom_recipe == 0, "config select clears custom");
+        r = sl_config_resolve_profile(&c, profiles, 3, &idx);
+        CHECK(r == &profiles[1] && idx == 1, "config resolve by index");
+        strcpy(c.profile_name, "P2"); c.profile_index = 99;
+        r = sl_config_resolve_profile(&c, profiles, 3, &idx);
+        CHECK(r == &profiles[2] && idx == 2, "config resolve by name fallback");
+        sl_config_set_custom_recipe(&c, &profiles[0]);
+        CHECK(c.use_custom_recipe == 1, "config custom recipe active");
+        r = sl_config_resolve_profile(&c, profiles, 3, &idx);
+        CHECK(r == &c.custom_recipe && idx == -1, "config resolve custom recipe");
+    }
+
+    /* apply/from sim and preview */
+    {
+        sl_simulator_t s;
+        sl_preview_opts_t o;
+        sl_config_defaults(&c);
+        c.profile_index = 2; c.me_mode = SL_BLEND_DARKEN; c.me_frames = 5;
+        c.extended_iso_stops = 3; c.nr_strength = FX_ONE; c.raw_preserve = 0;
+        c.output_quality = 0; c.show_histogram = 0;
+        c.show_exposure = 0; c.show_profile = 0; c.downscale_mode = 0; c.blend_intensity = FX_HALF;
+        sl_sim_init(&s, 5);
+        sl_config_apply_sim(&c, &s, 5);
+        CHECK(sl_sim_profile_index(&s) == 2, "config apply sim profile");
+        CHECK(sl_sim_blend_mode(&s) == SL_BLEND_DARKEN, "config apply sim blend");
+        CHECK(sl_sim_me_frames(&s) == 5, "config apply sim frames");
+        CHECK(sl_sim_extended_iso_stops(&s) == 3, "config apply sim iso");
+        CHECK(sl_sim_nr_strength(&s) == FX_ONE, "config apply sim nr");
+        CHECK(sl_sim_raw_preserve(&s) == 0, "config apply sim raw");
+        CHECK(sl_sim_output_quality(&s) == 0, "config apply sim quality");
+        CHECK(sl_sim_show_histogram(&s) == 0, "config apply sim hist");
+        memset(&d, 0, sizeof d); sl_config_defaults(&d);
+        sl_config_from_sim(&d, &s);
+        CHECK(d.profile_index == 2 && d.me_frames == 5, "config from sim captures fields");
+        o.show_histogram = 1; o.show_exposure = 1; o.show_profile = 1; o.blend_intensity = FX_ONE; o.downscale_mode = 2;
+        sl_config_apply_preview_opts(&c, &o);
+        CHECK(o.show_histogram == 0 && o.show_exposure == 0 && o.show_profile == 0, "config apply preview flags");
+        CHECK(o.downscale_mode == 0, "config apply preview downscale");
+        sl_config_from_preview_opts(&d, &o);
+        CHECK(d.show_histogram == 0 && d.downscale_mode == 0, "config from preview captures");
+    }
+
+    /* host persistence round-trip */
+    {
+        const char *path = "/tmp/sl_cfg_test.bin";
+        const char *bak = "/tmp/sl_cfg_test.bin.bak";
+        remove(path); remove(bak); remove("/tmp/sl_cfg_test.bin.tmp");
+        sl_config_defaults(&c);
+        c.profile_index = 4; c.me_frames = 3; strcpy(c.profile_name, "Velvia");
+        c.use_custom_recipe = 1; strcpy(c.custom_recipe.name, "Custom"); c.custom_recipe.contrast = fx_from_num_den(5,4);
+        rc = sl_config_save_file(&c, path, bak);
+        CHECK(rc == SL_CFG_OK, "config save ok");
+        memset(&d, 0, sizeof d);
+        rc = sl_config_load_file(&d, path, bak, &rep);
+        CHECK(rc == SL_CFG_OK, "config load ok");
+        CHECK(cfg_eq(&c, &d), "config file round-trip equal");
+        /* backup should also be valid */
+        memset(&d, 0, sizeof d);
+        rc = sl_config_load_file(&d, bak, NULL, &rep);
+        CHECK(rc == SL_CFG_OK, "config backup load ok");
+        CHECK(cfg_eq(&c, &d), "config backup round-trip equal");
+        remove(path); remove(bak); remove("/tmp/sl_cfg_test.bin.tmp");
+    }
+
+    /* missing file -> defaults, not-found */
+    {
+        const char *path = "/tmp/sl_cfg_missing.bin";
+        remove(path); remove("/tmp/sl_cfg_missing.bin.bak");
+        sl_config_defaults(&c); c.me_frames = 9;
+        rc = sl_config_load_file(&c, path, NULL, &rep);
+        CHECK(rc == SL_CFG_ERR_NOT_FOUND, "config missing returns not found");
+        CHECK(c.me_frames == 2, "config missing gives defaults");
+        CHECK(rep.defaults_used == 1, "config missing report defaults");
+    }
+
+    /* corrupt primary, valid backup -> fallback */
+    {
+        const char *path = "/tmp/sl_cfg_corrupt.bin";
+        const char *bak = "/tmp/sl_cfg_corrupt.bin.bak";
+        FILE *f;
+        sl_config_defaults(&c); c.me_frames = 6; c.profile_index = 2;
+        remove(path); remove(bak);
+        CHECK(sl_config_save_file(&c, path, bak) == SL_CFG_OK, "config save for corrupt test");
+        /* corrupt primary */
+        f = fopen(path, "r+b");
+        if (f) { fseek(f, 20, SEEK_SET); fputc(0x55, f); fputc(0xAA, f); fclose(f); }
+        memset(&d, 0, sizeof d);
+        rc = sl_config_load_file(&d, path, bak, &rep);
+        CHECK(rc == SL_CFG_OK, "config corrupt primary falls back to backup");
+        CHECK(cfg_eq(&c, &d), "config corrupt primary backup equal");
+        remove(path); remove(bak);
+    }
+
+    /* both corrupt/missing -> defaults */
+    {
+        const char *path = "/tmp/sl_cfg_bothbad.bin";
+        const char *bak = "/tmp/sl_cfg_bothbad.bin.bak";
+        FILE *f;
+        remove(path); remove(bak);
+        f = fopen(path, "wb"); if (f) { fwrite("garbage", 1, 7, f); fclose(f); }
+        f = fopen(bak, "wb"); if (f) { fwrite("also bad", 1, 8, f); fclose(f); }
+        memset(&d, 0, sizeof d); d.me_frames = 9;
+        rc = sl_config_load_file(&d, path, bak, &rep);
+        CHECK(rc != SL_CFG_OK, "config both bad returns error");
+        CHECK(d.me_frames == 2, "config both bad defaults");
+        CHECK(rep.defaults_used == 1, "config both bad report defaults");
+        remove(path); remove(bak);
+    }
+
+    /* interrupted-save simulation: temp file left behind, primary valid */
+    {
+        const char *path = "/tmp/sl_cfg_int.bin";
+        const char *bak = "/tmp/sl_cfg_int.bin.bak";
+        const char *tmp = "/tmp/sl_cfg_int.bin.tmp";
+        FILE *f;
+        sl_config_defaults(&c); c.me_frames = 4;
+        remove(path); remove(bak); remove(tmp);
+        CHECK(sl_config_save_file(&c, path, bak) == SL_CFG_OK, "config save for interrupt test");
+        /* leave a corrupt temp file */
+        f = fopen(tmp, "wb"); if (f) { fwrite("partial", 1, 7, f); fclose(f); }
+        memset(&d, 0, sizeof d);
+        rc = sl_config_load_file(&d, path, bak, &rep);
+        CHECK(rc == SL_CFG_OK, "config load ignores temp file");
+        CHECK(cfg_eq(&c, &d), "config load ignores temp equal");
+        remove(path); remove(bak); remove(tmp);
+    }
+
+    /* save overwrites with recovery: old backup preserved on primary write? we write backup after */
+    {
+        const char *path = "/tmp/sl_cfg_save2.bin";
+        const char *bak = "/tmp/sl_cfg_save2.bin.bak";
+        sl_config_t c2;
+        sl_config_defaults(&c); c.me_frames = 1;
+        sl_config_defaults(&c2); c2.me_frames = 8; c2.profile_index = 5;
+        remove(path); remove(bak);
+        CHECK(sl_config_save_file(&c, path, bak) == SL_CFG_OK, "config save v1");
+        CHECK(sl_config_save_file(&c2, path, bak) == SL_CFG_OK, "config save v2");
+        memset(&d, 0, sizeof d);
+        CHECK(sl_config_load_file(&d, path, bak, &rep) == SL_CFG_OK, "config load v2");
+        CHECK(d.me_frames == 8, "config v2 content");
+        remove(path); remove(bak);
+    }
+
+    /* NULL/invalid args */
+    {
+        CHECK(sl_config_serialize(NULL, buf, sizeof buf) == SL_CFG_ERR_INVALID_ARG, "config serialize null c");
+        sl_config_defaults(&c);
+        CHECK(sl_config_serialize(&c, NULL, sizeof buf) == SL_CFG_ERR_INVALID_ARG, "config serialize null buf");
+        CHECK(sl_config_serialize(&c, buf, 8) == SL_CFG_ERR_TOO_LARGE, "config serialize small buf");
+        CHECK(sl_config_parse(NULL, buf, sizeof buf, &rep) == SL_CFG_ERR_INVALID_ARG, "config parse null c");
+        CHECK(sl_config_parse(&c, NULL, sizeof buf, &rep) == SL_CFG_ERR_INVALID_ARG, "config parse null buf");
+        CHECK(sl_config_save_file(NULL, "/tmp/x", NULL) == SL_CFG_ERR_INVALID_ARG, "config save null");
+        CHECK(sl_config_load_file(NULL, "/tmp/x", NULL, &rep) == SL_CFG_ERR_INVALID_ARG, "config load null c");
+        CHECK(sl_config_load_file(&c, NULL, NULL, &rep) == SL_CFG_ERR_INVALID_ARG, "config load null path");
+    }
+
+    /* strerror */
+    CHECK(strcmp(sl_config_strerror(SL_CFG_OK), "ok") == 0, "config strerror ok");
+    CHECK(sl_config_strerror(SL_CFG_ERR_CHECKSUM) != NULL, "config strerror checksum");
+}
+
 int main(void) {
     sl_color_init();
     test_fixed();
@@ -797,6 +1167,7 @@ int main(void) {
     test_lj92_entropy();
     test_cr2_meta();
     test_jpeg();
+    test_config();
     test_raw_dev();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -3,6 +3,7 @@
 ## Status (2026-11-30, baseline aecbfb2)
 - Portable film engine: 13 profiles, host tests **38 passed, 0 failed**.
 - ARM cross-compile: OK.
+- Config/recipe backend: versioned serialize/parse, validation, defaults, custom recipe selection (reuses `sl_profile_t`), host persistence with temp+fsync+rename+backup recovery. Host config harness **100 passed, 0 failed**; `config.c` ARM cross-compile OK. `[HOST]` only. See `docs/CONFIG_BACKEND.md`.
 - No camera-side integration. Preview renderer and host simulator to be developed.
 
 ## Active tasks
@@ -20,6 +21,7 @@
 
 ## Test results
 - Engine: 38 passed, 0 failed (host). ARM cross: OK.
+- Config backend (isolated harness): 100 passed, 0 failed (host, `[HOST]`). `config.c` ARM cross: OK. Full `make test` on this branch state blocked by pre-existing missing engine sources referenced by Makefile/tests; config verified via targeted harness.
 
 ## Remaining uncertainties
 - Whether 30D RAWs are available for calibration.
