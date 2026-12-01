@@ -258,10 +258,14 @@ static size_t dev_compute_peak(const dev_state_t *st) {
     size_t rowbuf_bytes = 3u * (size_t)st->width * sizeof(int);
     size_t rgb_bytes = (size_t)st->width * 3u;
     size_t lj92_rows = 2u * (size_t)st->width * sizeof(int);
-    size_t compressed = (size_t)st->meta.raw_length;
-    /* Whole pipeline: output + dev 3-row window + RGB scratch + compressed input
-     * + LJ92 prev/cur rows. All live simultaneously during decode callback. */
-    peak = out_bytes + rowbuf_bytes + rgb_bytes + compressed + lj92_rows;
+    size_t in_buf = sl_cr2_get_input_buf_size();
+    size_t raw_len = (size_t)st->meta.raw_length;
+    /* Bounded compressed input: actual buffer is min(configured, entropy/raw len). */
+    if (raw_len > 0 && in_buf > raw_len) in_buf = raw_len;
+    /* Whole pipeline: output + dev 3-row window + RGB scratch + bounded
+     * compressed input buffer + LJ92 prev/cur rows. All live simultaneously
+     * during decode callback. */
+    peak = out_bytes + rowbuf_bytes + rgb_bytes + in_buf + lj92_rows;
     return peak;
 }
 

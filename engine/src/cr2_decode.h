@@ -1,11 +1,16 @@
 /* cr2_decode.h — CR2 decoding interface.
  * Host implementation shells out to dcraw; portable raw decoding streams
- * rows/tiles with bounded memory. GPLv2. Part of Silver Lantern.
+ * rows/tiles with bounded compressed input. GPLv2. Part of Silver Lantern.
  */
 #ifndef SL_CR2_DECODE_H
 #define SL_CR2_DECODE_H
 
+#include <stddef.h>
 #include "image.h"
+
+/* Configurable bounded compressed-input buffer (default 64 KiB). */
+void   sl_cr2_set_input_buf_size(size_t bytes);
+size_t sl_cr2_get_input_buf_size(void);
 
 /* Decode a CR2 to an RGB sl_image. Returns 0 on success. */
 int sl_cr2_decode_file(const char *path, sl_image **out);

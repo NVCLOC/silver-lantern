@@ -746,8 +746,17 @@ static void test_raw_dev(void) {
             CHECK(img->w > 0 && img->h > 0, "raw develop dims");
             CHECK(peak > 0, "raw peak memory");
             if (meta_ok && meta.raw_length > 0) {
-                size_t min_peak = (size_t)img->w * img->h * 3 + (size_t)meta.raw_length;
-                CHECK(peak >= min_peak, "file peak includes compressed input + output");
+                size_t in_buf = sl_cr2_get_input_buf_size();
+                if (in_buf > (size_t)meta.raw_length) in_buf = (size_t)meta.raw_length;
+                {
+                    size_t min_peak = (size_t)img->w * img->h * 3 + in_buf
+                        + 3u * (size_t)img->w * sizeof(int) + (size_t)img->w * 3u
+                        + 2u * (size_t)img->w * sizeof(int);
+                    CHECK(peak >= min_peak, "file peak includes bounded input + output");
+                }
+                CHECK(peak < (size_t)img->w * img->h * 3 + (size_t)meta.raw_length ||
+                      (size_t)meta.raw_length <= in_buf,
+                      "file peak does not require full compressed segment");
             }
             sl_image_free(img); img = NULL;
         } else {
@@ -760,7 +769,12 @@ static void test_raw_dev(void) {
             CHECK(rc == 0, "raw stream develop ok");
             if (meta_ok) CHECK(rows == meta.height, "raw stream row count");
             if (meta_ok && meta.raw_length > 0) {
-                CHECK(peak >= (size_t)meta.raw_length, "stream peak includes compressed input");
+                size_t in_buf = sl_cr2_get_input_buf_size();
+                if (in_buf > (size_t)meta.raw_length) in_buf = (size_t)meta.raw_length;
+                CHECK(peak >= in_buf, "stream peak includes bounded compressed input");
+                CHECK(peak < (size_t)meta.raw_length ||
+                      (size_t)meta.raw_length <= in_buf,
+                      "stream peak does not require full compressed segment");
             }
         }
     } else {
@@ -832,6 +846,134 @@ static void test_jpeg(void) {
     }
 }
 
+/* ---- Bounded compressed RAW input ---- */
+static int raw_count_cb(int row, const int *row_pixels, int width, void *user) {
+    (void)row; (void)row_pixels; (void)width;
+    (*(int *)user)++;
+    return 0;
+}
+
+static void test_bounded_raw_input(void) {
+    const char *path = getenv("SL_TEST_CR2");
+    const char *p14 = getenv("SL_TEST_CR2_14BIT");
+    printf("bounded raw input\n");
+    /* invalid/edge cases (no fixture required) */
+    {
+        int rows = 0;
+        CHECK(sl_cr2_decode_raw_stream(NULL, raw_count_cb, &rows) != 0, "null path fails");
+    }
+    CHECK(sl_cr2_decode_raw(NULL, NULL, NULL, NULL) != 0, "null args fail");
+    {
+        size_t old = sl_cr2_get_input_buf_size();
+        sl_cr2_set_input_buf_size(0);
+        CHECK(sl_cr2_get_input_buf_size() == SL_LJ92_DEFAULT_INPUT_BUF, "buf size 0 resets default");
+        sl_cr2_set_input_buf_size(100);
+        CHECK(sl_cr2_get_input_buf_size() >= SL_LJ92_MIN_INPUT_BUF, "buf size clamps to min");
+        sl_cr2_set_input_buf_size(old);
+    }
+    /* malformed / truncated / invalid offset */
+    {
+        FILE *f = fopen("/tmp/sl_bad.cr2", "wb");
+        if (f) { unsigned char bad[64]; memset(bad, 0, sizeof bad); fwrite(bad,1,sizeof bad,f); fclose(f); }
+        { int rows = 0; CHECK(sl_cr2_decode_raw_stream("/tmp/sl_bad.cr2", raw_count_cb, &rows) != 0, "malformed CR2 fails"); }
+        CHECK(sl_cr2_decode_raw("/tmp/sl_bad.cr2", NULL, NULL, NULL) != 0, "malformed CR2 raw fails");
+    }
+    {
+        /* file that is too short / invalid offset */
+        FILE *f = fopen("/tmp/sl_trunc.cr2", "wb");
+        if (f) {
+            unsigned char h[16] = {'I','I',42,0, 8,0,0,0, 'C','R',2,0, 0,0,0,0};
+            fwrite(h,1,16,f); fclose(f);
+        }
+        { int rows = 0; CHECK(sl_cr2_decode_raw_stream("/tmp/sl_trunc.cr2", raw_count_cb, &rows) != 0, "truncated CR2 fails"); }
+    }
+
+    if (!path) { printf("  (CR2 fixture skipped: SL_TEST_CR2 not set)\n"); return; }
+    {
+        sl_cr2_meta_t m;
+        int *ref = NULL, *tmp = NULL, w = 0, h = 0;
+        size_t total, bufs[] = {4096, 8192, 16384, 65536, 131072, 0};
+        int i;
+        if (sl_cr2_parse_metadata(path, &m) != 0) { CHECK(0, "bounded: meta parse"); return; }
+        if (sl_cr2_decode_raw(path, &ref, &w, &h) != 0) { CHECK(0, "bounded: ref decode"); return; }
+        total = (size_t)w * h;
+        for (i = 0; bufs[i] != 0; i++) {
+            int *out = (int *)malloc(total * sizeof(int));
+            int tw = 0, th = 0, *dec2 = NULL;
+            size_t old = sl_cr2_get_input_buf_size();
+            if (!out) { CHECK(0, "bounded: alloc"); continue; }
+            sl_cr2_set_input_buf_size(bufs[i]);
+            /* stream decode into buffer */
+            memset(out, 0, total * sizeof(int));
+            {
+                /* use raw decode which uses configured buffer */
+                if (sl_cr2_decode_raw(path, &dec2, &tw, &th) == 0 && dec2) {
+                    CHECK(tw == w && th == h, "bounded buf dims match");
+                    CHECK(memcmp(ref, dec2, total * sizeof(int)) == 0, "bounded buf byte-identical");
+                    free(dec2);
+                } else {
+                    CHECK(0, "bounded buf decode failed");
+                }
+            }
+            sl_cr2_set_input_buf_size(old);
+            free(out);
+        }
+        /* truncated real file */
+        {
+            FILE *src = fopen(path, "rb");
+            FILE *dst = fopen("/tmp/sl_trunc_real.cr2", "wb");
+            if (src && dst) {
+                size_t copy = (size_t)m.raw_offset + (size_t)m.raw_length / 2;
+                unsigned char buf[4096]; size_t left = copy, n;
+                while (left > 0 && (n = fread(buf,1,left < sizeof buf ? left : sizeof buf, src)) > 0) {
+                    fwrite(buf,1,n,dst); left -= n;
+                }
+                fclose(src); fclose(dst);
+                { int rows = 0; CHECK(sl_cr2_decode_raw_stream("/tmp/sl_trunc_real.cr2", raw_count_cb, &rows) != 0,
+                      "truncated real CR2 fails safely"); }
+            } else { if(src) fclose(src); if(dst) fclose(dst); }
+        }
+        /* invalid offset */
+        {
+            FILE *src = fopen(path, "rb");
+            FILE *dst = fopen("/tmp/sl_badoff.cr2", "wb");
+            if (src && dst) {
+                unsigned char *all; long sz;
+                fseek(src,0,SEEK_END); sz = ftell(src); fseek(src,0,SEEK_SET);
+                all = (unsigned char*)malloc((size_t)sz);
+                if (all && fread(all,1,(size_t)sz,src)==(size_t)sz) {
+                    /* corrupt raw IFD strip offset tag value at raw_ifd+2+... hard to find; instead corrupt SOI in raw segment */
+                    if ((size_t)m.raw_offset + 2 < (size_t)sz) { all[m.raw_offset] = 0x00; all[m.raw_offset+1] = 0x00; }
+                    fwrite(all,1,(size_t)sz,dst);
+                }
+                free(all); fclose(src); fclose(dst);
+                { int rows = 0; CHECK(sl_cr2_decode_raw_stream("/tmp/sl_badoff.cr2", raw_count_cb, &rows) != 0,
+                      "corrupted raw segment fails safely"); }
+            } else { if(src) fclose(src); if(dst) fclose(dst); }
+        }
+        free(ref);
+        (void)tmp;
+    }
+    /* 14-bit fixture */
+    if (p14) {
+        int *ref = NULL, *dec2 = NULL, w=0,h=0,tw=0,th=0;
+        size_t total, old = sl_cr2_get_input_buf_size();
+        if (sl_cr2_decode_raw(p14, &ref, &w, &h) == 0 && ref) {
+            total = (size_t)w*h;
+            sl_cr2_set_input_buf_size(8192);
+            if (sl_cr2_decode_raw(p14, &dec2, &tw, &th) == 0 && dec2) {
+                CHECK(tw==w && th==h, "14-bit dims match");
+                CHECK(memcmp(ref, dec2, total*sizeof(int)) == 0, "14-bit byte-identical");
+                free(dec2);
+            } else { CHECK(0, "14-bit bounded decode failed"); }
+            sl_cr2_set_input_buf_size(old);
+            free(ref);
+        } else { CHECK(0, "14-bit ref decode failed"); }
+    } else {
+        printf("  (14-bit fixture skipped: SL_TEST_CR2_14BIT not set)\n");
+    }
+}
+
 int main(void) {
     sl_color_init();
     test_fixed();
@@ -857,6 +999,7 @@ int main(void) {
     test_cr2_meta();
     test_jpeg();
     test_raw_dev();
+    test_bounded_raw_input();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

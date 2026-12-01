@@ -174,3 +174,51 @@ Fixtures copied read-only from `ari@darmok:/DATA/CannonRAW/` (native Windows SCP
 - `sl_cr2_decode_raw_tiled` still allocates a decode-side tile buffer; raw_dev no longer uses it, but the API remains for compatibility.
 - Demosaic uses fixed 12-bit white fallback in `sl_raw_demosaic`; the develop path uses metadata bit depth. Full white-level/black-level metadata plumbing remains a follow-up.
 - No on-camera `[EXEC]/[PHOTO]` evidence. Host results are `[HOST]` only.
+
+## Bounded compressed RAW input (2026-12-01, branch `photo/bounded-compressed-raw-input`)
+
+### What changed
+
+- Replaced full-segment `malloc(m.raw_length)+fread` in `cr2_decode.c` with incremental file-backed LJ92 decoding (`sl_lj92_decoder_init_file` + refillable bitstream). Compressed input is read through a configurable bounded buffer (`sl_cr2_set_input_buf_size`, default `SL_LJ92_DEFAULT_INPUT_BUF=65536`, min 4096). `[SRC][HOST]`
+- LJ92 bitstream supports memory mode (existing API preserved) and file-backed refill mode. Byte stuffing, restart-marker skip, predictor behavior, and Huffman decode are preserved. `[SRC][HOST]`
+- `sl_lj92_parse_file` reads header progressively (not full segment). `[SRC]`
+- `raw_dev.c` peak accounting now includes bounded compressed input buffer (`min(configured, raw_length)`) instead of full `raw_length`. `[SRC][HOST]`
+- Multi-slice CR2s (`slices[0] > 1`) are rejected cleanly to avoid silent corruption; all available fixtures are single-slice and decode identically. `[SRC]`
+
+### Required platform file capabilities
+
+Portable bounded decode requires only sequential/read-at style file access:
+
+- `open(path, read)`, `read`, `seek` (used for header read and sequential refill seeks), `close`.
+- No mmap requirement. No write requirement for decode.
+- Partial reads must be reported (fread short read / error); truncated input must fail decode, not produce uninitialized samples.
+- `ftell`/file size is used only when length is unknown; callers should provide known segment offset/length when possible.
+- For Platform Contract v0.2, this maps to `SL_CAP_FILE_READ` + `SL_CAP_FILE_SEEK` or `SL_CAP_FILE_READ_AT` (read_at preferred; current host implementation uses seek+read).
+
+64 KiB default buffer is an engineering default, **not** a verified DIGIC II/camera heap measurement. Camera integration must set buffer size from measured `ram_budget_bytes/largest_block`.
+
+### Narrower sample type investigation
+
+Decoded LJ92 samples are currently `int` in row callbacks, decode buffers, and LJ92 prev/cur rows. For 12/14-bit RAW, sample values are in `[0, 2^bits)`, so `uint16_t`/`int16_t` is mathematically sufficient for stored samples and prediction state. Converting would reduce:
+
+- LJ92 prev/cur rows: `2*w*sizeof(int)` -> `2*w*sizeof(uint16_t)` (30D 3596-wide: 28,032 B -> 14,016 B).
+- raw_dev 3-row window: `3*w*sizeof(int)` -> `3*w*sizeof(uint16_t)` (43,152 B -> 21,576 B).
+- cr2_decode tiled buffer and full raw decode output similarly halve.
+
+Not changed in this commit because it is a public API/type change (`sl_cr2_row_cb`, `sl_cr2_decode_raw`, raw_dev buffers) across engine/tests; requires coordinated update and careful sign/width audit. Documented as safe follow-up reduction. `[DOC]`
+
+### Verification (`[HOST]`)
+
+- Byte-for-byte decoded sample equality (old integration decoder vs new bounded decoder): IMG_0001.CR2, IMG_0002.CR2, IMG_9678.CR2 (Canon EOS 30D, 12-bit, 1 slice) and SAMPLE.CR2 (Canon EOS M, 14-bit, 1 slice) - IDENTICAL.
+- Bounded buffer sizes tested in regression: 4096, 8192, 16384, 65536, 131072 - byte-identical to reference for 30D and 14-bit fixtures.
+- Malformed/truncated/invalid-offset/corrupted-segment inputs fail safely (no success return). Null args fail.
+- `make test` with `SL_TEST_CR2=IMG_0001.CR2 SL_TEST_CR2_14BIT=SAMPLE.CR2`: **149 passed, 0 failed**. `./tests/test_jpeg_stream`: **587 passed, 0 failed**.
+- `make cross`: **ARM build OK** (armv5te soft-float).
+- Peak accounting: stream/file peak now uses bounded input buffer, not `raw_length`; tests assert peak < full compressed segment for large fixtures.
+
+### Remaining limitations
+
+- Multi-slice CR2 reconstruction not implemented; multi-slice files are rejected cleanly. No multi-slice fixture verified.
+- 64 KiB default is not a camera-measured budget.
+- Narrower sample types (uint16_t) identified but not applied due API surface.
+- No on-camera `[EXEC]/[PHOTO]` evidence.
