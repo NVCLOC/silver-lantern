@@ -26,8 +26,9 @@ Offline verification (aborts on any failure):
     two patched ones points into the blob;
   * each message runs from sl_msg7 through Canon's real case 7 to the loop (0x806544): exactly
     show(dialog), flush, then Canon's own posts, which must equal the standalone oracle; the
-    message-task stack readout gives the right free count for a task laid out as taskInit does
-    and "----" whenever a pointer check fails; then a
+    message-task stack readout gives the right free count for the task Canon's own CreateTask
+    builds on the booted flasher kernel (canon_msg_task), and for the same layout varied, and
+    "----" whenever a pointer check fails; then a
     draw makes Canon's draw call pattern with the expected text; r4-r11/sp preserved; code
     confined to the blob, Canon's case 7 and 7 Canon entry points; writes only stack + blob;
     no forbidden insns.
@@ -215,6 +216,50 @@ def mpu_post(img, code, param):
     return struct.unpack("<III", mu.mem_read(MSG_BUF, 12))
 
 
+def canon_msg_task(dec):
+    """Canon's code only: boot the flasher's VxWorks (usrInit 0x8000BC as the reset code enters it,
+    the .data DMA copy 0x8000FC done directly, MMIO as plain RAM) until the root task reaches
+    usrRoot 0x80108C; then memInit 0x8ED0F8 and Canon's task-module init 0x8C1A50 as usrRoot and
+    0x801110 do, and CreateTask 0x8C1F28 exactly as the error path (0x801360..0x801378).
+    Returns (obj, {address: bytes}) for the task object and its stack + TCB."""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
+    from unicorn import arm_const as A
+    mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    mu.ctl_set_cpu_model(A.UC_CPU_ARM_946)
+    mu.mem_map(0, 0x200000)                      # flasher RAM: sysMemTop 0x200000 [RE]
+    mu.mem_map(LOAD, (len(dec) + 0xFFFF) & ~0xFFFF)
+    mu.mem_write(LOAD, bytes(dec))
+    mu.mem_map(0xC0000000, 0x1000000)
+    R = [getattr(A, "UC_ARM_REG_R%d" % i) for i in range(4)]
+
+    def dma(uc, addr, size, _):                  # 0x8000FC(src, dst, words)
+        s, t, n = (uc.reg_read(r) for r in R[:3])
+        uc.mem_write(t, bytes(uc.mem_read(s, 4 * n)))
+        uc.reg_write(A.UC_ARM_REG_PC, uc.reg_read(A.UC_ARM_REG_LR))
+    mu.hook_add(UC_HOOK_CODE, dma, begin=0x8000FC, end=0x8000FC)
+    mu.reg_write(A.UC_ARM_REG_SP, 0x1900)
+    mu.reg_write(R[0], 2)
+    mu.emu_start(0x8000BC, 0x80108C, count=5_000_000)
+    assert mu.reg_read(A.UC_ARM_REG_PC) == 0x80108C, "flasher boot did not reach usrRoot"
+
+    def call(fn, *args):
+        for r, v in zip(R, args[:4]):
+            mu.reg_write(r, v)
+        sp = mu.reg_read(A.UC_ARM_REG_SP) - 4 * len(args[4:])
+        mu.mem_write(sp, struct.pack("<%dI" % len(args[4:]), *args[4:]))
+        mu.reg_write(A.UC_ARM_REG_SP, sp)
+        mu.reg_write(A.UC_ARM_REG_LR, STOP)
+        mu.emu_start(fn, STOP, count=5_000_000)
+        assert mu.reg_read(A.UC_ARM_REG_PC) == STOP, "0x%X did not return" % fn
+        return mu.reg_read(R[0])
+    call(0x8ED0F8, mu.reg_read(R[0]), mu.reg_read(R[1]))
+    call(0x8C1A50)
+    obj = call(0x8C1F28, 0, 0x19, 0, 0x806210, 0)
+    tcb = struct.unpack("<I", mu.mem_read(obj + 0x5C, 4))[0]
+    return obj, {obj: bytes(mu.mem_read(obj, 0x68)),
+                 tcb - 0x1000: bytes(mu.mem_read(tcb - 0x1000, 0x1000 + 0x200))}
+
+
 def counters(line):
     """'U01 D00 S00 B00' -> {'U': 1, 'D': 0, 'S': 0, 'B': 0}"""
     return {f[0]: int(f[1:], 16) for f in line.decode().split()}
@@ -288,32 +333,60 @@ def verify(img, dec):
     assert txt == [b"KEYS M04 RAW A600", b"U01 D03 S01 B00", b"LAST SET N01 F----"], txt
     shown = [text]
 
-    # Stack readout: a message task laid out as taskSpawn/taskInit do (TCB above a 0x1000-byte
-    # stack filled with 0xEE, Canon's task object at *0x1BE0 -> TCB at +0x5C).
-    mu, obj, tcb = emu.mu, 0x60000, 0x72000
-    for case, (used, base, lim, o, want) in {
-            "0x2C0 used":        (0x2C0, tcb, tcb - 0x1000, obj, b"F0D40"),
-            "all used":          (0x1000, tcb, tcb - 0x1000, obj, b"F0000"),
-            "none used":         (0, tcb, tcb - 0x1000, obj, b"F1000"),
-            "base != TCB":       (0x2C0, tcb + 4, tcb - 0x1000, obj, b"F----"),
-            "size != 0x1000":    (0x2C0, tcb, tcb - 0x800, obj, b"F----"),
-            "object unaligned":  (0x2C0, tcb, tcb - 0x1000, obj + 2, b"F----"),
-            "object not in RAM": (0x2C0, tcb, tcb - 0x1000, 0x904A00, b"F----"),
-            "no task yet":       (0x2C0, tcb, tcb - 0x1000, 0, b"F----")}.items():
-        mu.mem_write(tcb - 0x1000, bytes([0xEE]) * (0x1000 - used) + bytes([0x5A]) * used)
-        mu.mem_write(tcb + 0x78, struct.pack("<II", base, lim))
+    # Stack readout on the real layout: Canon's own CreateTask, run on the booted flasher kernel,
+    # builds the message task; the readout must find it. taskInit puts the name "tNONAME_TA" at
+    # the bottom of the 0x1000-byte stack (TCB+0x34) and raises the limit by 12 (taskStackAllot).
+    mu = emu.mu
+    mu.mem_map(0x100000, 0x100000)
+    obj, mem = canon_msg_task(dec)
+    for a, b in mem.items():
+        mu.mem_write(a, b)
+    tcb = struct.unpack_from("<I", mem[obj], 0x5C)[0]
+    base, lim = struct.unpack_from("<II", mem[tcb - 0x1000], 0x1000 + 0x78)
+    name = struct.unpack_from("<I", mem[tcb - 0x1000], 0x1000 + 0x34)[0]
+    assert (base, name, lim) == (tcb, tcb - 0x1000, tcb - 0x1000 + 12), \
+        "Canon's message task: base 0x%X name 0x%X limit 0x%X, TCB 0x%X" % (base, name, lim, tcb)
+    assert mem[tcb - 0x1000][:12] == b"tNONAME_TA\0\xee", mem[tcb - 0x1000][:12]
+    free = len(mem[tcb - 0x1000][12:0x1000]) - len(mem[tcb - 0x1000][12:0x1000].lstrip(b"\xee"))
+    mu.mem_write(0x1BE0, struct.pack("<I", obj))
+    emu.msg(msg7, 0xAA, 0x01)
+    txt, text = lines()
+    assert txt[2].split()[-1] == b"F%04X" % free and free > 0xF00, \
+        "stack readout, Canon's task (0x%X never used): %r" % (free, txt[2])
+    shown.append(text)
+
+    # The same layout at a fixed address, varied (0xEE fill above the name, Canon's object at
+    # *0x1BE0 -> TCB at +0x5C).
+    obj, tcb = 0x60000, 0x72000
+    lim = tcb - 0x1000 + 12
+    for case, (used, base, l, nm, o, want) in {
+            "0x2C0 used":        (0x2C0, tcb, lim, tcb - 0x1000, obj, b"F0D34"),
+            "all used":          (0xFF4, tcb, lim, tcb - 0x1000, obj, b"F0000"),
+            "none used":         (0, tcb, lim, tcb - 0x1000, obj, b"F0FF4"),
+            "1-char name":       (0x2C0, tcb, lim - 8, tcb - 0x1000, obj, b"F0D3C"),
+            "no name (limit = base - 0x1000)": (0x2C0, tcb, lim - 12, tcb - 0x1000, obj, b"F----"),
+            "name over 12 B":    (0x2C0, tcb, lim + 4, tcb - 0x1000, obj, b"F----"),
+            "name not at the bottom": (0x2C0, tcb, lim, tcb - 0xFFC, obj, b"F----"),
+            "base != TCB":       (0x2C0, tcb + 4, lim, tcb - 0x1000, obj, b"F----"),
+            "size != 0x1000":    (0x2C0, tcb, tcb - 0x800 + 12, tcb - 0x800, obj, b"F----"),
+            "object unaligned":  (0x2C0, tcb, lim, tcb - 0x1000, obj + 2, b"F----"),
+            "object not in RAM": (0x2C0, tcb, lim, tcb - 0x1000, 0x904A00, b"F----"),
+            "no task yet":       (0x2C0, tcb, lim, tcb - 0x1000, 0, b"F----")}.items():
+        mu.mem_write(l, bytes([0xEE]) * (tcb - l - used) + bytes([0x5A]) * used)
+        mu.mem_write(tcb + 0x34, struct.pack("<I", nm))
+        mu.mem_write(tcb + 0x78, struct.pack("<II", base, l))
         mu.mem_write(obj + 0x5C, struct.pack("<I", tcb))
         mu.mem_write(0x1BE0, struct.pack("<I", o))
         emu.msg(msg7, 0xAA, 0x01)
         txt, text = lines()
         assert txt[2].split()[-1] == want, "stack readout, %s: %r" % (case, txt[2])
         shown.append(text)
-    mu.mem_write(tcb - 0x1000, bytes([0xEE]) * 0x1000)
-    mu.mem_write(tcb + 0x78, struct.pack("<II", tcb, tcb - 0x1000))
+    mu.mem_write(lim, bytes([0xEE]) * (tcb - lim))
+    mu.mem_write(tcb + 0x78, struct.pack("<II", tcb, lim))
     mu.mem_write(0x1BE0, struct.pack("<I", obj))
-    mu.mem_write(tcb - 0x1000 + 0x123, bytes([0x00]))  # the lowest overwritten byte decides
+    mu.mem_write(lim + 0x123, bytes([0x00]))  # the lowest overwritten byte decides
     txt, text = lines()
-    assert txt[2].endswith(b"DOWN N0A F0123"), "stack readout, deep byte: %r" % txt[2]
+    assert txt[2].endswith(b"DOWN N0F F0123"), "stack readout, deep byte: %r" % txt[2]
     shown.append(text)
 
     font = T.Font(img)
@@ -341,6 +414,7 @@ if __name__ == "__main__":
     print("emulation OK: Canon relay oracle matches the RE; key callback (ISR) stays Canon's;"
           " every key code 0xA0-0xBF reaches the message task through Canon's dispatcher;"
           " decode == Canon relay for %d key messages; case 7 = show + flush + Canon's relay;"
-          " stack readout 9 cases; confined; glyphs fit" % ncases)
+          " stack readout on Canon's real message task + 13 layout cases; confined; glyphs fit"
+          % ncases)
     for _, (_, _, x, y, s, *_r) in text:
         print("  (%3d,%3d) %s" % (x, y, s.decode()))

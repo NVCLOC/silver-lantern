@@ -55,8 +55,11 @@ and MENU sent nothing. There were intermittent freezes; stock 1.0.6 and photogra
 Cause `[RE]`: the MPU key callback runs in the SIO3 interrupt, and the redraw took GUI
 semaphores there. Fix: SL input now runs in Canon's message task (case-7 word `0x806280`) and
 the interrupt path is Canon's own (tag `sl-input-task-1`). That task has a 4096 B stack `[RE]`,
-of which SL uses 136 B. Canon's share cannot be bounded offline, so the current candidate (FIR
-`d4c272eb…5411`) shows the never-used stack on the LCD.
+of which SL uses 136 B. Canon's share cannot be bounded offline, so the stack-readout build (FIR
+`d4c272eb…5411`) was meant to show the never-used stack on the LCD. Offline, its readout fails
+validation on Canon's real task layout (the task name takes the bottom 12 B), so it shows `F----`.
+The corrected candidate (FIR `951ec3d6…02f6`, blob `3daa0dbb…c321`) is `[HOST]` `[EMU]` only:
+not deployed, not run, and stack headroom stays unverified (`docs/SL_INPUT.md` §9–§10).
 
 **2026-11-30, message-task build on hardware `[EXEC]` `[FEAT]`: Quick Control Dial and SET
 work, no freeze reported.** FIR `d4c272eb…5411` ran. The Main Dial gave no response, as in the

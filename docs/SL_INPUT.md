@@ -11,10 +11,12 @@ prepared 2026-11-30.
 (§6), but there were intermittent freezes. The cause is identified `[RE]`: the key callback
 runs in the SIO3 interrupt, and our redraw took GUI semaphores there (§7). The fix moves all
 SL input code into Canon's message task (tag `sl-input-task-1`, FIR `84d85890…4432`). The
-current candidate adds an on-screen measurement of that task's stack (§9). It is FIR
+stack-readout build adds an on-screen measurement of that task's stack (§9), FIR
 `d4c272eb…5411`. It ran on the 30D on 2026-11-30: the display, SET and the rear Quick Control
 Dial worked, and no freeze was reported. The Main Dial gave no response, as in the key log
-(§11). Stack headroom is not confirmed, because no `F` value was recorded. The verified SL text baseline
+(§11). No `F` value was recorded, and offline its readout fails validation on Canon's real task
+layout (`F----`, §9). The current candidate corrects the readout (FIR `951ec3d6…02f6`, §10); it
+has not run on the camera, so stack headroom is unverified. The verified SL text baseline
 (`sl-text-verified-1`, FIR `f8f7a27b…fd31`, blob `77debf11…73c3`) is untouched and still
 rebuilds byte-identical. `sl_text.c` is compiled unchanged into the new blob.
 
@@ -122,12 +124,15 @@ or if a pointer check fails (§9).
   `r1–r3`/`ip`/flags. Code may run only in the blob, Canon's case 7 and seven Canon entry
   points, and may write only to its stack and the blob. Executed blob instructions are checked
   for `ldrd`/`strd`/coprocessor/`svc`.
-- **Stack readout:** a message task is laid out in emulated RAM as `taskSpawn`/`taskInit`
-  build it (§9). With 0x2C0, 0x1000 and 0 bytes used, line 2 must end `F0D40`, `F0000` and
-  `F1000`. One overwritten byte at limit+0x123 must give `F0123`. `F----` is required when the
-  base is not the TCB, the size is not 0x1000, the task object is unaligned or outside RAM, or
-  there is no task yet. The scan only reads; confinement still allows writes only to the stack
-  and the blob.
+- **Stack readout:** Canon's own `CreateTask` builds the message task on the booted flasher
+  kernel (`canon_msg_task`), and line 2 must show that task's never-used count (`0xFCC` in
+  emulation, > `0xF00`). The same layout at a fixed address is then varied (§9): with 0x2C0,
+  0xFF4 and 0 bytes used, line 2 must end `F0D34`, `F0000` and `F0FF4`; a 1-char name gives
+  `F0D3C`. One overwritten byte at limit+0x123 must give `F0123`. `F----` is required when there
+  is no name reservation (limit = base − 0x1000, the `605f32a` check), the name takes more than
+  12 B or is not at the bottom, the base is not the TCB, the size is not 0x1000, the task object
+  is unaligned or outside RAM, or there is no task yet. The scan only reads; confinement still
+  allows writes only to the stack and the blob.
 - **Font fit:** every glyph exists, and every line shown in these runs fits the box.
 
 `tools/test_sl_input_fir.py` rejects 15 mutated builds: Canon's dispatcher ending the key class
@@ -309,25 +314,48 @@ the tool was not kept because it cannot give a sound total. So offline evidence 
 `pStackLimit` that still hold `0xEE`: the message task's never-used stack since creation. This
 covers every path the task has run, Canon's code included. The scan is read-only and runs in the
 draw callback. It validates every pointer before reading it (4-aligned, in `[0x1000, 0x200000)`,
-base = TCB, size = 0x1000) and shows `F----` otherwise. The first draw comes from the main task
-before the message task exists, so it shows `F----`.
+base = TCB, name at the bottom of the 0x1000-byte stack, limit at most 12 B above it) and shows
+`F----` otherwise. The first draw comes from the main task before the message task exists, so it
+shows `F----`.
+
+**Task name at the bottom of the stack (correction, 2026-12-01).** `taskInit` copies the task
+name to the bottom of the stack (`taskStackAllot` `0x8E0498`): `pName` at TCB+0x34 is
+base − 0x1000, and `pStackLimit` rises by strlen + 1 rounded to 4. For Canon's `"tNONAME_TA"`
+that is 12 B, so the limit is base − 0x1000 + 12 and at most `0x0FF4` bytes can be never used
+`[EMU]`: Canon's own `CreateTask` `0x8C1F28`, run on the booted flasher kernel
+(`canon_msg_task` in `tools/sl_input_fir.py`), builds exactly this layout. The §10 readout at
+`605f32a` required limit = base − 0x1000, so on Canon's real task it fails validation and shows
+`F----` after every key press: the corrected verifier gives `LAST DOWN N02 F----` for that blob
+(`ac54f16a…f6d54`). Its `F` therefore could never have measured the stack on the camera. The
+corrected readout (§10) accepts the name reservation and nothing else.
 
 ## 10. Candidate and physical validation: message-task input with stack readout
 
 | Field | Value |
 |---|---|
-| Blob | `build/input/sl_input.bin`, 1,272 B, sha256 `ac54f16a23af720c7df373179ba7d0c663d36a0fed5d51db53d33e80641f6d54` (arm-none-eabi-gcc 13.2.1, WSL) |
-| FIR | `30D00107.FIR`, 1,068,792 B, sha256 `d4c272eb4242d76796cd3609fae59397b515db282ffaa02ac649e64257c85411` (copy in `artifacts/candidates/sl_input_stack/`, git-ignored) |
+Current candidate: the corrected readout (§9, name reservation). Not deployed and not run on the
+camera; everything below about it is offline evidence (`[HOST]` `[EMU]`).
+
+| Field | Value |
+|---|---|
+| Blob | `build/input/sl_input.bin`, 1,316 B, sha256 `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321` (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4) |
+| FIR | `30D00107.FIR`, 1,068,836 B, sha256 `951ec3d69e4f9db8a2987276d780925b74c83369af10de31a8b15a28a3ba02f6` (copy with blob, preview, `SHA256SUMS` and `MANIFEST.md` in `artifacts/candidates/sl_input_stack_fix/`, git-ignored) |
 | Flasher changes | `0x801C60` `0x8019F0 → 0x904B38` (`sl_draw`), `0x806280` `0x806420 → 0x904BAC` (`sl_msg7`). `0x80156C` is unchanged (`0x805D7C`) |
 | Writes | none to flash, NVRAM or the bootflag. The blob writes only its own variables and stack |
-| CF card | deployed to `E:\30D00107.FIR` 2026-11-30 at `605f32a`, replacing the key-log FIR `3206788a…1990`, after a clean rebuild matched both hashes; card hash verified; the card holds only DCIM (untouched) and this FIR. Ran 2026-11-30 (§11) |
+| Input path | unchanged from `605f32a`: `sl_input.o` and `sl_text.o` are byte-identical, `sl_input_event` is identical, and `sl_text_render` differs only in the inlined stack check (11 instructions, the 44 B growth) and literal-pool offsets |
+| CF card | not deployed |
+
+Historical (superseded) candidate at `605f32a`: blob 1,272 B `ac54f16a23af720c7df373179ba7d0c663d36a0fed5d51db53d33e80641f6d54`,
+FIR 1,068,792 B `d4c272eb4242d76796cd3609fae59397b515db282ffaa02ac649e64257c85411`
+(`artifacts/candidates/sl_input_stack/`, kept unchanged). It was deployed to `E:\30D00107.FIR`
+on 2026-11-30, replacing the key-log FIR `3206788a…1990`, and ran (§11). Its readout cannot
+validate Canon's real task layout (§9), so it is not a stack measurement.
 
 **Preparation.**
 
 1. Charge the battery. Keep Canon's `30d00106.fir` on the computer, not on the card.
 2. Copy the FIR to the card root as `30D00107.FIR`, replacing the old one, and check its sha256
-   (`d4c272eb…5411`). Leave DCIM untouched and put no other FIR on the card. (It is already on the
-   card from the 2026-11-30 run.)
+   (`951ec3d6…02f6`). Leave DCIM untouched and put no other FIR on the card.
 
 **Procedure** (through Canon's menu, as in `docs/CFW_DISPLAY_POC.md` §4). Write down all three
 lines after each step, or photograph them.
@@ -371,7 +399,9 @@ and `F` values were not recorded.
 Claims supported: `[EXEC]` `[FEAT]` for Quick Control Dial and SET input in the message-task
 build, that is, with all SL input work in task context. Not supported: stack headroom (no `F`
 value, R-16 stays open), freedom from freezes under the §10 soak (no soak result reported), the
-Main Dial, and MENU.
+Main Dial, and MENU. Offline (2026-12-01), this build's readout fails validation on Canon's real
+task layout (§9), so a recorded `F` would have been `F----`; the stack is measured only by the
+corrected candidate (§10), which has not run.
 
 The first version of this report said the rear dial gave no response, and an offline diagnosis
 of that case was committed (`a4b8a5c`). The report was corrected, and that diagnosis (a dial
