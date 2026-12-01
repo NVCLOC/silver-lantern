@@ -2,9 +2,10 @@
 
 **Status:** `[SRC]` `[RE]` `[HOST]`, plus `[EMU]` for the ARM build under `qemu-arm`. No camera
 execution, no firmware change, no deployment.
-**Date:** 2026-12-01
+**Date:** 2026-12-01 (audited 2026-12-01 against the 1.0.6 image; K8–K10 added).
 **Files:** `runtime/sl_coexist.h`, `runtime/sl_coexist.c`, `runtime/test_coexist.c`,
-`tools/coexist_check.py`, `runtime/Makefile` (`coexist`, `coexist-arm-run`).
+`runtime/controls_coexist.sh`, `tools/coexist_check.py`, `runtime/Makefile` (`coexist`,
+`coexist-controls`, `coexist-arm-run`).
 
 ## 1. Question, and what this document is
 
@@ -33,7 +34,7 @@ photography are all in Canon's hands at once — and its rules also hold in the 
 ## 2. Evidence base
 
 Every constant the policy uses is re-derived from Canon's 1.0.6 `MAIN_FIRMWARE` on each run by
-`tools/coexist_check.py` (8 facts, 12 negative controls; `RESULT: PASS`, 2026-12-01). The
+`tools/coexist_check.py` (11 facts, 19 negative controls; `RESULT: PASS`, 2026-12-01). The
 header is checked against the image, so a stale constant fails the tool.
 
 | # | Fact | Evidence |
@@ -45,6 +46,9 @@ header is checked against the image, so a stale constant fails the tool.
 | K5 | All 32 MPU key classes `0xA0..0xBF` reach one callback (`0xFF81DA68`); it stores `{2, class, param}` in a 101-slot ring and posts to `MainMessQueue` (100 messages, `*0x2AF20`); a failed post asserts | `[EMU]` |
 | K6 | `MainCtrl` (21, 0x4000) receives from `*0x2AF20` and dispatches types 1..5 (keys are 2) through `0xFF823010` | `[EMU]` |
 | K7 | `GuiMainTask`'s entry `0xFF8245D8` receives from `*0x2A000` | static decode |
+| K8 | `MainCtrl` type 1 dispatches MPU classes `0x50..0x62` through `0xFF822920` and `0xFF823F74` to table `0xFF823E98`; class `0x5C` (the flasher's `TERMINATE`/power-switch command) maps to `0xFF824340`, a normal function that returns | static decode |
+| K9 | `0xFF824340`'s direct body makes no `SleepTask`/`msgQReceive` call and returns at `0xFF8243D4`; it runs to completion inside `MainCtrl` (21) | static decode of the body |
+| K10 | Capture is an event flag, not a key: `SCap_Power` waits on `CaptureEventFlag` (`0x286E0`) bits 1/`0xE`; the capture-trigger poll reads `0xC0220098`, `SleepTask(10)`, then sets that flag (`0xFF816B98`). No `0xA0..0xBF` key does this. The poll is the only capture trigger found; that it is the shutter switch is inferred from function, not from a wiring trace | static decode |
 | P | `runtime/sl_coexist.h` matches K2/K4/K5, and SL's task (30) is below every shooting, GUI and watchdog task and inside `CreateTask`'s range | header vs image |
 
 Other facts used, from the documents named:
@@ -55,8 +59,18 @@ Other facts used, from the documents named:
   (`docs/handover/NATIVE_DISPLAY.md` §6.1, §6.2; `docs/PLATFORM_ADAPTER_30D.md` §2).
 - **Input.** The rear Quick Control Dial is `0xAA` (CW `01`, CCW `FF`), SET is `0xA6`; the Main
   Dial and MENU send nothing in this context (`docs/SL_INPUT.md` §6, §11; R-17).
-- **Storage.** The updater context has no filesystem (R-23), so any storage SL uses must be
-  granted by the context it runs in.
+- **Capture.** The only capture trigger found is a poll of `0xC0220098`; the capture tasks wait
+  on `CaptureEventFlag` (`0x286E0`) and message queues (`0x2C100`/`0x2C104`), not on MPU key
+  classes `0xA0..0xBF` (K10). The poll is functionally the shutter switch; the wiring trace is
+  not in the image. The earlier "shutter key" path in the policy was unsupported.
+- **Power.** The power switch (or card door) reaches `MainCtrl` as MPU class `0x5C` — the
+  flasher's `TERMINATE` — and is handled by `0xFF824340` in task context (K8), not by a polled
+  `PowerMgr` task. The handler's direct body does not yield (K9; its nested calls are
+  unmeasured, R-31), so the policy cannot depend on `SL` at 30 running between the switch and
+  the cut.
+- **Storage.** The updater context has no filesystem (R-23), and concurrent Canon shares no
+  file-level lock with SL. Storage is therefore withheld in the policy (R-29), not granted
+  speculatively.
 - **Preemption.** DIGIC II runs one core with priority preemption (VxWorks-style, lower number
   runs first — K2/K3). There is no second core to hide behind.
 
@@ -84,11 +98,15 @@ queues are up and eating a key Canon was about to receive.
 5. SL must never run in interrupt context: the key path is an interrupt, and the policy
    entry points are `O(1)` field updates only (R-16).
 6. SL must be able to be preempted at any instruction by any Canon task with a lower priority
-   number (K2). Any shared state is word-sized and single-writer.
+   number (K2). Any shared state is word-sized and single-writer; Canon's side bumps a
+   revocation epoch that SL re-reads before every row.
 7. On power-off the task must exit, not linger: no further steps, no allocations, no files.
+   **SL must not rely on being scheduled after the power switch** (K8/K9): the cleanup is a
+   synchronous entry point called from Canon's `0x5C` handler before it returns.
 
-*Prevents:* SL delaying the watchdog (`WDTResetCounterTask`, K4) or `PowerMgr`, and SL
-deadlocking a Canon task that waits on a resource SL holds.
+*Prevents:* SL delaying the watchdog (`WDTResetCounterTask`, K4) or `PowerMgr`, SL
+deadlocking a Canon task that waits on a resource SL holds, and a power cut with SL's arena
+still live.
 
 ### R3 — GUI ownership
 
@@ -96,7 +114,10 @@ deadlocking a Canon task that waits on a resource SL holds.
    holds it only while the user is in SL's menu.
 9. Ownership must be re-checked **per row** (or per bounded chunk), not per frame: `GuiMainTask`
    (24) preempts SL (30) mid-frame, so a frame-level check can still overwrite a Canon dialog.
-10. Canon always wins: any Canon key, dialog, playback, card-door event or shutter press
+   A multi-row rect is split by the policy, and the revocation epoch is re-read before each
+   row. An event that lands inside one base `present` call can still leave that one row in
+   flight; the next row is refused. That is the bound, not "zero pixels".
+10. Canon always wins: any Canon key, dialog, playback, card-door event or capture start
     returns the LCD to Canon before Canon draws, and SL stops drawing immediately.
 11. The GUI context is used only inside the callback that provides it, its lock is released on
     every path, and every rectangle is validated against width/height/stride before writing.
@@ -104,7 +125,7 @@ deadlocking a Canon task that waits on a resource SL holds.
 *Prevents:* SL's text appearing over Canon's menu, or a partially drawn SL frame surviving into
 a Canon screen (the "two owners" bug).
 
-### R4 — Input
+### R4 — Input, and capture
 
 12. SL must sit in Canon's existing key path — `MainCtrl`'s dispatch (K6), i.e. task context —
     and ask *before* Canon handles the key. It must not add a second MPU callback, a second
@@ -112,12 +133,16 @@ a Canon screen (the "two owners" bug).
 13. SL consumes only navigation (UP/DOWN/SET as logical events; LEFT/RIGHT/MENU only if a
     context ever proves them). Everything else passes through untouched, and Canon's counters
     must show the pass.
-14. **Shutter keys always pass**, and they make SL yield before Canon's capture starts.
+14. **Capture begins in Canon's capture task, not in a key** (K10). The integration calls
+    `sl_cx_notify(SL_CX_EV_SHOOT_BEGIN)` when `SCap_Power` consumes `CaptureEventFlag`, and
+    `SL_CX_EV_SHOOT_END` when the develop/record chain drains. A shutter key, if a context
+    ever delivers one, always passes and only returns the screen to Canon; it never fabricates
+    a capture, so a half press released without a shot cannot wedge SL in `YIELD`.
 15. A full SL key ring must lose SL's keys, never Canon's: the ring drops and counts, and
     `MainMessQueue` is never touched by SL.
 
-*Prevents:* a lost shutter press, a full `MainMessQueue` assert (K5), and Canon seeing a key
-the user aimed at SL (or the reverse).
+*Prevents:* a lost shutter press, a full `MainMessQueue` assert (K5), Canon seeing a key the
+user aimed at SL (or the reverse), and SL staying blind while Canon exposes.
 
 ### R5 — Uninterrupted photography
 
@@ -134,67 +159,84 @@ burst.
 
 ### R6 — Shutdown
 
-19. On power-off SL closes its session, saves settings only if Canon is idle, releases every
-    arena and file, and stops within a bounded time (300 ms in the model, measured 223 ms).
+19. On power-off SL stops **inside Canon's `0x5C` handler**, before the handler returns and
+    before power is cut (K8/K9). It releases the session arena; with concurrent storage
+    withheld (R7) it closes no file and writes no card. `sl_cx_notify(POWER_OFF)` alone is
+    informational: a deferred SL task cannot run while `MainCtrl` (21) holds the CPU.
 20. If Canon is recording at power-off, SL must not write to the card; the pending setting
-    change is dropped rather than half-written.
+    change is dropped rather than half-written. Storage is not granted in this mode, so this
+    is structural, not a special case.
 21. After `STOPPED`, further events change nothing and the task stays exited.
 
 ### R7 — Persistence
 
 22. Settings are written only when SL closes its session with Canon idle, to the slot that does
     not hold the live configuration, with a sequence number, so an interrupted save leaves the
-    previous configuration readable (`sl_runtime.c` `config_save`).
+    previous configuration readable (`sl_runtime.c` `config_save`). This is the runtime's
+    contract over a storage-capable platform; it is **not** claimed for concurrent 30D
+    coexistence until a file/card interlock with `SRec_Cf` exists (R-29).
 23. In a context without storage (the updater, R-23) SL must run without saving rather than
-    fake a file.
+    fake a file. Concurrent mode is such a context: the policy clears every file capability
+    and refuses every file entry point without calling the base platform.
 
 ## 4. Architecture
 
 ```
-                    Canon start-up (K1)                user gesture
-                            │                              │
-                            ▼                              ▼
+   Canon start-up (K1)                user gesture
+           │                              │
+           ▼                              ▼
   WAIT_CANON ──CANON_READY──► BACKGROUND ◄──TOGGLE──► FOREGROUND
       │                        │   ▲                   │    │
       │                        │   └──SHOOT_END────────┼────┤ (from YIELD)
       │                        │                       │    │
       │                        └─────── Canon key ─────┘    │
       │                                                    ▼
-      └──────────── POWER_OFF ───────────────────────► YIELD ──► STOPPED
+      │        SCap captures (K10) ──SHOOT_BEGIN──► YIELD ──► BACKGROUND
+      │                                                    │
+      └── MPU 0x5C (MainCtrl, K8) ──sl_cx_power_off──► STOPPED (before the cut)
 ```
 
 | State | SL's task does | LCD | Keys |
 |---|---|---|---|
 | `WAIT_CANON` | returns 100 ms, touches nothing | Canon | Canon |
-| `BACKGROUND` | closes the session (saves), then idles | Canon | Canon |
+| `BACKGROUND` | closes the session (arena only), then idles | Canon | Canon |
 | `FOREGROUND` | opens the session if needed, one runtime step | **SL** | SL takes UP/DOWN/SET; any other key returns the screen to Canon |
-| `YIELD` | returns 100 ms, touches nothing | Canon | Canon (shutter always here) |
+| `YIELD` | returns 100 ms, touches nothing | Canon | Canon (capture start is a notification, K10) |
 | `STOPPED` | returns −1 | Canon | Canon |
 
-Three entry points, one per Canon context (`runtime/sl_coexist.h`):
+Entry points, one per Canon context (`runtime/sl_coexist.h`):
 
 | Entry | Called from | Cost |
 |---|---|---|
 | `sl_cx_notify` | Canon task context, on a Canon-side event | O(1), no platform call |
 | `sl_cx_filter_key` | `MainCtrl`'s dispatch, before Canon handles the key | O(1), no platform call |
+| `sl_cx_power_off` | `MainCtrl`'s MPU `0x5C` handler, before it saves/powers off (K8) | bounded platform calls, no wait |
 | `sl_cx_iterate` | SL's own task at priority 30 | one bounded runtime step |
 
-The runtime sees a *gated* platform (`sl_coexist.c`): `display_present_rect` refuses unless SL
-is `FOREGROUND` and not shooting (per-row check, R3.9), and `poll_input_event` returns only the
-keys `MainCtrl` handed over (R4.12). Everything else — arenas, files, log — passes through to
-the context's platform, so the same policy runs over the 30D adapter
-(`docs/PLATFORM_ADAPTER_30D.md`) or over the host simulator.
+The runtime sees a *gated* platform (`sl_coexist.c`):
 
-Invariants, each with a test:
+- `display_present_rect` refuses unless SL is `FOREGROUND` and not shooting; it splits a
+  multi-row rect and re-checks state and epoch before each row (R3.9).
+- `poll_input_event` returns only the keys `MainCtrl` handed over (R4.12).
+- Every file entry point refuses with `SL_ERR_UNSUPPORTED` and the capability set clears all
+  file flags (`max_path_bytes = 0`), so the runtime's `storage_ok` gate never opens a file
+  (R7, R-29). This is the same refusal the updater context already needs (R-23).
+- Arenas and the log pass through to the context's platform, so the same policy runs over the
+  30D adapter (`docs/PLATFORM_ADAPTER_30D.md`) or over the host simulator.
 
-1. No platform call before `CANON_READY` (V1).
+Invariants, each with a test and a negative control:
+
+1. No platform call before `CANON_READY`/the SL task (V1).
 2. No display, file or runtime step while Canon shoots (V2).
 3. No Canon draw while SL owns the LCD, and no SL draw after Canon took it back (V3).
-4. Every shutter key reaches Canon; `MainMessQueue` never overflows (V4).
+4. Every shutter press reaches Canon; `MainMessQueue` never overflows (V4).
 5. Shot completion times equal the baseline (V5).
 6. Watchdog and `PowerMgr` gaps are not extended beyond one SL step (V6).
-7. Shutdown leaves no arena, no open file and no card write during recording (V7).
-8. The lifecycle visits the states in order and settings survive a session (V8).
+7. Shutdown runs inside Canon's `0x5C` handler, leaves no arena or open file, and makes no
+   card write during recording (V7).
+8. The lifecycle visits the states in order (V8).
+9. Concurrent storage is withheld: no config or job file is created (V9).
+10. Every file entry point refuses without reaching the base platform (V10).
 
 ## 5. Lifecycle validation (emulation)
 
@@ -204,33 +246,51 @@ real runtime (`sl_runtime.c`) over the simulated platform (`sl_simpf.c`). MPU ke
 post to `MainCtrl`'s queue; `MainCtrl` asks the policy before Canon handles a key; a shutter
 key starts Canon's capture → develop → record chain with modelled costs.
 
-The same scenario runs three times: **baseline** without SL, **guest** with SL at priority 30,
-and a **control** with SL at priority 20 (above `MainCtrl`) that must change Canon's timing.
+The same scenario runs four times: **baseline** without SL, **guest** with SL at priority 30,
+a **control** with SL at priority 20 (above `MainCtrl`) that must change Canon's timing, and a
+**deferred-power control** that notifies but does not call `sl_cx_power_off` synchronously and
+must fail the shutdown check.
 
 Scenario: a key before Canon is up, an SL gesture before start-up (ignored), Canon's start-up
-completing, SL opened and five keys entered, a Canon key taking the screen back, a burst of
-three full presses, SL reopened and changed, a fourth full press, then the power switch while
-Canon is still recording.
+completing (and only then is SL's task created), SL opened and five keys entered, a Canon key
+taking the screen back, a burst of three full presses, SL reopened and changed, a develop-job
+request, a fourth full press, then the power switch while Canon is still recording. The 0x5C
+handler is modelled as a 250 ms priority-21 body that does not yield; the power is cut at its
+end.
 
 Result (host and `qemu-arm`, identical):
 
 ```
-SL at priority 30: 3 sessions, 11 keys to SL, 8 to Canon, 0 refused rows, stopped 223 ms after power-off
-watchdog max gap 1216 ms (baseline 1216), PowerMgr max gap 1336 ms (baseline 1347)
+SL at priority 30: 3 sessions, 11 keys to SL, 8 to Canon, 0 refused rows, 0 storage refusals
+power-off: stopped synchronously at +0 ms, cut at +250 ms
+watchdog max gap 1195 ms (baseline 1195), PowerMgr max gap 1195 ms (baseline 1198)
 lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUND@2600
-           YIELD@3000 BACKGROUND@4379 FOREGROUND@4500 YIELD@5000 STOPPED@5273
+           BACKGROUND@3000 YIELD@3040 BACKGROUND@4129 FOREGROUND@4500 BACKGROUND@5000
+           YIELD@5040 STOPPED@5050
 ```
 
-- V1–V8 pass. 4 shots complete at the baseline times; SL makes zero platform calls while
-  Canon shoots; Canon never draws over SL and SL never draws after losing the screen; the
-  watchdog is untouched; `PowerMgr` is 11 ms *ahead* of baseline because SL sleeps.
-- The last press happens while Canon records: SL is starved by priority until the chain drains
-  and then stops, 223 ms after the power switch, with no card write.
-- Settings: the changed value is in `SLCFG.A`, `SLCFG.B` is untouched, i.e. the save wrote one
-  slot and kept the live one.
+- V1–V8 pass. Three shots complete at the baseline times; the fourth is in Canon's chain when
+  the switch is handled, and the cut stops it in both baseline and guest runs. SL makes zero
+  platform calls while Canon shoots; Canon never draws over SL and SL never draws after losing
+  the screen; the watchdog is untouched; `PowerMgr` is 3 ms *ahead* of baseline because SL
+  sleeps.
+- The shutter key at 3000 returns the screen (BACKGROUND) and Canon's SCap task starts the shot
+  at 3040; only then does SL enter YIELD. No key fabricates a capture. A half press alone is a
+  unit check: SL returns to BACKGROUND and `shooting` stays 0, so a release cannot wedge it.
+- Power-off is synchronous: `sl_cx_power_off` stops SL inside the 0x5C handler at +0 ms, before
+  the 250 ms handler completes and the power is cut. The arena is released; the task then exits.
+- Storage is withheld: the job request returns `SL_ERR_UNSUPPORTED`, no `SLCFG.*` or job file is
+  created, and the sim platform records zero file calls. A unit check calls the gated
+  `file_open` directly and confirms the base platform is never reached.
+- Display revocation is tested inside a multi-row present: Canon's GUI event after row 2 makes
+  the policy refuse row 3 (`SL_ERR_BUSY`, two base calls, state BACKGROUND). This is the
+  per-row/epoch guard, not a frame-level check.
 - Control: SL at priority 20 changes Canon's timing, so the baseline comparison is not vacuous.
-- A second control, in the policy unit tests, drives a full SL key ring (16 keys taken, 4
-  dropped) and a power-off while shooting: the state stays `YIELD` and the task exits.
+- Control: a deferred power cleanup (notify only, no synchronous entry) leaves `stopped_at`
+  unset when the power is cut; the test rejects it. That is the assumption the previous
+  emulation made.
+- `make coexist-controls` rejects five policy mutants: display gate removed, capture gate
+  removed, storage gate removed, power cleanup removed, shutter key eaten.
 
 ## 6. What is not proven
 
@@ -242,6 +302,9 @@ lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUN
 | **SL's stack is not checked against a known Canon task stack** | The 1 KB/frame gate is a target, not a fact |
 | **The GUI context's callable lifetime on hardware** | Drawing is proven for the flasher's callback, not for `GuiMainTask` (R-25) |
 | **MENU has no code in this context** (R-17) | SL cannot be opened from a physical MENU press; the entry gesture is still a design question |
+| **The 0x5C handler's duration and nested calls** (R-31) | K9 covers its direct body only; the synchronous cleanup must fit whatever budget the whole handler has, which is unmeasured |
+| **No file-level interlock with `SRec_Cf`** (R-29) | Concurrent storage is withheld; settings and develop jobs wait for a proven lock/queue |
+| **The capture notification hook is an integration point** (R-32) | K10 proves where capture starts, not that a loader can call SL from `SCap_Power` before exposure |
 
 No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim follows from any of this.
 
@@ -249,19 +312,20 @@ No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim follows from any of this.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path and start-up order are re-derived from the 1.0.6 image by `tools/coexist_check.py`; display and key codes come from the 30D traces named in §2. |
-| 2 | Identities and addresses traced | **Pass.** K1–K7 are call sites, queue literals and emulated code paths in Canon's image; the tool fails if a word moves. |
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path, start-up order, the 0x5C power dispatch, capture event flag and shutter poll are re-derived from the 1.0.6 image by `tools/coexist_check.py` (K1–K10); display and key codes come from the 30D traces named in §2. |
+| 2 | Identities and addresses traced | **Pass.** K1–K10 are call sites, queue literals, table entries and emulated code paths in Canon's image; the tool fails if a word moves. |
 | 3 | Related-model carry-over labelled | **Pass.** No other body is used. "VxWorks-style" describes the scheduler semantics Canon's own `CreateTask`/`SleepTask` exports show, and the priority order is taken from the 30D image, not from a family assumption. |
-| 4 | Performance estimates measured or labelled | **Pass, labelled.** §5's timings are model costs, declared as placeholders in `test_coexist.c`; the only measured numbers are the emulation's own. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** §5's timings are model costs, declared as placeholders in `test_coexist.c`; the only measured numbers are the emulation's own. The 250 ms power handler is a model, not a measurement. |
 | 5 | Reversibility / brick safety | **Pass.** Host and `qemu-arm` only; nothing written to a camera, card, flash or NVRAM. |
-| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, real runtime, real GUI model, real key decoder; the Canon side is a labelled model and the platform is the labelled simulator, so no tag above `[HOST]`/`[EMU]`. The priority-20 run is the control that proves the comparison can fail. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, real runtime, real GUI model, real key decoder; the Canon side is a labelled model and the platform is the labelled simulator, so no tag above `[HOST]`/`[EMU]`. Controls: priority 20, deferred power, five policy mutants, 19 firmware-fact mutants. |
 | 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[HOST]` `[EMU]` only. |
 
 ## 8. Reproduce
 
 ```sh
 cd runtime
-make coexist                  # host lifecycle emulation, 26 checks
+make coexist                  # host lifecycle emulation
+make coexist-controls         # five policy mutants must fail it
 make coexist-arm-run          # the same test built armv5te, under qemu-arm
 make test && make controls    # runtime + adapter regression and mutants
 cd .. && python3 tools/coexist_check.py \

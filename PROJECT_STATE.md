@@ -101,6 +101,16 @@ restores the screen. `tools/verify_native_gui.py` 19 checks / 11 controls; adapt
 `test_30d` 234 checks, 15/15 mutants; host and ARM. No camera claim (R-26).
 Details: `docs/handover/NATIVE_GUI_NORMAL.md`.
 
+**2026-12-01, guest-coexistence policy audited against the 1.0.6 image `[RE]` `[SRC]` `[HOST]`
+`[EMU]`:** `runtime/sl_coexist.[ch]` now follows the power switch as MPU class `0x5C` into
+`MainCtrl`'s synchronous handler (K8/K9; cleanup runs inside it, not in a deferred SL task),
+takes capture priority from the `CaptureEventFlag`/SCap path rather than an MPU key (K10), and
+withholds storage because no file/card interlock with `SRec_Cf` exists (R-29). Display presents
+are split per row with a revocation epoch. `tools/coexist_check.py` re-derives 11 facts with
+19 word-level controls; `make coexist` 37 checks, `make coexist-controls` 5/5 mutants rejected;
+ARM run identical. No camera claim; U05 stays BLOCKED. Details:
+`docs/COEXISTENCE_ARCHITECTURE.md`.
+
 **2026-12-01, master consolidation (host-side integration):** platform research (CF readonly,
 firmware recovery assessment, native display verify), stack diagnostic corrections, native
 GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92 header/scratch

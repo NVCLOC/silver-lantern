@@ -18,6 +18,17 @@ policy (runtime/sl_coexist.h) relies on, and checks the policy's constants again
   K6 MainCtrl    MainCtrl (21, 0x4000) receives from *0x2AF20 and runs types 1..5 (keys = 2)
                  through 0xFF823010.
   K7 GUI         GuiMainTask's entry receives from queue *0x2A000 (GUI.c).
+  K8 power       MainCtrl type 1 dispatches MPU classes 0x50..0x62 through 0xFF822920 and
+                0xFF823F74 to table 0xFF823E98; class 0x5C (TERMINATE/power switch) is
+                0xFF824340, a synchronous function that returns to its caller.
+  K9 no-yield    the 0x5C handler's direct body calls no SleepTask/msgQReceive; it can run to
+                completion inside MainCtrl (21), so a lower-priority SL task cannot clean up
+                between the switch and the power cut.
+  K10 capture    capture is an event flag, not an MPU key: SCap_Power waits on
+                CaptureEventFlag (0x286E0) bits 1/0xE; the capture-trigger poll reads
+                0xC0220098, SleepTask(10), then sets that flag (0xFF816B98). No 0xA0..0xBF
+                key does this. The poll is the only capture trigger found; that it is the
+                shutter switch is inferred from function, not from a wiring trace.
   P  policy      runtime/sl_coexist.h constants equal K2/K4/K5, and SL's task priority is
                  below every shooting, GUI and watchdog task and within CreateTask's range.
 
@@ -289,6 +300,84 @@ def k7_gui(img):
     return bad, "GuiMainTask 0xFF8245D8 receives from *0x%X (GUI.c)" % GUI_Q
 
 
+def k8_power(img):
+    bad = []
+    # MainCtrl type 1 (0xFF822C10) dispatches class 0x50..0x62 through 0xFF822920.
+    if bl_target(img, 0xFF823040) != 0xFF822C10:
+        bad.append("MainCtrl type 1 is not 0xFF822C10")
+    if bl_target(img, 0xFF822DC8) != 0xFF822920:
+        bad.append("type 1 does not call the class dispatcher 0xFF822920")
+    if ins(img, 0xFF822938) != "sub r3, r2, #0x50" or ins(img, 0xFF822940) != "cmp r3, #0x12":
+        bad.append("class window is not 0x50..0x62")
+    if bl_target(img, 0xFF822950) != 0xFF823F74:
+        bad.append("class window does not call 0xFF823F74")
+    # The second dispatcher indexes table 0xFF823E98 by class - 0x50.
+    if ins(img, 0xFF823F8C) != "ldr r1, [pc, #0x34]" or u32(img, 0xFF823FC8) != 0xFF823E98:
+        bad.append("power table literal is not 0xFF823E98")
+    if ins(img, 0xFF823FAC) != "sub r5, r5, #0x50" or ins(img, 0xFF823FB8) != "ldr pc, [r4, r5, lsl #2]":
+        bad.append("power table index is not class - 0x50")
+    if u32(img, 0xFF823E98 + (0x5C - 0x50) * 4) != 0xFF824340:
+        bad.append("class 0x5C does not map to 0xFF824340")
+    # The handler is a normal function; it returns.
+    if ins(img, 0xFF824340) != "push {r4, r5, lr}" or ins(img, 0xFF8243D0) != "pop {r4, r5, pc}":
+        bad.append("0x5C handler shape")
+    return bad, "MPU 0x5C -> MainCtrl type 1 -> 0xFF822920 -> 0xFF823F74 -> 0xFF824340"
+
+
+def k9_power_no_yield(img):
+    bad = []
+    blocking = {SLEEP_TASK: "SleepTask", RECV_QUEUE: "msgQReceive", 0xFFB15AAC: "msgQReceive2"}
+    for a in range(0xFF824340, 0xFF8243D4, 4):
+        w = u32(img, a)
+        if (w & 0x0E000000) != 0x0A000000:
+            continue
+        off = w & 0xFFFFFF
+        off -= 0x1000000 if off & 0x800000 else 0
+        t = a + 8 + off * 4
+        if t in blocking:
+            bad.append("%08x calls %s (%08x) in the 0x5C body" % (a, blocking[t], t))
+    if ins(img, 0xFF8243D4) != "mov pc, lr":
+        bad.append("0x5C handler does not return at 0xFF8243D4")
+    return bad, "0x5C direct body: no SleepTask/msgQReceive; returns to MainCtrl"
+
+
+def k10_capture(img):
+    bad = []
+    # CaptureEventFlag: created at 0xFF816A04, stored at 0x286E0.
+    if ins(img, 0xFF816A04) != "ldr r0, [pc, #0x90]" or u32(img, 0xFF816A9C) != 0xFF816940:
+        bad.append("CaptureEventFlag literal")
+    if cstr(img, 0xFF816940) != "CaptureEventFlag" or bl_target(img, 0xFF816A08) != 0xFFB149D0:
+        bad.append("CaptureEventFlag is not created by 0xFFB149D0")
+    if u32(img, 0xFF816AA0) != 0x286E0:
+        bad.append("CaptureEventFlag global is not 0x286E0")
+    # SCap_Power: CreateTask("SCap_Power", 19, 0, 0xFF8164B0, ...)
+    if bl_target(img, 0xFF816A2C) != CREATE_TASK or ins(img, 0xFF816A18) != "mov r1, #0x13" or \
+            u32(img, 0xFF816AA4) != 0xFF8164B0 or cstr(img, u32(img, 0xFF816AA8)) != "SCap_Power":
+        bad.append("SCap_Power CreateTask args")
+    # SCap_Power waits on the event flag: bit 1, then 0xE.
+    if ins(img, 0xFF8164D0) != "ldr r4, [pc, #0x48]" or u32(img, 0xFF816520) != 0x286E0:
+        bad.append("SCap_Power event-flag literal")
+    if ins(img, 0xFF8164D8) != "mov r1, #1" or bl_target(img, 0xFF8164E4) != 0xFFB14F94 or \
+            ins(img, 0xFF8164F8) != "mov r1, #0xe" or bl_target(img, 0xFF816504) != 0xFFB14F94:
+        bad.append("SCap_Power does not wait on bits 1/0xE")
+    # The shutter poll: 0xC0220098, SleepTask(10), then 0xFF816B98 sets the flag.
+    if ins(img, 0xFF822138) != "mov r4, #0x98" or ins(img, 0xFF82213C) != "add r4, r4, #0xc0000000" or \
+            ins(img, 0xFF822140) != "add r4, r4, #0x220000" or ins(img, 0xFF822144) != "tst r3, #0x200":
+        bad.append("shutter poll is not 0xC0220098 bit 0x200")
+    if ins(img, 0xFF822154) != "mov r0, #0xa" or bl_target(img, 0xFF822158) != SLEEP_TASK or \
+            bl_target(img, 0xFF822164) != 0xFF816B98:
+        bad.append("shutter poll does not SleepTask(10) then set the capture flag")
+    # The key callback does not reach the shutter poll.
+    for a in range(0xFF81DA68, 0xFF81DB40, 4):
+        w = u32(img, a)
+        if (w & 0x0E000000) == 0x0A000000:
+            off = w & 0xFFFFFF
+            off -= 0x1000000 if off & 0x800000 else 0
+            if a + 8 + off * 4 == 0xFF822100:
+                bad.append("key callback reaches the shutter poll")
+    return bad, "capture: CaptureEventFlag 0x286E0 (bits 1/0xE); trigger poll 0xC0220098 -> SleepTask(10) -> 0xFF816B98; not a key"
+
+
 def header_consts(text):
     return {k: int(v, 0) for k, v in re.findall(r"#define\s+(SL_CX_\w+)\s+\(?(0x[0-9A-Fa-f]+|\d+)", text)}
 
@@ -311,7 +400,13 @@ def p_policy(img, header):
 
 
 FACTS = [("K1", k1_startup), ("K2", k2_tasks), ("K3", k3_createtask), ("K4", k4_watchdog),
-         ("K5", k5_keys), ("K6", k6_mainctrl), ("K7", k7_gui)]
+         ("K5", k5_keys), ("K6", k6_mainctrl), ("K7", k7_gui), ("K8", k8_power),
+         ("K9", k9_power_no_yield), ("K10", k10_capture)]
+
+
+def bl_word(addr, target):
+    off = (target - (addr + 8)) >> 2
+    return (0xEB000000 | (off & 0xFFFFFF)) & 0xFFFFFFFF
 
 
 def patch(img, a, fn):
@@ -332,6 +427,13 @@ CONTROLS = [   # (fact, what, address, word mutation)
     ("K5", "MainMessQueue depth 100 -> 101", 0xFF81B36C, lambda w: w ^ 1),
     ("K6", "MainCtrl type range 1..5 -> 1..6", 0xFF81B4C8, lambda w: w ^ 1),
     ("K7", "GuiMainTask queue literal", 0xFF8245F0 + 8 + 0x1D4, lambda w: w + 4),
+    ("K8", "power table entry 0x5C moved", 0xFF823E98 + (0x5C - 0x50) * 4, lambda w: w + 4),
+    ("K8", "power class window 0x50..0x62 -> 0x50..0x61", 0xFF822940, lambda w: w ^ 1),
+    ("K9", "0x5C handler yields in SleepTask", 0xFF824348, lambda w: bl_word(0xFF824348, SLEEP_TASK)),
+    ("K9", "0x5C handler no longer returns", 0xFF8243D4, lambda w: w ^ 1),
+    ("K10", "CaptureEventFlag literal moved", 0xFF816A9C, lambda w: w + 4),
+    ("K10", "shutter poll register 0x98 -> 0x99", 0xFF822138, lambda w: w ^ 1),
+    ("K10", "shutter poll skips the flag set", 0xFF822164, lambda w: w ^ 1),
 ]
 HEADER_CONTROLS = [
     ("SL above the watchdog task", lambda t: re.sub(r"(#define\s+SL_CX_TASK_PRIO\s+)\d+", r"\g<1>20", t)),
