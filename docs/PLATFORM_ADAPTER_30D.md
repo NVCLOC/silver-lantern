@@ -39,7 +39,7 @@ the body changes. Nothing about a host pass is camera evidence.
 | MENU's code is unknown and unassigned (`SL_KEY_MENU = -1`) | `[RE]` (negative) | `docs/SL_INPUT.md` §1, R-17 | MENU is not advertised and BACK is dropped |
 | The updater context has no filesystem: only the tty driver, `/null` and `/tyCo/0`; no catFs/ATA/FSU code, no CF controller constant; main-firmware `FIO_*` globals overlap the flasher `.bss` | `[RE]` | `docs/CF_READONLY_ACCESS.md`, `RESEARCH.md` §4b' | every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, `max_path_bytes = 0` |
 | The CF slot is physically present (Type I/II) | `[DOC]` | `HARDWARE_MAP.md` §1 | `has_cf`, from one presence probe at init |
-| Image reserve ≤ 8 KB is **code+data+bss**; no on-camera allocator exists; 64 KB is an unmeasured target | `[RE]` / build constraint | `docs/PLATFORM_RESOURCE_BUDGET.md` | the adapter grants only what its service supplies and reports that number (R-24) |
+| No granted range exists in normal operation; the 8 KB `[0x17E000,0x180000)` reserve is a retired warm-restart pool patch; Canon's 6 MB heap is live and its free capacity is unmeasured | `[RE]` | `docs/MEMORY_ARCHITECTURE.md`, `runtime/sl_30d_memmap.h` | the adapter grants only what its service supplies and reports that number; with no grant it reports 0 bytes (R-24, R-28) |
 | Sensor nominal 3504×2336 | `[DOC]` | `HARDWARE_MAP.md` §1 | `raw_width/raw_height` (nominal; not a readout claim) |
 
 Compatibility that comes from a related model is not used. The display facts are 30D 1.0.6
@@ -52,7 +52,7 @@ flasher code; the input facts are 30D hardware runs.
 | Contract version | `0.2` |
 | Display | 320×240, accepts `SL_FMT_RGB888` only, partial present (rows), converts to the packed 4bpp LCD. Rejects wrong format (`SL_ERR_UNSUPPORTED`), bad stride/bounds/frame (`SL_ERR_INVALID_ARG`), no draw context (`SL_ERR_BUSY`). Never leaves the GUI lock held. |
 | Input | Non-blocking. Raw MPU messages are decoded by the hardware-tested `sl_input_key()`. Logical UP/DOWN/SET only; `SL_INPUT_NONE` with `SL_OK` when nothing is pending. Timestamps are 0 and `tick_ms_resolution` is 0 (no timing service claimed). |
-| Memory | Arenas granted inside the service reserve, first-fit, aligned to 8, recorded per grant and returned on release. `ram_budget_bytes`/`largest_block` = the reserve size; `SL_ALLOC_STATIC_ARENA`; with no reserve, `SL_ALLOC_NONE`/0. |
+| Memory | Arenas granted inside the service reserve, 8-byte aligned, first-fit over the **whole** candidate range (a hole smaller than the request is skipped, never overlapped), recorded per grant and returned on release. `ram_budget_bytes`/`largest_block` = the reserve size; `SL_ALLOC_STATIC_ARENA`; with no reserve, `SL_ALLOC_NONE`/0. |
 | Logging | Forwarded to the service log, which labels its own output. |
 
 ## 4. Explicitly disabled
@@ -148,6 +148,8 @@ mismatch, too-small reserve, empty reserve, absent card.
   callback, and with which task/stack, is unverified (R-16, R-24).
 - **RAM budget.** No measured on-camera reserve exists, so the real adapter reports 0
   bytes / `SL_ALLOC_NONE` and the runtime refuses to start (`SL_ERR_NOMEM`). The emulated
-  64 KB is the documented target only (R-24).
+  64 KB is a labelled test reserve, not a camera budget: the runtime's measured peak is
+  205,120 B at the 3596-sample CR2 width (430,224 B at the largest accepted image), so the
+  emulated reserve cannot host one (`docs/MEMORY_ARCHITECTURE.md` §5, R-28).
 - **Storage.** Still none in any SL context (R-23). The runtime therefore runs
   configuration-free and refuses develop jobs.

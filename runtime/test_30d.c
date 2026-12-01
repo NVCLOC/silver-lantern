@@ -362,6 +362,25 @@ static void test_input(void) {
 
 /* ---- memory: grants, release, ownership ---- */
 
+/* Every live grant lies inside the reserve, is 8-byte aligned, never overlaps another
+ * grant, and `used` is exactly their sum. This is the adapter's ownership invariant: it
+ * hands out memory only inside the range the service granted it. */
+static int grants_sane(void) {
+    size_t sum = 0;
+    for (int i = 0; i < SL_30D_MAX_GRANTS; i++) {
+        const sl_30d_grant_t *g = &ad.grants[i];
+        if (!g->live) continue;
+        if (g->size == 0 || g->off > ad.reserve_size || g->size > ad.reserve_size - g->off) return 0;
+        if (((uintptr_t)(ad.reserve + g->off) & 7u) != 0) return 0;
+        for (int j = i + 1; j < SL_30D_MAX_GRANTS; j++) {
+            const sl_30d_grant_t *h = &ad.grants[j];
+            if (h->live && g->off < h->off + h->size && h->off < g->off + g->size) return 0;
+        }
+        sum += g->size;
+    }
+    return sum == ad.used;
+}
+
 static void test_memory(void) {
     SlArena a1, a2, a3, a4, unknown;
     setup();
@@ -397,7 +416,58 @@ static void test_memory(void) {
     unknown.base = emu.reserve.bytes + 16;                      /* not a grant this adapter made */
     unknown.size = 32;
     pf.arena_release(pf.ctx, &unknown);
-    CHECK(ad.grants_live == 0 && ad.used == 0);
+    CHECK(ad.grants_live == 0 && ad.used == 0 && grants_sane());
+
+    /* Exact fit: the whole reserve in two grants, then 8 bytes more is refused. */
+    {
+        SlArena x, y, z;
+        CHECK(pf.arena_init(pf.ctx, &x, ad.reserve_size - 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
+        CHECK(pf.arena_init(pf.ctx, &y, 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
+        CHECK(ad.used == ad.reserve_size && grants_sane());
+        CHECK(pf.arena_init(pf.ctx, &z, 8, SL_ALLOC_CLASS_ARENA) == SL_ERR_NOMEM);
+        pf.arena_release(pf.ctx, &x);
+        CHECK(pf.arena_init(pf.ctx, &z, ad.reserve_size - 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);
+        CHECK(z.base == emu.reserve.bytes && grants_sane());
+        pf.arena_release(pf.ctx, &z);
+        pf.arena_release(pf.ctx, &y);
+        CHECK(ad.grants_live == 0 && ad.used == 0 && grants_sane());
+    }
+
+    /* The grant table is bounded: eight live grants, the ninth fails even with room. */
+    {
+        SlArena e[SL_30D_MAX_GRANTS], ninth;
+        int made = 0;
+        for (int i = 0; i < SL_30D_MAX_GRANTS; i++)
+            if (pf.arena_init(pf.ctx, &e[i], 8, SL_ALLOC_CLASS_ARENA) == SL_OK) made++;
+        CHECK(made == SL_30D_MAX_GRANTS && ad.grants_live == SL_30D_MAX_GRANTS && grants_sane());
+        CHECK(pf.arena_init(pf.ctx, &ninth, 8, SL_ALLOC_CLASS_ARENA) == SL_ERR_NOMEM);
+        CHECK(ad.grants_live == SL_30D_MAX_GRANTS && grants_sane());
+        for (int i = SL_30D_MAX_GRANTS - 1; i >= 0; i--) pf.arena_release(pf.ctx, &e[i]);
+        CHECK(ad.grants_live == 0 && ad.used == 0 && grants_sane());
+    }
+
+    /* Mixed churn: 256 allocate/release decisions leave no leak and no overlap. */
+    {
+        SlArena ring[4];
+        int live = 0;
+        unsigned seed = 12345;
+        for (int i = 0; i < 256; i++) {
+            seed = seed * 1103515245u + 12345u;
+            if (live == 0 || (seed >> 16) % 3u != 0) {
+                if (live < 4) {
+                    size_t want = 64 + ((seed >> 8) % 1024);
+                    if (pf.arena_init(pf.ctx, &ring[live], want, SL_ALLOC_CLASS_ARENA) == SL_OK) live++;
+                }
+            } else {
+                int k = (int)((seed >> 4) % (unsigned)live);
+                pf.arena_release(pf.ctx, &ring[k]);
+                ring[k] = ring[--live];
+            }
+            CHECK(grants_sane());
+        }
+        while (live) pf.arena_release(pf.ctx, &ring[--live]);
+        CHECK(ad.grants_live == 0 && ad.used == 0 && ad.high_water <= ad.reserve_size && grants_sane());
+    }
 
     /* ownership: shutdown refuses while memory is still held */
     CHECK(pf.arena_init(pf.ctx, &a1, 1024, SL_ALLOC_CLASS_ARENA) == SL_OK);

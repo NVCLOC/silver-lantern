@@ -120,8 +120,10 @@ define (R-14, R-20), there is no loader, and the task costs are placeholders (R-
   - The simulator defaults to 64 KB. This is the documented target and has not been measured on
     the camera.
   - A job that does not fit fails with `SL_ERR_NOMEM` and leaves the UI running.
-  - A 30D CR2 (3596 x 2360 samples) needs a 224 KB job arena (232 KB platform peak on ARM), so it
-    is refused at 64 KB. The tests and the demo grant a SIMULATED 512 KB for it.
+  - A 30D CR2 (3596 x 2360 samples) needs a 195,456 B job arena, so the platform peak with the
+    9,664 B session arena is 205,120 B (older notes quoted 224 KB / 232 KB before the banded
+    encoder). It is refused at 64 KB; the tests and the demo grant a SIMULATED 512 KB.
+    See `docs/MEMORY_ARCHITECTURE.md`.
 - **CPU:** at most 8 input events and 16 job rows per step. A RAW row decodes at most 2 raw rows.
 - **Queue and input sizes:** a 4-job queue, profiles up to 2 KB, config up to 4 KB, and at most
   8192 px per side.
@@ -156,7 +158,9 @@ decoding is hardware-tested.
 
 - **Spatial effects and NR in jobs:** halation, bloom, luma/chroma NR and hot-pixel removal are
   saved but not rendered (see Settings).
-- **Camera fit:** the runtime library is about 103 KB of ARM text against an 8 KB image reserve.
-  The 64 KB RAM figure is a target, not a measurement, and a RAW job needs about 232 KB (R-24).
+- **Camera fit:** the runtime library is about 103 KB of ARM text (before `--gc-sections`) and
+  needs 205,120 B of arenas for a 3596-sample CR2 job plus 5,136 B bss and a stack. There is no
+  granted range in normal operation and the 64 KB figure is a test target, not a measurement
+  (`docs/MEMORY_ARCHITECTURE.md`, R-24, R-28).
 - **Camera storage:** no SL context has a filesystem yet (R-23). A camera adapter must leave the
   `SL_CAP_FILE_*` flags clear.

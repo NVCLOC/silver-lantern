@@ -217,6 +217,46 @@ traced above.
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
 
+## 4g. Normal-operation memory ownership and allocator interfaces `[RE]` `[SRC]` `[HOST]`
+
+Question: where can a resident extension put code and data while Canon's shooting application
+runs, and what must it call to allocate? Method: decode the 1.0.6 image on every run with
+`tools/memory_map_check.py` (9 facts, 17 one-word negative controls) and check
+`runtime/sl_30d_memmap.h` against it. Full derivation: `docs/MEMORY_ARCHITECTURE.md`.
+
+- **The map is contiguous and every byte has an owner.** `.data` `[0x1900,0xEEF0)` and `.bss`
+  `[0xEEF0,0x2CE70)`; the VxWorks system partition `[0x2CE70,0x180000)` (pool end is
+  `sysMemTop()` = `0x180000`, and the boot `.data` word at `0x1994` is 0, so the default path
+  boots); two app-init buffers `[0x180000,0x1C0000)` and `[0x1C0000,0x200000)` given to
+  `0xFFB1F238`; the Canon application heap `[0x200000,0x800000)`. Nothing above `0x800000` is
+  attributed: the FIR load address is a bootloader/flasher fact, not normal-operation memory.
+- **Two allocator families.** The pool is VxWorks 5.5.1's system partition (the ROM carries
+  `VxWorks5.5.1` and the `memPartAlloc`/`memPartFree`/`memPartRealloc`/`memPartShow` strings).
+  The 6 MB region is Canon's own `../Memory/Memory.c`: create `0xFFB17E84` ->
+  `0xFFB18174` (id at `0xDFA8`), allocate `0xFFB17F1C` -> `0xFFB18524` (first-fit, 12-byte
+  header, 4-byte alignment, **returns 0 when full**), free `0xFFB17F38` -> `0xFFB186AC`
+  (**asserts** on a foreign or misaligned block, lines 0x207/0x210), realloc `0xFFB17EF8` ->
+  `0xFFB182E8`, logged `AllocateMemory` `0xFFB1E6B0`. The list walk is bracketed by
+  `intCpuLock`/`intCpuUnlock` (`0xFFB2CF80`/`0xFFB2CF94`), so it cannot sleep.
+- **The heap is in use from init and subdivided.** `0xFF811158` -> `0xFFB1F238` allocates a
+  `0x5C` control block before the shooting screen; FileCache allocates `0x25800` and `0x15400`
+  byte sub-heaps through `AllocateMemory`; PackHeap and SharedBuffer do the same.
+  Counts: 353 direct alloc call sites, 278 `AllocateMemory`, 10 partition creations, 704 frees.
+- **No region is spare, and no grant exists.** The 8 KB `[0x17E000,0x180000)` "reserve" is a
+  `kernelInit memPoolEnd` patch on the retired warm-restart path (and is documented elsewhere
+  as 64 KB at `[0x170000,0x180000)`); it takes memory from Canon's pool rather than being
+  granted. In normal operation there is no loader and no granted range.
+- **The runtime's requirement is ~200 KiB of arenas, not 64 KB.** Session 9,664 B plus a job
+  arena that scales with width. At the 3596-sample CR2 width: 167,856 B PPM, 195,456 B CR2
+  (the `sl_cr2src` share is 27,600 B), so the peak is 205,120 B; at the largest image the
+  runtime accepts (8192) it is 430,224 B. Add 5,136 B of static `.bss`, a stack (worst frame
+  920 B, total unmeasured) and 105,390 B of ARM text before `--gc-sections`.
+- **Offline validation found a real allocator defect.** The adapter's free-range search moved
+  the candidate only past grants that contained its start, so a request larger than a hole was
+  placed across the following grant (two live arenas aliasing). `a_arena_init` now re-tests the
+  whole range; the churn invariant is the regression. Budget boundary: exactly 177,520 B is
+  admitted for a 3596-wide PPM job and 177,519 B is refused with every byte returned.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
