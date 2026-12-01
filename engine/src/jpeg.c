@@ -445,6 +445,7 @@ size_t sl_jpeg_peak_memory(void) { return g_jpeg_peak; }
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size) {
     if (size) *size = 0;
     if (!j || !j->mem_mode || !j->finalized) return NULL;
+    if (!j->ok || j->y < j->height) return NULL;
     if (size) *size = j->memlen;
     return j->membuf;
 }
@@ -469,27 +470,70 @@ typedef struct { struct sl_jpeg_encoder *enc; int width; } jpeg_dev_user_t;
 
 static int jpeg_dev_row_cb(int row, const unsigned char *rgb, int width, void *user) {
     jpeg_dev_user_t *u = (jpeg_dev_user_t *)user;
-    (void)row; (void)width;
+    (void)row;
+    if (!u || !u->enc) return -1;
+    if (!rgb || width != u->width || width != u->enc->width) {
+        u->enc->ok = 0;
+        return -1;
+    }
     sl_jpeg_rows(u->enc, rgb, u->enc->width * 3, 1);
     return u->enc->ok ? 0 : -1;
 }
 
+/* Test hook: validates row callback behavior without a real CR2. */
+int sl_jpeg_test_dev_row_cb(int row, const unsigned char *rgb, int width,
+                             sl_jpeg_encoder_t *enc, int expected_width) {
+    jpeg_dev_user_t u;
+    u.enc = enc;
+    u.width = expected_width;
+    return jpeg_dev_row_cb(row, rgb, width, &u);
+}
+
+static char *sl_jpeg_tmp_path(const char *path) {
+    size_t n = strlen(path);
+    const char suffix[] = ".sl_tmp";
+    char *tmp = (char *)malloc(n + sizeof(suffix));
+    if (!tmp) return NULL;
+    memcpy(tmp, path, n);
+    memcpy(tmp + n, suffix, sizeof(suffix));
+    return tmp;
+}
+
 int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality) {
     sl_cr2_meta_t meta;
+    char *tmp_path = NULL;
+    if (!raw_path || !jpeg_path) return -1;
     if (sl_cr2_parse_metadata(raw_path, &meta) != 0) return -1;
     if (meta.width <= 0 || meta.height <= 0) return -1;
     int width = meta.width * meta.ljpeg.components;
     if (width <= 0) width = meta.width;
     int height = meta.height;
 
-    sl_jpeg_encoder_t *enc = sl_jpeg_begin(jpeg_path, width, height, quality, NULL);
-    if (!enc) return -1;
+    tmp_path = sl_jpeg_tmp_path(jpeg_path);
+    if (!tmp_path) return -1;
+
+    sl_jpeg_encoder_t *enc = sl_jpeg_begin(tmp_path, width, height, quality, NULL);
+    if (!enc) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
     jpeg_dev_user_t u;
     u.enc = enc;
     u.width = width;
     int rc = sl_raw_develop_stream(raw_path, jpeg_dev_row_cb, &u);
     int ok = sl_jpeg_end(enc);
     sl_jpeg_free(enc);
-    if (rc != 0) return -1;
-    return ok ? 0 : -1;
+    if (rc != 0 || !ok) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, jpeg_path) != 0) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
+    free(tmp_path);
+    return 0;
 }

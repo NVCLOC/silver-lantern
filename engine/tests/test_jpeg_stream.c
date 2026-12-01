@@ -578,25 +578,54 @@ static const char *fail_shim_src =
 "#include <stdlib.h>\n"
 "#include <string.h>\n"
 "#include <errno.h>\n"
+"#include <stdint.h>\n"
 "static int (*real_fclose)(FILE*) = NULL;\n"
 "static int (*real_fflush)(FILE*) = NULL;\n"
 "static size_t (*real_fwrite)(const void*, size_t, size_t, FILE*) = NULL;\n"
+"static void *(*real_malloc)(size_t) = NULL;\n"
+"static void *(*real_calloc)(size_t,size_t) = NULL;\n"
+"static void *(*real_realloc)(void*,size_t) = NULL;\n"
 "static int fail_writes = -1, fail_close = 0, fail_fflush = 0, write_count = 0;\n"
-"static int loaded = 0;\n"
-"static void load(void){ if(loaded) return; loaded=1;\n"
+"static int fail_malloc_n = -1, malloc_count = 0;\n"
+"static int fake_meta = 0, fake_stream_ok = 0, fake_stream_fail = 0;\n"
+"static int loaded = 0, loading = 0;\n"
+"typedef struct { int bits; int width; int height; int components; int predictor; int huffman_tables; int restart_interval; int valid; } sl_lj92_header_fake_t;\n"
+"typedef struct { char model[64]; int orientation; int width; int height; int bits_per_sample; int compression; unsigned raw_offset; unsigned raw_length; int slices[3]; int wb[3]; int crop_l,crop_t,crop_w,crop_h; int white_level; sl_lj92_header_fake_t ljpeg; int valid; } sl_cr2_meta_fake_t;\n"
+"static void load(void){ if(loaded||loading) return; loading=1;\n"
 "  real_fclose = (int(*)(FILE*))dlsym(RTLD_NEXT,\"fclose\");\n"
 "  real_fflush = (int(*)(FILE*))dlsym(RTLD_NEXT,\"fflush\");\n"
 "  real_fwrite = (size_t(*)(const void*,size_t,size_t,FILE*))dlsym(RTLD_NEXT,\"fwrite\");\n"
+"  real_malloc = (void*(*)(size_t))dlsym(RTLD_NEXT,\"malloc\");\n"
+"  real_calloc = (void*(*)(size_t,size_t))dlsym(RTLD_NEXT,\"calloc\");\n"
+"  real_realloc = (void*(*)(void*,size_t))dlsym(RTLD_NEXT,\"realloc\");\n"
 "  const char *e=getenv(\"SL_FAIL_WRITES\"); if(e) fail_writes=atoi(e);\n"
 "  e=getenv(\"SL_FAIL_CLOSE\"); if(e) fail_close=atoi(e);\n"
 "  e=getenv(\"SL_FAIL_FFLUSH\"); if(e) fail_fflush=atoi(e);\n"
+"  e=getenv(\"SL_FAIL_MALLOC_N\"); if(e) fail_malloc_n=atoi(e);\n"
+"  e=getenv(\"SL_FAKE_META\"); if(e) fake_meta=atoi(e);\n"
+"  e=getenv(\"SL_FAKE_STREAM_OK\"); if(e) fake_stream_ok=atoi(e);\n"
+"  e=getenv(\"SL_FAKE_STREAM_FAIL\"); if(e) fake_stream_fail=atoi(e);\n"
+"  loaded=1; loading=0;\n"
 "}\n"
+"static int should_fail_malloc(void){ if(!loaded||loading||fail_malloc_n<0) return 0; malloc_count++; return malloc_count==fail_malloc_n; }\n"
+"void *malloc(size_t s){ load(); if(should_fail_malloc()){ errno=ENOMEM; return NULL; } return real_malloc?real_malloc(s):NULL; }\n"
+"void *calloc(size_t n,size_t s){ load(); if(should_fail_malloc()){ errno=ENOMEM; return NULL; } return real_calloc?real_calloc(n,s):NULL; }\n"
+"void *realloc(void *p,size_t s){ load(); if(should_fail_malloc()){ errno=ENOMEM; return NULL; } return real_realloc?real_realloc(p,s):NULL; }\n"
 "size_t fwrite(const void *p,size_t s,size_t n,FILE *f){ load(); write_count++;\n"
 "  if(fail_writes>=0 && write_count>fail_writes){ errno=ENOSPC; return 0; }\n"
 "  return real_fwrite(p,s,n,f);\n"
 "}\n"
 "int fflush(FILE *f){ load(); if(fail_fflush){ errno=EIO; return EOF; } return real_fflush(f); }\n"
-"int fclose(FILE *f){ load(); if(fail_close){ real_fclose(f); errno=EIO; return EOF; } return real_fclose(f); }\n";
+"int fclose(FILE *f){ load(); if(fail_close){ real_fclose(f); errno=EIO; return EOF; } return real_fclose(f); }\n"
+"int sl_cr2_parse_metadata(const char *path, void *out){ load(); (void)path; if(!fake_meta) return -1;\n"
+"  sl_cr2_meta_fake_t *m = (sl_cr2_meta_fake_t*)out; memset(m,0,sizeof(*m));\n"
+"  m->width=16; m->height=16; m->bits_per_sample=12; m->compression=7; m->raw_length=1; m->raw_offset=0;\n"
+"  m->ljpeg.bits=12; m->ljpeg.width=16; m->ljpeg.height=16; m->ljpeg.components=1; m->ljpeg.valid=1; m->valid=1; return 0; }\n"
+"typedef int (*sl_raw_rgb_row_cb)(int row, const unsigned char *rgb, int width, void *user);\n"
+"int sl_raw_develop_stream(const char *path, sl_raw_rgb_row_cb cb, void *user){ load(); (void)path;\n"
+"  if(fake_stream_fail) return -1;\n"
+"  if(fake_stream_ok){ unsigned char row[16*3]; int y,x; for(y=0;y<16;y++){ for(x=0;x<16;x++){ row[x*3]=(unsigned char)(x*16); row[x*3+1]=(unsigned char)(y*16); row[x*3+2]=128; } if(cb(y,row,16,user)!=0) return -1; } return 0; }\n"
+"  return -1; }\n";
 
 static int ensure_fail_shim(char *so_path, size_t so_sz, char *src_path, size_t src_sz) {
     snprintf(src_path, src_sz, "/tmp/sl_jpeg_fail_shim.c");
@@ -611,18 +640,31 @@ static int ensure_fail_shim(char *so_path, size_t so_sz, char *src_path, size_t 
     return rc == 0;
 }
 
-static int run_helper_mode(const char *self, const char *mode, const char *so_path,
-                           const char *fail_writes, const char *fail_close, const char *fail_fflush) {
-    char cmd[1024];
-    snprintf(cmd, sizeof(cmd),
-             "SL_FAIL_WRITES=%s SL_FAIL_CLOSE=%s SL_FAIL_FFLUSH=%s LD_PRELOAD=%s %s --helper %s >/tmp/sl_jpeg_helper.out 2>&1; echo $?",
-             fail_writes, fail_close, fail_fflush, so_path, self, mode);
+static int run_helper_cmd(const char *cmd) {
     FILE *p = popen(cmd, "r");
     if (!p) return -1;
     int status = -1;
     if (fscanf(p, "%d", &status) != 1) status = -1;
     pclose(p);
     return status;
+}
+
+static int run_helper_mode(const char *self, const char *mode, const char *so_path,
+                           const char *fail_writes, const char *fail_close, const char *fail_fflush) {
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "SL_FAIL_WRITES=%s SL_FAIL_CLOSE=%s SL_FAIL_FFLUSH=%s LD_PRELOAD=%s %s --helper %s >/tmp/sl_jpeg_helper.out 2>&1; echo $?",
+             fail_writes, fail_close, fail_fflush, so_path, self, mode);
+    return run_helper_cmd(cmd);
+}
+
+static int run_raw_helper(const char *self, const char *so_path, const char *raw, const char *jpg,
+                          const char *env_extra) {
+    char cmd[1536];
+    snprintf(cmd, sizeof(cmd),
+             "%sLD_PRELOAD=%s %s --helper raw_to_jpeg %s %s >/tmp/sl_jpeg_helper.out 2>&1; echo $?",
+             env_extra ? env_extra : "", so_path, self, raw, jpg);
+    return run_helper_cmd(cmd);
 }
 
 static int helper_write_file(const char *path, int w, int h, int quality) {
@@ -732,10 +774,271 @@ static void test_data_lifetime_contract(void) {
     free(rgb);
 }
 
+static void test_unsuccessful_encode_no_data(void) {
+    printf("unsuccessful encode does not expose membuf data\n");
+    int w = 16, h = 16;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3);
+    fill_gradient(rgb, w, h);
+
+    /* incomplete: fewer rows than declared height */
+    sl_jpeg_encoder_t *e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "incomplete/data begin");
+    if (e) {
+        sl_jpeg_rows(e, rgb, w * 3, h - 1);
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "incomplete/data end fails");
+        size_t sz = 999;
+        const unsigned char *d = sl_jpeg_data(e, &sz);
+        CHECK(d == NULL, "incomplete/data returns NULL");
+        CHECK(sz == 0, "incomplete/data size is 0");
+        sl_jpeg_free(e);
+    }
+
+    /* zero rows fed */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "zero-rows/data begin");
+    if (e) {
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "zero-rows/data end fails");
+        size_t sz = 999;
+        const unsigned char *d = sl_jpeg_data(e, &sz);
+        CHECK(d == NULL, "zero-rows/data returns NULL");
+        CHECK(sz == 0, "zero-rows/data size is 0");
+        sl_jpeg_free(e);
+    }
+
+    /* bad stride causes ok=0; end should fail and data must not be exposed */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "bad-stride/data begin");
+    if (e) {
+        sl_jpeg_rows(e, rgb, w * 3 - 1, h);
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "bad-stride/data end fails");
+        size_t sz = 999;
+        const unsigned char *d = sl_jpeg_data(e, &sz);
+        CHECK(d == NULL, "bad-stride/data returns NULL");
+        CHECK(sz == 0, "bad-stride/data size is 0");
+        sl_jpeg_free(e);
+    }
+
+    free(rgb);
+}
+
+static void test_callback_dimension_validation(void) {
+    printf("callback dimension validation\n");
+    int w = 16, h = 16;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3);
+    fill_gradient(rgb, w, h);
+
+    /* wrong width must fail and mark encoder not ok */
+    sl_jpeg_encoder_t *e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-dim begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, rgb, w - 1, e, w);
+        CHECK(rc != 0, "cb-dim wrong width rejected");
+        CHECK(sl_jpeg_end(e) == 0, "cb-dim end fails after mismatch");
+        size_t sz = 999;
+        CHECK(sl_jpeg_data(e, &sz) == NULL && sz == 0, "cb-dim no data after mismatch");
+        sl_jpeg_free(e);
+    }
+
+    /* NULL rgb must fail */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-null-rgb begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, NULL, w, e, w);
+        CHECK(rc != 0, "cb-null-rgb rejected");
+        CHECK(sl_jpeg_end(e) == 0, "cb-null-rgb end fails");
+        sl_jpeg_free(e);
+    }
+
+    /* expected width mismatch (enc/expected disagreement) must fail */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-expected-mismatch begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, rgb, w, e, w + 1);
+        CHECK(rc != 0, "cb-expected-mismatch rejected");
+        CHECK(sl_jpeg_end(e) == 0, "cb-expected-mismatch end fails");
+        sl_jpeg_free(e);
+    }
+
+    /* valid callback row succeeds */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-valid begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, rgb, w, e, w);
+        CHECK(rc == 0, "cb-valid row accepted");
+        sl_jpeg_free(e);
+    }
+
+    free(rgb);
+}
+
+static void test_raw_develop_to_jpeg_failures(void) {
+    printf("sl_raw_develop_to_jpeg failure handling\n");
+    /* bad/missing raw path: parse fails, no crash, must return -1 */
+    CHECK(sl_raw_develop_to_jpeg("/tmp/sl_no_such_file.cr2", "/tmp/sl_out.jpg", 85) == -1,
+          "rawjpeg missing raw returns -1");
+    /* directory as raw path: should fail cleanly */
+    CHECK(sl_raw_develop_to_jpeg("/tmp", "/tmp/sl_out.jpg", 85) == -1,
+          "rawjpeg directory raw returns -1");
+    /* NULL paths: must fail cleanly */
+    CHECK(sl_raw_develop_to_jpeg(NULL, "/tmp/sl_out.jpg", 85) == -1,
+          "rawjpeg NULL raw returns -1");
+    CHECK(sl_raw_develop_to_jpeg("/tmp/sl_no_such_file.cr2", NULL, 85) == -1,
+          "rawjpeg NULL jpeg path on missing raw returns -1");
+}
+
+static const char *SENTINEL = "SENTINEL_JPEG_DEST_v1\0\1\2\3\n";
+
+static void write_sentinel(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (f) { fwrite(SENTINEL, 1, strlen(SENTINEL), f); fclose(f); }
+}
+
+static int check_sentinel(const char *path) {
+    uint8_t *buf = NULL; size_t sz = 0;
+    if (!read_file(path, &buf, &sz)) return 0;
+    size_t want = strlen(SENTINEL);
+    int ok = (sz == want && memcmp(buf, SENTINEL, want) == 0);
+    free(buf);
+    return ok;
+}
+
+static int helper_raw_to_jpeg(const char *raw, const char *jpg) {
+    int rc = sl_raw_develop_to_jpeg(raw, jpg, 85);
+    return rc == 0 ? 0 : 1;
+}
+
+static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
+    printf("sl_raw_develop_to_jpeg preserves sentinel on failures\n");
+    char so[256], src[256];
+    int have_shim = ensure_fail_shim(so, sizeof(so), src, sizeof(src));
+    char self[512];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self)-1);
+    if (n <= 0) { CHECK(0, "readlink for sentinel tests"); return; }
+    self[n] = '\0';
+
+    /* parse failure before any output is touched */
+    {
+        const char *jpg = "/tmp/sl_sentinel_parse.jpg";
+        write_sentinel(jpg);
+        int rc = sl_raw_develop_to_jpeg("/tmp/sl_no_such_file.cr2", jpg, 85);
+        CHECK(rc == -1, "sentinel parse-fail returns -1");
+        CHECK(check_sentinel(jpg), "sentinel preserved on parse failure");
+        unlink(jpg);
+    }
+
+    /* open failure: temp path blocked by directory, destination has sentinel */
+    if (have_shim) {
+        const char *jpg = "/tmp/sl_sentinel_open.jpg";
+        char tmp[512]; snprintf(tmp, sizeof(tmp), "%s.sl_tmp", jpg);
+        write_sentinel(jpg);
+        mkdir(tmp, 0755);
+        int st = run_raw_helper(self, so, "/tmp/fake.cr2", jpg,
+                                "SL_FAKE_META=1 SL_FAKE_STREAM_OK=1 SL_FAIL_WRITES=-1 SL_FAIL_CLOSE=0 SL_FAIL_FFLUSH=0 SL_FAIL_MALLOC_N=-1 ");
+        CHECK(st == 1, "sentinel open-fail returns failure");
+        CHECK(check_sentinel(jpg), "sentinel preserved on open failure");
+        rmdir(tmp);
+        unlink(jpg);
+    } else {
+        CHECK(1, "open-fail sentinel skipped (no shim)");
+    }
+
+    /* decode failure: stream returns error */
+    if (have_shim) {
+        const char *jpg = "/tmp/sl_sentinel_decode.jpg";
+        write_sentinel(jpg);
+        int st = run_raw_helper(self, so, "/tmp/fake.cr2", jpg,
+                                "SL_FAKE_META=1 SL_FAKE_STREAM_FAIL=1 SL_FAKE_STREAM_OK=0 SL_FAIL_WRITES=-1 SL_FAIL_CLOSE=0 SL_FAIL_FFLUSH=0 SL_FAIL_MALLOC_N=-1 ");
+        CHECK(st == 1, "sentinel decode-fail returns failure");
+        CHECK(check_sentinel(jpg), "sentinel preserved on decode failure");
+        /* temp must not be left behind */
+        char tmp[512]; snprintf(tmp, sizeof(tmp), "%s.sl_tmp", jpg);
+        CHECK(access(tmp, F_OK) != 0, "decode-fail temp cleaned up");
+        unlink(jpg);
+    } else {
+        CHECK(1, "decode-fail sentinel skipped (no shim)");
+    }
+
+    /* write failure: fwrite fails */
+    if (have_shim) {
+        const char *jpg = "/tmp/sl_sentinel_write.jpg";
+        write_sentinel(jpg);
+        int st = run_raw_helper(self, so, "/tmp/fake.cr2", jpg,
+                                "SL_FAKE_META=1 SL_FAKE_STREAM_OK=1 SL_FAKE_STREAM_FAIL=0 SL_FAIL_WRITES=0 SL_FAIL_CLOSE=0 SL_FAIL_FFLUSH=0 SL_FAIL_MALLOC_N=-1 ");
+        CHECK(st == 1, "sentinel write-fail returns failure");
+        CHECK(check_sentinel(jpg), "sentinel preserved on write failure");
+        char tmp[512]; snprintf(tmp, sizeof(tmp), "%s.sl_tmp", jpg);
+        CHECK(access(tmp, F_OK) != 0, "write-fail temp cleaned up");
+        unlink(jpg);
+    } else {
+        CHECK(1, "write-fail sentinel skipped (no shim)");
+    }
+
+    /* write failure: fflush fails */
+    if (have_shim) {
+        const char *jpg = "/tmp/sl_sentinel_fflush.jpg";
+        write_sentinel(jpg);
+        int st = run_raw_helper(self, so, "/tmp/fake.cr2", jpg,
+                                "SL_FAKE_META=1 SL_FAKE_STREAM_OK=1 SL_FAKE_STREAM_FAIL=0 SL_FAIL_WRITES=-1 SL_FAIL_CLOSE=0 SL_FAIL_FFLUSH=1 SL_FAIL_MALLOC_N=-1 ");
+        CHECK(st == 1, "sentinel fflush-fail returns failure");
+        CHECK(check_sentinel(jpg), "sentinel preserved on fflush failure");
+        unlink(jpg);
+    } else {
+        CHECK(1, "fflush-fail sentinel skipped (no shim)");
+    }
+
+    /* write failure: fclose fails */
+    if (have_shim) {
+        const char *jpg = "/tmp/sl_sentinel_fclose.jpg";
+        write_sentinel(jpg);
+        int st = run_raw_helper(self, so, "/tmp/fake.cr2", jpg,
+                                "SL_FAKE_META=1 SL_FAKE_STREAM_OK=1 SL_FAKE_STREAM_FAIL=0 SL_FAIL_WRITES=-1 SL_FAIL_CLOSE=1 SL_FAIL_FFLUSH=0 SL_FAIL_MALLOC_N=-1 ");
+        CHECK(st == 1, "sentinel fclose-fail returns failure");
+        CHECK(check_sentinel(jpg), "sentinel preserved on fclose failure");
+        unlink(jpg);
+    } else {
+        CHECK(1, "fclose-fail sentinel skipped (no shim)");
+    }
+
+    /* allocation failure: inject malloc failures; any failing run must preserve sentinel */
+    if (have_shim) {
+        int alloc_failures_seen = 0;
+        for (int nfail = 1; nfail <= 40; nfail++) {
+            const char *jpg = "/tmp/sl_sentinel_alloc.jpg";
+            char env[256];
+            write_sentinel(jpg);
+            snprintf(env, sizeof(env),
+                     "SL_FAKE_META=1 SL_FAKE_STREAM_OK=1 SL_FAKE_STREAM_FAIL=0 SL_FAIL_WRITES=-1 SL_FAIL_CLOSE=0 SL_FAIL_FFLUSH=0 SL_FAIL_MALLOC_N=%d ",
+                     nfail);
+            int st = run_raw_helper(self, so, "/tmp/fake.cr2", jpg, env);
+            if (st != 0) {
+                alloc_failures_seen++;
+                if (!check_sentinel(jpg)) {
+                    CHECK(0, "sentinel preserved on allocation failure");
+                    printf("    alloc failure at N=%d broke sentinel\n", nfail);
+                }
+            }
+            char tmp[512]; snprintf(tmp, sizeof(tmp), "%s.sl_tmp", jpg);
+            unlink(tmp);
+            unlink(jpg);
+        }
+        CHECK(alloc_failures_seen > 0, "allocation failure injection observed");
+        if (alloc_failures_seen > 0) CHECK(1, "sentinel preserved across allocation failures");
+    } else {
+        CHECK(1, "alloc-fail sentinel skipped (no shim)");
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--helper") == 0) {
         if (strcmp(argv[2], "write_file") == 0) {
             return helper_write_file("/tmp/sl_jpeg_inject.jpg", 64, 48, 85);
+        }
+        if (strcmp(argv[2], "raw_to_jpeg") == 0) {
+            if (argc < 5) return 2;
+            return helper_raw_to_jpeg(argv[3], argv[4]);
         }
         return 2;
     }
@@ -750,6 +1053,10 @@ int main(int argc, char **argv) {
     test_injected_writer_failures();
     test_allocation_failures();
     test_data_lifetime_contract();
+    test_unsuccessful_encode_no_data();
+    test_callback_dimension_validation();
+    test_raw_develop_to_jpeg_failures();
+    test_raw_develop_to_jpeg_preserves_sentinel();
     test_deterministic_encoding();
     test_decode_and_quantitative_error();
     test_memory_consumption_by_height();

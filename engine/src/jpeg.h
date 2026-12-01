@@ -13,10 +13,12 @@
  *
  * Memory output (path == NULL):
  *  - The encoder owns an internal growable buffer during encoding.
- *  - sl_jpeg_data() is valid only after sl_jpeg_end(). It returns the complete
- *    finalized JPEG bytes and writes their size to *size. The returned pointer
- *    is owned by the encoder and remains valid until sl_jpeg_free().
- *  - Before sl_jpeg_end(), sl_jpeg_data() returns NULL and sets *size to 0.
+ *  - sl_jpeg_data() is valid only after a successful sl_jpeg_end(). It returns
+ *    the complete finalized JPEG bytes and writes their size to *size. The
+ *    returned pointer is owned by the encoder and remains valid until
+ *    sl_jpeg_free().
+ *  - Before sl_jpeg_end(), or after an unsuccessful encode, sl_jpeg_data()
+ *    returns NULL and sets *size to 0.
  *
  * Error reporting:
  *  - sl_jpeg_begin() returns NULL on invalid arguments or allocation/open failure.
@@ -66,5 +68,9 @@ void sl_jpeg_free(sl_jpeg_encoder_t *j);
 
 /* Integration helper: develop a CR2 into a JPEG. */
 int sl_raw_develop_to_jpeg(const char *raw_path, const char *jpeg_path, int quality);
+
+/* Test hook: exercises jpeg_dev_row_cb validation. */
+int sl_jpeg_test_dev_row_cb(int row, const unsigned char *rgb, int width,
+                             sl_jpeg_encoder_t *enc, int expected_width);
 
 #endif /* SL_JPEG_H */
