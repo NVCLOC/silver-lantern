@@ -49,13 +49,11 @@ the interrupt path is Canon's own (tag `sl-input-task-1`). That task has a 4096 
 of which SL uses 136 B. Canon's share cannot be bounded offline, so the current candidate (FIR
 `d4c272eb…5411`) shows the never-used stack on the LCD.
 
-**2026-11-30, message-task build on hardware `[EXEC]`: SET works, no freeze, rear dial silent.**
-FIR `d4c272eb…5411` ran; the final `M`/`N`/`F` and the switch position were not recorded.
-Offline, dial and SET take one path from Canon's MPU dispatcher into SL, now emulated on every
-build, so the MPU sent no dial message. No SL defect was found and the payload is unchanged.
-Leading hypothesis (unverified): the power switch at `ON` rather than `/`, which the 30D manual
-ties to the Quick Control Dial. The retest procedure is `docs/SL_INPUT.md` §10; the diagnosis is
-§11 (R-19).
+**2026-11-30, message-task build on hardware `[EXEC]` `[FEAT]`: Quick Control Dial and SET
+work, no freeze reported.** FIR `d4c272eb…5411` ran. The Main Dial gave no response, as in the
+key log; it is not pursued for now. The final `M`/`N`/`F` were not recorded, so stack headroom
+is still unconfirmed (R-16). The soak in `docs/SL_INPUT.md` §10 has no reported result.
+Details: `docs/SL_INPUT.md` §11.
 
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
@@ -80,7 +78,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]` freeze fix in the message task: SET works without a freeze, the rear dial was silent in that run (cause unconfirmed, R-19); Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)

@@ -102,15 +102,14 @@ Message-task stack: 4096 B, `0xEE`-filled, with its bounds in the TCB (traced in
 window list and makes about 120 indirect calls that depend on run-time state. It is measured
 on hardware through the fill instead.
 
-Rear dial silent on hardware in the message-task build (2026-11-30). Traced: the dispatcher
+Key delivery, traced for every code (2026-11-30): the dispatcher
 `0x8B99B8` passes every class `0xA0..0xBF` to the key callback without a branch on the code
 (`0x8B9ACC..0x8B9AE8`); `0x805D7C` posts `{7, code, param}` for any code; the message task
 branches on the type only (`0x806258`). CtrlSrv runs (boot `0x801234` → `0x8708C8`, task
 `0x870258`); its hook `*0x6A0C` = `0x870E24` returns 1, and `0x80B`/`0x80D`/`0x812` all take
 the default case into `0x86FC34`. The MPU send routines (`0x8B9B84..0x8B9C64` → `0x8B9EB8`) are
-called only from `0x8013B8`, `0x803320..0x8038B8` and `0x805F3C..0x806410`. Source for the
-switch hypothesis: Canon *EOS 30D Instruction Manual* (English), p.15, p.30, p.32, p.33 `[DOC]`.
-Details: `docs/SL_INPUT.md` §11.
+called only from `0x8013B8`, `0x803320..0x8038B8` and `0x805F3C..0x806410`. The verifier
+emulates the dispatcher and callback for all 32 key codes (`docs/SL_INPUT.md` §3).
 
 ## 4b. CF loading at normal startup `[RE]`
 

@@ -131,13 +131,13 @@ Not proven: that the message-task candidate `84d85890…4432` is free of freezes
 
 | Claim | How verified | Tag |
 |---|---|---|
-| The message-task build runs on the 30D: the box is shown and SET is taken, with no freeze reported | operator-run, FIR `d4c272eb…5411`, 2026-11-30; final `M`/`N`/`F` and the switch position not recorded | `[EXEC]`; SET `[FEAT]` |
-| The rear dial gave no response in that run | same run, operator report | observation |
-| Dial and SET take one path from Canon's MPU dispatcher into SL; any key message changes line 0 | disassembly (`docs/SL_INPUT.md` §11); `tools/sl_input_fir.py` runs Canon's dispatcher `0x8B99B8` and key callback on raw messages for all 32 key codes (posts `{7, code, param}`), with classes `0x9A`/`0xC0` as controls | `[RE]` `[EMU]` |
-| The new check detects a dial-only delivery break | `tools/test_sl_input_fir.py`: a dispatcher bound of `0xA9` instead of `0xBF` (SET works, dial does not) is rejected; it passed every earlier check | `[EMU]` |
-| Canon's relay of dial events is inert on this path, and no CtrlSrv path sends to the MPU | disassembly: CtrlSrv default case, empty chain `*0x2950`; branch scan of MPU send callers | `[RE]` |
-| The 30D's power switch gates the Quick Control Dial by context | Canon *EOS 30D Instruction Manual*, p.15, p.30, p.32, p.33 | `[DOC]` |
-| Why the MPU sent no dial message in that run | **not established**; the switch position is the leading hypothesis (R-19) | open, decided by the §10 retest |
+| The message-task build runs on the 30D: the box is shown, the Quick Control Dial and SET are taken, and no freeze was reported | operator-run, FIR `d4c272eb…5411`, 2026-11-30 (report corrected the same day); final `M`/`N`/`F` not recorded | `[EXEC]` `[FEAT]` |
+| The Main Dial gives no response there | same run, operator report; not pursued for now | `[EXEC]` (negative) |
+| Freedom from freezes under the §10 soak | no soak result reported | open |
+| Message-task stack headroom | **not confirmed**: no `F` value recorded | open (R-16) |
+| Every key code `0xA0..0xBF` reaches the message task through Canon's dispatcher and key callback, as `{7, code, param}` | disassembly (`RESEARCH.md` §4a); `tools/sl_input_fir.py` runs Canon's dispatcher `0x8B99B8` and key callback on raw messages for all 32 key codes (posts `{7, code, param}`), with classes `0x9A`/`0xC0` as controls | `[RE]` `[EMU]` |
+| The check detects a delivery break for one key code | `tools/test_sl_input_fir.py`: a dispatcher bound of `0xA9` instead of `0xBF` (SET works, dial does not) is rejected; it passed every earlier check | `[EMU]` |
+| Canon's relay of key events reaches no handler on this path, and no CtrlSrv path sends to the MPU | disassembly: CtrlSrv default case, empty chain `*0x2950`; branch scan of MPU send callers | `[RE]` |
 
 ## Camera feature `[FEAT]`
 
@@ -412,30 +412,32 @@ gave blob `ac54f16a…f6d54` and FIR `d4c272eb…85411`, byte-identical (`cmp`) 
 negative controls. The FIR replaced the key-log FIR `3206788a…1990` at `E:\30D00107.FIR`; its hash
 on the card matches, and it is the only FIR on the card. It has not been run on the camera.
 
-### SL input rear-dial diagnosis after the message-task run (2026-11-30)
+### SL input message-task run on hardware, record corrected (2026-11-30)
 
-Lead self-review against the AGENTS.md checklist (M1: the retest is a diagnostic handed to the
-operator). No subagent was used, per the user's directive.
+Lead self-review against the AGENTS.md checklist (M2/M3: an `[EXEC]`/`[FEAT]` claim from the
+operator's run). No subagent was used, per the user's directive.
+
+**Correction.** Commit `a4b8a5c` recorded, from the first report, that the rear dial gave no
+response, and diagnosed that case. The operator corrected the report: the rear Quick Control
+Dial worked correctly, the Main Dial (next to the shutter button) was unresponsive, and SET and
+the display worked. The dial diagnosis, the power-switch hypothesis, R-19 and the retest steps
+built on them are withdrawn. The verifier's interrupt-side check and its mutant stay; they test
+Canon's dispatcher path for every key code and do not depend on the report.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The dial/SET path is read from the 30D 1.0.6 flasher. The switch hypothesis comes from Canon's 30D manual, but whether the MPU suppresses the dial at `ON` in the flasher is not claimed; it is labelled unverified (R-19). |
-| 2 | Addresses traced | **Pass.** `docs/SL_INPUT.md` §11 lists each instruction; `RESEARCH.md` §4a and `HARDWARE_MAP.md` are updated. |
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Dial and SET input in task context are observed on the 30D. The Main Dial result repeats the key log. |
+| 2 | Addresses traced | **Pass.** Unchanged hooks (`0x801C60`, `0x806280`); key path traced in `RESEARCH.md` §4a. |
 | 3 | No carry-over from related models | **Pass.** No other model is used. |
-| 4 | Performance estimates | **N/A.** Stack headroom stays open (no `F` value was recorded). |
-| 5 | Reversibility | **Pass.** Same FIR as the run that just worked without a freeze: two flasher words, no flash/NVRAM/bootflag path. The procedure keeps the switch away from `OFF` during the run. |
-| 6 | Real behaviour, not mocks | **Pass, scoped.** The new check runs Canon's own dispatcher and callback code from the packaged FIR in Unicorn (`[EMU]`); only malloc, PostMessageQueue and the other class callbacks are stubs. It cannot show what the MPU sends; that is the retest. |
-| 7 | Tags | **Pass.** `[EXEC]` for the build and SET; the dial cause is open. |
+| 4 | Performance estimates | **Open.** Stack headroom is not confirmed: no `F` value was recorded (R-16). |
+| 5 | Reversibility | **Pass.** Two flasher words; no flash, NVRAM or bootflag path. The run ended without a reported freeze. |
+| 6 | Real behaviour, not mocks | **Pass.** The claim rests on the operator's run of the packaged FIR. |
+| 7 | Tags | **Pass.** `[EXEC]` `[FEAT]` for Quick Control Dial and SET in the message-task build; soak stability and headroom stay open. |
 
-**Outcome:** no SL defect was found. The payload is unchanged, so this is a verifier and
-procedure change, not a new payload. The candidate for the retest is the same FIR.
+Regression and controls (unchanged since `a4b8a5c`): `tools/sl_input_fir.py` passes (32 key codes
+× 2 params through Canon's dispatcher, 2 class controls, 1000 messages, 9 readout cases).
+`tools/test_sl_input_fir.py` rejects 15/15. `payload/text/test_menu.sh` passes.
 
-Regression and controls: `tools/sl_input_fir.py` passes (32 key codes × 2 params through
-Canon's dispatcher, 2 class controls, 1000 messages, 9 readout cases).
-`tools/test_sl_input_fir.py` rejects 15/15, including the new dial-routing mutant ("MPU key
-0xAA,0x01 reached the message task as None"). `payload/text/test_menu.sh` passes.
-
-Reproducible build (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4, capstone 5.0.7): a
-clean rebuild into an empty directory, packaged by WSL Python, gives blob `ac54f16a…f6d54`
-(1,272 B) and FIR `d4c272eb…85411` (1,068,792 B), byte-identical (`cmp`) to the candidate copy
-and to the FIR already on the card.
+Build (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4, capstone 5.0.7): a clean rebuild
+gives blob `ac54f16a…f6d54` (1,272 B) and FIR `d4c272eb…85411` (1,068,792 B), byte-identical
+(`cmp`) to the candidate copy and to the FIR that ran.

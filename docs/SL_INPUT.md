@@ -12,11 +12,9 @@ prepared 2026-11-30.
 runs in the SIO3 interrupt, and our redraw took GUI semaphores there (§7). The fix moves all
 SL input code into Canon's message task (tag `sl-input-task-1`, FIR `84d85890…4432`). The
 current candidate adds an on-screen measurement of that task's stack (§9). It is FIR
-`d4c272eb…5411`. It ran on the 30D on 2026-11-30: the display and SET worked and there was no
-freeze, but the rear dial gave no response (§11). Offline, the dial and SET take one path from
-Canon's MPU dispatcher to the redraw, and this is now emulated on every build. No SL code
-defect was found, so the payload is unchanged. The next run fixes the power switch at the Quick
-Control Dial position and records line 0 after each detent (§10). The verified SL text baseline
+`d4c272eb…5411`. It ran on the 30D on 2026-11-30: the display, SET and the rear Quick Control
+Dial worked, and no freeze was reported. The Main Dial gave no response, as in the key log
+(§11). Stack headroom is not confirmed, because no `F` value was recorded. The verified SL text baseline
 (`sl-text-verified-1`, FIR `f8f7a27b…fd31`, blob `77debf11…73c3`) is untouched and still
 rebuilds byte-identical. `sl_text.c` is compiled unchanged into the new blob.
 
@@ -133,8 +131,8 @@ or if a pointer check fails (§9).
 - **Font fit:** every glyph exists, and every line shown in these runs fits the box.
 
 `tools/test_sl_input_fir.py` rejects 15 mutated builds: Canon's dispatcher ending the key class
-at `0xA9` instead of `0xBF` (`0x8B9ACC`), so that SET works and the rear dial does not (the field
-symptom of §11; every other check accepted it), the case-7 word not patched, **the key
+at `0xA9` instead of `0xBF` (`0x8B9ACC`), so that SET works and the rear dial does not (every
+other check accepted it), the case-7 word not patched, **the key
 callback pointed at the blob (redraw in the ISR)**, Canon's case 7 skipped, the message read
 from the wrong frame slot, the show skipped, the flush skipped, the dial direction swapped, SET
 at `0xA7`, a dial count of 255−param, MENU guessed as `0xA0`, variables moved into Canon RAM,
@@ -330,10 +328,6 @@ before the message task exists, so it shows `F----`.
 2. Copy the FIR to the card root as `30D00107.FIR`, replacing the old one, and check its sha256
    (`d4c272eb…5411`). Leave DCIM untouched and put no other FIR on the card. (It is already on the
    card from the 2026-11-30 run.)
-3. **Set the power switch to its upper position, the slanted line `/` (Quick Control Dial on),
-   before you start the update.** At `ON` the 30D enables the Quick Control Dial only in some
-   contexts (§11). Do not move the switch during the run, and never to `OFF` while the update
-   screen is up.
 
 **Procedure** (through Canon's menu, as in `docs/CFW_DISPLAY_POC.md` §4). Write down all three
 lines after each step, or photograph them.
@@ -348,18 +342,10 @@ lines after each step, or photograph them.
 | 6 | Wait 10 s without input, then one CW detent | the screen updates |
 | 7 | Record the final lines, then turn the camera off and remove the battery for recovery, as in the PoC | |
 
-**Readings to report:** the power switch position; a photo of all three lines after step 1,
+**Readings to report:** a photo of all three lines after step 1,
 after each of steps 2 and 3, and at step 7; the `F` value after step 2 and after step 6; the final
 `M` and `N` (`N` = `M` + 1 when every message redrew); and any freeze (at which step, and the last
-screen). If you remember the switch position during the key-log run, report that too.
-
-**Rear dial, steps 2 and 3** (decides §11):
-
-| Line 0 after a rear-dial detent | Meaning |
-|---|---|
-| `M` up, `RAW AA01` / `AAFF`, and `D` / `U` up | The dial works in this build. If the switch was at `ON` in the failed run, that was the cause |
-| `M` up, `RAW` shows another code | The MPU reports the dial with another code in this state. Record it; decoding it is a one-line change |
-| No change on any line | The MPU sent no key message for the dial even with the switch at `/`. The cause is upstream of SL and of Canon's relay; continue with SET and the soak for the stability result |
+screen).
 
 **Pass / fail.**
 
@@ -374,52 +360,24 @@ screen). If you remember the switch position during the key-log run, report that
 **Recovery** (as before): battery out, battery in. The camera starts the unchanged 1.0.6
 firmware, since nothing persistent is written. Then remove `30D00107.FIR` from the card.
 
-## 11. Hardware result: message-task candidate, and the rear-dial diagnosis
+## 11. Hardware result: message-task candidate
 
-**Report (2026-11-30, operator).** FIR `d4c272eb…5411` on the 30D, firmware 1.0.6, through
-Canon's update menu. The box was displayed, SET worked, and no freeze was reported. The rear
-Quick Control Dial gave no response in either direction; it had worked with the key-log FIR
-(§6). The final `M`, `N` and `F` values and the power switch position were not recorded, in
-this run or in the key-log run.
+**Report (2026-11-30, operator, corrected the same day).** FIR `d4c272eb…5411` on the 30D,
+firmware 1.0.6, through Canon's update menu. The box was displayed. The rear Quick Control Dial
+worked correctly and SET worked. No freeze was reported. The Main Dial, next to the shutter
+button, gave no response, as in the key log (§6); it is not pursued for now. The final `M`, `N`
+and `F` values were not recorded.
 
-Claims supported: `[EXEC]` for the message-task build; SET input from task context `[FEAT]`.
-Not supported: the dial in this build, stack headroom (no `F` value), and freedom from freezes
-under the §10 soak (not reported).
+Claims supported: `[EXEC]` `[FEAT]` for Quick Control Dial and SET input in the message-task
+build, that is, with all SL input work in task context. Not supported: stack headroom (no `F`
+value, R-16 stays open), freedom from freezes under the §10 soak (no soak result reported), the
+Main Dial, and MENU.
 
-**Diagnosis (offline).**
-
-1. **Dial and SET share one path into SL** `[RE]` `[EMU]`. The dispatcher `0x8B99B8` passes
-   every class `0xA0..0xBF` message to `*0x4534` as `cb(msg[1], msg[2], 0)`
-   (`0x8B9ACC..0x8B9AE8`), with no branch on the code. Canon's callback `0x805D7C` allocates
-   12 B and posts `{7, code, param}` for any code (`0x805D98..0x805DF8`). The message task
-   branches on the type only (`0x806258`), so every key message enters `sl_msg7`. `sl_msg`
-   counts `M`, records `RAW` and redraws before Canon's relay runs. The verifier now runs
-   Canon's real dispatcher and callback on raw messages for all 32 key codes (§3). A mutant
-   that routes `0xAA` away at the dispatcher reproduces the field symptom and is rejected; the
-   earlier checks, which started at `sl_msg7`, accepted it.
-2. **Canon's relay of the dial is inert and runs after the redraw** `[RE]`. CtrlSrv runs in the
-   flasher (created at boot: `0x801234` → `0x8708C8`, task `0x870258`, priority `0x19`). Its
-   pre-dispatch hook `*0x6A0C` = `0x870E24` returns 1. Events `0x80B`, `0x80D` and `0x812` all
-   take the default case (the special cases are `0x81F..0x82C`, `0x8704A0`) into the chain walk
-   `0x86FC34`, which returns at once while `*0x2950` is empty (§1). No CtrlSrv path sends to the
-   MPU: a branch scan of the flasher finds the MPU send routines (`0x8B9B84..0x8B9C64`, all
-   via `0x8B9EB8`) called only from `0x8013B8`, `0x803320..0x8038B8` and
-   `0x805F3C..0x806410` (main task, update code, MPU class callbacks, message task), none in
-   CtrlSrv or the GUI.
-3. **So a dial message that reaches the flasher changes line 0, whatever its code.** "No
-   response" means the MPU sent no class `0xA0..0xBF` message for the dial in that session.
-   SL does not decide that. The two patched words are not on any MPU path, so the MPU commands
-   the flasher sends are the same in both builds.
-4. **Leading hypothesis, unverified: the power switch position** `[DOC]`. The 30D's power
-   switch is the "Power/Quick Control Dial switch" (Canon *EOS 30D Instruction Manual*, p.15).
-   At `ON` "the camera operates"; at the upper position "the camera and <5> operate" (p.30).
-   At `ON` the dial works only in some contexts: after a button press, and in menus (p.32,
-   p.33). In the flasher the MPU already filters keys by mode, since the Main Dial and MENU send
-   nothing (§6). Whether it suppresses the dial at `ON` in this mode is not known.
-5. **Not excluded:** the dial sending another code in this state. Line 0 would then show it
-   (`M` up, `RAW` not `A9xx`/`AAxx`), and the decode would need one more code.
-
-**Fix.** No SL defect was found, and the payload is not changed without evidence. The candidate
-stays blob `ac54f16a…f6d54` and FIR `d4c272eb…5411`; a clean rebuild is byte-identical. The
-changes are the interrupt-side check and its mutant (§3), and a §10 procedure that fixes the
-switch at `/`, photographs line 0 after each detent, and maps each outcome to a cause.
+The first version of this report said the rear dial gave no response, and an offline diagnosis
+of that case was committed (`a4b8a5c`). The report was corrected, and that diagnosis (a dial
+that sent nothing, the power-switch hypothesis, and the retest steps built on it) is withdrawn.
+Two parts are kept because they hold on their own. The verifier's interrupt-side check (§3)
+runs Canon's real dispatcher `0x8B99B8` and key callback `0x805D7C` for all 32 key codes, with
+a mutant that drops `0xAA` at the dispatcher. The traces in `RESEARCH.md` §4a also stay:
+Canon's relay of key events reaches no handler on this path (CtrlSrv default case, empty chain
+`*0x2950`), and no CtrlSrv path sends to the MPU.

@@ -171,9 +171,9 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
   `pStackLimit`; filled with `0xEE` at creation (`0x8E0220`). Interrupts run on `*0x12FA0`, and
   preemption saves into the TCB, so neither uses the task stack.
 - Keys on hardware (2026-11-30): Quick Control Dial `0xAA` (CW `01`, CCW `FF`), SET `0xA6`.
-  Main Dial and MENU send nothing to this callback in the flasher dialog. In the message-task
-  run the Quick Control Dial sent nothing either (switch position unrecorded; R-19). The power
-  switch is the "Power/Quick Control Dial switch" (30D manual p.15) `[DOC]`.
+  Main Dial and MENU send nothing to this callback in the flasher dialog. The message-task
+  run (2026-11-30) gave the same result: Quick Control Dial and SET work, the Main Dial does
+  not.
 
 ## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
 - Warm-reset block `0xFF81017C–0xFF810244` (caches/MPU off, INTC `0xC0200000` all-masked,
