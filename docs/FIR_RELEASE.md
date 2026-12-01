@@ -119,6 +119,10 @@ payload builder and its autoload form exist. The reference container is staged u
   deterministic archives; no path or time is embedded).
 - `SOURCE_DATE_EPOCH` (default: the commit time) affects only `BUILD_INFO.json`, never an
   artifact, so a rebuild at the same commit reproduces the committed records.
+- Records are built from a **clean committed tree** (`git_tree_clean: true`), then committed
+  alone in the next commit, so `git_commit` names a tree that contains the pipeline. Build
+  logs drop the checkout path. A rebuild in another checkout differs only in `git_branch`
+  (`docs/RELEASE_READINESS_LEDGER.md` §7).
 - The release records, this document and the two pipeline tools are pinned to LF in
   `.gitattributes`, so their hashes do not depend on the checkout's line-ending conversion.
 

@@ -168,7 +168,8 @@ FIR `1108426e…3722`, decryption `2f6c14d6…1a5f`.
 | Controls at `3f84941` | `tools/test_fir_release.py` | all pass (12 mutants, 1 acceptance, 6 gate controls) |
 | Gate bypass probes | scratch `gate_probe.py` against `evaluate_gate` | 4/4 bypasses passed before the fix. After it, 3/4 are rejected; the 4th is §4.3 |
 | Runtime suites, clean checkout | `make -C runtime test controls coexist` | 224 + 188 pass; 11/11 and 12/12 mutants rejected; coexist PASS. `sl_runtime.c` checks out CRLF here, and the controls still apply (SL-037) |
-| Pipeline and controls after the fix | same commands, at this branch's code commit | Recorded in `VERIFICATION.md`, "Release readiness audit" |
+| Controls after the fix | `tools/test_fir_release.py` | 12/12 container mutants and 2/2 relabel mutants rejected, acceptance passes, 8/8 gate controls pass |
+| Records after the fix | pipeline at `ecdeb19`, in this worktree and in a second detached checkout | exit 2 WITHHELD. `git_tree_clean: true`. `GATE.json`, every artifact and both logs are identical across checkouts, now that `ecdeb19` strips the checkout path from logs. `BUILD_INFO` differs only in `git_branch`. `--gate-only` exits 2 |
 
 **Record protocol (V-1).** Commit the code, then run the pipeline from that clean tree, then
 commit only the regenerated records. The records' `git_commit` is then the code commit, and

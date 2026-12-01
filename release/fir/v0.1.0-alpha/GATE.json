@@ -60,6 +60,18 @@
       "route_supported": false
     },
     {
+      "control": "a dropped alpha criterion is rejected",
+      "expected": false,
+      "result": "ok",
+      "route_supported": false
+    },
+    {
+      "control": "an alpha criterion marked not required is rejected",
+      "expected": false,
+      "result": "ok",
+      "route_supported": false
+    },
+    {
       "control": "the reference container is never published as the alpha",
       "deployable": false,
       "expected": false,
@@ -98,6 +110,8 @@
         "bootloader_marker_semantics",
         "card_marker_check",
         "mpu_ack_in_bootloader_update",
+        "alpha_payload_startup",
+        "stock_shooting_preserved",
         "recovery_card_removal_fallback",
         "recovery_disable_bootdisk_observed",
         "flash_backup_sector0",
