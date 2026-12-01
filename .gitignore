@@ -10,6 +10,7 @@ build/input/
 *.elf
 *.BIN
 __pycache__/
+.pytest_cache/
 
 # Canon firmware is copyright and must never be committed
 *.fir
