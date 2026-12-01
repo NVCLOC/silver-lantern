@@ -171,66 +171,46 @@ static const uint32_t *icon_for_tile(const char *id) {
 }
 
 
-/* ---- bounded drawing primitives ---- */
-static inline void put_px(uint8_t *fb, int w, int h, int x, int y, sl_gui_color_t c) {
-    int off;
-    if ((unsigned)x >= (unsigned)w || (unsigned)y >= (unsigned)h) return;
-    off = (y * w + x) * 3;
-    fb[off] = c.r; fb[off + 1] = c.g; fb[off + 2] = c.b;
-}
-
-static void fill_rect(uint8_t *fb, int w, int h, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
-    int x, y;
+/* ---- bounded drawing primitives (backend callbacks, no framebuffer required) ---- */
+static void be_fill_rect(const sl_gui_backend_t *be, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
+    if (!be || !be->fill_rect) return;
     if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
     if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-    if (x1 < 0 || y1 < 0 || x0 >= w || y0 >= h) return;
+    if (x1 < 0 || y1 < 0 || x0 >= SL_GUI_WIDTH || y0 >= SL_GUI_HEIGHT) return;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
-    if (x1 >= w) x1 = w - 1;
-    if (y1 >= h) y1 = h - 1;
-    for (y = y0; y <= y1; y++) {
-        int off = (y * w + x0) * 3;
-        for (x = x0; x <= x1; x++) {
-            fb[off++] = c.r; fb[off++] = c.g; fb[off++] = c.b;
-        }
-    }
+    if (x1 >= SL_GUI_WIDTH) x1 = SL_GUI_WIDTH - 1;
+    if (y1 >= SL_GUI_HEIGHT) y1 = SL_GUI_HEIGHT - 1;
+    be->fill_rect(be->ctx, x0, y0, x1, y1, c);
 }
 
-static void draw_hline(uint8_t *fb, int w, int h, int x0, int x1, int y, sl_gui_color_t c) {
-    int x, off;
-    if (y < 0 || y >= h) return;
-    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
-    if (x1 < 0 || x0 >= w) return;
-    if (x0 < 0) x0 = 0;
-    if (x1 >= w) x1 = w - 1;
-    off = (y * w + x0) * 3;
-    for (x = x0; x <= x1; x++) { fb[off++] = c.r; fb[off++] = c.g; fb[off++] = c.b; }
+static inline void be_put_px(const sl_gui_backend_t *be, int x, int y, sl_gui_color_t c) {
+    if ((unsigned)x >= (unsigned)SL_GUI_WIDTH || (unsigned)y >= (unsigned)SL_GUI_HEIGHT) return;
+    if (be && be->fill_rect) be->fill_rect(be->ctx, x, y, x, y, c);
 }
 
-static void draw_vline(uint8_t *fb, int w, int h, int x, int y0, int y1, sl_gui_color_t c) {
-    int y;
-    if (x < 0 || x >= w) return;
-    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-    if (y1 < 0 || y0 >= h) return;
-    if (y0 < 0) y0 = 0;
-    if (y1 >= h) y1 = h - 1;
-    for (y = y0; y <= y1; y++) { int off = (y * w + x) * 3; fb[off]=c.r; fb[off+1]=c.g; fb[off+2]=c.b; }
+static void be_hline(const sl_gui_backend_t *be, int x0, int x1, int y, sl_gui_color_t c) {
+    be_fill_rect(be, x0, y, x1, y, c);
 }
 
-static void rect_outline(uint8_t *fb, int w, int h, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
-    draw_hline(fb, w, h, x0, x1, y0, c);
-    draw_hline(fb, w, h, x0, x1, y1, c);
-    draw_vline(fb, w, h, x0, y0, y1, c);
-    draw_vline(fb, w, h, x1, y0, y1, c);
+static void be_vline(const sl_gui_backend_t *be, int x, int y0, int y1, sl_gui_color_t c) {
+    be_fill_rect(be, x, y0, x, y1, c);
+}
+
+static void be_rect_outline(const sl_gui_backend_t *be, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
+    be_hline(be, x0, x1, y0, c);
+    be_hline(be, x0, x1, y1, c);
+    be_vline(be, x0, y0, y1, c);
+    be_vline(be, x1, y0, y1, c);
 }
 
 /* Bresenham line - matches PIL's inclusive line drawing reasonably */
-static void draw_line(uint8_t *fb, int w, int h, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
+static void be_draw_line(const sl_gui_backend_t *be, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
     int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
     for (;;) {
-        put_px(fb, w, h, x0, y0, c);
+        be_put_px(be, x0, y0, c);
         if (x0 == x1 && y0 == y1) break;
         {
             int e2 = 2 * err;
@@ -244,7 +224,7 @@ static void draw_line(uint8_t *fb, int w, int h, int x0, int y0, int x1, int y1,
 #if defined(__GNUC__)
 __attribute__((unused))
 #endif
-static void fill_ellipse(uint8_t *fb, int w, int h, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
+static void be_fill_ellipse(const sl_gui_backend_t *be, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
     double rx, ry, cx, cy;
     int y;
     if (x0 > x1) { int t=x0; x0=x1; x1=t; }
@@ -253,7 +233,7 @@ static void fill_ellipse(uint8_t *fb, int w, int h, int x0, int y0, int x1, int 
     ry = (y1 - y0) / 2.0;
     cx = (x0 + x1) / 2.0;
     cy = (y0 + y1) / 2.0;
-    if (rx <= 0.0 || ry <= 0.0) { fill_rect(fb, w, h, x0, y0, x1, y1, c); return; }
+    if (rx <= 0.0 || ry <= 0.0) { be_fill_rect(be, x0, y0, x1, y1, c); return; }
     for (y = y0; y <= y1; y++) {
         double dy = (y - cy) / ry;
         double d = 1.0 - dy * dy;
@@ -265,7 +245,29 @@ static void fill_ellipse(uint8_t *fb, int w, int h, int x0, int y0, int x1, int 
             xb = (int)ceil(cx + dx - 1e-9);
             if (xa < x0) xa = x0;
             if (xb > x1) xb = x1;
-            if (xa <= xb) draw_hline(fb, w, h, xa, xb, y, c);
+            if (xa <= xb) be_hline(be, xa, xb, y, c);
+        }
+    }
+}
+
+static void be_blit_span(const sl_gui_backend_t *be, int x, int y, const uint8_t *rgb888, int length) {
+    int skip;
+    if (!be || !rgb888 || length <= 0) return;
+    if (y < 0 || y >= SL_GUI_HEIGHT) return;
+    if (x >= SL_GUI_WIDTH || x + length <= 0) return;
+    skip = 0;
+    if (x < 0) { skip = -x; x = 0; length -= skip; }
+    if (x + length > SL_GUI_WIDTH) length = SL_GUI_WIDTH - x;
+    if (length <= 0) return;
+    if (be->blit_span) {
+        be->blit_span(be->ctx, x, y, rgb888 + skip * 3, length);
+    } else {
+        /* Fallback: emit as 1x1 rects (always correct, slower). */
+        int i;
+        for (i = 0; i < length; i++) {
+            const uint8_t *p = rgb888 + (skip + i) * 3;
+            sl_gui_color_t c = {p[0], p[1], p[2]};
+            be->fill_rect(be->ctx, x + i, y, x + i, y, c);
         }
     }
 }
@@ -284,7 +286,7 @@ static int text_width_px(const char *text, int scale, int spacing) {
     return n * (5 * scale + spacing * scale) - spacing * scale;
 }
 
-static int draw_text(uint8_t *fb, int w, int h, int x, int y, const char *text,
+static int draw_text(const sl_gui_backend_t *be, int x, int y, const char *text,
                      sl_gui_color_t color, int scale, int spacing) {
     int advance = (5 + spacing) * scale;
     int cx = x;
@@ -292,16 +294,13 @@ static int draw_text(uint8_t *fb, int w, int h, int x, int y, const char *text,
     if (!text) return x;
     for (p = text; *p; p++) {
         const uint8_t *g = glyph_for(*p);
-        int row, col, sy, sx;
+        int row, col;
         for (row = 0; row < 7; row++) {
             uint8_t bits = g[row];
             for (col = 0; col < 5; col++) {
                 if (bits & (1 << (4 - col))) {
-                    for (sy = 0; sy < scale; sy++) {
-                        for (sx = 0; sx < scale; sx++) {
-                            put_px(fb, w, h, cx + col * scale + sx, y + row * scale + sy, color);
-                        }
-                    }
+                    be_fill_rect(be, cx + col * scale, y + row * scale,
+                                 cx + col * scale + scale - 1, y + row * scale + scale - 1, color);
                 }
             }
         }
@@ -310,13 +309,13 @@ static int draw_text(uint8_t *fb, int w, int h, int x, int y, const char *text,
     return cx;
 }
 
-static void draw_icon(uint8_t *fb, int w, int h, int x, int y, const uint32_t *rows24, sl_gui_color_t color) {
+static void draw_icon(const sl_gui_backend_t *be, int x, int y, const uint32_t *rows24, sl_gui_color_t color) {
     int row, col;
     if (!rows24) return;
     for (row = 0; row < ICON_H; row++) {
         uint32_t bits = rows24[row];
         for (col = 0; col < ICON_W; col++) {
-            if (bits & (1u << (ICON_W - 1 - col))) put_px(fb, w, h, x + col, y + row, color);
+            if (bits & (1u << (ICON_W - 1 - col))) be_put_px(be, x + col, y + row, color);
         }
     }
 }
@@ -407,10 +406,10 @@ static void to_upper_buf(const char *in, char *out, size_t out_sz) {
     out[i] = '\0';
 }
 
-static void draw_badge(uint8_t *fb, int x, int y, const char *text, sl_gui_color_t color) {
+static void draw_badge(const sl_gui_backend_t *be, int x, int y, const char *text, sl_gui_color_t color) {
     int tw = text_width_px(text, 1, 1);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x - 2, y - 2, x + tw + 2, y + 9, color);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, text, color, 1, 1);
+    be_rect_outline(be, x - 2, y - 2, x + tw + 2, y + 9, color);
+    draw_text(be, x, y, text, color, 1, 1);
 }
 
 static const char *footer_hint(const sl_gui_app_t *app) {
@@ -427,12 +426,12 @@ static const char *footer_hint(const sl_gui_app_t *app) {
     return app->status;
 }
 
-static void draw_header(uint8_t *fb, const sl_gui_app_t *app) {
+static void draw_header(const sl_gui_backend_t *be, const sl_gui_app_t *app) {
     char label[64];
     int tw;
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 0, 0, SL_GUI_WIDTH - 1, 28, C_CHARCOAL_2);
-    draw_hline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 0, SL_GUI_WIDTH - 1, 28, C_AMBER_DIM);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 8, 7, "SILVER LANTERN", C_AMBER, 2, 1);
+    be_fill_rect(be, 0, 0, SL_GUI_WIDTH - 1, 28, C_CHARCOAL_2);
+    be_hline(be, 0, SL_GUI_WIDTH - 1, 28, C_AMBER_DIM);
+    draw_text(be, 8, 7, "SILVER LANTERN", C_AMBER, 2, 1);
     snprintf(label, sizeof(label), "HOME");
     if (app->screen == SL_GUI_SCREEN_TILE) {
         const sl_gui_tile_screen_t *sc = sl_gui_get_active_screen(app);
@@ -441,10 +440,10 @@ static void draw_header(uint8_t *fb, const sl_gui_app_t *app) {
         snprintf(label, sizeof(label), "DETAIL");
     }
     tw = text_width_px(label, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, SL_GUI_WIDTH - 8 - tw, 11, label, C_SILVER_DIM, 1, 1);
+    draw_text(be, SL_GUI_WIDTH - 8 - tw, 11, label, C_SILVER_DIM, 1, 1);
 }
 
-static void draw_footer(uint8_t *fb, const sl_gui_app_t *app) {
+static void draw_footer(const sl_gui_backend_t *be, const sl_gui_app_t *app) {
     int y0 = SL_GUI_HEIGHT - 30;
     int focused = sl_gui_is_live_view_focused(app);
     int lv_supported = app->live_view.supported;
@@ -456,14 +455,14 @@ static void draw_footer(uint8_t *fb, const sl_gui_app_t *app) {
     const char *hint;
     int left_boundary, max_status_px, tw;
 
-    draw_hline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 0, SL_GUI_WIDTH - 1, y0, C_CHARCOAL_3);
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 0, y0 + 1, SL_GUI_WIDTH - 1, SL_GUI_HEIGHT - 1, C_CHARCOAL_2);
+    be_hline(be, 0, SL_GUI_WIDTH - 1, y0, C_CHARCOAL_3);
+    be_fill_rect(be, 0, y0 + 1, SL_GUI_WIDTH - 1, SL_GUI_HEIGHT - 1, C_CHARCOAL_2);
 
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 6, y0 + 5, 24, y0 + 25, box_fill);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 6, y0 + 5, 24, y0 + 25, box_outline);
-    if (focused) rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 5, y0 + 4, 25, y0 + 26, C_AMBER);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y0 + 11, "LV", text_color, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 28, y0 + 11, msg, text_color, 1, 1);
+    be_fill_rect(be, 6, y0 + 5, 24, y0 + 25, box_fill);
+    be_rect_outline(be, 6, y0 + 5, 24, y0 + 25, box_outline);
+    if (focused) be_rect_outline(be, 5, y0 + 4, 25, y0 + 26, C_AMBER);
+    draw_text(be, 10, y0 + 11, "LV", text_color, 1, 1);
+    draw_text(be, 28, y0 + 11, msg, text_color, 1, 1);
 
     hint = footer_hint(app);
     left_boundary = 28 + text_width_px(msg, 1, 1) + 8;
@@ -471,10 +470,10 @@ static void draw_footer(uint8_t *fb, const sl_gui_app_t *app) {
     if (max_status_px < 40) max_status_px = 40;
     clamp_text(hint, max_status_px, 1, 1, hint_buf, sizeof(hint_buf));
     tw = text_width_px(hint_buf, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, SL_GUI_WIDTH - 8 - tw, y0 + 11, hint_buf, C_SILVER_DIM, 1, 1);
+    draw_text(be, SL_GUI_WIDTH - 8 - tw, y0 + 11, hint_buf, C_SILVER_DIM, 1, 1);
 }
 
-static void draw_home(uint8_t *fb, const sl_gui_app_t *app) {
+static void draw_home(const sl_gui_backend_t *be, const sl_gui_app_t *app) {
     int margin_x = 8, margin_y = 34, gap = 6, cols = 2;
     int tile_w = (SL_GUI_WIDTH - margin_x * 2 - gap) / cols;
     int tile_h = 52;
@@ -497,38 +496,38 @@ static void draw_home(uint8_t *fb, const sl_gui_app_t *app) {
         sl_gui_color_t label_color = selected ? C_AMBER : C_SILVER;
         char label[32], desc[64];
         to_upper_buf(app->tiles[i].label, label, sizeof(label));
-        fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0, y0, x1, y1, fill);
-        rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0, y0, x1, y1, outline);
-        if (selected) rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0 - 1, y0 - 1, x1 + 1, y1 + 1, C_AMBER_DIM);
-        if (icon) draw_icon(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, icon_x, icon_y, icon, icon_color);
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, text_x, y0 + 7, label, label_color, 1, 1);
+        be_fill_rect(be, x0, y0, x1, y1, fill);
+        be_rect_outline(be, x0, y0, x1, y1, outline);
+        if (selected) be_rect_outline(be, x0 - 1, y0 - 1, x1 + 1, y1 + 1, C_AMBER_DIM);
+        if (icon) draw_icon(be, icon_x, icon_y, icon, icon_color);
+        draw_text(be, text_x, y0 + 7, label, label_color, 1, 1);
         clamp_text(app->tiles[i].description, x1 - text_x - 4, 1, 1, desc, sizeof(desc));
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, text_x, y0 + 19, desc, C_SILVER_DIM, 1, 1);
+        draw_text(be, text_x, y0 + 19, desc, C_SILVER_DIM, 1, 1);
         if (streq(app->tiles[i].id, "fusion") && !app->capabilities[SL_GUI_CAP_FUSION]) {
-            draw_badge(fb, text_x, y0 + 32, "GATED", C_RED_DIM);
+            draw_badge(be, text_x, y0 + 32, "GATED", C_RED_DIM);
         } else {
-            draw_badge(fb, text_x, y0 + 32, "HOST", C_CYAN_DIM);
+            draw_badge(be, text_x, y0 + 32, "HOST", C_CYAN_DIM);
         }
-        if (selected) draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x1 - 10, y0 + 6, ">", C_AMBER, 1, 1);
+        if (selected) draw_text(be, x1 - 10, y0 + 6, ">", C_AMBER, 1, 1);
     }
 }
 
 
-static void draw_tile_screen(uint8_t *fb, const sl_gui_app_t *app) {
+static void draw_tile_screen(const sl_gui_backend_t *be, const sl_gui_app_t *app) {
     const sl_gui_tile_screen_t *sc = sl_gui_get_active_screen(app);
     const sl_gui_tile_t *tile = (app->active_tile >= 0 && app->active_tile < app->tile_count) ? &app->tiles[app->active_tile] : NULL;
     int y = 58, row_h = 28, i;
     int visible_start, visible_end;
     char buf[160];
-    if (!sc) { draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 12, 40, "No screen", C_RED_DIM, 1, 1); return; }
+    if (!sc) { draw_text(be, 12, 40, "No screen", C_RED_DIM, 1, 1); return; }
 
     to_upper_buf(sc->title, buf, sizeof(buf));
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, 34, buf, C_SILVER, 1, 1);
+    draw_text(be, 10, 34, buf, C_SILVER, 1, 1);
     if (tile) {
         clamp_text(tile->description, SL_GUI_WIDTH - 20, 1, 1, buf, sizeof(buf));
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, 44, buf, C_SILVER_DIM, 1, 1);
+        draw_text(be, 10, 44, buf, C_SILVER_DIM, 1, 1);
     }
-    draw_hline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, SL_GUI_WIDTH - 10, 54, C_CHARCOAL_3);
+    be_hline(be, 10, SL_GUI_WIDTH - 10, 54, C_CHARCOAL_3);
 
     /* clamp scroll/selected (mirror model clamp) */
     {
@@ -563,28 +562,28 @@ static void draw_tile_screen(uint8_t *fb, const sl_gui_app_t *app) {
         int vw;
         const char *note_src;
 
-        fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0, y0r, x1r, y1r, fill);
-        rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0, y0r, x1r, y1r, outline);
-        if (selected) rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0 - 1, y0r - 1, x1r + 1, y1r + 1, C_AMBER_DIM);
+        be_fill_rect(be, x0, y0r, x1r, y1r, fill);
+        be_rect_outline(be, x0, y0r, x1r, y1r, outline);
+        if (selected) be_rect_outline(be, x0 - 1, y0r - 1, x1r + 1, y1r + 1, C_AMBER_DIM);
 
         snprintf(label, sizeof(label), "%s %s", selected ? ">" : " ", item->label);
         clamp_text(label, 168, 1, 1, buf, sizeof(buf));
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0 + 4, y0r + 4, buf, label_color, 1, 1);
+        draw_text(be, x0 + 4, y0r + 4, buf, label_color, 1, 1);
 
         sl_gui_item_display_value(app, item, vbuf, sizeof(vbuf));
         clamp_text(vbuf, 108, 1, 1, val, sizeof(val));
         vw = text_width_px(val, 1, 1);
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x1r - 6 - vw, y0r + 4, val, value_color, 1, 1);
+        draw_text(be, x1r - 6 - vw, y0r + 4, val, value_color, 1, 1);
 
         note_src = !available ? sl_gui_item_unavailable_reason(app, item) : item->description;
         clamp_text(note_src ? note_src : "", SL_GUI_WIDTH - 36, 1, 1, note, sizeof(note));
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x0 + 14, y0r + 15, note, !available ? C_RED_DIM : C_SILVER_DIM, 1, 1);
+        draw_text(be, x0 + 14, y0r + 15, note, !available ? C_RED_DIM : C_SILVER_DIM, 1, 1);
         y += row_h;
     }
 
-    if (sc->scroll > 0) draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, SL_GUI_WIDTH - 18, 56, "^", C_AMBER, 1, 1);
+    if (sc->scroll > 0) draw_text(be, SL_GUI_WIDTH - 18, 56, "^", C_AMBER, 1, 1);
     if (sc->scroll + SL_GUI_VISIBLE_SETTINGS < sc->item_count)
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, SL_GUI_WIDTH - 18, 58 + SL_GUI_VISIBLE_SETTINGS * row_h - 12, "v", C_AMBER, 1, 1);
+        draw_text(be, SL_GUI_WIDTH - 18, 58 + SL_GUI_VISIBLE_SETTINGS * row_h - 12, "v", C_AMBER, 1, 1);
 }
 
 /* ---- diagrams ---- */
@@ -612,44 +611,44 @@ static unsigned int lcg_next(unsigned int *seed) {
     return *seed;
 }
 
-static void diagram_grain(uint8_t *fb, int x, int y) {
+static void diagram_grain(const sl_gui_backend_t *be, int x, int y) {
     static const char *labels[3] = {"Off","Low","High"};
     static const int density[3] = {0,5,14};
     int i;
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Film Grain", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: Film Grain", C_AMBER_DIM, 1, 1);
     y += 10;
     for (i = 0; i < 3; i++) {
         int bx = x + i * 52;
         unsigned int seed = 1234u + (unsigned int)i * 777u;
         int n;
-        rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx, y, bx + 40, y + 24, C_SILVER_DIM);
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + 2, y + 27, labels[i], C_SILVER_DIM, 1, 1);
+        be_rect_outline(be, bx, y, bx + 40, y + 24, C_SILVER_DIM);
+        draw_text(be, bx + 2, y + 27, labels[i], C_SILVER_DIM, 1, 1);
         for (n = 0; n < density[i]; n++) {
             int dx = 2 + (int)(lcg_next(&seed) % 36u);
             int dy = 2 + (int)(lcg_next(&seed) % 20u);
-            put_px(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + dx, y + dy, i > 0 ? C_SILVER : C_SILVER_DIM);
+            be_put_px(be, bx + dx, y + dy, i > 0 ? C_SILVER : C_SILVER_DIM);
         }
     }
 }
 
-static void diagram_halation(uint8_t *fb, int x, int y) {
+static void diagram_halation(const sl_gui_backend_t *be, int x, int y) {
     int i;
     sl_gui_color_t dark = {20,20,22};
     sl_gui_color_t bright = {230,230,220};
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Halation", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: Halation", C_AMBER_DIM, 1, 1);
     y += 10;
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, x + 60, y + 24, dark);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, x + 60, y + 24, C_SILVER_DIM);
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 30, y + 2, x + 58, y + 22, bright);
+    be_fill_rect(be, x, y, x + 60, y + 24, dark);
+    be_rect_outline(be, x, y, x + 60, y + 24, C_SILVER_DIM);
+    be_fill_rect(be, x + 30, y + 2, x + 58, y + 22, bright);
     for (i = 0; i < 3; i++) {
         sl_gui_color_t c = {(uint8_t)(160 - i*30), (uint8_t)(50 - i*10), (uint8_t)(50 - i*10)};
-        draw_vline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 29 - i, y + 2, y + 22, c);
+        be_vline(be, x + 29 - i, y + 2, y + 22, c);
     }
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 2, "Bright edge", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 12, "Red glow", C_RED_DIM, 1, 1);
+    draw_text(be, x + 64, y + 2, "Bright edge", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 64, y + 12, "Red glow", C_RED_DIM, 1, 1);
 }
 
-static void diagram_bloom(uint8_t *fb, int x, int y) {
+static void diagram_bloom(const sl_gui_backend_t *be, int x, int y) {
 static const uint8_t BLOOM_BOX[4575] = {
 156,161,168,156,161,168,156,161,168,156,161,168,
 156,161,168,156,161,168,156,161,168,156,161,168,
@@ -1034,133 +1033,130 @@ static const uint8_t BLOOM_BOX[4575] = {
 156,161,168,156,161,168,156,161,168,156,161,168,
 156,161,168,
 };
-    int bx, by;
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Highlight Bloom", C_AMBER_DIM, 1, 1);
+    int by;
+    draw_text(be, x, y, "DIAGRAM: Highlight Bloom", C_AMBER_DIM, 1, 1);
     y += 10;
     for (by = 0; by < 25; by++) {
-        for (bx = 0; bx < 61; bx++) {
-            int si = (by * 61 + bx) * 3;
-            put_px(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + bx, y + by, (sl_gui_color_t){BLOOM_BOX[si], BLOOM_BOX[si+1], BLOOM_BOX[si+2]});
-        }
+        be_blit_span(be, x, y + by, &BLOOM_BOX[by * 61 * 3], 61);
     }
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 2, "Soft spread", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 12, "around highlights", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 64, y + 2, "Soft spread", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 64, y + 12, "around highlights", C_SILVER_DIM, 1, 1);
 }
 
-static void diagram_multi_frame(uint8_t *fb, int x, int y) {
+static void diagram_multi_frame(const sl_gui_backend_t *be, int x, int y) {
     int i;
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Multi-Frame Merge", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: Multi-Frame Merge", C_AMBER_DIM, 1, 1);
     y += 10;
     for (i = 0; i < 3; i++) {
         int bx = x + i * 18;
         unsigned int seed = 42u + (unsigned int)i * 31u;
         int n, count = 18 - i * 5;
-        rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx, y, bx + 14, y + 20, C_SILVER_DIM);
+        be_rect_outline(be, bx, y, bx + 14, y + 20, C_SILVER_DIM);
         for (n = 0; n < count; n++) {
             int dx = 1 + (int)(lcg_next(&seed) % 12u);
             int dy = 1 + (int)(lcg_next(&seed) % 18u);
-            put_px(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + dx, y + dy, C_SILVER_DIM);
+            be_put_px(be, bx + dx, y + dy, C_SILVER_DIM);
         }
     }
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 58, y + 7, "->", C_AMBER, 1, 1);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 74, y, x + 94, y + 20, C_AMBER);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 98, y + 2, "Less noise", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 98, y + 12, "More detail", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 58, y + 7, "->", C_AMBER, 1, 1);
+    be_rect_outline(be, x + 74, y, x + 94, y + 20, C_AMBER);
+    draw_text(be, x + 98, y + 2, "Less noise", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 98, y + 12, "More detail", C_SILVER_DIM, 1, 1);
 }
 
-static void diagram_zebra(uint8_t *fb, int x, int y) {
+static void diagram_zebra(const sl_gui_backend_t *be, int x, int y) {
     int sx;
     sl_gui_color_t bg = {50,50,55};
     sl_gui_color_t bright = {210,210,210};
     sl_gui_color_t stripe = {40,40,40};
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Zebras", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: Zebras", C_AMBER_DIM, 1, 1);
     y += 10;
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, x + 60, y + 24, bg);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, x + 60, y + 24, C_SILVER_DIM);
-    fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 30, y + 2, x + 58, y + 22, bright);
-    for (sx = x + 30; sx < x + 58; sx += 4) draw_vline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, sx, y + 2, y + 22, stripe);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 2, "Striped = clipping", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 12, "warning only", C_SILVER_DIM, 1, 1);
+    be_fill_rect(be, x, y, x + 60, y + 24, bg);
+    be_rect_outline(be, x, y, x + 60, y + 24, C_SILVER_DIM);
+    be_fill_rect(be, x + 30, y + 2, x + 58, y + 22, bright);
+    for (sx = x + 30; sx < x + 58; sx += 4) be_vline(be, sx, y + 2, y + 22, stripe);
+    draw_text(be, x + 64, y + 2, "Striped = clipping", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 64, y + 12, "warning only", C_SILVER_DIM, 1, 1);
 }
 
-static void diagram_ev(uint8_t *fb, int x, int y) {
+static void diagram_ev(const sl_gui_backend_t *be, int x, int y) {
     static const char *labs[3] = {"-1","0","+1"};
     static const int vals[3] = {70,130,190};
     int i;
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: EV Comp", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: EV Comp", C_AMBER_DIM, 1, 1);
     y += 10;
     for (i = 0; i < 3; i++) {
         int bx = x + i * 44;
         sl_gui_color_t c = {(uint8_t)vals[i],(uint8_t)vals[i],(uint8_t)vals[i]};
-        fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx, y, bx + 36, y + 24, c);
-        rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx, y, bx + 36, y + 24, C_SILVER_DIM);
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + 10, y + 27, labs[i], C_SILVER_DIM, 1, 1);
+        be_fill_rect(be, bx, y, bx + 36, y + 24, c);
+        be_rect_outline(be, bx, y, bx + 36, y + 24, C_SILVER_DIM);
+        draw_text(be, bx + 10, y + 27, labs[i], C_SILVER_DIM, 1, 1);
     }
 }
 
-static void diagram_tone_curve(uint8_t *fb, int x, int y) {
+static void diagram_tone_curve(const sl_gui_backend_t *be, int x, int y) {
     int bx, by, bw, bh, i;
     static const int pts[6][2] = {{0,28},{8,24},{18,16},{30,8},{40,4},{46,3}};
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Tone Curve", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: Tone Curve", C_AMBER_DIM, 1, 1);
     y += 10;
     bx = x; by = y; bw = 48; bh = 30;
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx, by, bx + bw, by + bh, C_SILVER_DIM);
-    draw_line(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + 2, by + bh - 2, bx + bw - 2, by + 2, C_CHARCOAL_4);
+    be_rect_outline(be, bx, by, bx + bw, by + bh, C_SILVER_DIM);
+    be_draw_line(be, bx + 2, by + bh - 2, bx + bw - 2, by + 2, C_CHARCOAL_4);
     for (i = 0; i < 5; i++) {
-        draw_line(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx+2+pts[i][0], by+pts[i][1], bx+2+pts[i+1][0], by+pts[i+1][1], C_AMBER);
+        be_draw_line(be, bx+2+pts[i][0], by+pts[i][1], bx+2+pts[i+1][0], by+pts[i+1][1], C_AMBER);
     }
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + bw + 6, y + 2, "Maps input", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, bx + bw + 6, y + 12, "to output tone", C_SILVER_DIM, 1, 1);
+    draw_text(be, bx + bw + 6, y + 2, "Maps input", C_SILVER_DIM, 1, 1);
+    draw_text(be, bx + bw + 6, y + 12, "to output tone", C_SILVER_DIM, 1, 1);
 }
 
-static void diagram_alignment(uint8_t *fb, int x, int y) {
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Frame Alignment", C_AMBER_DIM, 1, 1);
+static void diagram_alignment(const sl_gui_backend_t *be, int x, int y) {
+    draw_text(be, x, y, "DIAGRAM: Frame Alignment", C_AMBER_DIM, 1, 1);
     y += 10;
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, x + 28, y + 20, C_SILVER_DIM);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 4, y + 4, x + 16, y + 16, C_SILVER);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 32, y, x + 60, y + 20, C_SILVER_DIM);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 38, y + 2, x + 50, y + 14, C_SILVER);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 2, "Misaligned", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 64, y + 12, "frames -> align", C_SILVER_DIM, 1, 1);
+    be_rect_outline(be, x, y, x + 28, y + 20, C_SILVER_DIM);
+    be_rect_outline(be, x + 4, y + 4, x + 16, y + 16, C_SILVER);
+    be_rect_outline(be, x + 32, y, x + 60, y + 20, C_SILVER_DIM);
+    be_rect_outline(be, x + 38, y + 2, x + 50, y + 14, C_SILVER);
+    draw_text(be, x + 64, y + 2, "Misaligned", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 64, y + 12, "frames -> align", C_SILVER_DIM, 1, 1);
 }
 
-static void diagram_super_res(uint8_t *fb, int x, int y) {
+static void diagram_super_res(const sl_gui_backend_t *be, int x, int y) {
     int ry, rx;
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, "DIAGRAM: Super Resolution", C_AMBER_DIM, 1, 1);
+    draw_text(be, x, y, "DIAGRAM: Super Resolution", C_AMBER_DIM, 1, 1);
     y += 10;
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x, y, x + 24, y + 24, C_SILVER_DIM);
+    be_rect_outline(be, x, y, x + 24, y + 24, C_SILVER_DIM);
     for (ry = 0; ry < 24; ry += 6) {
         for (rx = 0; rx < 24; rx += 6) {
             int v = 90 + (rx * 7 + ry * 3) % 80;
             sl_gui_color_t c = {(uint8_t)v,(uint8_t)v,(uint8_t)v};
-            fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + rx, y + ry, x + rx + 5, y + ry + 5, c);
+            be_fill_rect(be, x + rx, y + ry, x + rx + 5, y + ry + 5, c);
         }
     }
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 28, y + 9, "->", C_AMBER, 1, 1);
-    rect_outline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 44, y, x + 68, y + 24, C_AMBER);
+    draw_text(be, x + 28, y + 9, "->", C_AMBER, 1, 1);
+    be_rect_outline(be, x + 44, y, x + 68, y + 24, C_AMBER);
     for (ry = 0; ry < 24; ry += 3) {
         for (rx = 0; rx < 24; rx += 3) {
             int v = 100 + (rx * 9 + ry * 5) % 90;
             sl_gui_color_t c = {(uint8_t)v,(uint8_t)v,(uint8_t)v};
-            fill_rect(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 44 + rx, y + ry, x + 44 + rx + 2, y + ry + 2, c);
+            be_fill_rect(be, x + 44 + rx, y + ry, x + 44 + rx + 2, y + ry + 2, c);
         }
     }
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 72, y + 2, "More detail", C_SILVER_DIM, 1, 1);
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, x + 72, y + 12, "from frames", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 72, y + 2, "More detail", C_SILVER_DIM, 1, 1);
+    draw_text(be, x + 72, y + 12, "from frames", C_SILVER_DIM, 1, 1);
 }
 
-static void draw_setting_diagram(uint8_t *fb, const sl_gui_item_t *item, int y_top, int y_bottom) {
+static void draw_setting_diagram(const sl_gui_backend_t *be, const sl_gui_item_t *item, int y_top, int y_bottom) {
     int x = 10;
     if (y_bottom - y_top < 20) return;
-    if (streq(item->key, "grain")) diagram_grain(fb, x, y_top);
-    else if (streq(item->key, "halation")) diagram_halation(fb, x, y_top);
-    else if (streq(item->key, "bloom")) diagram_bloom(fb, x, y_top);
-    else if (streq(item->key, "multi_frame")) diagram_multi_frame(fb, x, y_top);
-    else if (streq(item->key, "zebra")) diagram_zebra(fb, x, y_top);
-    else if (streq(item->key, "ev_comp")) diagram_ev(fb, x, y_top);
-    else if (streq(item->key, "tone_curve")) diagram_tone_curve(fb, x, y_top);
-    else if (streq(item->key, "alignment")) diagram_alignment(fb, x, y_top);
-    else if (streq(item->key, "super_resolution")) diagram_super_res(fb, x, y_top);
+    if (streq(item->key, "grain")) diagram_grain(be, x, y_top);
+    else if (streq(item->key, "halation")) diagram_halation(be, x, y_top);
+    else if (streq(item->key, "bloom")) diagram_bloom(be, x, y_top);
+    else if (streq(item->key, "multi_frame")) diagram_multi_frame(be, x, y_top);
+    else if (streq(item->key, "zebra")) diagram_zebra(be, x, y_top);
+    else if (streq(item->key, "ev_comp")) diagram_ev(be, x, y_top);
+    else if (streq(item->key, "tone_curve")) diagram_tone_curve(be, x, y_top);
+    else if (streq(item->key, "alignment")) diagram_alignment(be, x, y_top);
+    else if (streq(item->key, "super_resolution")) diagram_super_res(be, x, y_top);
 }
 
 
@@ -1183,7 +1179,7 @@ static int total_h_sections(detail_section_t *secs, int nsec, int max_w, int lin
     return total;
 }
 
-static void draw_detail_screen(uint8_t *fb, const sl_gui_app_t *app) {
+static void draw_detail_screen(const sl_gui_backend_t *be, const sl_gui_app_t *app) {
     const sl_gui_tile_screen_t *sc = sl_gui_get_active_screen(app);
     const sl_gui_item_t *item = sl_gui_get_detail_item(app);
     int available, badge_x, y, max_w, line_h, footer_top, bottom_limit;
@@ -1195,30 +1191,30 @@ static void draw_detail_screen(uint8_t *fb, const sl_gui_app_t *app) {
     /* for fitting */
     detail_section_t active[6];
 
-    if (!sc || !item) { draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 12, 40, "No detail", C_RED_DIM, 1, 1); return; }
+    if (!sc || !item) { draw_text(be, 12, 40, "No detail", C_RED_DIM, 1, 1); return; }
     available = sl_gui_item_is_available(app, item);
 
     to_upper_buf(item->label, buf, sizeof(buf));
     clamp_text(buf, SL_GUI_WIDTH - 20, 1, 1, buf, sizeof(buf));
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, 34, buf, C_SILVER, 1, 1);
+    draw_text(be, 10, 34, buf, C_SILVER, 1, 1);
     sl_gui_item_display_value(app, item, vbuf, sizeof(vbuf));
     clamp_text(vbuf, 120, 1, 1, buf, sizeof(buf));
-    draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, SL_GUI_WIDTH - 10 - text_width_px(buf,1,1), 34, buf, available ? C_AMBER : C_RED_DIM, 1, 1);
-    draw_hline(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, SL_GUI_WIDTH - 10, 45, C_CHARCOAL_3);
+    draw_text(be, SL_GUI_WIDTH - 10 - text_width_px(buf,1,1), 34, buf, available ? C_AMBER : C_RED_DIM, 1, 1);
+    be_hline(be, 10, SL_GUI_WIDTH - 10, 45, C_CHARCOAL_3);
 
     badge_x = 10;
     if (available) {
         const char *b = item->host_only ? "HOST-ONLY" : "AVAILABLE";
         sl_gui_color_t bc = item->host_only ? C_CYAN_DIM : C_GREEN_DIM;
-        draw_badge(fb, badge_x, 50, b, bc);
+        draw_badge(be, badge_x, 50, b, bc);
         badge_x += text_width_px(b, 1, 1) + 10;
     } else {
-        draw_badge(fb, badge_x, 50, "UNAVAILABLE", C_RED_DIM);
+        draw_badge(be, badge_x, 50, "UNAVAILABLE", C_RED_DIM);
         badge_x += text_width_px("UNAVAILABLE", 1, 1) + 10;
     }
-    if (item->kind == SL_GUI_ITEM_CHOICE || item->kind == SL_GUI_ITEM_TOGGLE) draw_badge(fb, badge_x, 50, "ADJUSTABLE", C_SILVER_DIM);
-    else if (item->kind == SL_GUI_ITEM_ACTION) draw_badge(fb, badge_x, 50, "ACTION", C_SILVER_DIM);
-    else draw_badge(fb, badge_x, 50, "INFO", C_SILVER_DIM);
+    if (item->kind == SL_GUI_ITEM_CHOICE || item->kind == SL_GUI_ITEM_TOGGLE) draw_badge(be, badge_x, 50, "ADJUSTABLE", C_SILVER_DIM);
+    else if (item->kind == SL_GUI_ITEM_ACTION) draw_badge(be, badge_x, 50, "ACTION", C_SILVER_DIM);
+    else draw_badge(be, badge_x, 50, "INFO", C_SILVER_DIM);
 
     y = 66; max_w = SL_GUI_WIDTH - 20; line_h = 9;
     footer_top = SL_GUI_HEIGHT - 30; bottom_limit = footer_top - 2;
@@ -1292,24 +1288,24 @@ static void draw_detail_screen(uint8_t *fb, const sl_gui_app_t *app) {
             max_lines = remaining / line_h;
             if (max_lines < 1) max_lines = 1;
             if (max_lines > nlines) max_lines = nlines;
-            draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y, sec->label, sec->lcolor, 1, 1); y += line_h;
+            draw_text(be, 10, y, sec->label, sec->lcolor, 1, 1); y += line_h;
             for (li = 0; li < max_lines - 1 && li < nlines; li++) {
                 if (y + line_h > bottom_limit) break;
-                draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y, lines[li], sec->color, 1, 1); y += line_h;
+                draw_text(be, 10, y, lines[li], sec->color, 1, 1); y += line_h;
             }
-            if (y + line_h <= bottom_limit) { draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y, "...", C_SILVER_DIM, 1, 1); y += line_h; }
+            if (y + line_h <= bottom_limit) { draw_text(be, 10, y, "...", C_SILVER_DIM, 1, 1); y += line_h; }
             y += gap;
             continue;
         }
         if (y + line_h > bottom_limit) continue;
-        draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y, sec->label, sec->lcolor, 1, 1); y += line_h;
+        draw_text(be, 10, y, sec->label, sec->lcolor, 1, 1); y += line_h;
         for (li = 0; li < nlines; li++) {
             if (y + line_h > bottom_limit && !sec->required) {
-                draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y, "...", C_SILVER_DIM, 1, 1); y += line_h; y += gap;
+                draw_text(be, 10, y, "...", C_SILVER_DIM, 1, 1); y += line_h; y += gap;
                 goto after_sections;
             }
             if (y + line_h > bottom_limit + line_h) break;
-            draw_text(fb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 10, y, lines[li], sec->color, 1, 1); y += line_h;
+            draw_text(be, 10, y, lines[li], sec->color, 1, 1); y += line_h;
         }
         y += gap;
     }
@@ -1319,21 +1315,63 @@ after_sections:
         int max_diagram_y = bottom_limit - diag_h;
         if (diagram_y > max_diagram_y) diagram_y = max_diagram_y;
         if (diagram_y < 66) diagram_y = 66;
-        if (diagram_y + diag_h <= bottom_limit) draw_setting_diagram(fb, item, diagram_y, bottom_limit);
+        if (diagram_y + diag_h <= bottom_limit) draw_setting_diagram(be, item, diagram_y, bottom_limit);
     }
 }
 
 
+/* ---- RGB888 host backend (preserved) ---- */
+typedef struct {
+    uint8_t *rgb;
+    int width;
+    int height;
+} sl_gui_rgb888_ctx_t;
+
+static void rgb888_fill_rect(void *ctx, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
+    sl_gui_rgb888_ctx_t *rc = (sl_gui_rgb888_ctx_t *)ctx;
+    int x, y;
+    if (!rc || !rc->rgb) return;
+    for (y = y0; y <= y1; y++) {
+        uint8_t *row = rc->rgb + (y * rc->width + x0) * 3;
+        for (x = x0; x <= x1; x++) {
+            *row++ = c.r; *row++ = c.g; *row++ = c.b;
+        }
+    }
+}
+
+static void rgb888_blit_span(void *ctx, int x, int y, const uint8_t *rgb888, int length) {
+    sl_gui_rgb888_ctx_t *rc = (sl_gui_rgb888_ctx_t *)ctx;
+    if (!rc || !rc->rgb || !rgb888 || length <= 0) return;
+    memcpy(rc->rgb + (y * rc->width + x) * 3, rgb888, (size_t)length * 3u);
+}
+
+static void sl_gui_rgb888_backend_init(sl_gui_backend_t *be, sl_gui_rgb888_ctx_t *rc, uint8_t *rgb) {
+    rc->rgb = rgb;
+    rc->width = SL_GUI_WIDTH;
+    rc->height = SL_GUI_HEIGHT;
+    be->ctx = rc;
+    be->fill_rect = rgb888_fill_rect;
+    be->blit_span = rgb888_blit_span;
+}
+
 /* ---- public API ---- */
-void sl_gui_render_rgb(const sl_gui_app_t *app, uint8_t *rgb) {
-    if (!app || !rgb) return;
+void sl_gui_render(const sl_gui_app_t *app, const sl_gui_backend_t *backend) {
+    if (!app || !backend || !backend->fill_rect) return;
     /* clear background */
-    fill_rect(rgb, SL_GUI_WIDTH, SL_GUI_HEIGHT, 0, 0, SL_GUI_WIDTH - 1, SL_GUI_HEIGHT - 1, C_CHARCOAL);
-    draw_header(rgb, app);
-    if (app->screen == SL_GUI_SCREEN_HOME) draw_home(rgb, app);
-    else if (app->screen == SL_GUI_SCREEN_TILE) draw_tile_screen(rgb, app);
-    else if (app->screen == SL_GUI_SCREEN_DETAIL) draw_detail_screen(rgb, app);
-    draw_footer(rgb, app);
+    be_fill_rect(backend, 0, 0, SL_GUI_WIDTH - 1, SL_GUI_HEIGHT - 1, C_CHARCOAL);
+    draw_header(backend, app);
+    if (app->screen == SL_GUI_SCREEN_HOME) draw_home(backend, app);
+    else if (app->screen == SL_GUI_SCREEN_TILE) draw_tile_screen(backend, app);
+    else if (app->screen == SL_GUI_SCREEN_DETAIL) draw_detail_screen(backend, app);
+    draw_footer(backend, app);
+}
+
+void sl_gui_render_rgb(const sl_gui_app_t *app, uint8_t *rgb) {
+    sl_gui_backend_t be;
+    sl_gui_rgb888_ctx_t rc;
+    if (!app || !rgb) return;
+    sl_gui_rgb888_backend_init(&be, &rc, rgb);
+    sl_gui_render(app, &be);
 }
 
 int sl_gui_write_ppm(const char *path, const uint8_t *rgb, int width, int height) {
@@ -1366,5 +1404,12 @@ sl_gui_memory_report_t sl_gui_memory_report(void) {
     r.font_bytes = sizeof(FONT_5X7);
     r.icon_bytes = sizeof(ICON_EMULSION) + sizeof(ICON_FUSION) + sizeof(ICON_EXPOSURE) +
                    sizeof(ICON_LOW_LIGHT) + sizeof(ICON_DEVELOP) + sizeof(ICON_SYSTEM);
+    /* Scratch: render uses backend callbacks; no full framebuffer required.
+     * ARM armv5te -O2 -fstack-usage worst measured own frames:
+     *   draw_detail_screen 2640, wrap_text_lines 1448, sl_gui_render 312.
+     * Worst call-chain stack (render->detail->wrap) < 5 KiB, excluding
+     * host-only sl_gui_render_ppm which owns a 320x240 RGB888 stack buffer. */
+    r.render_scratch_bytes = 5120u;
+    r.render_state_bytes = r.font_bytes + r.icon_bytes;
     return r;
 }

@@ -31,14 +31,18 @@ screenshots: gui_screenshots
 	./gui_screenshots ../docs/evidence/gui_c
 
 CROSS ?= arm-none-eabi-gcc
+CROSS_SIZE ?= arm-none-eabi-size
 cross:
 	@for f in $(SRC); do \
 	  echo "  CC $$f"; \
-	  $(CROSS) -march=armv5te -mfloat-abi=soft -std=c99 -Wall -Wextra -Wpedantic -I. -c $$f -o /tmp/$$(basename $$f .c).arm.o || exit 1; \
+	  $(CROSS) -march=armv5te -mfloat-abi=soft -std=c99 -O2 -Wall -Wextra -Wpedantic -I. -fstack-usage -c $$f -o /tmp/$$(basename $$f .c).arm.o || exit 1; \
 	done; \
+	$(CROSS_SIZE) -A /tmp/sl_gui_model.arm.o /tmp/sl_gui_render.arm.o | grep -E 'filename|\.text|\.data|\.bss|\.rodata|Total' || true; \
+	echo "===stack usage (.su)==="; \
+	cat /tmp/sl_gui_model.arm.su /tmp/sl_gui_render.arm.su; \
 	echo "ARM build OK"
 
 clean:
-	rm -f test_gui gui_screenshots $(OBJ) /tmp/sl_gui_model.arm.o /tmp/sl_gui_render.arm.o
+	rm -f test_gui gui_screenshots $(OBJ) /tmp/sl_gui_model.arm.o /tmp/sl_gui_render.arm.o /tmp/sl_gui_model.arm.su /tmp/sl_gui_render.arm.su
 
 .PHONY: all test screenshots cross clean

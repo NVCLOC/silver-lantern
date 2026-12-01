@@ -144,8 +144,23 @@ const char *sl_gui_item_unavailable_reason(const sl_gui_app_t *app, const sl_gui
 char *sl_gui_item_display_value(const sl_gui_app_t *app, const sl_gui_item_t *item,
                                 char *buf, size_t buf_size);
 
-/* ---- Renderer API ---- */
-/* Render into a 320x240 RGB888 buffer. Buffer must be SL_GUI_FB_SIZE bytes. */
+/* ---- Renderer backend API ---- */
+/* Clipped drawing callbacks. All coordinates are in logical 320x240 space.
+ * The renderer clips before calling; backends receive only in-bounds regions.
+ * No full framebuffer is required - backends may stream to a display. */
+typedef struct {
+    void *ctx;
+    /* Fill clipped solid rectangle [x0..x1] x [y0..y1] inclusive. */
+    void (*fill_rect)(void *ctx, int x0, int y0, int x1, int y1, sl_gui_color_t color);
+    /* Write clipped horizontal RGB888 pixel span at (x,y), length pixels. */
+    void (*blit_span)(void *ctx, int x, int y, const uint8_t *rgb888, int length);
+} sl_gui_backend_t;
+
+/* Render through backend callbacks. No framebuffer required. */
+void sl_gui_render(const sl_gui_app_t *app, const sl_gui_backend_t *backend);
+
+/* Render into a 320x240 RGB888 buffer. Buffer must be SL_GUI_FB_SIZE bytes.
+ * Preserved host backend: wraps the buffer in an RGB888 span backend. */
 void sl_gui_render_rgb(const sl_gui_app_t *app, uint8_t *rgb);
 
 /* Write a PPM (P6) file. Returns 0 on success, -1 on error. */
@@ -163,6 +178,9 @@ typedef struct {
     size_t framebuffer_rgb565;
     size_t font_bytes;
     size_t icon_bytes;
+    /* Renderer scratch/state (no full framebuffer required). */
+    size_t render_scratch_bytes;   /* max transient stack/scratch used by render path */
+    size_t render_state_bytes;     /* static read-only renderer state (font+icons+palette) */
 } sl_gui_memory_report_t;
 
 sl_gui_memory_report_t sl_gui_memory_report(void);

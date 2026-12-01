@@ -252,6 +252,54 @@ static void test_render_bounds_and_determinism(void) {
     }
 }
 
+typedef struct { uint8_t *rgb; int fill_calls; int span_calls; } test_be_ctx_t;
+static void test_be_fill(void *ctx, int x0, int y0, int x1, int y1, sl_gui_color_t c) {
+    test_be_ctx_t *tc = (test_be_ctx_t *)ctx;
+    int x, y;
+    tc->fill_calls++;
+    for (y = y0; y <= y1; y++) {
+        uint8_t *row = tc->rgb + (y * SL_GUI_WIDTH + x0) * 3;
+        for (x = x0; x <= x1; x++) { *row++ = c.r; *row++ = c.g; *row++ = c.b; }
+    }
+}
+static void test_be_span(void *ctx, int x, int y, const uint8_t *rgb888, int length) {
+    test_be_ctx_t *tc = (test_be_ctx_t *)ctx;
+    tc->span_calls++;
+    memcpy(tc->rgb + (y * SL_GUI_WIDTH + x) * 3, rgb888, (size_t)length * 3u);
+}
+static void test_backend_no_framebuffer(void) {
+    sl_gui_app_t app;
+    uint8_t fb_ref[SL_GUI_FB_SIZE], fb_be[SL_GUI_FB_SIZE];
+    sl_gui_backend_t be;
+    test_be_ctx_t ctx;
+    int t, j;
+    printf("backend/no-fb\n");
+    for (t = 0; t < 6; t++) {
+        sl_gui_tile_screen_t *sc;
+        open_tile(&app, t);
+        memset(fb_ref, 0xAA, sizeof(fb_ref));
+        memset(fb_be, 0xAA, sizeof(fb_be));
+        sl_gui_render_rgb(&app, fb_ref);
+        ctx.rgb = fb_be; ctx.fill_calls = 0; ctx.span_calls = 0;
+        be.ctx = &ctx; be.fill_rect = test_be_fill; be.blit_span = test_be_span;
+        sl_gui_render(&app, &be);
+        CHECK(memcmp(fb_ref, fb_be, SL_GUI_FB_SIZE) == 0, "backend matches rgb tile");
+        CHECK(ctx.fill_calls > 0, "backend fill calls");
+        sc = sl_gui_get_active_screen_mut(&app);
+        for (j = 0; j < sc->item_count; j++) {
+            sl_gui_app_t a2;
+            open_detail(&a2, t, j);
+            memset(fb_ref, 0xBB, sizeof(fb_ref));
+            memset(fb_be, 0xBB, sizeof(fb_be));
+            sl_gui_render_rgb(&a2, fb_ref);
+            ctx.rgb = fb_be; ctx.fill_calls = 0; ctx.span_calls = 0;
+            be.ctx = &ctx; be.fill_rect = test_be_fill; be.blit_span = test_be_span;
+            sl_gui_render(&a2, &be);
+            CHECK(memcmp(fb_ref, fb_be, SL_GUI_FB_SIZE) == 0, "backend matches rgb detail");
+        }
+    }
+}
+
 static void test_memory_report(void) {
     sl_gui_memory_report_t r = sl_gui_memory_report();
     printf("memory\n");
@@ -260,9 +308,12 @@ static void test_memory_report(void) {
     CHECK(r.framebuffer_rgb565 == 320u*240u*2u, "fb565");
     CHECK(r.font_bytes == 95u*7u, "font bytes");
     CHECK(r.icon_bytes == 6u*24u*4u, "icon bytes");
+    CHECK(r.render_scratch_bytes > 0, "render scratch");
+    CHECK(r.render_state_bytes == r.font_bytes + r.icon_bytes, "render state");
     printf("  sizeof(app)=%lu\n", (unsigned long)r.sizeof_app);
     printf("  fb_rgb888=%lu fb_rgb565=%lu\n", (unsigned long)r.framebuffer_rgb888, (unsigned long)r.framebuffer_rgb565);
     printf("  font=%lu icons=%lu\n", (unsigned long)r.font_bytes, (unsigned long)r.icon_bytes);
+    printf("  render_scratch=%lu render_state=%lu\n", (unsigned long)r.render_scratch_bytes, (unsigned long)r.render_state_bytes);
 }
 
 int main(void) {
@@ -275,6 +326,7 @@ int main(void) {
     test_capability_gating();
     test_terminology_and_help();
     test_render_bounds_and_determinism();
+    test_backend_no_framebuffer();
     test_memory_report();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
