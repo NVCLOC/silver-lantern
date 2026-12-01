@@ -41,11 +41,19 @@
  *   Live View / frame acquire / still RAW capture / exposure info: unproven on the 30D
  *            (PLATFORM_CONTRACT v0.2 S4.4, PROJECT_STATE.md).  The capability flags stay
  *            clear.  There are no acquire/capture functions in the table at all.
- *   storage  The updater context installs no filesystem, no CF driver and no A: device,
- *            and the ROM FIO path cannot run there (docs/CF_READONLY_ACCESS.md, R-23).
- *            has_cf reports the physical slot only; every file call returns
- *            SL_ERR_UNSUPPORTED, max_path_bytes is 0, and no file capability is set.
- *   seeking, sync, remove, rename: not used by the runtime and not proven here.
+ *   storage  Two contexts, one table.  With no filesystem service (the updater context)
+ *            every file call returns SL_ERR_UNSUPPORTED, max_path_bytes is 0, no file
+ *            capability is set, and storage_flags says SL_STORAGE_UPDATER_CONTEXT: that
+ *            context installs no filesystem, no CF driver and no A: device, and the ROM
+ *            FIO path cannot run there (docs/CF_READONLY_ACCESS.md, R-23).  With a
+ *            filesystem service and a card, the storage calls are served by sl_fio.h over
+ *            the evidenced normal-operation Canon FIO interface (sl_fio.c), scoped to an
+ *            SL-only directory; the runtime then loads profiles and config and writes
+ *            JPEGs.  The service is optional, so the same adapter still models the updater
+ *            context exactly.  Without a card nothing is mounted and the file capabilities
+ *            stay clear.
+ *   seeking, sync, rename: not used by the runtime and not proven here (SL_CAP_FILE_SYNC
+ *            stays clear: the evidenced interface has no sync wrapper).
  *
  * Lifecycle and ownership:
  *
@@ -54,7 +62,8 @@
  *   arenas       granted inside the service reserve; every grant is recorded and returned on
  *                arena_release.  sl_30d_shutdown refuses (SL_ERR_BUSY) while a grant is
  *                live, so a caller that forgets to shut the runtime down is told, not
- *                silently forgiven.
+ *                silently forgiven.  The same applies to open file handles: the adapter owns
+ *                each one until the caller closes it.
  *   display      one begin/end pair per present.  The view (context bounds, current
  *                window, live palette, generation) is valid only until display_end; the
  *                adapter keeps no pointer to it.  The service reports ownership before
@@ -76,6 +85,7 @@
 #include <stdint.h>
 
 #include "sl_contract.h"
+#include "sl_fio.h"
 
 /* Rear LCD, packed 4bpp.  GUI_CTX stride is the pixel stride; a row is stride/2 bytes. */
 #define SL_30D_LCD_W            320
@@ -133,6 +143,13 @@ typedef struct {
      * has_cf, and says nothing about filesystem or write access (v0.2 S4.2). */
     int (*card_present)(void *ctx);
 
+    /* Optional normal-operation filesystem: the evidenced Canon FIO interface, copied into
+     * the adapter at init.  A zeroed table means the context has none (the updater), and
+     * storage stays disabled.  With a card present the adapter maps the contract's file
+     * calls onto it through sl_fio.h; without a card nothing is mounted and the file
+     * capabilities stay clear. */
+    sl_fio_services_t fio;
+
     /* One line of diagnostics; the service labels its own output. */
     void (*log)(void *ctx, const char *msg);
 } sl_30d_services_t;
@@ -152,6 +169,8 @@ typedef struct {
 
     /* state */
     int running;
+    int has_fs;                    /* 1 = a mounted CF filesystem is being served */
+    sl_fio_t fs;                   /* file adapter state when has_fs */
     sl_30d_grant_t grants[SL_30D_MAX_GRANTS];
     size_t used, high_water;
     int grants_live;
@@ -168,9 +187,11 @@ typedef struct {
 /* Prepare the adapter over a service table.  `a` must be zero-initialised before the first
  * call.  Returns SL_ERR_INVALID_ARG for NULL or an incomplete table (display_begin/end,
  * input_pop, card_present and log are required; the reserve pair may be absent, which
- * reports no memory), SL_ERR_BUSY if already running.  No grant is made here.  The card
- * service is asked once, at init.  Reservations are 8-byte aligned; an unaligned service
- * base is trimmed, never over-reported. */
+ * reports no memory; the filesystem service may be absent, which means storage disabled),
+ * SL_ERR_BUSY if already running, or the file adapter's error if the filesystem service is
+ * present, a card is in the slot, and sl_fio_init rejects it.  No grant is made here.  The
+ * card service is asked once, at init.  Reservations are 8-byte aligned; an unaligned
+ * service base is trimmed, never over-reported. */
 sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc);
 
 /* The Platform Contract v0.2 table backed by this adapter.  Before init or after

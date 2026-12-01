@@ -1073,9 +1073,11 @@ GUI context lifetime unproven), R-23 (no storage), R-17 (MENU code unknown).
 
 ## Coexistence with Canon's 30D tasks (2026-12-01): architecture and lifecycle emulation
 
-Method and scope: untime/sl_coexist.[ch] implements the guest policy of
+Method and scope: 
+untime/sl_coexist.[ch] implements the guest policy of
 docs/COEXISTENCE_ARCHITECTURE.md over the portable runtime;
-untime/test_coexist.c runs that policy next to a model of Canon's task set in a 1 ms
+
+untime/test_coexist.c runs that policy next to a model of Canon's task set in a 1 ms
 priority-preemptive scheduler; 	ools/coexist_check.py re-derives every constant from Canon's
 1.0.6 MAIN_FIRMWARE. No camera access, no firmware change, no deployment, no write of any
 kind. Everything below is [RE], [SRC], [HOST] and, for the ARM run, [EMU].
@@ -1092,7 +1094,8 @@ kind. Everything below is [RE], [SRC], [HOST] and, for the ARM run, [EMU].
 | The lifecycle visits the expected states and settings survive a session | V8: 10-state trace equal to the expected list; SLCFG.A written, SLCFG.B (the live slot) untouched | [SRC] [HOST] |
 | The same lifecycle test passes built for the target | make coexist-arm-run: armv5te soft-float, 26/26 checks, identical trace, under qemu-arm | [EMU] |
 
-Commands (WSL, untime/):
+Commands (WSL, 
+untime/):
 
 - make coexist: 26 passed, 0 failed.
 - make coexist-arm-run: 26 passed, 0 failed under qemu-arm -cpu arm926.
@@ -1176,6 +1179,64 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 
 Open: R-28 (no granted region; Canon heap occupancy unmeasured), R-24 (no loader context; RAM,
 code and stack unmeasured on hardware), R-16 (stack depth).
+
+## CF filesystem adapter for normal-operation Canon FIO (2026-12-01): offline
+
+Method and scope: `runtime/sl_fio.c` implements the v0.2 file calls over the Canon FIO wrapper
+shape that exists in the 30D main firmware (`[RE]`, `docs/CF_READONLY_ACCESS.md` S2.1) and is
+wired into `runtime/sl_30d.c` as an optional service (absent = the updater context, storage
+still disabled). `runtime/sl_cf_emu.c` is the emulated CF volume used as the service body.
+Design, per-fact sources and open questions: `docs/PLATFORM_ADAPTER_CF.md`, `RESEARCH.md` S4g.
+No camera access, no firmware change, no deployment, no card write. Everything below is
+`[RE]`, `[SRC]` or `[HOST]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The contract file calls map onto the eight evidenced FIO wrappers, with a 32-bit positional read implemented as lseek + read + lseek-back and no invented sync | `runtime/test_cf` file-adapter sections; `file_sync` returns `SL_ERR_UNSUPPORTED` and `SL_CAP_FILE_SYNC` stays clear | `[RE]` `[SRC]` `[HOST]` |
+| An SL name can never address a Canon card file: names are flat, `/` `\` `:` and a leading `.` are refused before the service call, a bare `A:/` root is refused at init, and SL names map under `A:/SL/` | scope test: a Canon file at `A:/IMG_0001.JPG` is invisible to SL, traversal attempts are `SL_ERR_INVALID_ARG` with zero service calls, and SL create/remove leave the Canon bytes unchanged; mutants "SL prefix dropped" and "leading-dot name accepted" rejected | `[SRC]` `[HOST]` |
+| Handles are owned: one Canon fd per SL handle, close releases, a second close is invalid, the handle budget refuses with `SL_ERR_BUSY`, and shutdown refuses while a handle is live | handle/ownership tests and the 30D shutdown check; mutants "close does not release", "shutdown ignores live handles" and "30D shutdown ignores open files" rejected | `[SRC]` `[HOST]` |
+| Read/write are bounded to 4 KB per call with short reads/writes legal; read_at preserves the sequential position and refuses offsets beyond 32 bits before any seek | big-file read loop, short-write loop, read_at at 0/5000/4090/EOF/past EOF, position checks after success and after a failed read; mutants "per-call bound dropped", "read_at leaves the position moved", "read_at ignores its offset" rejected | `[SRC]` `[HOST]` |
+| Errors are deterministic: missing file, full card, media failure mid-write, bad block and card removal each return the contract status, and a partial write reports the bytes that landed | error tests; mutants "service errors reported as success", "failed write hides the landed bytes" and "exists reports every name present" rejected | `[SRC]` `[HOST]` |
+| Capability reporting is exact: file read/write/seek/read-at, `FS_MOUNTED`, `FIO_AVAILABLE`, `WRITE_SAFE`, `max_path_bytes = 32` with a mounted card; no file capability and `storage_flags = 0` with no card; the updater context still says `UPDATER_CONTEXT` and makes no call | `test_cf` adapter section; mutants "filesystem claimed without a mounted card", "filesystem mounted with no card", "updater context reported with a filesystem" and "sync advertised" rejected | `[SRC]` `[HOST]` |
+| Configuration persistence works through the card with the dual-slot protocol: first save, reload and GUI reflection, torn write in the non-live slot, and the newer sequence winning | config section: `SLCFG.A` parsed and checked, a 10-byte `SLCFG.B` left by a failed write, the old slot still loaded, then `SLCFG.B` sequence 2 loaded | `[SRC]` `[HOST]` |
+| Develop jobs run over the card and never overwrite: PPM input, profile from the card, JPEG output, partial-output removal on I/O failure, missing input reported | develop section; `SL_ERR_EXISTS` on a second write to the same output | `[SRC]` `[HOST]` |
+| Genuine 30D RAW decoding reads through the card in 4 KB windows, row 0 equals the engine's stdio pipeline, and positional reads do not disturb decoding | `SL_TEST_CR2=<private 30D CR2>`: probe, arena, rows 0-7, row-0 equality, `max_chunk <= 4096`, continued decode after a `file_read_at` | `[RE]` `[SRC]` `[HOST]` |
+
+Commands (WSL, `runtime/`, from a clean export of the tree):
+
+- `make test`: `test_runtime` 224, `test_30d` 188, `test_cf` 272 passed, 0 failed.
+- `SL_TEST_CR2=<30D .CR2> ./build/host/test_cf`: 297 passed, 0 failed (25 extra RAW checks).
+- `make controls`: 11/11 runtime mutants, 12/12 30D adapter mutants and 18/18 file-adapter
+  mutants rejected.
+- `make arm`: armv5te soft-float; stack gate OK (worst frame 920 B; `sl_fio.c` worst frame
+  80 B), libc gate OK (`sl_fio.o` needs only `memcpy`/`memset`/`strlen`/`sl_*`);
+  `libslruntime.a` text 108310, data 4, bss 5136; `runtime_demo.elf` text 156236, data 2016,
+  bss 237924.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+  Hashes from the clean export: `build/host/test_cf` `d7d0a9bc...57e5c7`;
+  `build/arm/libslruntime.a` `3d73c9d4...81a10d`; `build/arm/sl_fio.o` `762d7986...12c1adf`;
+  `build/arm/runtime_demo.elf` `a3a88940...047b6c`; sources `sl_fio.c` `82260234...c9f1be0`,
+  `sl_fio.h` `ec3cb324...f86f`, `sl_cf_emu.c` `5731e5f8...9f59a`, `sl_cf_emu.h`
+  `41411b3d...afafc`, `sl_30d.c` `2c1f3f8c...999a1`, `sl_30d.h` `dae3ec1f...7c847`,
+  `test_cf.c` `ac148898...46e05`, `controls_cf.sh` `7ccc0fe8...58fec5`.
+- The RAW check used private fixture `IMG_8676.CR2` (git-ignored); tests pass without it.
+
+### Self-review: CF adapter (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** FIO call shape, return conventions, `A:/` paths and the no-lock rule are 30D 1.0.6 `[RE]`; the updater's missing filesystem stays `[RE]`. No family inference. |
+| 2 | Identities and addresses traced | **Pass.** No new address; the wrappers are those in `RESEARCH.md` S4b'/S4g and `docs/CF_READONLY_ACCESS.md`. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No throughput claim; 4 KB per call and 32-bit offsets are documented design limits, and the emulated card's speed is not presented as a measurement. |
+| 5 | Reversibility / brick safety | **Pass.** Host only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real runtime, GUI, config, profile, JPEG and RAW decoder over an emulated card and a modelled service status; the card and the status channel are labelled, so no tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-23 (no normal-operation SL context; the updater still has no filesystem), R-30 (the
+service status derivation, the `A:/SL/` root provisioning, catFs case/length rules and
+Canon-side locking are untraced), R-24 (a full RAW job still exceeds the unmeasured RAM
+budget).
 
 ## Normal-operation GUI services (2026-12-01)
 

@@ -61,11 +61,23 @@ R-28.
   build under qemu-arm gives the same JPEGs as the host.
 - Everything runs on simulated platform services only. An offline EOS 30D adapter
   (`runtime/sl_30d.c`, `docs/PLATFORM_ADAPTER_30D.md`) now implements the v0.2 table over
-  emulated display, input and memory services and explicitly disables storage, Live View,
-  RAW capture and exposure. 188 adapter checks, 12/12 adapter controls, `[HOST]` only; no
+  emulated display, input and memory services (storage stays disabled in the updater context;
+  the optional normal-operation file path is described below) and explicitly disables Live
+  View, RAW capture and exposure. 188 adapter checks, 12/12 adapter controls, `[HOST]` only; no
   camera adapter has run on hardware.
 
 Details: `VERIFICATION.md`, "One portable runtime".
+
+**2026-12-01, CF file adapter over the evidenced FIO interface `[SRC]` `[HOST]`:** `runtime/sl_fio.c`
+implements the v0.2 file calls over the normal-operation Canon FIO shape and is wired into the
+30D adapter as an optional service; `runtime/sl_cf_emu.c` is the emulated CF volume used as
+the offline body. It scopes SL names under an SL-only root, owns handles, bounds I/O to 4 KB,
+preserves the position across read_at and maps errors to the contract statuses. With a mounted
+card the runtime loads profiles and configuration from the card, saves settings through the
+dual-slot protocol and writes JPEGs; genuine CR2 rows decode through the card in 4 KB windows.
+272 adapter checks, 18/18 file-adapter controls. No normal-operation SL context exists (R-23),
+and the service-status derivation, `A:/SL/` provisioning and Canon-side locking are untraced
+(R-28). Details: `VERIFICATION.md`, "CF filesystem adapter", and `docs/PLATFORM_ADAPTER_CF.md`.
 
 **2026-12-01, emulated GUI coexistence `[SRC]` `[HOST]`:** `gui/sl_gui_coexist.c`
 arbitrates one display owner between a stand-in stock menu/shooting state and the portable

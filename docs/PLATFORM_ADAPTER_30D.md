@@ -2,7 +2,8 @@
 
 **Status:** `[SRC]` `[HOST]` only. No camera execution, no firmware change, no deployment.
 **Date:** 2026-12-01
-**Code:** `runtime/sl_30d.c`, `runtime/sl_30d_emu.c`, `runtime/test_30d.c`
+**Code:** `runtime/sl_30d.c`, `runtime/sl_30d_emu.c`, `runtime/test_30d.c`,
+`runtime/sl_fio.c`, `runtime/sl_cf_emu.c`, `runtime/test_cf.c`
 **Related:** `docs/handover/PLATFORM_CONTRACT_V2.md`, `runtime/README.md`,
 `docs/handover/NATIVE_DISPLAY.md`, `docs/SL_INPUT.md`, `docs/CF_READONLY_ACCESS.md`,
 `docs/PLATFORM_RESOURCE_BUDGET.md`
@@ -20,10 +21,12 @@ The adapter is deliberately separated from the body it runs on:
 
 | Layer | File | Role |
 |---|---|---|
-| Adapter | `sl_30d.c` / `sl_30d.h` | Maps v0.2 calls onto five camera services; owns capability reporting and arena bookkeeping. Portable C, no file I/O, no allocator. |
-| Services | `sl_30d_services_t` | Normal-operation draw callback (window, bounds, live palette), MPU key queue, static RAM reserve, CF presence, log. |
-| Emulated body | `sl_30d_emu.c` / `sl_30d_emu.h` | Offline implementation of those services: packed 4bpp LCD, current window, 16-entry live palette, per-row ownership loss, stock redraw, key queue, 64 KB reserve, card flag. Host only. |
-| Tests | `test_30d.c` | Initialisation, shutdown, resource ownership, capability exactness, display/input/memory/storage behaviour, runtime integration. |
+| Adapter | `sl_30d.c` / `sl_30d.h` | Maps v0.2 calls onto camera services; owns capability reporting, arena bookkeeping and (when supplied) the file adapter. Portable C, no file I/O, no allocator. |
+| Services | `sl_30d_services_t` | Normal-operation draw callback (window, bounds, live palette), MPU key queue, static RAM reserve, CF presence, optional normal-operation filesystem, log. |
+| File adapter | `sl_fio.c` / `sl_fio.h` | Platform Contract file calls over the evidenced Canon FIO wrappers, used when the service supplies a mounted filesystem. See `docs/PLATFORM_ADAPTER_CF.md`. |
+| Emulated body | `sl_30d_emu.c` / `sl_30d_emu.h` | Offline implementation of the services: packed 4bpp LCD, current window, 16-entry live palette, per-row ownership loss, stock redraw, key queue, 64 KB reserve, card flag. Host only. |
+| Emulated card | `sl_cf_emu.c` / `sl_cf_emu.h` | Offline CF volume behind the optional filesystem service: blocks, block chains, absolute paths, fault injection. Host only. |
+| Tests | `test_30d.c`, `test_cf.c` | Initialisation, shutdown, resource ownership, capability exactness, display/input/memory/storage behaviour, runtime integration, file scope and persistence. |
 
 The same `sl_30d.c` is what a camera-side service implementation would link against; only
 the body changes. Nothing about a host pass is camera evidence.
@@ -38,7 +41,8 @@ the body changes. Nothing about a host pass is camera evidence.
 | The flasher's MPU dispatcher passes every class `0xA0..0xBF` to one key callback; Canon's relay handles `0xA9`/`0xAA` (dials, signed detent count) and `0xA6` (SET) | `[RE]` `[EMU]` | `docs/SL_INPUT.md` §1, §3; `RESEARCH.md` §4a | `input_pop` + `payload/text/sl_input.c` decode |
 | Rear Quick Control Dial = `0xAA`, CW `01` = DOWN / CCW `FF` = UP; SET = `0xA6`; Main Dial and MENU send nothing in this context | `[EXEC]` `[FEAT]` on the 30D (2026-11-30) | `docs/SL_INPUT.md` §6, §11 | advertised logical events: UP, DOWN, SET only |
 | MENU's code is unknown and unassigned (`SL_KEY_MENU = -1`) | `[RE]` (negative) | `docs/SL_INPUT.md` §1, R-17 | MENU is not advertised and BACK is dropped |
-| The updater context has no filesystem: only the tty driver, `/null` and `/tyCo/0`; no catFs/ATA/FSU code, no CF controller constant; main-firmware `FIO_*` globals overlap the flasher `.bss` | `[RE]` | `docs/CF_READONLY_ACCESS.md`, `RESEARCH.md` §4b' | every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, `max_path_bytes = 0` |
+| The updater context has no filesystem: only the tty driver, `/null` and `/tyCo/0`; no catFs/ATA/FSU code, no CF controller constant; main-firmware `FIO_*` globals overlap the flasher `.bss` | `[RE]` | `docs/CF_READONLY_ACCESS.md`, `RESEARCH.md` §4b' | without a filesystem service: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, `max_path_bytes = 0` |
+| Normal-operation main firmware has Canon `FIO_*` wrappers over ioLib and `catFs`, with `A:/` paths | `[RE]` | `docs/CF_READONLY_ACCESS.md` §2.1, `RESEARCH.md` §4i | the optional `sl_fio` service; file capabilities and `SL_STORAGE_FS_MOUNTED`/`FIO_AVAILABLE` only when it is supplied **and** a card is present |
 | The CF slot is physically present (Type I/II) | `[DOC]` | `HARDWARE_MAP.md` §1 | `has_cf`, from one presence probe at init |
 | No granted range exists in normal operation; the 8 KB `[0x17E000,0x180000)` reserve is a retired warm-restart pool patch; Canon's 6 MB heap is live and its free capacity is unmeasured | `[RE]` | `docs/MEMORY_ARCHITECTURE.md`, `runtime/sl_30d_memmap.h` | the adapter grants only what its service supplies and reports that number; with no grant it reports 0 bytes (R-24, R-28) |
 | Sensor nominal 3504×2336 | `[DOC]` | `HARDWARE_MAP.md` §1 | `raw_width/raw_height` (nominal; not a readout claim) |
@@ -54,6 +58,7 @@ flasher code; the input facts are 30D hardware runs.
 | Display | 320×240, accepts `SL_FMT_RGB888` only, partial present. Each present enters one normal-operation draw callback, clips the rectangle to the window ∩ context ∩ LCD, maps RGB888 to the nearest live-palette entry, and re-checks ownership before every row. Rejects wrong format (`SL_ERR_UNSUPPORTED`), bad stride/context/frame or a rect outside the context (`SL_ERR_INVALID_ARG`), no draw context or mid-frame loss (`SL_ERR_BUSY`). A rect fully outside the window is accepted and draws nothing. Never leaves the GUI lock held and keeps no pointer between frames. |
 | Input | Non-blocking. Raw MPU messages are decoded by the hardware-tested `sl_input_key()`. Logical UP/DOWN/SET only; `SL_INPUT_NONE` with `SL_OK` when nothing is pending. Timestamps are 0 and `tick_ms_resolution` is 0 (no timing service claimed). |
 | Memory | Arenas granted inside the service reserve, 8-byte aligned, first-fit over the **whole** candidate range (a hole smaller than the request is skipped, never overlapped), recorded per grant and returned on release. `ram_budget_bytes`/`largest_block` = the reserve size; `SL_ALLOC_STATIC_ARENA`; with no reserve, `SL_ALLOC_NONE`/0. |
+| Storage (normal operation) | When the service supplies a mounted filesystem, all eight contract file calls go to `sl_fio.h`: SL names map into an SL-only root below `A:/`, handles are owned, reads/writes are bounded to 4 KB, read_at preserves the position, and no sync is claimed. See `docs/PLATFORM_ADAPTER_CF.md`. |
 | Logging | Forwarded to the service log, which labels its own output. |
 
 ## 4. Explicitly disabled
@@ -64,7 +69,8 @@ flasher code; the input facts are 30D hardware runs.
 | Full-field preview / preview fps | `has_full_field_preview = 0`, `max_preview_fps = 0` | — |
 | Still RAW capture | `SL_CAP_RAW_CAPTURE` clear | — |
 | Exposure information | `SL_CAP_EXPOSURE_INFO` clear | — |
-| Storage read/write/seek/read-at/sync | `SL_CAP_FILE_*` all clear, `max_path_bytes = 0` | All eight file entry points return `SL_ERR_UNSUPPORTED` and make no service call; `storage_flags` is `SL_STORAGE_UPDATER_CONTEXT` only (no mounted FS, FIO, write-safe or atomic-rename claim) |
+| Storage read/write/seek/read-at/sync | without a filesystem service: `SL_CAP_FILE_*` all clear, `max_path_bytes = 0` | All eight file entry points return `SL_ERR_UNSUPPORTED` and make no service call; `storage_flags` is `SL_STORAGE_UPDATER_CONTEXT` only. With the service but no card, `storage_flags` is 0 and the same refusal applies. |
+| Sync and atomic rename | `SL_CAP_FILE_SYNC` and `SL_STORAGE_ATOMIC_RENAME` always clear | The evidenced FIO interface has no sync or rename wrapper; the runtime's dual-slot config protocol is used instead. |
 | Timing | `SL_CAP_TIMING` clear | No tick/msleep service; the adapter does not invent one |
 | MENU / LEFT / RIGHT / PLAY / DELETE / shutter events | Absent from `input_flags` | Codes other than the dials and SET decode to nothing |
 | Native LCD pixel format | Not advertised (`SL_FMT_NATIVE_LCD` unset) | The adapter takes RGB888 and does the packing itself |
@@ -74,15 +80,17 @@ Unknown capability is treated as unavailable, per v0.2 §4.3.
 ## 5. Lifecycle and ownership
 
 - `sl_30d_init` validates the service table (display begin/end/owned, input pop, card
-  presence and log are required; the reserve pair may be absent, which means no memory),
-  asks the card service **once**, and records the reserve. A failure retains nothing.
+  presence and log are required; the reserve pair may be absent, which means no memory; the
+  filesystem service may be absent, which means storage disabled), asks the card service
+  **once**, records the reserve, and, if a filesystem service is supplied and a card is
+  present, initialises `sl_fio`. A failure retains nothing.
 - `sl_30d_platform` returns the full v0.2 table. Before init and after shutdown every service
   call returns `SL_ERR_UNSUPPORTED` and the capability set is empty.
 - Arena grants are first-fit in the reserve. `arena_release` only releases a grant whose base
   matches; unknown or already-released arenas are ignored, never double-counted.
-- `sl_30d_shutdown` returns `SL_ERR_BUSY` while a grant is live, so a caller that forgot
-  `sl_rt_shutdown` is told rather than silently forgiven. It is idempotent, and a second
-  call after success returns `SL_OK`.
+- `sl_30d_shutdown` returns `SL_ERR_BUSY` while a grant is live or a file handle is open, so a
+  caller that forgot `sl_rt_shutdown` or `file_close` is told rather than silently forgiven.
+  It is idempotent, and a second call after success returns `SL_OK`.
 - A display present always pairs `display_begin` with `display_end`, including on the
   stride-mismatch and mid-frame-loss paths. Ownership is Canon's: the adapter draws only in
   the callback's window, never restores stock pixels itself, and leaves a partial frame to
@@ -93,9 +101,9 @@ Unknown capability is treated as unavailable, per v0.2 §4.3.
 Commands (WSL, from `runtime/`):
 
 ```
-make test        # test_runtime 224 + test_30d 234 checks
-make controls    # 11 runtime mutants + 15 adapter mutants, all rejected
-make arm         # armv5te: adapter object compiled too; stack and libc gates pass
+make test        # test_runtime + test_30d + test_cf checks (counts in VERIFICATION.md)
+make controls    # runtime + 30D adapter + file adapter mutants, all rejected
+make arm         # armv5te: adapter and file adapter objects compiled; stack and libc gates pass
 ```
 
 `test_30d` covers, with positive cases and controls:
@@ -124,6 +132,8 @@ make arm         # armv5te: adapter object compiled too; stack and libc gates pa
   base, `SL_ERR_BUSY` on shutdown with a live grant, and no-reserve behaviour;
 - storage: all eight entry points return `SL_ERR_UNSUPPORTED`, no file calls, and the card
   service is probed only once;
+- the file adapter over the emulated card: scope, ownership, bounds, error mapping and config
+  persistence (`test_cf`, `docs/PLATFORM_ADAPTER_CF.md`);
 - the runtime over the adapter: session arena accounting, GUI redraw into the emulated LCD
   compared against an independently packed golden, input driving the GUI, develop refused
   with no file/card access, config-save refusal, a too-small reserve and no reserve
@@ -172,5 +182,9 @@ uniform palette and forced chroma).
   64 KB is a labelled test reserve, not a camera budget: the runtime's measured peak is
   205,120 B at the 3596-sample CR2 width (430,224 B at the largest accepted image), so the
   emulated reserve cannot host one (`docs/MEMORY_ARCHITECTURE.md` §5, R-28).
-- **Storage.** Still none in any SL context (R-23). The runtime therefore runs
-  configuration-free and refuses develop jobs.
+- **Storage.** Still none in a proven SL context (R-23). The adapter serves the
+  normal-operation FIO interface when a service supplies it, but no SL context runs alongside
+  the main firmware, and the updater has no filesystem. The runtime therefore runs
+  configuration-free and refuses develop jobs in the updater context; over the emulated card it
+  persists configuration and develops PPM/CR2 (`docs/PLATFORM_ADAPTER_CF.md`). The service's
+  error status derivation and the `A:/SL/` root provisioning are untraced (R-30).

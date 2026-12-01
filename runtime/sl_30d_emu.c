@@ -102,6 +102,7 @@ void sl_30d_emu_init(sl_30d_emu_t *e) {
 
 sl_30d_services_t sl_30d_emu_services(sl_30d_emu_t *e) {
     sl_30d_services_t s;
+    memset(&s, 0, sizeof(s));
     s.ctx = e;
     s.display_begin = emu_display_begin;
     s.display_end = emu_display_end;
