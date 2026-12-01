@@ -95,6 +95,18 @@ probe: $(HOST)/resource_probe
 
 normal-input: $(HOST)/test_input_30d
 	./$(HOST)/test_input_30d
+
+# Normal-operation lifecycle conformance: the 30D adapter (normal services, mounted emulated
+# card), the real policy and the real runtime; event ordering, hidden idle, preemption inside
+# sl_rt_init, resource ownership and synchronous termination.
+$(HOST)/test_lifecycle: test_lifecycle.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(filter %.c %.o,$^) -lm
+
+lifecycle: $(HOST)/test_lifecycle
+	./$(HOST)/test_lifecycle
+
+lifecycle-controls: $(HOST)/test_lifecycle
+	bash controls_lifecycle.sh
 # Offline embedded alpha integration target lives in arm_alpha/ (one authoritative build);
 # runtime/Makefile keeps the unit tests and the ARM demo that share these objects.
 
@@ -134,21 +146,25 @@ interleave-controls: $(IL)/test_cx_interleave
 interleave-repro:
 	bash repro_4b97028.sh
 
-test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d $(HOST)/test_integrated
+test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
+      $(HOST)/test_integrated $(HOST)/test_lifecycle
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
 	./$(HOST)/test_cf
 	./$(HOST)/test_input_30d
 	./$(HOST)/test_integrated
+	./$(HOST)/test_lifecycle
 
 integrated: $(HOST)/test_integrated
 	./$(HOST)/test_integrated
 
-controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d $(HOST)/test_integrated
+controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
+          $(HOST)/test_integrated $(HOST)/test_lifecycle
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh
 	bash controls_integrated.sh
+	bash controls_lifecycle.sh
 
 # ---- ARM (the DIGIC II toolchain flags used across the repo) ----
 ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter \
@@ -165,6 +181,7 @@ $(HOST)/test_30d: sl_30d.h sl_30d_emu.h sl_fio.h sl_store.h
 $(HOST)/test_cf: sl_30d.h sl_30d_emu.h sl_cf_emu.h sl_fio.h sl_store.h
 # Order-only: headers must exist but are not link inputs ($^ stays object files).
 $(HOST)/test_integrated: | $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h sl_30d.h sl_coexist.h
+$(HOST)/test_lifecycle: | sl_30d.h sl_30d_emu.h sl_cf_emu.h sl_coexist.h $(GUI)/sl_gui_display.h
 
 $(ARM)/%.o: %.c | $(ARM)
 	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -208,4 +225,5 @@ clean:
 	rm -rf build
 
 .PHONY: all test integrated controls demo arm arm-run coexist coexist-controls coexist-arm-run \
-        interleave interleave-opt interleave-controls interleave-repro probe clean
+        interleave interleave-opt interleave-controls interleave-repro probe \
+        lifecycle lifecycle-controls clean

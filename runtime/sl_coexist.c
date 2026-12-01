@@ -56,6 +56,15 @@ static void fw_caps(void *c, SlCapabilitySet *o) {
                           SL_STORAGE_EXCLUSIVE_CREATE | SL_STORAGE_DURABLE_SYNC |
                           SL_STORAGE_ATOMIC_RENAME);
     o->max_path_bytes = 0;
+    /* Capture-side services are unproven on the 30D (Live View, full-field preview, frame
+     * acquire, RAW capture, exposure info: PROJECT_STATE.md Phase 1/4). A base that claims
+     * them cannot make SL use them: the guest gate clears the flags and the dimensions, so
+     * the runtime sees a display-only, storage-free platform. */
+    o->flags &= ~(SL_CAP_FRAME_ACQUIRE | SL_CAP_RAW_CAPTURE | SL_CAP_EXPOSURE_INFO);
+    o->has_live_view = 0;
+    o->has_full_field_preview = 0;
+    o->max_preview_fps = 0;
+    o->raw_width = o->raw_height = 0;
 }
 static sl_status_t fw_arena_init(void *c, SlArena *a, size_t n, SlAllocClass k) {
     if (CX(c)->power_off) return SL_ERR_BUSY;
@@ -181,13 +190,16 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
     cx->revoke_epoch++;                                /* invalidates an in-flight row */
     switch (ev) {
     case SL_CX_EV_CANON_READY:
+        /* Latched: a capture that ended before this signal must not leave SL believing Canon
+         * is up (R1.1: no platform call before start-up completed). */
+        cx->canon_ready = 1;
         if (s == SL_CX_WAIT_CANON) {
             cx->state = cx->shooting ? SL_CX_YIELD : SL_CX_BACKGROUND;
             cx_set_owner(cx, 0);
         }
         break;
     case SL_CX_EV_TOGGLE:
-        if (s == SL_CX_BACKGROUND && !cx->shooting && !cx->power_off) {
+        if (s == SL_CX_BACKGROUND && cx->canon_ready && !cx->shooting && !cx->power_off) {
             cx->state = SL_CX_FOREGROUND;
             cx_set_owner(cx, 1);
         } else if (s == SL_CX_FOREGROUND) {
@@ -203,13 +215,15 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
         break;
     case SL_CX_EV_SHOOT_BEGIN:
         cx->shooting = 1;
-        if (s == SL_CX_BACKGROUND || s == SL_CX_FOREGROUND || s == SL_CX_WAIT_CANON)
-            cx->state = SL_CX_YIELD;
+        cx->state = SL_CX_YIELD;                 /* from any live state, including WAIT_CANON */
         cx_set_owner(cx, 0);                     /* photography first, always */
         break;
     case SL_CX_EV_SHOOT_END:
         cx->shooting = 0;
-        if (s == SL_CX_YIELD && !cx->power_off) cx->state = SL_CX_BACKGROUND;
+        /* Before readiness a finished shot returns to WAIT_CANON: it is not evidence that
+         * Canon's start-up finished. */
+        if (s == SL_CX_YIELD && !cx->power_off)
+            cx->state = cx->canon_ready ? SL_CX_BACKGROUND : SL_CX_WAIT_CANON;
         cx_set_owner(cx, 0);                     /* Canon keeps the LCD */
         break;
     case SL_CX_EV_POWER_OFF:
@@ -320,6 +334,10 @@ static int cx_step_owned(sl_cx_t *cx) {
             return SL_CX_IDLE_PERIOD_MS;
         }
         cx->sessions++;
+        /* Canon can preempt inside sl_rt_init (the session arena grant, a config read): it may
+         * have yielded the screen, started a capture or cut the power. Do not step a runtime
+         * that Canon now outranks; the next pass releases the session (SL-015). */
+        if (!cx_foreground(cx)) return SL_CX_IDLE_PERIOD_MS;
     }
     CX_SEAM(cx, SL_CX_SEAM_STEP);
     if ((st = sl_rt_step(&cx->rt)) != SL_OK) {

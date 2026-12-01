@@ -2354,6 +2354,7 @@ integration point), R-45 (a retained failed close can leak a bounded fd and bloc
 R-46 (no evidenced create-if-absent in the FIO shape, so a camera build refuses outputs), R-47
 (no sync, so durability is unproven), plus R-29 (no file/card interlock: concurrent storage is
 still withheld) and R-30 (status derivation untraced).
+
 ## Coexistence preemption inside a step: SL-015..SL-018 (2026-12-01, fix/runtime-lifetime-sl015-018-4b97): offline
 
 Base 4b97028. Status `[SRC]` `[HOST]` (`[EMU]` for the unchanged qemu coexist run). No camera, card or flash was
@@ -2697,3 +2698,89 @@ longer existed. No product source and no freestanding source changed.
 The alpha ELF hash recorded in `docs/ARM_ALPHA.md` §2 is the `6728c57` build; rebuilding from
 this branch's harness source gives a different ELF hash because the harness object is part of
 the image, while the generated photographic and LCD artifacts remain the recorded hashes.
+
+## Normal-operation lifecycle (2026-12-01, `runtime/normal-lifecycle-a1c7`): offline
+
+Base `47bde7f` (audit branch with the SL-015-SL-018 lifetime corrections and the SL-026-SL-033
+storage corrections). Completes the normal-operation lifecycle on the existing policy
+(`runtime/sl_coexist.c`) and runtime (`runtime/sl_runtime.c`) over the normal-operation 30D
+adapter (`runtime/sl_30d.c`). No camera, card, flash or NVRAM access; no deployment. Every
+result is `[SRC]`/`[HOST]`.
+
+### Defects found and fixed
+
+Two ordering defects were reproduced before the fix with a scratch build against the base
+policy; the regression checks are now `runtime/test_lifecycle.c` L2/L5:
+
+| Defect | Observation at `47bde7f` |
+|---|---|
+| Readiness inferred from a shot | `SHOOT_BEGIN` -> `SHOOT_END` before `CANON_READY` left the policy in `BACKGROUND` (not `WAIT_CANON`). A following `TOGGLE` opened `FOREGROUND` and the next `sl_cx_iterate` ran `sl_rt_init` (contract, capability and arena platform calls) before Canon's start-up was known complete, violating R1.1. |
+| Preemption inside `sl_rt_init` | A `SHOOT_BEGIN`, `CANON_GUI` or synchronous `POWER_OFF` delivered from the session arena grant set `YIELD`/`BACKGROUND`/`STOPPED`, but the resumed `cx_iterate` went on to `sl_rt_step`: a runtime step while Canon shoots, after a display revocation, or after power-off. |
+
+| Fix | Behaviour |
+|---|---|
+| Latched readiness | `sl_cx_t.canon_ready` is set only by `SL_CX_EV_CANON_READY`; `TOGGLE` requires it; `SHOOT_END` before readiness returns to `WAIT_CANON`; `CANON_READY` during a shot keeps `YIELD`. |
+| Post-init re-check | After `sl_rt_init`, a pass whose state is no longer `FOREGROUND`, or that is shooting or powering off, does not call `sl_rt_step`, draws nothing, and lets the next pass release the session (SL-015). |
+| Capture services withheld | The guest capability gate clears `SL_CAP_FRAME_ACQUIRE`, `SL_CAP_RAW_CAPTURE`, `SL_CAP_EXPOSURE_INFO`, live view/full-field preview, preview fps and RAW dimensions, in addition to every file bit and storage property. |
+
+### `runtime/test_lifecycle.c` (normal-operation adapter, real policy and runtime)
+
+Host: `cc` 13.3.0. **84 checks, 0 failing**, and `make lifecycle-controls` rejects **6/6**
+mutants: readiness latch removed, post-init re-check removed, capture services not withheld,
+session held while hidden, power-off keeps the display, hidden shutter opens a session.
+The test links the 30D adapter over the emulated LCD/keys/reserve plus the emulated CF volume
+(a mounted card below the withholding policy), the real `sl_coexist.c` and `sl_runtime.c`.
+
+| Gate | Result |
+|---|---|
+| L1 capability gate | 30D base reports display/input and a mounted card; the policy reports no file bit, no storage property, no capture/frame/exposure flag, zero live view/fps/RAW size; a hostile base claiming all of them is stripped; four direct file calls return `SL_ERR_UNSUPPORTED` with zero card calls. |
+| L2 event order | Pre-ready iterate makes no platform call; a pre-ready shot returns to `WAIT_CANON` and a toggle is refused; readiness during a shot stays `YIELD`; duplicate `READY`/`SHOOT_END`, a hidden shutter key and a duplicate `CANON_GUI` change nothing that matters; a stray `SHOOT_END` while open reconciles to `BACKGROUND` and releases on the next pass. |
+| L3 hidden idle | 50 `BACKGROUND` steps: zero base platform calls, no arena, no draw, no authority transition. |
+| L4 resource ownership | 32 open/step/exit cycles: one session arena (constant `session_bytes` and high-water), zero grants/handles/lock depth after each exit, exactly two display transitions per visit, no faults; a develop job with a mounted card is refused with zero card calls. |
+| L5 init preemption | `SHOOT_BEGIN`/`CANON_GUI`/`POWER_OFF` inside the arena grant: no `sl_rt_step`, no draw, display returned, and `clean()` after the following pass; `POWER_OFF` leaves `STOPPED` and the task exits at `-1`. |
+| L6 termination | Foreground, recording and hidden power-off: synchronous `STOPPED`, arena released, display `STOCK`, idempotent `-1`, no later event/key/draw/file reaches Canon; adapter shutdown idempotent. |
+| L7 photography | Open + job request + shoot + exit: no card call, no write, no create. |
+
+### Regression (clean rebuild, same worktree)
+
+- `make clean && make test`: `test_runtime` 452, `test_30d` 502, `test_cf` 542,
+  `test_integrated` 1342, `test_lifecycle` 84 passed, 0 failed; `test_input_30d` PASS.
+- `make controls`: runtime 18/18, 30D adapter 15/15, file adapter 34/34, integrated 15/15,
+  lifecycle 6/6 mutants rejected.
+- `make coexist`: PASS (V1-V10); `make coexist-controls`: 5/5 rejected.
+- `make arm`: stack gate OK (worst frame 920 B), libc gate OK, `libslruntime.a` text
+  119,609 B. `make -C arm_alpha check`: 82 checks, 0 failures; ARM == host for
+  `ALPHA_CHART.JPG` (`bc7a4af20b991993`) and `ALPHA_30D_LCD.PPM` (`ae54b8282801b024`).
+- Hashes: `build/host/test_lifecycle`
+  `4b5be5d98f0f2dd79b099ebdbf2c8e4c138b7abb4bd5fd4a1e75d2f117e8de75`;
+  `build/arm/libslruntime.a`
+  `84a61be15b4e5d79fa4c6bdf3730b63f3e7fbcb61e642761ddd944b8cfd2b04b`;
+  `build/arm/sl_coexist.o`
+  `65de5a955d589c71af31c475cab277942dfe3dd902e2baf8981ae5998959c69f`;
+  `build/arm/sl_30d.o`
+  `9a69a37359f03f7e0e562a653f37e8238d5990ab25b0e28442e6019792faa92f`.
+  Sources: `sl_coexist.c`
+  `eb8f961c6d79e4ce6c088a1cd8e04620b7a98a2989de030dfef77ccc1d0adc24`,
+  `sl_coexist.h`
+  `76948389dffea4979d5e2e7165426f4bdbe076c4eb9f134fe4b9e69a42512108`,
+  `test_lifecycle.c`
+  `31d7aaea748a86b967f2f329513f8656c313d141bdf13c8845c7ab0e1ca2add5`,
+  `controls_lifecycle.sh`
+  `59dc542ed69b6b3a5007bff574ecd375469cd9ec9dadd36926f5f3ee44606214`.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+
+### Self-review: normal-operation lifecycle (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The lifecycle uses the existing 30D facts (task priorities, `MainCtrl` key path, capture event flag, `0x5C` power handler; K2/K5/K8/K10) and the normal-operation display/input/FIO boundary. The adapter is still `[SRC]` over emulated services; no new hardware claim. |
+| 2 | Identities and addresses traced | **Pass.** No new address. `tools/coexist_check.py` still re-derives K1-K10 from the same 1.0.6 header constants. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the readiness/key/capture/power hooks remain labelled integration contracts (SL-019, R-32). |
+| 4 | Performance estimates measured or labelled | **Pass.** No new timing claim; the lifecycle test uses modelled costs only in `test_coexist`. The L3 idle result is a call/ownership count, not a measurement. |
+| 5 | Reversibility / brick safety | **Pass.** Host and arm-none-eabi compile; emulated card and services; no camera, flash, NVRAM, bootflag or card write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, adapter, file adapter, arbiter and emulated card; the two defects were reproduced at the base and each new behaviour has a rejected mutant. The Canon side and services remain labelled models, so the result is `[SRC]`/`[HOST]` only. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: no loader for a normal camera context (P09/P10/U05 remain BLOCKED); the readiness, key,
+capture and power hooks remain integration contracts (SL-019/R-32); concurrent storage stays
+withheld (R-29); the RAM/code budget is still the emulated target (R-24).

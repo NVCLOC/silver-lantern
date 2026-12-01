@@ -283,6 +283,18 @@ are split per row with a revocation epoch. `tools/coexist_check.py` re-derives 1
 ARM run identical. No camera claim; U05 stays BLOCKED. Details:
 `docs/COEXISTENCE_ARCHITECTURE.md`.
 
+**2026-12-01, normal-operation lifecycle `[SRC]` `[HOST]`, offline:** the guest policy is
+complete over the normal-operation 30D adapter. Readiness is latched: a shot before
+`CANON_READY` returns `WAIT_CANON`, so nothing opens a session or calls the platform before
+start-up is known complete. An event that preempts `sl_rt_init` stops the resumed pass before
+`sl_rt_step`. Unverified capture services are withheld with storage (frame acquire, RAW
+capture, exposure info, live view, preview fps and RAW size cleared/zeroed). Hidden is inert:
+`BACKGROUND` makes no platform call, holds no arena and causes no display transition.
+`runtime/test_lifecycle.c` checks ordering, hidden idle, init preemption, resource ownership
+and synchronous termination over the real adapter/policy/runtime and an emulated mounted
+card: 84 checks, 6/6 controls rejected; `make coexist` and `arm_alpha` check remain green.
+No camera claim; P09/P10/U05 stay BLOCKED. Details: `VERIFICATION.md`.
+
 **2026-12-01, master consolidation (host-side integration, historical):** platform research
 (CF readonly, firmware recovery assessment, native display verify), stack diagnostic
 corrections, native GUI/span backend, V3 branding, config backend, bounded RAW decoding, LJ92
