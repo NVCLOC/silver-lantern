@@ -449,6 +449,10 @@ const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size) {
     return j->membuf;
 }
 
+int sl_jpeg_ok(const sl_jpeg_encoder_t *j) {
+    return (j && j->ok) ? 1 : 0;
+}
+
 void sl_jpeg_free(sl_jpeg_encoder_t *j) {
     if (!j) return;
     if (j->f) {

@@ -61,6 +61,10 @@ size_t sl_jpeg_peak_memory(void);
 /* Memory-buffer access for path==NULL encoders. Valid only after sl_jpeg_end(). */
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size);
 
+/* Returns 1 if encoder has no recorded error and is not finalized-failed;
+ * 0 if NULL or an error has been recorded. */
+int sl_jpeg_ok(const sl_jpeg_encoder_t *j);
+
 /* Free encoder and owned buffers. Safe on NULL. */
 void sl_jpeg_free(sl_jpeg_encoder_t *j);
 
