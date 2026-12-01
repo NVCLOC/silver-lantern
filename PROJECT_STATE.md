@@ -26,6 +26,14 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-01, one authoritative integration baseline `[SRC]` `[HOST]` `[EMU]`, offline.**
+`integration/accepted-baseline-9c41`, an isolated worktree from `47bde7f`, consolidates the
+accepted concurrency, dependency-closure, resource, acceptance, CF-assessment and
+release-readiness branches with the storage work already in the base. The lifetime/storage
+overlap is resolved (`rt_busy`, one owner), risk IDs are reconciled to R-01–R-50, and the
+clean-tree suite is recorded in `VERIFICATION.md` ("Consolidated integration baseline").
+Nothing was deployed; the FIR release stays WITHHELD and no physical claim is made.
+
 **2026-12-01, one embedded application architecture and one integrated alpha executable `[SRC]` `[HOST]` `[EMU]`, offline.** The six accepted branches (`4b97028` platform, `9fed738` imaging, `b2f22cb` storage, `1dffbcf` startup, `e8c015d` ARM build, `3f84941` FIR) are integrated from `604b605` on `integration/alpha-architecture-d41c`.
 - One product: `sl_coexist` owns the lifecycle, the display authority, the key filter and shutdown; `sl_runtime` is the one session; `sl_30d` (+ `sl_fio`/`sl_store`) is the one platform. Emulator infrastructure and the harness are separate link groups, and every physical service is listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md`).
 - `arm_alpha/sl_alpha.elf` links exactly that product over SIMULATED services and checks the minimum alpha as gates A0–A7 (init, Canon's menus, SL's menu, photography first, resources, shutdown, frozen develop path): 82 checks under qemu-arm and on the host, identical artifacts, 19/19 controls (five of them behavioural mutants of the product). `runtime_demo` is retired; the FIR pipeline's ARM stage builds the alpha (still WITHHELD).

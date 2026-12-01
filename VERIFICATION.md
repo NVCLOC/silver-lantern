@@ -2,6 +2,53 @@
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
+## Consolidated integration baseline (2026-12-01, `integration/accepted-baseline-9c41`) `[SRC]` `[HOST]` `[EMU]`
+
+**Scope.** One isolated worktree and branch from `47bde7f` (`audit/pending-issues-20261201`)
+integrating the accepted concurrency (`bc12fb5`), embedded dependency closure (`9766c78`),
+resource accounting (`3c73f02`), minimum-alpha acceptance (`4fb03a7`), CF startup assessment
+(`dcbebb7`) and release-readiness (`adb21b7`, `ecdeb19`, `94d3f5b`) work. Storage
+(`7fa3388`, SL-026–SL-033) and the audit documentation were already in the base. No feature was
+added and nothing was deployed; the camera, card, flash, NVRAM and MPU were not touched.
+
+**Overlaps resolved explicitly.**
+- **Lifetime vs storage.** `rt_busy` (one lifetime owner) replaces `in_step`; `sl_coexist.c`
+  keeps the storage-era capability clearing, and `sl_30d.h` keeps both `sl_store.h` and
+  `sl_gui_display.h`. A power-off inside a step now releases on SL's way out of the same
+  iterate, so the integrated and alpha tests expect `-1` from that iterate and read effective
+  state through `sl_cx_state` (SL only writes `state` as STOPPED).
+- **Acceptance vs lifetime.** The alpha and independent acceptance harnesses and their
+  mutants were retargeted to `rt_busy`/`cx_release` (not `in_step`/`cx_stop`), with the same
+  behaviours removed.
+- **Risk identifiers.** Canonical sequence R-01–R-50: lifetime residuals stay R-42/R-43,
+  acceptance residuals became R-48/R-49, and the CF dump-channel gap became R-50. R-41 is
+  closed by the dependency-closure work. The reconciliation and namespace tables record each
+  branch ID.
+- **Resource numbers.** `docs/OFFLINE_RESOURCE_REPORT.json` was regenerated on this tree
+  (`SL_TEST_CR2=IMG_9955.CR2`): closure 103,680 B; menu-only 54,029 B; photographic 82,951 B;
+  worst static chain 2,168 B; product static 12,760 B; CR2 peak 305,496 B and 8192-wide peak
+  620,952 B. Two runs produced the identical report (`edbd70f6…cc6c`).
+
+**Clean-tree suite (tree clean at `79bf967`; WSL Ubuntu 24.04, gcc 13.3.0,
+arm-none-eabi-gcc 13.2.1, qemu-arm 8.2.2, Python 3.12.3).**
+
+| Area | Result |
+|---|---|
+| static | `python3 -m compileall -q tools` OK; `bash -n` on every tracked `*.sh` OK; no conflict markers |
+| engine | 158 + 654 + 392 + 154 + 16 passed, 0 failed; JPEG golden bytes identical |
+| GUI | 279 + 661 passed, 0 failed; 14/14 controls rejected |
+| runtime | `test_runtime` 452, `test_30d` 502, `test_cf` 542, `test_integrated` 1342, `test_input_30d` PASS; controls 18/18, 15/15, 34/34, 12/12; `coexist` PASS, `coexist-controls` 5/5, `normal-input` PASS; `arm` stack and libc gates OK |
+| lifetime interleaving | 2570 replays clean (ASan), 11/11 correction mutants rejected, clean at -O0/-O2/-O3/-Os |
+| embedded alpha | 82 checks on host and qemu-arm, 0 failures, 19/19 controls; independent acceptance 172 checks on both, transcripts identical, 12/12 behavioural controls; `gate` OK (text 195,724 B ≤ 196,608 B; stack 920 B ≤ 1024 B; 37/37 photography freeze; 8/8 services; product closure no host stdio/allocator) |
+| firmware checkers | `cf_startup_check` PASS 4/4; `cf_readonly_check` PASS 6/6; `recovery_check` PASS 13/13; `coexist_check` PASS 11/11 facts, 19/19 controls; `lifecycle_check` PASS 5/5; `memory_map_check` PASS 9/9 facts, 17/17 controls |
+| FIR release | full pipeline ran from this tree against the operator's 1.0.6 files (read-only): stock round-trip, raw/ARM double build, container audit, 10+20 audit facts/controls; exit 2 **WITHHELD** (route A unsupported, reference diagnostic in the container). `test_fir_release.py` 12 container mutants + 2 relabel mutants + 8 gate controls pass; `--gate-only` agrees with the committed record |
+| records | `release/arm/v0.1.0-alpha` BUDGETS/BUILD_INFO/MANIFEST hash to `SHA256SUMS`; FIR records rebuilt from this baseline with `git_tree_clean: true` and still WITHHELD |
+
+**Not established.** No physical device evidence: SL-008–SL-013 remain BLOCKED (loader,
+recovery, normal-context bindings), SL-035/SL-036 are untouched, the interleaving suite is not
+exhaustive by default, and the camera stack, timing and free heap remain unmeasured. Nothing
+here supports a tag above `[HOST]`/`[EMU]`.
+
 ## Reverse-engineering `[RE]`
 
 | Claim | How verified | Artifact |

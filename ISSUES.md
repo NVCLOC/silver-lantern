@@ -14,6 +14,15 @@ assigning work; states are per the evidence each row names, not per branch name.
 
 **Resolution note (2026-12-01):** SL-026-SL-033 are resolved by 7fa3388 on this branch; evidence in VERIFICATION.md, residuals R-44-R-47 in RISK_REGISTER.md, and concurrent storage remains withheld (SL-026).
 
+**Integration note (2026-12-01, `integration/accepted-baseline-9c41`):** the accepted worker
+branches are consolidated on one baseline from `47bde7f`: concurrency `bc12fb5`, dependency
+closure `9766c78`, resource accounting `3c73f02`, minimum-alpha acceptance `4fb03a7`, CF
+assessment `dcbebb7`, release readiness `adb21b7`/`ecdeb19`/`94d3f5b`. The overlap between
+the lifetime owner (`rt_busy`) and the storage interface is resolved, risk IDs are reconciled to
+R-01–R-50 (acceptance R-48/R-49, CF R-50, R-41 closed), and the clean-tree suite in
+`VERIFICATION.md` ("Consolidated integration baseline") is the evidence for the rows below.
+Physical evidence gates SL-008–SL-013 and SL-036 are unchanged.
+
 ## Assignment rules
 
 P0 = camera readiness blocker or integrity risk; P1 = integration/reliability/verification; P2 = deferred quality. CONFIRMED = direct source/document observation; CANDIDATE = requires reproducer; BLOCKED = missing evidence. One fresh isolated worktree and unique branch per assignment, explicit base SHA and owned paths. Preserve other workers' changes; no shared-checkout edits, reset, stash, clean or force push. Follow AGENTS.md: every assignment branches from the base SHA it is given, `master` is the coordinator's integration branch only, and a documentation assignment changes documentation only. Verify, commit and push. No worker subagents. Use offline and simulated targets. No deployment, persistent camera modification or hardware experiments as part of this audit. Do not weaken gates or fabricate missing evidence.
@@ -22,7 +31,7 @@ P0 = camera readiness blocker or integrity risk; P1 = integration/reliability/ve
 
 | ID | Priority / state | Finding | Acceptance |
 |---|---|---|---|
-| SL-001 | P0 CONFIRMED | Master remains 604b605; platform consolidation 4b97028, imaging 9fed738, storage b2f22cb, startup 1dffbcf, ARM reconciliation e8c015d and FIR release 3f84941 remain separate. | Coordinator selects canonical baseline and integrates accepted changes, preserving independent tests and resolving overlapping interfaces. |
+| SL-001 | P0 RESOLVED (this baseline) | Master remains 604b605; platform consolidation 4b97028, imaging 9fed738, storage b2f22cb, startup 1dffbcf, ARM reconciliation e8c015d and FIR release 3f84941 remain separate. | Coordinator selects canonical baseline and integrates accepted changes, preserving independent tests and resolving overlapping interfaces. |
 | SL-002 | P0 RESOLVED (this branch) | AGENTS.md directed platform work to the shared master checkout, contrary to the isolation requirement. | **Fixed:** AGENTS.md now requires a fresh unique worktree and a unique branch per assignment, with an explicit base SHA and owned paths, and reserves `master` for the coordinator's integration. The obsolete shared-checkout instruction is removed. |
 | SL-003 | P1 RESOLVED (evidence recorded) | Competing ownership/lifecycle implementations at c98235c, 743a8a1 and 4b97028. | **Reconciled in the integrated product:** one display authority (`gui/sl_gui_display.c`, the shared `sl_gui_display_t`) and one lifecycle owner (`runtime/sl_coexist.c`); c98235c/743a8a1 are superseded by 4b97028's design, and the disposition is recorded in `docs/EMBEDDED_ARCHITECTURE.md` §6. Unique tests are retained: `runtime/test_integrated.c` 1342 checks, GUI 279+661, `make coexist` 37 checks. No code changed in this documentation branch. |
 | SL-004 | P1 RESOLVED (this branch) | Contract v0.2 and the integration queue diverged; the queue still cited v0.1. | **Fixed:** `runtime/sl_contract.h` (major 0, minor 2) is the one versioned contract and the normative interface; `docs/handover/PLATFORM_CONTRACT_V2.md` is its design rationale (the header wins on names), and the v0.1 `docs/PLATFORM_CONTRACT.md` is marked superseded and non-normative with a v0.1→v0.2 mapping. `docs/INTEGRATION_QUEUE.md` no longer asks for a v0.2 review or lists v0.1 as current. Gates that hold it: version check `runtime/sl_runtime.c:548`, capability/format check `:552–563`, capability structure-size checks `runtime/test_30d.c:171,210`, contract-field completeness `tools/arm_alpha_build.py:398`. |
@@ -40,7 +49,7 @@ P0 = camera readiness blocker or integrity risk; P1 = integration/reliability/ve
 | SL-011 | P0 BLOCKED | 1dffbcf executes selected startup code conditional on loader; drivers, scheduler and imaging runtime stubbed. | Document executed versus stubbed coverage; offline integration using defined service contracts. |
 | SL-012 | P0 BLOCKED | No verified stock fallback or independent recovery, no per-body backup evidence. | Record missing evidence and approved support options; historical battery-pull recovery is not a general guarantee. |
 | SL-013 | P0 BLOCKED | Physical normal-operation service bindings, available memory and timing unverified. | Keep unsupported capabilities disabled; distinguish portable binary requirements from physical resources. |
-| SL-014 | P1 CONFIRMED / BLOCKED | FIR pipeline delivered at 3f84941. Reported round-trip, reproducibility and integrity checks; 12 container mutants and 6 gate controls. Loading gate WITHHELD; reference diagnostic is not alpha. | Integrate documentation and non-deployable fixture verification into consolidated baseline; independently verify evidence gate and withheld-release status. Container success is not boot or recovery evidence. |
+| SL-014 | P1 RESOLVED for the audit scope (this baseline); loading gate WITHHELD | FIR pipeline delivered at 3f84941. Reported round-trip, reproducibility and integrity checks; 12 container mutants and 6 gate controls. Loading gate WITHHELD; reference diagnostic is not alpha. | Integrate documentation and non-deployable fixture verification into consolidated baseline; independently verify evidence gate and withheld-release status. Container success is not boot or recovery evidence. |
 
 ## C. Platform concurrency and ownership
 
@@ -51,7 +60,12 @@ P0 = camera readiness blocker or integrity risk; P1 = integration/reliability/ve
 | SL-017 | P0 RESOLVED `[HOST]` (fix/runtime-lifetime-sl015-018-4b97 @ bc12fb5; imported from 334ce91) | **Reproduced** at 4b97028: a revocation between the per-row check and the base call wrote a row over Canon's redrawn screen (STALE in 86/188 replays for each revoking event). **Fixed, fail closed:** the 30D adapter re-checks the shared authority after `display_begin` and before every row inside Canon's GUI lock (`sl_30d_bind_display`); the integrated test binds it. | 0 stale rows in all replays; mutant "adapter ignores the authority" rejected. residual R-46: the lock's exclusion of Canon's redraw is modelled, and a lockless base keeps a one-row window. |
 | SL-018 | P0 RESOLVED `[HOST]` (fix/runtime-lifetime-sl015-018-4b97 @ bc12fb5; imported from 334ce91) | **Reproduced** at 4b97028: SL's close path overwrote a Canon toggle that reopened SL (DECISION, lost toggle). The key ring's slots and tail were not volatile. **Fixed:** field writer inventory in `sl_coexist.h` and `docs/COEXISTENCE_ARCHITECTURE.md` §4.2; SL writes `state` only as STOPPED after power-off, and the authority only to STOCK after its own fault if no Canon event intervened; ring fields volatile; compiler barrier around the `rt_busy` hand-over. | Compile-time volatile checks; ring wrap, overflow and preempted-consumer tests; replays clean at -O0/-O1/-O2/-O3/-Os; armv5te -O2 order inspected; ring/state/yield mutants rejected. residual R-47 (fail closed). |
 
-**Merge status of the imported rows.** `bc12fb5` was written on `4b97028`; this baseline
+**Landed 2026-12-01 in `integration/accepted-baseline-9c41`:** `bc12fb5` is now part of the
+baseline, with the adapter-side authority re-check, the single-writer field inventory and the
+2570-replay interleaving test; `test_integrated`, the alpha and the acceptance suite were
+retargeted to `rt_busy`. The residual rows are R-42/R-43 (see `RISK_REGISTER.md`).
+
+**Merge status of the imported rows (historical).** `bc12fb5` was written on `4b97028`; this baseline
 (`6728c57`) already carries an equivalent single-lifetime-owner fix for SL-015/SL-016 at
 `5f2d170` (the `in_step` hand-over, the revocation epoch, and the direct-power-off and
 suspended-step reproducers with controls), but it does not contain `bc12fb5`'s adapter-side
@@ -62,12 +76,12 @@ that branch is a code change and is out of scope for this documentation-only bra
 lands, the residual row window on this baseline is R-33 plus R-42.
 
 | SL-019 | P0 BLOCKED | Canon readiness, recording, capture and display notifications remain integration contracts, not demonstrated physical bindings. | Explicit unavailable services; recorded/synthetic traces with provenance; shutter press distinct from capture. |
-| SL-020 | P1 CANDIDATE | Scheduler costs are placeholders; bounded rows do not establish wall-clock or blocking bounds. | Offline worst-case profiling, realistic asynchronous scheduling, physical timing explicitly unknown. |
-| SL-021 | P1 BLOCKED | 920 B maximum individual frame is not a call-chain/interrupt stack bound; previous physical watermark invalid. | Static chain accounting and stress tests; physical headroom remains unknown. |
-| SL-022 | P1 CONFIRMED | ecb33d7 fixed overlapping arena grants; verify fix survives consolidation. | Fragmentation, alignment, overflow, double/foreign release and failure-unwind tests. |
-| SL-023 | P1 CONFIRMED | 8 KiB reserve refers to old warm-restart experiment, 64 KiB unmeasured. ARM reconciliation retains older framing. | Separate code, static data, simulator bytes, job peaks and stack; do not assume heap capacity is available. |
-| SL-024 | P1 BLOCKED | 86d3465 palette-aware GUI and 1da0848 input mapping improve evidence, but actual normal-context display lifetime and controls unverified. | Independent expected-palette/event tests; distinguish normal vs updater. |
-| SL-025 | P1 CANDIDATE | GUI may expose operations platform refuses. | Single capability authority, clear disabled state, no invented physical controls. |
+| SL-020 | P1 RESOLVED (offline portion) | Scheduler costs are placeholders; bounded rows do not establish wall-clock or blocking bounds. | Offline worst-case profiling, realistic asynchronous scheduling, physical timing explicitly unknown. |
+| SL-021 | P1 RESOLVED (static bound); physical headroom unknown | 920 B maximum individual frame is not a call-chain/interrupt stack bound; previous physical watermark invalid. | Static chain accounting and stress tests; physical headroom remains unknown. |
+| SL-022 | P1 RESOLVED (this baseline) | ecb33d7 fixed overlapping arena grants; verify fix survives consolidation. | Fragmentation, alignment, overflow, double/foreign release and failure-unwind tests. |
+| SL-023 | P1 RESOLVED (offline accounting) | 8 KiB reserve refers to old warm-restart experiment, 64 KiB unmeasured. ARM reconciliation retains older framing. | Separate code, static data, simulator bytes, job peaks and stack; do not assume heap capacity is available. |
+| SL-024 | P1 RESOLVED offline (acceptance); physical controls unverified | 86d3465 palette-aware GUI and 1da0848 input mapping improve evidence, but actual normal-context display lifetime and controls unverified. | Independent expected-palette/event tests; distinguish normal vs updater. |
+| SL-025 | P1 RESOLVED offline (acceptance) | GUI may expose operations platform refuses. | Single capability authority, clear disabled state, no invented physical controls. |
 
 ## D. Storage and image preservation
 
@@ -86,13 +100,13 @@ lands, the residual row window on this baseline is R-33 plus R-42.
 
 | ID | Priority / state | Finding | Acceptance |
 |---|---|---|---|
-| SL-034 | P0 CONFIRMED | e8c015d uses newlib rdimon semihosting and two emulated stations; not a camera executable; based on pre-consolidation master. | Canonical offline build from accepted baseline; separate harness from portable core and enumerate dependencies. |
+| SL-034 | P0 RESOLVED offline (this baseline) | e8c015d uses newlib rdimon semihosting and two emulated stations; not a camera executable; based on pre-consolidation master. | Canonical offline build from accepted baseline; separate harness from portable core and enumerate dependencies. |
 | SL-035 | P1 CONFIRMED | Host alpha BUILD_INFO references 09d1983 with tests skipped. | Clean rebuild, test-enabled manifest and hashes; record skips separately. |
 | SL-036 | P1 CONFIRMED | Prior verification passed 12-bit 30D fixture as 14-bit input (docs/BUILD_EVIDENCE_2026-12-01-host-alpha.md). | Genuine verified 14-bit fixture or explicitly not tested. |
-| SL-037 | P1 CONFIRMED | Prior runtime verification used temporary CRLF workaround. | Clean-checkout reproducibility with tracked normalization. |
-| SL-038 | P1 CANDIDATE | Separate test counts cannot be summed into coverage; source-string mutants need independent behavior checks. | Verify mutants compile and reach intended failure, independent oracle where feasible. |
-| SL-039 | P1 BLOCKED | Historical diagnostic releases may be confused with current alpha; 3f84941 explicitly withholds publication. | Artifact classification, provenance, hashes, non-deployable labels; exclude private/proprietary artifacts. Retain release gate. |
-| SL-040 | P1 CONFIRMED | Separate green branches do not establish consolidated correctness. | Clean final offline run of engine/config/GUI/runtime/adapter/coexistence/storage/ARM suites, negative controls and fixture regression. |
+| SL-037 | P1 RESOLVED (LF checkout) | Prior runtime verification used temporary CRLF workaround. | Clean-checkout reproducibility with tracked normalization. |
+| SL-038 | P1 PARTIALLY RESOLVED (independent acceptance oracle) | Separate test counts cannot be summed into coverage; source-string mutants need independent behavior checks. | Verify mutants compile and reach intended failure, independent oracle where feasible. |
+| SL-039 | P1 RESOLVED for the FIR record (withheld) | Historical diagnostic releases may be confused with current alpha; 3f84941 explicitly withholds publication. | Artifact classification, provenance, hashes, non-deployable labels; exclude private/proprietary artifacts. Retain release gate. |
+| SL-040 | P1 RESOLVED (this baseline) | Separate green branches do not establish consolidated correctness. | Clean final offline run of engine/config/GUI/runtime/adapter/coexistence/storage/ARM suites, negative controls and fixture regression. |
 
 ## F. Existing photography reliability (no new features)
 
