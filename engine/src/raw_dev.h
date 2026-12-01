@@ -22,10 +22,10 @@ typedef struct {
 void sl_raw_dev_defaults(sl_raw_dev_opts_t *o, const sl_cr2_meta_t *m);
 
 /* Black-level correction in place on a raw sample array. */
-void sl_raw_black_level(int *pixels, int n, int black);
+void sl_raw_black_level(uint16_t *pixels, int n, int black);
 
 /* Demosaic a raw Bayer array (w*h, row-major) into an RGB sl_image. */
-int sl_raw_demosaic(const int *raw, int w, int h, int black_level, sl_image **out);
+int sl_raw_demosaic(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
 
 /* White balance an RGB image in linear light. */
 void sl_raw_white_balance(sl_image *img, fx_t gr, fx_t gg, fx_t gb);
@@ -47,19 +47,19 @@ size_t sl_raw_peak_memory(void);
 
 /* ---- common aliases ---- */
 /* black level */
-void sl_raw_black_level_correct(int *pixels, int n, int black);
-void sl_black_level(int *pixels, int n, int black);
-void sl_black_level_correct(int *pixels, int n, int black);
-void sl_raw_subtract_black(int *pixels, int n, int black);
-void sl_subtract_black(int *pixels, int n, int black);
+void sl_raw_black_level_correct(uint16_t *pixels, int n, int black);
+void sl_black_level(uint16_t *pixels, int n, int black);
+void sl_black_level_correct(uint16_t *pixels, int n, int black);
+void sl_raw_subtract_black(uint16_t *pixels, int n, int black);
+void sl_subtract_black(uint16_t *pixels, int n, int black);
 /* demosaic */
-int sl_raw_demosaicing(const int *raw, int w, int h, int black_level, sl_image **out);
-int sl_demosaic(const int *raw, int w, int h, int black_level, sl_image **out);
-int sl_demosaicing(const int *raw, int w, int h, int black_level, sl_image **out);
-int sl_demosaic_rggb(const int *raw, int w, int h, int black_level, sl_image **out);
-int sl_raw_demosaic_rggb(const int *raw, int w, int h, int black_level, sl_image **out);
-int sl_raw_demosaic_to_image(const int *raw, int w, int h, int black_level, sl_image **out);
-int sl_demosaic_to_image(const int *raw, int w, int h, int black_level, sl_image **out);
+int sl_raw_demosaicing(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
+int sl_demosaic(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
+int sl_demosaicing(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
+int sl_demosaic_rggb(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
+int sl_raw_demosaic_rggb(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
+int sl_raw_demosaic_to_image(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
+int sl_demosaic_to_image(const uint16_t *raw, int w, int h, int black_level, sl_image **out);
 /* white balance */
 void sl_raw_wb(sl_image *img, fx_t gr, fx_t gg, fx_t gb);
 void sl_raw_apply_wb(sl_image *img, fx_t gr, fx_t gg, fx_t gb);

@@ -222,3 +222,24 @@ Not changed in this commit because it is a public API/type change (`sl_cr2_row_c
 - 64 KiB default is not a camera-measured budget.
 - Narrower sample types (uint16_t) identified but not applied due API surface.
 - No on-camera `[EXEC]/[PHOTO]` evidence.
+
+## uint16_t RAW sample storage and GUI scratch reduction (2026-12-01, master)
+
+### RAW sample storage ([SRC][HOST])
+
+- LJ92 row callbacks, decoded row buffers, CR2 decode/tile buffers, and raw-dev 3-row sliding window now store samples as uint16_t (12/14-bit RAW values fit exactly). Diffs/prediction math remain int.
+- Public API changed: sl_lj92_row_cb, sl_lj92_decode_all, sl_cr2_row_cb, sl_cr2_tile_cb, sl_cr2_decode_raw, sl_raw_demosaic, sl_raw_black_level and aliases now use uint16_t.
+- Peak accounting updated to sizeof(uint16_t): raw-dev 3-row window 3*w*2, LJ92 prev/cur 2*w*2, CR2 tile buffer 	ile_h*w*2.
+- Representative 30D 3596-wide row: LJ92 rows 28,032 B -> 14,016 B; raw-dev 3-row window 43,152 B -> 21,576 B; per-tile decode buffer halves. Whole-pipeline file peak drops by ~43 KB raw-row/LJ92 contribution (plus smaller tile buffers where used).
+
+### GUI rendering scratch buffers ([SRC][HOST])
+
+- Reduced detail wrap scratch: WRAP_MAX_LINES 16->8, WRAP_LINE_CAP 128->64, wrap input buffer 1024->512. Trial measurement uses a small temporary buffer only for width checks.
+- ARM armv5te -O2 -fstack-usage (gui cross): draw_detail_screen 2640->1104 B, wrap_text_lines 1448->744 B, sl_gui_render 312 B; worst render->detail->wrap chain < 2304 B (excluding host-only sl_gui_render_ppm 320x240 stack buffer). sl_gui_memory_report().render_scratch_bytes updated.
+- 23 reference GUI screenshots regenerated with identical SHA-256 hashes (screenshot parity preserved).
+
+### Verification
+
+- engine: make clean && make test => 654 + 317 + 154 passed, 0 failed. make cross ARM build OK with -fstack-usage.
+- gui: make clean && make test => 279 passed, 0 failed. make screenshots => 23 screenshots, hashes identical to baseline.
+- ARM stack (engine cross, -fstack-usage): lj92.c:sl_lj92_decode_stream 240 B, scan_jpeg_file 592 B; aw_dev.c:develop_impl 336 B, sl_raw_demosaic 144 B, demosaic_row 88 B.

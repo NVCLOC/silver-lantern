@@ -11,14 +11,14 @@
 static size_t g_peak = 0;
 
 /* ---- black level ---- */
-void sl_raw_black_level(int *pixels, int n, int black) {
+void sl_raw_black_level(uint16_t *pixels, int n, int black) {
     int i;
     if (!pixels || n <= 0) return;
     if (black < 0) black = 0;
     for (i = 0; i < n; i++) {
-        int v = pixels[i] - black;
+        int v = (int)pixels[i] - black;
         if (v < 0) v = 0;
-        pixels[i] = v;
+        pixels[i] = (uint16_t)v;
     }
 }
 
@@ -34,7 +34,7 @@ static fx_t raw_to_linear(int v, int black, int white) {
 
 /* Bilinear RGGB demosaic of one row. prev/curr/next are full-width row pointers
  * (caller clamps edge rows by passing curr for prev/next at image boundaries). */
-static void demosaic_row(const int *prev_row, const int *curr_row, const int *next_row,
+static void demosaic_row(const uint16_t *prev_row, const uint16_t *curr_row, const uint16_t *next_row,
                          int abs_y, int width, int height,
                          int black, int white,
                          fx_t wb_r, fx_t wb_g, fx_t wb_b,
@@ -81,7 +81,7 @@ static void demosaic_row(const int *prev_row, const int *curr_row, const int *ne
 }
 
 /* ---- demosaic full image ---- */
-int sl_raw_demosaic(const int *raw, int w, int h, int black_level, sl_image **out) {
+int sl_raw_demosaic(const uint16_t *raw, int w, int h, int black_level, sl_image **out) {
     sl_image *img;
     int y;
     int blk;
@@ -97,9 +97,9 @@ int sl_raw_demosaic(const int *raw, int w, int h, int black_level, sl_image **ou
     ccm.m[3]=0; ccm.m[4]=FX_ONE; ccm.m[5]=0;
     ccm.m[6]=0; ccm.m[7]=0; ccm.m[8]=FX_ONE;
     for (y = 0; y < h; y++) {
-        const int *prev = raw + (size_t)(y > 0 ? y - 1 : y) * w;
-        const int *curr = raw + (size_t)y * w;
-        const int *next = raw + (size_t)(y < h - 1 ? y + 1 : y) * w;
+        const uint16_t *prev = raw + (size_t)(y > 0 ? y - 1 : y) * w;
+        const uint16_t *curr = raw + (size_t)y * w;
+        const uint16_t *next = raw + (size_t)(y < h - 1 ? y + 1 : y) * w;
         demosaic_row(prev, curr, next, y, w, h, blk, white,
                     wb_r, wb_g, wb_b, &ccm,
                     img->data + (size_t)y * w * 3);
@@ -186,12 +186,12 @@ typedef struct {
     sl_raw_rgb_row_cb cb;
     void *user;
     /* 3-row sliding window for demosaic (no tile double-buffering) */
-    int *rowbuf[3];
+    uint16_t *rowbuf[3];
     unsigned char *rgb_scratch;
     size_t peak;
 } dev_state_t;
 
-static int dev_emit_row(dev_state_t *st, int y, const int *prev, const int *curr, const int *next) {
+static int dev_emit_row(dev_state_t *st, int y, const uint16_t *prev, const uint16_t *curr, const uint16_t *next) {
     if (y < 0 || y >= st->height) return 0;
     demosaic_row(prev, curr, next, y, st->width, st->height,
                 st->black, st->white,
@@ -206,14 +206,14 @@ static int dev_emit_row(dev_state_t *st, int y, const int *prev, const int *curr
     return 0;
 }
 
-static int dev_row_cb(int row, const int *row_pixels, int width, void *user) {
+static int dev_row_cb(int row, const uint16_t *row_pixels, int width, void *user) {
     dev_state_t *st = (dev_state_t *)user;
     int slot = row % 3;
     int prev_slot, curr_slot, next_slot;
-    const int *prev, *curr, *next;
+    const uint16_t *prev, *curr, *next;
     if (row < 0 || row >= st->height) return 0;
     if (width != st->width) return -1;
-    memcpy(st->rowbuf[slot], row_pixels, (size_t)st->width * sizeof(int));
+    memcpy(st->rowbuf[slot], row_pixels, (size_t)st->width * sizeof(uint16_t));
     st->rows_received = row + 1;
 
     if (row == 0) return 0; /* need row 1 to demosaic row 0 */
@@ -256,17 +256,17 @@ static int dev_row_cb(int row, const int *row_pixels, int width, void *user) {
 static size_t dev_compute_peak(const dev_state_t *st) {
     size_t peak = 0;
     size_t out_bytes = st->out ? (size_t)st->width * (size_t)st->height * 3 : 0;
-    size_t rowbuf_bytes = 3u * (size_t)st->width * sizeof(int);
+    size_t rowbuf_bytes = 3u * (size_t)st->width * sizeof(uint16_t);
     size_t rgb_bytes = (size_t)st->width * 3u;
-    size_t lj92_rows = 2u * (size_t)st->width * sizeof(int);
+    size_t lj92_rows = 2u * (size_t)st->width * sizeof(uint16_t);
     size_t in_buf = sl_cr2_get_input_buf_size();
     size_t raw_len = (size_t)st->meta.raw_length;
     size_t lj92_peak;
     /* Bounded compressed input: actual buffer is min(configured, entropy/raw len). */
     if (raw_len > 0 && in_buf > raw_len) in_buf = raw_len;
     /* Whole pipeline: output + dev 3-row window + RGB scratch + bounded
-     * compressed input buffer + LJ92 prev/cur rows. All live simultaneously
-     * during decode callback. */
+     * compressed input buffer + LJ92 prev/cur rows (uint16_t samples). All live
+     * simultaneously during decode callback. */
     peak = out_bytes + rowbuf_bytes + rgb_bytes + in_buf + lj92_rows;
     /* Include LJ92 metadata parsing / decoder-init overlap / entropy buffers. */
     lj92_peak = sl_lj92_peak_memory();
@@ -308,7 +308,7 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
     st.rgb_scratch = (unsigned char *)malloc((size_t)st.width * 3u);
     if (!st.rgb_scratch) { sl_image_free(st.out); return -1; }
     for (i = 0; i < 3; i++) {
-        st.rowbuf[i] = (int *)malloc((size_t)st.width * sizeof(int));
+        st.rowbuf[i] = (uint16_t *)malloc((size_t)st.width * sizeof(uint16_t));
         if (!st.rowbuf[i]) {
             for (i--; i >= 0; i--) free(st.rowbuf[i]);
             free(st.rgb_scratch);
@@ -331,7 +331,7 @@ static int develop_impl(const char *path, sl_image **out, sl_raw_rgb_row_cb cb, 
     }
     /* Handle single-row images (row 0 never demosaiced by callback). */
     if (st.rows_received == 1) {
-        const int *r0 = st.rowbuf[0];
+        const uint16_t *r0 = st.rowbuf[0];
         if (dev_emit_row(&st, 0, r0, r0, r0) != 0) {
             st.peak = dev_compute_peak(&st);
             if (st.peak > g_peak) g_peak = st.peak;
@@ -361,19 +361,19 @@ int sl_raw_develop_stream(const char *path, sl_raw_rgb_row_cb cb, void *user) {
 size_t sl_raw_peak_memory(void) { return g_peak; }
 
 /* ---- alias wrappers ---- */
-SL_WEAK void sl_raw_black_level_correct(int *p, int n, int b){ sl_raw_black_level(p,n,b);}
-SL_WEAK void sl_black_level(int *p, int n, int b){ sl_raw_black_level(p,n,b);}
-SL_WEAK void sl_black_level_correct(int *p, int n, int b){ sl_raw_black_level(p,n,b);}
-SL_WEAK void sl_raw_subtract_black(int *p, int n, int b){ sl_raw_black_level(p,n,b);}
-SL_WEAK void sl_subtract_black(int *p, int n, int b){ sl_raw_black_level(p,n,b);}
+SL_WEAK void sl_raw_black_level_correct(uint16_t *p, int n, int b){ sl_raw_black_level(p,n,b);}
+SL_WEAK void sl_black_level(uint16_t *p, int n, int b){ sl_raw_black_level(p,n,b);}
+SL_WEAK void sl_black_level_correct(uint16_t *p, int n, int b){ sl_raw_black_level(p,n,b);}
+SL_WEAK void sl_raw_subtract_black(uint16_t *p, int n, int b){ sl_raw_black_level(p,n,b);}
+SL_WEAK void sl_subtract_black(uint16_t *p, int n, int b){ sl_raw_black_level(p,n,b);}
 
-SL_WEAK int sl_raw_demosaicing(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
-SL_WEAK int sl_demosaic(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
-SL_WEAK int sl_demosaicing(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
-SL_WEAK int sl_demosaic_rggb(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
-SL_WEAK int sl_raw_demosaic_rggb(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
-SL_WEAK int sl_raw_demosaic_to_image(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
-SL_WEAK int sl_demosaic_to_image(const int *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_raw_demosaicing(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_demosaic(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_demosaicing(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_demosaic_rggb(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_raw_demosaic_rggb(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_raw_demosaic_to_image(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
+SL_WEAK int sl_demosaic_to_image(const uint16_t *r,int w,int h,int b,sl_image**o){return sl_raw_demosaic(r,w,h,b,o);}
 
 SL_WEAK void sl_raw_wb(sl_image*i,fx_t a,fx_t b,fx_t c){sl_raw_white_balance(i,a,b,c);}
 SL_WEAK void sl_raw_apply_wb(sl_image*i,fx_t a,fx_t b,fx_t c){sl_raw_white_balance(i,a,b,c);}

@@ -121,10 +121,10 @@ int sl_lj92_decoder_init_file(sl_lj92_decoder_t *dec, const char *path,
                               unsigned offset, unsigned length, size_t buf_size);
 void sl_lj92_decoder_close(sl_lj92_decoder_t *dec);
 size_t sl_lj92_decoder_input_buf_size(const sl_lj92_decoder_t *dec);
-int sl_lj92_decode_all(sl_lj92_decoder_t *dec, int *out, size_t max_out, size_t *ndiff);
+int sl_lj92_decode_all(sl_lj92_decoder_t *dec, uint16_t *out, size_t max_out, size_t *ndiff);
 /* Streaming row callback. row_pixels has width (=header.width*components)
    samples. Return 0 to continue, nonzero to abort. */
-typedef int (*sl_lj92_row_cb)(int row, const int *row_pixels, int width, void *user);
+typedef int (*sl_lj92_row_cb)(int row, const uint16_t *row_pixels, int width, void *user);
 
 /* Decode incrementally, emitting one row at a time; no full-image array. */
 int sl_lj92_decode_stream(sl_lj92_decoder_t *dec, sl_lj92_row_cb cb, void *user, size_t *ndiff);

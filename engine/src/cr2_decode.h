@@ -18,14 +18,14 @@ int sl_cr2_decode_file(const char *path, sl_image **out);
 /* Reconstruct the RAW pixel array from a CR2 using the portable lj92
  * decoder. On success, *out is a malloc'd array of *w * *h samples
  * (row-major), and the caller frees it. Returns 0 on success. */
-int sl_cr2_decode_raw(const char *path, int **out, int *w, int *h);
+int sl_cr2_decode_raw(const char *path, uint16_t **out, int *w, int *h);
 
 /* Streaming raw decode: emits one full row at a time (width samples). */
-typedef int (*sl_cr2_row_cb)(int row, const int *row_pixels, int width, void *user);
+typedef int (*sl_cr2_row_cb)(int row, const uint16_t *row_pixels, int width, void *user);
 int sl_cr2_decode_raw_stream(const char *path, sl_cr2_row_cb cb, void *user);
 
 /* Tiled raw decode: emits tile_h rows at a time (last tile may be smaller). */
-typedef int (*sl_cr2_tile_cb)(int y, int tile_h, const int *tile_pixels, int width, void *user);
+typedef int (*sl_cr2_tile_cb)(int y, int tile_h, const uint16_t *tile_pixels, int width, void *user);
 int sl_cr2_decode_raw_tiled(const char *path, int tile_h, sl_cr2_tile_cb cb, void *user);
 
 /* Naming aliases. */

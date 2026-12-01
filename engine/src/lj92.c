@@ -790,7 +790,7 @@ static void sl_lj92_bitstream_skip_restart(sl_lj92_bitstream_t *bs) {
 int sl_lj92_decode_stream(sl_lj92_decoder_t *dec, sl_lj92_row_cb cb, void *user, size_t *ndiff) {
     int bits, width, height, components, psv, restart;
     int out_width;
-    int *prev_row = NULL, *cur_row = NULL;
+    uint16_t *prev_row = NULL, *cur_row = NULL;
     int vpred[8];
     sl_lj92_bitstream_t bs;
     size_t done = 0;
@@ -803,12 +803,12 @@ int sl_lj92_decode_stream(sl_lj92_decoder_t *dec, sl_lj92_row_cb cb, void *user,
     components = dec->header.components;
     psv = dec->header.predictor;
     restart = dec->header.restart_interval;
-    if (bits < 1 || bits > 31) return -1;
+    if (bits < 1 || bits > 16) return -1;
     if (width < 1 || height < 1 || components < 1 || components > 8) return -1;
     out_width = width * components;
 
-    prev_row = (int *)calloc((size_t)out_width, sizeof(int));
-    cur_row = (int *)malloc((size_t)out_width * sizeof(int));
+    prev_row = (uint16_t *)calloc((size_t)out_width, sizeof(uint16_t));
+    cur_row = (uint16_t *)malloc((size_t)out_width * sizeof(uint16_t));
     if (!prev_row || !cur_row) { free(prev_row); free(cur_row); return -1; }
 
     for (c = 0; c < components; c++) vpred[c] = 1 << (bits - 1);
@@ -879,13 +879,13 @@ int sl_lj92_decode_stream(sl_lj92_decoder_t *dec, sl_lj92_row_cb cb, void *user,
                     free(prev_row); free(cur_row);
                     return -1;
                 }
-                cur_row[col * components + c] = sample;
+                cur_row[col * components + c] = (uint16_t)sample;
                 done++;
             }
         }
         {
             int rc = cb(row, cur_row, out_width, user);
-            int *tmp = prev_row;
+            uint16_t *tmp = prev_row;
             prev_row = cur_row;
             cur_row = tmp;
             if (rc != 0) {
@@ -900,15 +900,15 @@ int sl_lj92_decode_stream(sl_lj92_decoder_t *dec, sl_lj92_row_cb cb, void *user,
     return 0;
 }
 
-typedef struct { int *out; int width; } sl_lj92_collect_ctx_t;
-static int sl_lj92_collect_row(int row, const int *row_pixels, int width, void *user) {
+typedef struct { uint16_t *out; int width; } sl_lj92_collect_ctx_t;
+static int sl_lj92_collect_row(int row, const uint16_t *row_pixels, int width, void *user) {
     sl_lj92_collect_ctx_t *ctx = (sl_lj92_collect_ctx_t *)user;
-    memcpy(ctx->out + (size_t)row * (size_t)width, row_pixels, (size_t)width * sizeof(int));
+    memcpy(ctx->out + (size_t)row * (size_t)width, row_pixels, (size_t)width * sizeof(uint16_t));
     (void)row;
     return 0;
 }
 
-int sl_lj92_decode_all(sl_lj92_decoder_t *dec, int *out, size_t max_out, size_t *ndiff) {
+int sl_lj92_decode_all(sl_lj92_decoder_t *dec, uint16_t *out, size_t max_out, size_t *ndiff) {
     sl_lj92_collect_ctx_t ctx;
     int width, height, components;
     size_t total_samples;
@@ -916,7 +916,7 @@ int sl_lj92_decode_all(sl_lj92_decoder_t *dec, int *out, size_t max_out, size_t 
     width = dec->header.width;
     height = dec->header.height;
     components = dec->header.components;
-    if (dec->header.bits < 1 || dec->header.bits > 31) return -1;
+    if (dec->header.bits < 1 || dec->header.bits > 16) return -1;
     if (width < 1 || height < 1 || components < 1) return -1;
     total_samples = (size_t)width * (size_t)height * (size_t)components;
     if (max_out < total_samples) return -1;

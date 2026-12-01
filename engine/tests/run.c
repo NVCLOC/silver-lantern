@@ -636,7 +636,7 @@ static void test_lj92_entropy(void) {
                 sl_lj92_decoder_t dec;
                 if (sl_lj92_decoder_init(&dec, buf, m.raw_length) == 0) {
                     size_t total = (size_t)dec.header.width * dec.header.height * dec.header.components;
-                    int *out = (int *)malloc(total * sizeof(int));
+                    uint16_t *out = (uint16_t *)malloc(total * sizeof(uint16_t));
                     size_t ndiff = 0;
                     int rc = sl_lj92_decode_all(&dec, out, total, &ndiff);
                     CHECK(rc == 0, "cr2 entropy decode ok");
@@ -645,7 +645,7 @@ static void test_lj92_entropy(void) {
                     {
                         int inrange = 1;
                         for (size_t i = 0; i < total; i++)
-                            if (out[i] < 0 || out[i] >= (1 << dec.header.bits)) { inrange = 0; break; }
+                            if (out[i] >= (uint16_t)(1u << dec.header.bits)) { inrange = 0; break; }
                         CHECK(inrange, "cr2 reconstructed samples in precision range");
                     }
                     free(out);
@@ -1016,17 +1016,18 @@ static int raw_dev_count_cb(int row, const unsigned char *rgb, int width, void *
 static void test_raw_dev(void) {
     const char *path = getenv("SL_TEST_CR2");
     sl_image *img = NULL;
-    int *raw = NULL, w = 0, h = 0;
+    uint16_t *raw = NULL;
+    int w = 0, h = 0;
     printf("raw dev\n");
     /* black-level correction smoke */
     {
-        int px[4] = { 10, 5, 20, 0 };
+        uint16_t px[4] = { 10, 5, 20, 0 };
         sl_raw_black_level(px, 4, 3);
         CHECK(px[0] == 7 && px[1] == 2 && px[2] == 17 && px[3] == 0, "black level correct");
     }
     /* demosaic smoke on tiny RGGB */
     {
-        int r[2*2] = { 100, 50, 50, 25 };
+        uint16_t r[2*2] = { 100, 50, 50, 25 };
         sl_image *o = NULL;
         CHECK(sl_raw_demosaic(r, 2, 2, 0, &o) == 0 && o != NULL, "demosaic ok");
         CHECK(o && o->w == 2 && o->h == 2, "demosaic dims");
@@ -1035,7 +1036,7 @@ static void test_raw_dev(void) {
     /* tile-boundary regression: row 7 must see row 8 as below neighbor */
     {
         int w = 4, h = 16, i;
-        int *raw = (int *)calloc((size_t)w * h, sizeof(int));
+        uint16_t *raw = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t));
         sl_image *o = NULL;
         if (raw) {
             /* Set row 8, col 0 (even,even = R in RGGB) high; neighbors zero.
@@ -1078,8 +1079,8 @@ static void test_raw_dev(void) {
                 if (in_buf > (size_t)meta.raw_length) in_buf = (size_t)meta.raw_length;
                 {
                     size_t min_peak = (size_t)img->w * img->h * 3 + in_buf
-                        + 3u * (size_t)img->w * sizeof(int) + (size_t)img->w * 3u
-                        + 2u * (size_t)img->w * sizeof(int);
+                        + 3u * (size_t)img->w * sizeof(uint16_t) + (size_t)img->w * 3u
+                        + 2u * (size_t)img->w * sizeof(uint16_t);
                     CHECK(peak >= min_peak, "file peak includes bounded input + output");
                 }
                 CHECK(peak < (size_t)img->w * img->h * 3 + (size_t)meta.raw_length ||
@@ -1176,7 +1177,7 @@ static void test_jpeg(void) {
 }
 
 /* ---- Bounded compressed RAW input ---- */
-static int raw_count_cb(int row, const int *row_pixels, int width, void *user) {
+static int raw_count_cb(int row, const uint16_t *row_pixels, int width, void *user) {
     (void)row; (void)row_pixels; (void)width;
     (*(int *)user)++;
     return 0;
@@ -1220,25 +1221,25 @@ static void test_bounded_raw_input(void) {
     if (!path) { printf("  (CR2 fixture skipped: SL_TEST_CR2 not set)\n"); return; }
     {
         sl_cr2_meta_t m;
-        int *ref = NULL, *tmp = NULL, w = 0, h = 0;
+        uint16_t *ref = NULL; int w = 0, h = 0;
         size_t total, bufs[] = {4096, 8192, 16384, 65536, 131072, 0};
         int i;
         if (sl_cr2_parse_metadata(path, &m) != 0) { CHECK(0, "bounded: meta parse"); return; }
         if (sl_cr2_decode_raw(path, &ref, &w, &h) != 0) { CHECK(0, "bounded: ref decode"); return; }
         total = (size_t)w * h;
         for (i = 0; bufs[i] != 0; i++) {
-            int *out = (int *)malloc(total * sizeof(int));
-            int tw = 0, th = 0, *dec2 = NULL;
+            uint16_t *out = (uint16_t *)malloc(total * sizeof(uint16_t));
+            int tw = 0, th = 0; uint16_t *dec2 = NULL;
             size_t old = sl_cr2_get_input_buf_size();
             if (!out) { CHECK(0, "bounded: alloc"); continue; }
             sl_cr2_set_input_buf_size(bufs[i]);
             /* stream decode into buffer */
-            memset(out, 0, total * sizeof(int));
+            memset(out, 0, total * sizeof(uint16_t));
             {
                 /* use raw decode which uses configured buffer */
                 if (sl_cr2_decode_raw(path, &dec2, &tw, &th) == 0 && dec2) {
                     CHECK(tw == w && th == h, "bounded buf dims match");
-                    CHECK(memcmp(ref, dec2, total * sizeof(int)) == 0, "bounded buf byte-identical");
+                    CHECK(memcmp(ref, dec2, total * sizeof(uint16_t)) == 0, "bounded buf byte-identical");
                     free(dec2);
                 } else {
                     CHECK(0, "bounded buf decode failed");
@@ -1281,18 +1282,17 @@ static void test_bounded_raw_input(void) {
             } else { if(src) fclose(src); if(dst) fclose(dst); }
         }
         free(ref);
-        (void)tmp;
     }
     /* 14-bit fixture */
     if (p14) {
-        int *ref = NULL, *dec2 = NULL, w=0,h=0,tw=0,th=0;
+        uint16_t *ref = NULL, *dec2 = NULL; int w=0,h=0,tw=0,th=0;
         size_t total, old = sl_cr2_get_input_buf_size();
         if (sl_cr2_decode_raw(p14, &ref, &w, &h) == 0 && ref) {
             total = (size_t)w*h;
             sl_cr2_set_input_buf_size(8192);
             if (sl_cr2_decode_raw(p14, &dec2, &tw, &th) == 0 && dec2) {
                 CHECK(tw==w && th==h, "14-bit dims match");
-                CHECK(memcmp(ref, dec2, total*sizeof(int)) == 0, "14-bit byte-identical");
+                CHECK(memcmp(ref, dec2, total*sizeof(uint16_t)) == 0, "14-bit byte-identical");
                 free(dec2);
             } else { CHECK(0, "14-bit bounded decode failed"); }
             sl_cr2_set_input_buf_size(old);

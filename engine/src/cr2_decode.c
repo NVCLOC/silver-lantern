@@ -46,7 +46,7 @@ typedef struct {
     int width;
 } sl_cr2_stream_ctx_t;
 
-static int sl_cr2_forward_row(int row, const int *row_pixels, int width, void *user) {
+static int sl_cr2_forward_row(int row, const uint16_t *row_pixels, int width, void *user) {
     sl_cr2_stream_ctx_t *ctx = (sl_cr2_stream_ctx_t *)user;
     if (!ctx || !ctx->cb) return -1;
     return ctx->cb(row, row_pixels, width, ctx->user);
@@ -77,14 +77,14 @@ typedef struct {
     int width;
     int tile_h;
     int tile_rows;
-    int *buf;
+    uint16_t *buf;
     int y0;
 } sl_cr2_tile_ctx_t;
 
-static int sl_cr2_tile_accumulate(int row, const int *row_pixels, int width, void *user) {
+static int sl_cr2_tile_accumulate(int row, const uint16_t *row_pixels, int width, void *user) {
     sl_cr2_tile_ctx_t *ctx = (sl_cr2_tile_ctx_t *)user;
     if (!ctx) return -1;
-    memcpy(ctx->buf + (size_t)ctx->tile_rows * (size_t)width, row_pixels, (size_t)width * sizeof(int));
+    memcpy(ctx->buf + (size_t)ctx->tile_rows * (size_t)width, row_pixels, (size_t)width * sizeof(uint16_t));
     ctx->tile_rows++;
     if (ctx->tile_rows >= ctx->tile_h) {
         int rc = ctx->cb(ctx->y0, ctx->tile_rows, ctx->buf, width, ctx->user);
@@ -112,7 +112,7 @@ int sl_cr2_decode_raw_tiled(const char *path, int tile_h, sl_cr2_tile_cb cb, voi
     ctx.tile_h = tile_h;
     ctx.tile_rows = 0;
     ctx.y0 = 0;
-    ctx.buf = (int *)malloc((size_t)tile_h * (size_t)ctx.width * sizeof(int));
+    ctx.buf = (uint16_t *)malloc((size_t)tile_h * (size_t)ctx.width * sizeof(uint16_t));
     if (!ctx.buf) { sl_lj92_decoder_close(&dec); return -1; }
     rc = sl_lj92_decode_stream(&dec, sl_cr2_tile_accumulate, &ctx, &ndiff);
     if (rc == 0 && ctx.tile_rows > 0) {
@@ -123,18 +123,18 @@ int sl_cr2_decode_raw_tiled(const char *path, int tile_h, sl_cr2_tile_cb cb, voi
     return rc;
 }
 
-int sl_cr2_decode_raw(const char *path, int **out, int *w, int *h) {
+int sl_cr2_decode_raw(const char *path, uint16_t **out, int *w, int *h) {
     sl_cr2_meta_t m;
     sl_lj92_decoder_t dec;
     size_t ndiff = 0;
-    int *samples;
+    uint16_t *samples;
     size_t total;
     if (!path || !out || !w || !h) return -1;
     if (sl_cr2_parse_metadata(path, &m) != 0) return -1;
     if (sl_cr2_validate_meta(&m) != 0) return -1;
     if (sl_lj92_decoder_init_file(&dec, path, m.raw_offset, m.raw_length, g_input_buf_size) != 0) return -1;
     total = (size_t)dec.header.width * (size_t)dec.header.height * (size_t)dec.header.components;
-    samples = (int *)malloc(total * sizeof(int));
+    samples = (uint16_t *)malloc(total * sizeof(uint16_t));
     if (!samples) { sl_lj92_decoder_close(&dec); return -1; }
     if (sl_lj92_decode_all(&dec, samples, total, &ndiff) != 0) {
         free(samples); sl_lj92_decoder_close(&dec); return -1;
