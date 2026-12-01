@@ -732,6 +732,121 @@ static void test_data_lifetime_contract(void) {
     free(rgb);
 }
 
+static void test_unsuccessful_encode_no_data(void) {
+    printf("unsuccessful encode does not expose membuf data\n");
+    int w = 16, h = 16;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3);
+    fill_gradient(rgb, w, h);
+
+    /* incomplete: fewer rows than declared height */
+    sl_jpeg_encoder_t *e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "incomplete/data begin");
+    if (e) {
+        sl_jpeg_rows(e, rgb, w * 3, h - 1);
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "incomplete/data end fails");
+        size_t sz = 999;
+        const unsigned char *d = sl_jpeg_data(e, &sz);
+        CHECK(d == NULL, "incomplete/data returns NULL");
+        CHECK(sz == 0, "incomplete/data size is 0");
+        sl_jpeg_free(e);
+    }
+
+    /* zero rows fed */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "zero-rows/data begin");
+    if (e) {
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "zero-rows/data end fails");
+        size_t sz = 999;
+        const unsigned char *d = sl_jpeg_data(e, &sz);
+        CHECK(d == NULL, "zero-rows/data returns NULL");
+        CHECK(sz == 0, "zero-rows/data size is 0");
+        sl_jpeg_free(e);
+    }
+
+    /* bad stride causes ok=0; end should fail and data must not be exposed */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "bad-stride/data begin");
+    if (e) {
+        sl_jpeg_rows(e, rgb, w * 3 - 1, h);
+        int ok = sl_jpeg_end(e);
+        CHECK(ok == 0, "bad-stride/data end fails");
+        size_t sz = 999;
+        const unsigned char *d = sl_jpeg_data(e, &sz);
+        CHECK(d == NULL, "bad-stride/data returns NULL");
+        CHECK(sz == 0, "bad-stride/data size is 0");
+        sl_jpeg_free(e);
+    }
+
+    free(rgb);
+}
+
+static void test_callback_dimension_validation(void) {
+    printf("callback dimension validation\n");
+    int w = 16, h = 16;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * h * 3);
+    fill_gradient(rgb, w, h);
+
+    /* wrong width must fail and mark encoder not ok */
+    sl_jpeg_encoder_t *e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-dim begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, rgb, w - 1, e, w);
+        CHECK(rc != 0, "cb-dim wrong width rejected");
+        CHECK(sl_jpeg_end(e) == 0, "cb-dim end fails after mismatch");
+        size_t sz = 999;
+        CHECK(sl_jpeg_data(e, &sz) == NULL && sz == 0, "cb-dim no data after mismatch");
+        sl_jpeg_free(e);
+    }
+
+    /* NULL rgb must fail */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-null-rgb begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, NULL, w, e, w);
+        CHECK(rc != 0, "cb-null-rgb rejected");
+        CHECK(sl_jpeg_end(e) == 0, "cb-null-rgb end fails");
+        sl_jpeg_free(e);
+    }
+
+    /* expected width mismatch (enc/expected disagreement) must fail */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-expected-mismatch begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, rgb, w, e, w + 1);
+        CHECK(rc != 0, "cb-expected-mismatch rejected");
+        CHECK(sl_jpeg_end(e) == 0, "cb-expected-mismatch end fails");
+        sl_jpeg_free(e);
+    }
+
+    /* valid callback row succeeds */
+    e = sl_jpeg_begin(NULL, w, h, 85, NULL);
+    CHECK(e != NULL, "cb-valid begin");
+    if (e) {
+        int rc = sl_jpeg_test_dev_row_cb(0, rgb, w, e, w);
+        CHECK(rc == 0, "cb-valid row accepted");
+        sl_jpeg_free(e);
+    }
+
+    free(rgb);
+}
+
+static void test_raw_develop_to_jpeg_failures(void) {
+    printf("sl_raw_develop_to_jpeg failure handling\n");
+    /* bad/missing raw path: parse fails, no crash, must return -1 */
+    CHECK(sl_raw_develop_to_jpeg("/tmp/sl_no_such_file.cr2", "/tmp/sl_out.jpg", 85) == -1,
+          "rawjpeg missing raw returns -1");
+    /* directory as raw path: should fail cleanly */
+    CHECK(sl_raw_develop_to_jpeg("/tmp", "/tmp/sl_out.jpg", 85) == -1,
+          "rawjpeg directory raw returns -1");
+    /* NULL paths: must fail cleanly */
+    CHECK(sl_raw_develop_to_jpeg(NULL, "/tmp/sl_out.jpg", 85) == -1,
+          "rawjpeg NULL raw returns -1");
+    CHECK(sl_raw_develop_to_jpeg("/tmp/sl_no_such_file.cr2", NULL, 85) == -1,
+          "rawjpeg NULL jpeg path on missing raw returns -1");
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--helper") == 0) {
         if (strcmp(argv[2], "write_file") == 0) {
@@ -750,6 +865,9 @@ int main(int argc, char **argv) {
     test_injected_writer_failures();
     test_allocation_failures();
     test_data_lifetime_contract();
+    test_unsuccessful_encode_no_data();
+    test_callback_dimension_validation();
+    test_raw_develop_to_jpeg_failures();
     test_deterministic_encoding();
     test_decode_and_quantitative_error();
     test_memory_consumption_by_height();
