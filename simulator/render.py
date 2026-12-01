@@ -1,17 +1,18 @@
 """Deterministic 320x240 renderer for the Silver Lantern GUI simulator.
 
 Renders with Pillow using programmatic drawing only (no AI-generated assets,
-no external font files).  A small built-in 5x7 bitmap font keeps rendering
-deterministic across environments.
+no external font files).  A small built-in 5x7 bitmap font and 24x24 bitmap
+icons keep rendering deterministic across environments.
 """
 
 from __future__ import annotations
 
 from io import BytesIO
-from typing import Iterable, Tuple
+from typing import List, Tuple
 
 from PIL import Image, ImageDraw
 
+from .icons import ICON_H, ICON_W, ICONS
 from .model import GuiApp, ItemKind, Screen
 
 RENDER_WIDTH = 320
@@ -21,15 +22,17 @@ RENDER_HEIGHT = 240
 CHARCOAL = (28, 30, 34)
 CHARCOAL_2 = (40, 43, 48)
 CHARCOAL_3 = (54, 58, 64)
+CHARCOAL_4 = (72, 77, 85)
 SILVER = (214, 216, 220)
 SILVER_DIM = (156, 161, 168)
 AMBER = (212, 160, 72)
 AMBER_DIM = (132, 98, 46)
+AMBER_BG = (74, 58, 34)
 RED_DIM = (170, 86, 86)
-BLACK = (0, 0, 0)
+GREEN_DIM = (110, 150, 110)
+CYAN_DIM = (110, 150, 160)
 
 # 5x7 bitmap font, ASCII 32..126. Each glyph is 7 rows, each row 5 bits (MSB left).
-# Glyphs are defined as explicit pixel data in code (not AI-generated assets).
 _FONT_5X7 = {
     " ": [0, 0, 0, 0, 0, 0, 0],
     "!": [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
@@ -139,7 +142,15 @@ def text_width(text: str, scale: int = 1, spacing: int = 1) -> int:
     return len(text) * (5 * scale + spacing * scale) - spacing * scale
 
 
-def draw_text(img: Image.Image, x: int, y: int, text: str, color: Tuple[int, int, int], scale: int = 1, spacing: int = 1) -> int:
+def draw_text(
+    img: Image.Image,
+    x: int,
+    y: int,
+    text: str,
+    color: Tuple[int, int, int],
+    scale: int = 1,
+    spacing: int = 1,
+) -> int:
     """Draw text with the built-in bitmap font. Returns x after last char."""
     px = img.load()
     w, h = img.size
@@ -164,6 +175,17 @@ def draw_rect(draw: ImageDraw.ImageDraw, xy, fill=None, outline=None):
     draw.rectangle(xy, fill=fill, outline=outline)
 
 
+def draw_icon(img: Image.Image, x: int, y: int, icon_rows, color: Tuple[int, int, int]) -> None:
+    px = img.load()
+    w, h = img.size
+    for row_i, bits in enumerate(icon_rows[:ICON_H]):
+        for col in range(ICON_W):
+            if bits & (1 << (ICON_W - 1 - col)):
+                px_x, px_y = x + col, y + row_i
+                if 0 <= px_x < w and 0 <= px_y < h:
+                    px[px_x, px_y] = color
+
+
 def _clamp_text(text: str, max_px: int, scale: int = 1, spacing: int = 1) -> str:
     if text_width(text, scale, spacing) <= max_px:
         return text
@@ -175,56 +197,94 @@ def _clamp_text(text: str, max_px: int, scale: int = 1, spacing: int = 1) -> str
     return ell
 
 
+def wrap_text(text: str, max_px: int, scale: int = 1, spacing: int = 1) -> List[str]:
+    if not text:
+        return [""]
+    words = text.split()
+    lines: List[str] = []
+    cur = ""
+    for word in words:
+        trial = word if not cur else cur + " " + word
+        if text_width(trial, scale, spacing) <= max_px:
+            cur = trial
+        else:
+            if cur:
+                lines.append(cur)
+            # If a single word is too long, hard clamp it.
+            if text_width(word, scale, spacing) > max_px:
+                lines.append(_clamp_text(word, max_px, scale, spacing))
+                cur = ""
+            else:
+                cur = word
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
 def _draw_header(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
     draw_rect(draw, (0, 0, RENDER_WIDTH - 1, 28), fill=CHARCOAL_2)
     draw.line((0, 28, RENDER_WIDTH - 1, 28), fill=AMBER_DIM)
     draw_text(img, 8, 7, "SILVER LANTERN", AMBER, scale=2, spacing=1)
-    # Right side status: screen name
-    label = "HOME" if app.screen == Screen.HOME else (app.get_active_screen().title.upper() if app.get_active_screen() else "HOME")
+    label = "HOME"
+    if app.screen == Screen.TILE:
+        sc = app.get_active_screen()
+        label = sc.title.upper() if sc else "HOME"
+    elif app.screen == Screen.DETAIL:
+        item = app.get_detail_item()
+        label = "DETAIL" if item else "DETAIL"
     tw = text_width(label, scale=1)
     draw_text(img, RENDER_WIDTH - 8 - tw, 11, label, SILVER_DIM, scale=1)
 
 
 def _draw_footer(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
-    # Bottom Live View shortcut bar: always visible.
     y0 = RENDER_HEIGHT - 30
     draw.line((0, y0, RENDER_WIDTH - 1, y0), fill=CHARCOAL_3)
     draw_rect(draw, (0, y0 + 1, RENDER_WIDTH - 1, RENDER_HEIGHT - 1), fill=CHARCOAL_2)
 
     lv = app.live_view
     focused = app.is_live_view_focused()
-    if lv.supported:
-        box_fill = CHARCOAL_3 if focused else CHARCOAL_3
-        box_outline = AMBER if focused else AMBER
-        text_color = AMBER
-        msg = "Live View"
-    else:
-        box_fill = CHARCOAL_3 if focused else CHARCOAL_2
-        box_outline = AMBER if focused else CHARCOAL_3
-        text_color = SILVER if focused else SILVER_DIM
-        msg = "Live View unavailable"
-    badge = "LV"
+    box_fill = CHARCOAL_3 if focused else CHARCOAL_2
+    box_outline = AMBER if focused else (CHARCOAL_4 if not lv.supported else AMBER_DIM)
+    text_color = AMBER if focused or lv.supported else SILVER_DIM
+    msg = "Live View" if lv.supported else "LV unavailable"
 
-    draw_rect(draw, (8, y0 + 6, 34, y0 + 24), fill=box_fill, outline=box_outline)
+    draw_rect(draw, (6, y0 + 5, 24, y0 + 25), fill=box_fill, outline=box_outline)
     if focused:
-        draw_rect(draw, (7, y0 + 5, 35, y0 + 25), outline=AMBER)
-    draw_text(img, 14, y0 + 10, badge, text_color, scale=1)
-    draw_text(img, 40, y0 + 10, msg, text_color, scale=1)
+        draw_rect(draw, (5, y0 + 4, 25, y0 + 26), outline=AMBER)
+    draw_text(img, 10, y0 + 11, "LV", text_color, scale=1)
+    draw_text(img, 28, y0 + 11, msg, text_color, scale=1)
 
-    # Status on the right
-    status = _clamp_text(app.status, 150, scale=1)
-    tw = text_width(status, scale=1)
-    draw_text(img, RENDER_WIDTH - 8 - tw, y0 + 10, status, SILVER_DIM, scale=1)
+    # Navigation hint / status on the right. Keep clear of left LV area.
+    hint = _footer_hint(app)
+    left_boundary = 28 + text_width(msg, 1) + 8
+    max_status_px = RENDER_WIDTH - 8 - left_boundary
+    if max_status_px < 40:
+        max_status_px = 40
+    hint = _clamp_text(hint, max_status_px, scale=1)
+    tw = text_width(hint, scale=1)
+    draw_text(img, RENDER_WIDTH - 8 - tw, y0 + 11, hint, SILVER_DIM, scale=1)
+
+
+def _footer_hint(app: GuiApp) -> str:
+    if app.screen == Screen.HOME:
+        return "SET:Open  UP/DOWN:Move"
+    if app.screen == Screen.TILE:
+        return "SET:Help  BACK:Home"
+    if app.screen == Screen.DETAIL:
+        item = app.get_detail_item()
+        if item and not item.is_available(app):
+            return "BACK:Return  Unavailable"
+        return "UP/DN:Adj  SET:Cycle  BACK"
+    return app.status
 
 
 def _draw_home(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
-    # 2 columns x 3 rows of tiles
-    margin_x = 10
-    margin_y = 38
-    gap = 8
+    margin_x = 8
+    margin_y = 34
+    gap = 6
     cols = 2
     tile_w = (RENDER_WIDTH - margin_x * 2 - gap) // cols
-    tile_h = 48
+    tile_h = 52
     for i, tile in enumerate(app.tiles):
         row = i // cols
         col = i % cols
@@ -236,15 +296,38 @@ def _draw_home(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None
         fill = CHARCOAL_3 if selected else CHARCOAL_2
         outline = AMBER if selected else CHARCOAL_3
         draw_rect(draw, (x0, y0, x1, y1), fill=fill, outline=outline)
-        label_color = AMBER if selected else SILVER
-        draw_text(img, x0 + 8, y0 + 8, tile.label.upper(), label_color, scale=1, spacing=1)
-        desc = _clamp_text(tile.description, tile_w - 16, scale=1)
-        draw_text(img, x0 + 8, y0 + 22, desc, SILVER_DIM, scale=1)
-        # Capability hint for gated tiles
-        if tile.id == "fusion" and not app.capabilities.get("fusion", False):
-            draw_text(img, x0 + 8, y0 + 34, "GATED", RED_DIM, scale=1)
         if selected:
-            draw_text(img, x0 + tile_w - 14, y0 + 8, ">", AMBER, scale=1)
+            draw_rect(draw, (x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=AMBER_DIM)
+
+        icon = ICONS.get(tile.id)
+        icon_x = x0 + 6
+        icon_y = y0 + 6
+        icon_color = AMBER if selected else SILVER_DIM
+        if icon:
+            draw_icon(img, icon_x, icon_y, icon, icon_color)
+
+        text_x = icon_x + ICON_W + 6
+        label_color = AMBER if selected else SILVER
+        draw_text(img, text_x, y0 + 7, tile.label.upper(), label_color, scale=1)
+        desc = _clamp_text(tile.description, x1 - text_x - 4, scale=1)
+        draw_text(img, text_x, y0 + 19, desc, SILVER_DIM, scale=1)
+
+        # Capability/state badge
+        if tile.id == "fusion" and not app.capabilities.get("fusion", False):
+            _draw_badge(draw, img, text_x, y0 + 32, "GATED", RED_DIM)
+        elif tile.id == "system":
+            _draw_badge(draw, img, text_x, y0 + 32, "HOST", CYAN_DIM)
+        else:
+            _draw_badge(draw, img, text_x, y0 + 32, "READY", GREEN_DIM)
+
+        if selected:
+            draw_text(img, x1 - 10, y0 + 6, ">", AMBER, scale=1)
+
+
+def _draw_badge(draw, img, x, y, text, color):
+    tw = text_width(text, 1)
+    draw_rect(draw, (x - 2, y - 2, x + tw + 2, y + 9), outline=color)
+    draw_text(img, x, y, text, color, scale=1)
 
 
 def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
@@ -252,13 +335,18 @@ def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) 
     if screen is None:
         draw_text(img, 12, 40, "No screen", RED_DIM, scale=1)
         return
-    draw_text(img, 10, 36, screen.title.upper(), SILVER, scale=1)
-    draw.line((10, 48, RENDER_WIDTH - 10, 48), fill=CHARCOAL_3)
+    draw_text(img, 10, 34, screen.title.upper(), SILVER, scale=1)
+    # small context line
+    tile = app.get_active_tile()
+    if tile:
+        ctx = _clamp_text(tile.description, RENDER_WIDTH - 20, 1)
+        draw_text(img, 10, 44, ctx, SILVER_DIM, scale=1)
+    draw.line((10, 54, RENDER_WIDTH - 10, 54), fill=CHARCOAL_3)
 
     items = screen.items
-    screen.clamp()
+    screen.clamp(app.VISIBLE_SETTINGS)
     visible = screen.visible_items(app.VISIBLE_SETTINGS)
-    y = 54
+    y = 58
     row_h = 28
     for idx, item in visible:
         selected = idx == screen.selected
@@ -267,27 +355,272 @@ def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) 
         fill = CHARCOAL_3 if selected else CHARCOAL_2
         outline = AMBER if selected else CHARCOAL_3
         draw_rect(draw, (x0, y0, x1, y1), fill=fill, outline=outline)
+        if selected:
+            draw_rect(draw, (x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=AMBER_DIM)
 
         label_color = AMBER if selected else (SILVER if available else SILVER_DIM)
         value_color = AMBER if selected and available else (SILVER_DIM if available else RED_DIM)
         prefix = ">" if selected else " "
-        label = _clamp_text(f"{prefix} {item.label}", 170, scale=1)
-        draw_text(img, x0 + 6, y0 + 5, label, label_color, scale=1)
-        val = _clamp_text(item.display_value(app), 110, scale=1)
+        label = _clamp_text(f"{prefix} {item.label}", 168, scale=1)
+        draw_text(img, x0 + 4, y0 + 4, label, label_color, scale=1)
+        val = _clamp_text(item.display_value(app), 108, scale=1)
         vw = text_width(val, scale=1)
-        draw_text(img, x1 - 8 - vw, y0 + 5, val, value_color, scale=1)
+        draw_text(img, x1 - 6 - vw, y0 + 4, val, value_color, scale=1)
 
-        # description / capability note
         note = item.unavailable_reason(app) if not available else item.description
+        if not available:
+            note_color = RED_DIM
+        elif item.host_only:
+            note_color = SILVER_DIM
+        else:
+            note_color = SILVER_DIM
         note = _clamp_text(note, RENDER_WIDTH - 36, scale=1)
-        draw_text(img, x0 + 16, y0 + 16, note, SILVER_DIM if available else RED_DIM, scale=1)
+        draw_text(img, x0 + 14, y0 + 15, note, note_color, scale=1)
         y += row_h
 
     # scroll indicators
     if screen.scroll > 0:
-        draw_text(img, RENDER_WIDTH - 18, 52, "^", AMBER, scale=1)
+        draw_text(img, RENDER_WIDTH - 18, 56, "^", AMBER, scale=1)
     if screen.scroll + app.VISIBLE_SETTINGS < len(items):
-        draw_text(img, RENDER_WIDTH - 18, 54 + app.VISIBLE_SETTINGS * row_h - 10, "v", AMBER, scale=1)
+        draw_text(img, RENDER_WIDTH - 18, 58 + app.VISIBLE_SETTINGS * row_h - 12, "v", AMBER, scale=1)
+
+
+def _draw_detail_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
+    screen = app.get_active_screen()
+    item = app.get_detail_item()
+    if screen is None or item is None:
+        draw_text(img, 12, 40, "No detail", RED_DIM, scale=1)
+        return
+
+    available = item.is_available(app)
+    # Title area
+    draw_text(img, 10, 34, _clamp_text(item.label.upper(), RENDER_WIDTH - 20, 1), SILVER, 1)
+    val = item.display_value(app)
+    val_color = RED_DIM if not available else AMBER
+    val_txt = _clamp_text(val, 120, 1)
+    vtw = text_width(val_txt, 1)
+    draw_text(img, RENDER_WIDTH - 10 - vtw, 34, val_txt, val_color, 1)
+    draw.line((10, 45, RENDER_WIDTH - 10, 45), fill=CHARCOAL_3)
+
+    # Status badges
+    badge_x = 10
+    if available:
+        _draw_badge(draw, img, badge_x, 50, "HOST-ONLY" if item.host_only else "AVAILABLE", CYAN_DIM if item.host_only else GREEN_DIM)
+        badge_x += text_width("HOST-ONLY" if item.host_only else "AVAILABLE", 1) + 10
+    else:
+        _draw_badge(draw, img, badge_x, 50, "UNAVAILABLE", RED_DIM)
+        badge_x += text_width("UNAVAILABLE", 1) + 10
+    if item.kind in (ItemKind.CHOICE, ItemKind.TOGGLE):
+        _draw_badge(draw, img, badge_x, 50, "ADJUSTABLE", SILVER_DIM)
+    elif item.kind == ItemKind.ACTION:
+        _draw_badge(draw, img, badge_x, 50, "ACTION", SILVER_DIM)
+    else:
+        _draw_badge(draw, img, badge_x, 50, "INFO", SILVER_DIM)
+
+    # Help content area
+    y = 66
+    max_w = RENDER_WIDTH - 20
+    line_h = 9
+
+    def section(label, text, color=SILVER_DIM, label_color=AMBER_DIM):
+        nonlocal y
+        if not text or y > RENDER_HEIGHT - 44:
+            return
+        draw_text(img, 10, y, label, label_color, 1)
+        y += line_h
+        for line in wrap_text(text, max_w, 1):
+            if y > RENDER_HEIGHT - 42:
+                draw_text(img, 10, y, "...", SILVER_DIM, 1)
+                y += line_h
+                return
+            draw_text(img, 10, y, line, color, 1)
+            y += line_h
+        y += 2
+
+    h = item.help
+    section("WHAT", h.what, SILVER)
+    section("WHEN", h.when)
+    section("AFFECTS", h.affects)
+    section("TRADEOFFS", h.tradeoffs)
+    if not available:
+        reason = item.unavailable_reason(app) or h.unavailable
+        section("WHY UNAVAILABLE", reason, RED_DIM, RED_DIM)
+    elif h.unavailable:
+        section("NOTE", h.unavailable, SILVER_DIM, AMBER_DIM)
+
+    # Diagrams for specific settings
+    if y < RENDER_HEIGHT - 52:
+        _draw_setting_diagram(draw, img, item, y, RENDER_HEIGHT - 34)
+
+
+def _draw_setting_diagram(draw, img, item, y_top, y_bottom):
+    """Draw small explanatory diagrams for selected settings."""
+    if y_bottom - y_top < 24:
+        return
+    key = item.key
+    x = 10
+    # Common diagram area
+    if key == "grain":
+        _diagram_grain(draw, img, x, y_top)
+    elif key == "halation":
+        _diagram_halation(draw, img, x, y_top)
+    elif key == "bloom":
+        _diagram_bloom(draw, img, x, y_top)
+    elif key == "multi_frame":
+        _diagram_multi_frame(draw, img, x, y_top)
+    elif key == "zebra":
+        _diagram_zebra(draw, img, x, y_top)
+    elif key == "ev_comp":
+        _diagram_ev(draw, img, x, y_top)
+    elif key == "tone_curve":
+        _diagram_tone_curve(draw, img, x, y_top)
+    elif key == "alignment":
+        _diagram_alignment(draw, img, x, y_top)
+    elif key == "super_resolution":
+        _diagram_super_res(draw, img, x, y_top)
+
+
+def _diagram_grain(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Film Grain", AMBER_DIM, 1)
+    y += 10
+    # three boxes: Off, Low, High
+    labels = ["Off", "Low", "High"]
+    for i, lab in enumerate(labels):
+        bx = x + i * 52
+        draw_rect(draw, (bx, y, bx + 40, y + 24), outline=SILVER_DIM)
+        draw_text(img, bx + 2, y + 27, lab, SILVER_DIM, 1)
+        # deterministic "grain" dots
+        px = img.load()
+        density = [0, 5, 14][i]
+        seed = 1234 + i * 777
+        for n in range(density):
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            dx = 2 + seed % 36
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            dy = 2 + seed % 20
+            px_x, px_y = bx + dx, y + dy
+            if 0 <= px_x < RENDER_WIDTH and 0 <= px_y < RENDER_HEIGHT:
+                px[px_x, px_y] = SILVER if i > 0 else SILVER_DIM
+
+
+def _diagram_halation(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Halation", AMBER_DIM, 1)
+    y += 10
+    # bright edge with red glow
+    draw_rect(draw, (x, y, x + 60, y + 24), fill=(20, 20, 22), outline=SILVER_DIM)
+    draw_rect(draw, (x + 30, y + 2, x + 58, y + 22), fill=(230, 230, 220))
+    # red halo around edge
+    for i in range(3):
+        c = (160 - i * 30, 50 - i * 10, 50 - i * 10)
+        draw.line((x + 29 - i, y + 2, x + 29 - i, y + 22), fill=c)
+    draw_text(img, x + 64, y + 2, "Bright edge", SILVER_DIM, 1)
+    draw_text(img, x + 64, y + 12, "Red glow", (170, 86, 86), 1)
+
+
+def _diagram_bloom(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Highlight Bloom", AMBER_DIM, 1)
+    y += 10
+    draw_rect(draw, (x, y, x + 60, y + 24), fill=(20, 20, 22), outline=SILVER_DIM)
+    # bright center with soft spread
+    for r in range(10, 0, -1):
+        v = 80 + r * 15
+        c = (min(255, v), min(255, v), min(255, v))
+        draw.ellipse((x + 30 - r, y + 12 - r // 2, x + 30 + r, y + 12 + r // 2), fill=c)
+    draw_text(img, x + 64, y + 2, "Soft spread", SILVER_DIM, 1)
+    draw_text(img, x + 64, y + 12, "around highlights", SILVER_DIM, 1)
+
+
+def _diagram_multi_frame(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Multi-Frame Merge", AMBER_DIM, 1)
+    y += 10
+    # noisy frames -> cleaner
+    for i in range(3):
+        bx = x + i * 18
+        draw_rect(draw, (bx, y, bx + 14, y + 20), outline=SILVER_DIM)
+        px = img.load()
+        seed = 42 + i * 31
+        for n in range(18 - i * 5):
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            dx = 1 + seed % 12
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            dy = 1 + seed % 18
+            px_x, px_y = bx + dx, y + dy
+            if 0 <= px_x < RENDER_WIDTH and 0 <= px_y < RENDER_HEIGHT:
+                px[px_x, px_y] = SILVER_DIM
+    draw_text(img, x + 58, y + 7, "->", AMBER, 1)
+    draw_rect(draw, (x + 74, y, x + 94, y + 20), outline=AMBER)
+    draw_text(img, x + 98, y + 2, "Less noise", SILVER_DIM, 1)
+    draw_text(img, x + 98, y + 12, "More detail", SILVER_DIM, 1)
+
+
+def _diagram_zebra(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Zebras", AMBER_DIM, 1)
+    y += 10
+    draw_rect(draw, (x, y, x + 60, y + 24), fill=(50, 50, 55), outline=SILVER_DIM)
+    # bright area with zebra stripes
+    draw_rect(draw, (x + 30, y + 2, x + 58, y + 22), fill=(210, 210, 210))
+    for sx in range(x + 30, x + 58, 4):
+        draw.line((sx, y + 2, sx, y + 22), fill=(40, 40, 40))
+    draw_text(img, x + 64, y + 2, "Striped = clipping", SILVER_DIM, 1)
+    draw_text(img, x + 64, y + 12, "warning only", SILVER_DIM, 1)
+
+
+def _diagram_ev(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: EV Comp", AMBER_DIM, 1)
+    y += 10
+    for i, (lab, val) in enumerate([("-1", 70), ("0", 130), ("+1", 190)]):
+        bx = x + i * 44
+        c = (val, val, val)
+        draw_rect(draw, (bx, y, bx + 36, y + 24), fill=c, outline=SILVER_DIM)
+        draw_text(img, bx + 10, y + 27, lab, SILVER_DIM, 1)
+
+
+def _diagram_tone_curve(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Tone Curve", AMBER_DIM, 1)
+    y += 10
+    # small axes and curve
+    bx, by, bw, bh = x, y, 48, 30
+    draw_rect(draw, (bx, by, bx + bw, by + bh), outline=SILVER_DIM)
+    # diagonal reference
+    draw.line((bx + 2, by + bh - 2, bx + bw - 2, by + 2), fill=CHARCOAL_4)
+    # filmic-like curve
+    pts = [(0, 28), (8, 24), (18, 16), (30, 8), (40, 4), (46, 3)]
+    for i in range(len(pts) - 1):
+        x1p, y1p = pts[i]
+        x2p, y2p = pts[i + 1]
+        draw.line((bx + 2 + x1p, by + y1p, bx + 2 + x2p, by + y2p), fill=AMBER)
+    draw_text(img, bx + bw + 6, y + 2, "Maps input", SILVER_DIM, 1)
+    draw_text(img, bx + bw + 6, y + 12, "to output tone", SILVER_DIM, 1)
+
+
+def _diagram_alignment(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Frame Alignment", AMBER_DIM, 1)
+    y += 10
+    draw_rect(draw, (x, y, x + 28, y + 20), outline=SILVER_DIM)
+    draw_rect(draw, (x + 4, y + 4, x + 16, y + 16), outline=SILVER)
+    draw_rect(draw, (x + 32, y, x + 60, y + 20), outline=SILVER_DIM)
+    draw_rect(draw, (x + 38, y + 2, x + 50, y + 14), outline=SILVER)
+    draw_text(img, x + 64, y + 2, "Misaligned", SILVER_DIM, 1)
+    draw_text(img, x + 64, y + 12, "frames -> align", SILVER_DIM, 1)
+
+
+def _diagram_super_res(draw, img, x, y):
+    draw_text(img, x, y, "DIAGRAM: Super Resolution", AMBER_DIM, 1)
+    y += 10
+    draw_rect(draw, (x, y, x + 24, y + 24), outline=SILVER_DIM)
+    # coarse pixels
+    for ry in range(0, 24, 6):
+        for rx in range(0, 24, 6):
+            c = (90 + (rx * 7 + ry * 3) % 80,) * 3
+            draw_rect(draw, (x + rx, y + ry, x + rx + 5, y + ry + 5), fill=c)
+    draw_text(img, x + 28, y + 9, "->", AMBER, 1)
+    draw_rect(draw, (x + 44, y, x + 68, y + 24), outline=AMBER)
+    for ry in range(0, 24, 3):
+        for rx in range(0, 24, 3):
+            c = (100 + (rx * 9 + ry * 5) % 90,) * 3
+            draw_rect(draw, (x + 44 + rx, y + ry, x + 44 + rx + 2, y + ry + 2), fill=c)
+    draw_text(img, x + 72, y + 2, "More detail", SILVER_DIM, 1)
+    draw_text(img, x + 72, y + 12, "from frames", SILVER_DIM, 1)
 
 
 def render(app: GuiApp) -> Image.Image:
@@ -297,8 +630,10 @@ def render(app: GuiApp) -> Image.Image:
     _draw_header(draw, img, app)
     if app.screen == Screen.HOME:
         _draw_home(draw, img, app)
-    else:
+    elif app.screen == Screen.TILE:
         _draw_tile_screen(draw, img, app)
+    elif app.screen == Screen.DETAIL:
+        _draw_detail_screen(draw, img, app)
     _draw_footer(draw, img, app)
     return img
 

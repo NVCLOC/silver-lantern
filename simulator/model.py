@@ -47,6 +47,20 @@ class ItemKind:
 
 
 @dataclass
+class HelpContent:
+    """Concise contextual help for a setting.
+
+    All fields are short, plain-text strings sized for the 320x240 display.
+    """
+
+    what: str = ""
+    when: str = ""
+    affects: str = ""
+    tradeoffs: str = ""
+    unavailable: str = ""  # non-empty when feature is unavailable/gated
+
+
+@dataclass
 class SettingItem:
     """One setting/control row in a tile settings screen."""
 
@@ -58,6 +72,8 @@ class SettingItem:
     capability: Optional[str] = None  # required capability; None = always available
     capability_note: str = ""
     description: str = ""
+    help: HelpContent = field(default_factory=HelpContent)
+    host_only: bool = True  # disconnected simulator setting unless proven otherwise
 
     def is_available(self, app: "GuiApp") -> bool:
         if self.capability is None:
@@ -69,6 +85,8 @@ class SettingItem:
             return ""
         if self.capability_note:
             return self.capability_note
+        if self.help.unavailable:
+            return self.help.unavailable
         return "Capability unavailable"
 
     def display_value(self, app: "GuiApp") -> str:
@@ -83,7 +101,7 @@ class SettingItem:
         return str(self.value)
 
     def activate(self, app: "GuiApp") -> str:
-        """Apply SET/dial-activate on this item. Returns status message."""
+        """Apply SET/activate on this item. Returns status message."""
         if not self.is_available(app):
             return self.unavailable_reason(app)
         if self.kind == ItemKind.CHOICE and self.options:
@@ -112,6 +130,8 @@ class SettingItem:
         return f"{self.label}: {self.display_value(app)}"
 
     def perform_action(self, app: "GuiApp") -> str:
+        if self.key == "about":
+            app.status = "Silver Lantern host simulator"
         return f"{self.label}"
 
 
@@ -125,13 +145,12 @@ class TileScreen:
     selected: int = 0
     scroll: int = 0
 
-    def clamp(self) -> None:
+    def clamp(self, max_visible: int = 5) -> None:
         if not self.items:
             self.selected = 0
             self.scroll = 0
             return
         self.selected = max(0, min(self.selected, len(self.items) - 1))
-        max_visible = 5
         if self.selected < self.scroll:
             self.scroll = self.selected
         if self.selected >= self.scroll + max_visible:
@@ -140,8 +159,12 @@ class TileScreen:
         self.scroll = max(0, min(self.scroll, max_scroll))
 
     def visible_items(self, max_visible: int = 5):
-        self.clamp()
-        return list(enumerate(self.items[self.scroll : self.scroll + max_visible], start=self.scroll))
+        self.clamp(max_visible)
+        return list(
+            enumerate(
+                self.items[self.scroll : self.scroll + max_visible], start=self.scroll
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -154,6 +177,7 @@ class Tile:
 class Screen:
     HOME = "home"
     TILE = "tile"
+    DETAIL = "detail"
 
 
 # Emulsion profiles are grounded in engine/profiles/*.film in this repo.
@@ -174,6 +198,16 @@ EMULSION_PROFILES = [
 ]
 
 
+def _h(what, when, affects, tradeoffs, unavailable=""):
+    return HelpContent(
+        what=what,
+        when=when,
+        affects=affects,
+        tradeoffs=tradeoffs,
+        unavailable=unavailable,
+    )
+
+
 class GuiApp:
     """Deterministic GUI state machine for the Silver Lantern host simulator."""
 
@@ -183,17 +217,18 @@ class GuiApp:
 
     def __init__(self) -> None:
         self.tiles: List[Tile] = [
-            Tile("emulsion", "Emulsion", "Film simulation profiles"),
-            Tile("fusion", "Fusion", "Multi-frame fusion modes"),
-            Tile("exposure", "Exposure", "Exposure and tone controls"),
-            Tile("low_light", "Low Light", "Noise reduction and merge"),
-            Tile("develop", "Develop", "Development adjustments"),
-            Tile("system", "System", "System and capability status"),
+            Tile("emulsion", "Emulsion", "Film looks and grain"),
+            Tile("fusion", "Fusion", "Multi-frame capture"),
+            Tile("exposure", "Exposure", "Tone and metering"),
+            Tile("low_light", "Low Light", "Noise and merge"),
+            Tile("develop", "Develop", "Color and tone"),
+            Tile("system", "System", "Status and info"),
         ]
         self.screen = Screen.HOME
         self.home_index = 0
         self.home_focus = 0  # 0..len(tiles)-1 = tile, len(tiles) = Live View shortcut
         self.active_tile: Optional[str] = None
+        self.detail_key: Optional[str] = None
         self.live_view = LiveViewState(supported=False)
         self.capabilities = {
             CAP_LIVE_VIEW: self.live_view.supported,
@@ -203,15 +238,65 @@ class GuiApp:
         self._screens = self._build_screens()
 
     def _build_screens(self) -> dict[str, TileScreen]:
+        fusion_na = "Fusion unavailable: planned objective, not implemented"
         return {
             "emulsion": TileScreen(
                 tile_id="emulsion",
                 title="Emulsion",
                 items=[
-                    SettingItem("profile", "Profile", ItemKind.CHOICE, EMULSION_PROFILES[0], list(EMULSION_PROFILES), description="Film-inspired profile"),
-                    SettingItem("grain", "Grain", ItemKind.CHOICE, "Medium", ["Off", "Low", "Medium", "High"], description="Grain rendering amount"),
-                    SettingItem("halation", "Halation", ItemKind.TOGGLE, False, description="Highlight halation"),
-                    SettingItem("push_pull", "Push/Pull", ItemKind.CHOICE, "0 EV", ["-2 EV", "-1 EV", "0 EV", "+1 EV", "+2 EV"], description="Development push/pull"),
+                    SettingItem(
+                        "profile", "Profile", ItemKind.CHOICE,
+                        EMULSION_PROFILES[0], list(EMULSION_PROFILES),
+                        description="Film-inspired profile",
+                        help=_h(
+                            "Selects a film-inspired color and tone profile.",
+                            "Use when you want a specific film look as a starting point.",
+                            "Color response, contrast, and tonal rendering in the preview/develop path.",
+                            "Stronger looks can reduce neutrality. Profiles are host previews; camera pipeline is not connected.",
+                        ),
+                    ),
+                    SettingItem(
+                        "grain", "Film Grain", ItemKind.CHOICE,
+                        "Medium", ["Off", "Low", "Medium", "High"],
+                        description="Grain rendering amount",
+                        help=_h(
+                            "Controls the amount of Film Grain added by the look.",
+                            "Use for a textured film aesthetic or to mask minor noise.",
+                            "Visible texture, especially in midtones and shadows.",
+                            "More grain reduces fine detail clarity. Off keeps the cleanest image.",
+                        ),
+                    ),
+                    SettingItem(
+                        "halation", "Halation", ItemKind.TOGGLE, False,
+                        description="Red glow near highlights",
+                        help=_h(
+                            "Halation simulates a soft reddish glow around bright highlights.",
+                            "Use for cinematic highlight character in high-contrast scenes.",
+                            "Bright edges and highlights gain a warm halo effect.",
+                            "Can reduce edge clarity and look unnatural if overused.",
+                        ),
+                    ),
+                    SettingItem(
+                        "bloom", "Highlight Bloom", ItemKind.TOGGLE, False,
+                        description="Soft highlight spread",
+                        help=_h(
+                            "Highlight Bloom softly spreads bright highlights into nearby areas.",
+                            "Use for gentle highlight rolloff or a dreamy bright look.",
+                            "Highlight transitions become softer and less harsh.",
+                            "Too much bloom lowers perceived sharpness and can hide detail.",
+                        ),
+                    ),
+                    SettingItem(
+                        "push_pull", "Push/Pull", ItemKind.CHOICE,
+                        "0 EV", ["-2 EV", "-1 EV", "0 EV", "+1 EV", "+2 EV"],
+                        description="Development push/pull",
+                        help=_h(
+                            "Push/Pull simulates developing film brighter (push) or darker (pull).",
+                            "Use push for underexposed scenes; pull for bright scenes or softer contrast.",
+                            "Overall brightness, contrast, and grain/tonal character.",
+                            "Pushing increases contrast and noise/grain appearance; pulling can flatten highlights.",
+                        ),
+                    ),
                 ],
             ),
             "fusion": TileScreen(
@@ -219,77 +304,286 @@ class GuiApp:
                 title="Fusion",
                 items=[
                     SettingItem(
-                        "fusion_mode",
-                        "Mode",
-                        ItemKind.CHOICE,
-                        "Off",
-                        ["Off", "12 MP", "24 MP"],
+                        "fusion_mode", "Mode", ItemKind.CHOICE,
+                        "Off", ["Off", "12 MP", "24 MP"],
                         capability=CAP_FUSION,
-                        capability_note="Fusion unavailable: planned objective, not implemented",
+                        capability_note=fusion_na,
                         description="Multi-frame fusion output",
+                        help=_h(
+                            "Selects the Fusion output mode for multi-frame capture.",
+                            "Use when combining multiple frames for cleaner or higher-detail output.",
+                            "Output size, capture workflow, and processing requirements.",
+                            "More frames need steadier capture and more processing. Unavailable until implemented.",
+                            fusion_na,
+                        ),
                     ),
                     SettingItem(
-                        "alignment",
-                        "Alignment",
-                        ItemKind.CHOICE,
-                        "Off",
-                        ["Off", "Stationary", "Aligned"],
+                        "super_resolution", "Super Resolution", ItemKind.TOGGLE, False,
                         capability=CAP_FUSION,
-                        capability_note="Fusion unavailable: planned objective, not implemented",
+                        capability_note=fusion_na,
+                        description="Detail enhancement mode",
+                        help=_h(
+                            "Super Resolution combines frames to recover finer detail than a single frame.",
+                            "Use on static subjects with careful alignment for extra detail.",
+                            "Detail rendering, processing cost, and artifact risk.",
+                            "Motion or misalignment can cause artifacts. Unavailable until implemented.",
+                            fusion_na,
+                        ),
+                    ),
+                    SettingItem(
+                        "alignment", "Frame Alignment", ItemKind.CHOICE,
+                        "Off", ["Off", "Stationary", "Aligned"],
+                        capability=CAP_FUSION,
+                        capability_note=fusion_na,
                         description="Frame alignment mode",
+                        help=_h(
+                            "Frame Alignment compensates for movement between frames before merging.",
+                            "Use Stationary for tripod shots; Aligned for small hand movement.",
+                            "Merge sharpness and ghosting/artifact behavior.",
+                            "Alignment can fail on complex motion. Unavailable until implemented.",
+                            fusion_na,
+                        ),
                     ),
                     SettingItem(
-                        "capture_count",
-                        "Frames",
-                        ItemKind.CHOICE,
-                        "2",
-                        ["2", "4", "8"],
+                        "capture_count", "Frames", ItemKind.CHOICE,
+                        "2", ["2", "4", "8"],
                         capability=CAP_FUSION,
-                        capability_note="Fusion unavailable: planned objective, not implemented",
+                        capability_note=fusion_na,
                         description="Captured frames for fusion",
+                        help=_h(
+                            "Sets how many frames Fusion captures and combines.",
+                            "Use more frames for noise reduction; fewer for speed and less motion risk.",
+                            "Capture time, memory/processing load, and merge quality.",
+                            "More frames increase motion blur/ghost risk. Unavailable until implemented.",
+                            fusion_na,
+                        ),
                     ),
-                    SettingItem("status", "Status", ItemKind.INFO, "Planned only", description="Roadmap status"),
+                    SettingItem(
+                        "status", "Status", ItemKind.INFO, "Planned only",
+                        description="Roadmap status",
+                        help=_h(
+                            "Reports the current implementation status of Fusion.",
+                            "Check before expecting multi-frame features to work.",
+                            "No camera behavior; informational only.",
+                            "Fusion is a planned objective, not an implemented camera feature.",
+                            fusion_na,
+                        ),
+                    ),
                 ],
             ),
             "exposure": TileScreen(
                 tile_id="exposure",
                 title="Exposure",
                 items=[
-                    SettingItem("ev_comp", "EV Comp", ItemKind.CHOICE, "0.0", ["-2.0", "-1.0", "-0.5", "0.0", "+0.5", "+1.0", "+2.0"], description="Exposure compensation"),
-                    SettingItem("metering", "Metering", ItemKind.CHOICE, "Evaluative", ["Evaluative", "Partial", "Spot"], description="Metering display mode"),
-                    SettingItem("highlight_tone", "Highlight Tone", ItemKind.TOGGLE, False, description="Highlight tone priority display"),
-                    SettingItem("zebra", "Zebra Preview", ItemKind.TOGGLE, False, description="Clipping warning overlay"),
+                    SettingItem(
+                        "ev_comp", "EV Comp", ItemKind.CHOICE,
+                        "0.0", ["-2.0", "-1.0", "-0.5", "0.0", "+0.5", "+1.0", "+2.0"],
+                        description="Exposure compensation",
+                        help=_h(
+                            "EV Comp biases exposure brighter (+) or darker (-).",
+                            "Use +EV for dark subjects/backlight; -EV to protect highlights.",
+                            "Overall image brightness and highlight/shadow clipping risk.",
+                            "Too much +EV clips highlights; too much -EV deepens shadow noise. Host-only setting.",
+                        ),
+                    ),
+                    SettingItem(
+                        "metering", "Metering", ItemKind.CHOICE,
+                        "Evaluative", ["Evaluative", "Partial", "Spot"],
+                        description="Metering display mode",
+                        help=_h(
+                            "Metering selects how the scene is evaluated for exposure.",
+                            "Evaluative for general scenes; Partial/Spot for difficult light.",
+                            "Which scene areas influence exposure decisions.",
+                            "Spot can miss overall balance; Evaluative can be fooled by strong backlight. Host-only setting.",
+                        ),
+                    ),
+                    SettingItem(
+                        "highlight_tone", "Highlight Tone", ItemKind.TOGGLE, False,
+                        description="Preserve bright highlights",
+                        help=_h(
+                            "Highlight Tone prioritizes preserving detail in bright areas.",
+                            "Use in high-contrast scenes with important highlights.",
+                            "Highlight rolloff and clipping behavior.",
+                            "May darken midtones slightly. Host-only setting; no camera control connected.",
+                        ),
+                    ),
+                    SettingItem(
+                        "zebra", "Zebras", ItemKind.TOGGLE, False,
+                        description="Clipping warning overlay",
+                        help=_h(
+                            "Zebras overlay stripes on areas near or at clipping.",
+                            "Use when setting exposure to avoid losing highlight detail.",
+                            "A warning overlay only; it does not change image pixels.",
+                            "Zebras indicate risk, not final output. Host-only preview aid.",
+                        ),
+                    ),
                 ],
             ),
             "low_light": TileScreen(
                 tile_id="low_light",
                 title="Low Light",
                 items=[
-                    SettingItem("nr_strength", "NR Strength", ItemKind.CHOICE, "Medium", ["Off", "Low", "Medium", "High"], description="Noise reduction strength"),
-                    SettingItem("chroma_nr", "Chroma NR", ItemKind.TOGGLE, True, description="Chroma noise reduction"),
-                    SettingItem("hot_pixel", "Hot Pixel", ItemKind.TOGGLE, True, description="Hot-pixel removal"),
-                    SettingItem("multi_frame", "Multi-Frame", ItemKind.CHOICE, "Off", ["Off", "2 frames", "4 frames", "8 frames", "16 frames"], description="Multi-frame merge mode"),
+                    SettingItem(
+                        "nr_strength", "NR Strength", ItemKind.CHOICE,
+                        "Medium", ["Off", "Low", "Medium", "High"],
+                        description="Noise reduction strength",
+                        help=_h(
+                            "NR Strength controls how aggressively noise is reduced.",
+                            "Use higher values in dark, high-ISO scenes.",
+                            "Luminance noise, fine detail, and texture.",
+                            "Higher NR can smear detail and look waxy. Low/Off preserves texture.",
+                        ),
+                    ),
+                    SettingItem(
+                        "chroma_nr", "Chroma NR", ItemKind.TOGGLE, True,
+                        description="Color noise reduction",
+                        help=_h(
+                            "Chroma NR reduces color speckles while keeping luminance detail.",
+                            "Use in low light where color blotches appear in shadows.",
+                            "Color noise in shadows and midtones.",
+                            "Too much can dull subtle color. Usually safer than strong luminance NR.",
+                        ),
+                    ),
+                    SettingItem(
+                        "hot_pixel", "Hot Pixel", ItemKind.TOGGLE, True,
+                        description="Hot-pixel removal",
+                        help=_h(
+                            "Hot Pixel removal detects and replaces bright stuck pixels.",
+                            "Use for long exposures or high ISO where hot pixels appear.",
+                            "Isolated bright pixel artifacts.",
+                            "Overly aggressive removal can affect tiny star-like details. Host-only setting.",
+                        ),
+                    ),
+                    SettingItem(
+                        "multi_frame", "Multi-Frame Merge", ItemKind.CHOICE,
+                        "Off", ["Off", "2 frames", "4 frames", "8 frames", "16 frames"],
+                        description="Multi-frame noise merge",
+                        help=_h(
+                            "Multi-Frame Merge combines multiple exposures to reduce noise.",
+                            "Use on static scenes or with alignment for cleaner low-light images.",
+                            "Noise level, detail retention, and capture time.",
+                            "More frames reduce noise but increase motion/ghost risk and processing. Host-only setting.",
+                        ),
+                    ),
                 ],
             ),
             "develop": TileScreen(
                 tile_id="develop",
                 title="Develop",
                 items=[
-                    SettingItem("white_balance", "White Balance", ItemKind.CHOICE, "Daylight", ["Daylight", "Cloudy", "Shade", "Tungsten", "Fluorescent", "Custom"], description="White balance preset"),
-                    SettingItem("contrast", "Contrast", ItemKind.CHOICE, "0", ["-2", "-1", "0", "+1", "+2"], description="Contrast adjustment"),
-                    SettingItem("saturation", "Saturation", ItemKind.CHOICE, "0", ["-2", "-1", "0", "+1", "+2"], description="Saturation adjustment"),
-                    SettingItem("tone_curve", "Tone Curve", ItemKind.CHOICE, "Standard", ["Standard", "Soft", "Hard", "Filmic"], description="Tone curve selection"),
+                    SettingItem(
+                        "white_balance", "White Balance", ItemKind.CHOICE,
+                        "Daylight",
+                        ["Daylight", "Cloudy", "Shade", "Tungsten", "Fluorescent", "Custom"],
+                        description="White balance preset",
+                        help=_h(
+                            "White Balance sets the neutral color temperature/tint reference.",
+                            "Match the light source, or choose creatively for mood.",
+                            "Overall color cast and neutral tones.",
+                            "Wrong WB causes blue/orange or green/magenta casts. Custom needs careful tuning. Host-only.",
+                        ),
+                    ),
+                    SettingItem(
+                        "contrast", "Contrast", ItemKind.CHOICE,
+                        "0", ["-2", "-1", "0", "+1", "+2"],
+                        description="Contrast adjustment",
+                        help=_h(
+                            "Contrast adjusts separation between dark and bright tones.",
+                            "Increase for punch; decrease for flat/log-like or soft scenes.",
+                            "Tonal separation, shadow depth, and highlight intensity.",
+                            "High contrast can clip shadows/highlights; low contrast can look dull.",
+                        ),
+                    ),
+                    SettingItem(
+                        "saturation", "Saturation", ItemKind.CHOICE,
+                        "0", ["-2", "-1", "0", "+1", "+2"],
+                        description="Saturation adjustment",
+                        help=_h(
+                            "Saturation controls color intensity.",
+                            "Increase for vivid color; decrease for muted or neutral looks.",
+                            "Color vividness across the image.",
+                            "Too high causes unnatural skin tones and clipping; too low can look washed out.",
+                        ),
+                    ),
+                    SettingItem(
+                        "tone_curve", "Tone Curve", ItemKind.CHOICE,
+                        "Standard", ["Standard", "Soft", "Hard", "Filmic"],
+                        description="Tone curve selection",
+                        help=_h(
+                            "Tone Curve shapes how shadows, midtones, and highlights map.",
+                            "Standard for normal use; Soft for portraits; Hard for punch; Filmic for rolloff.",
+                            "Contrast shape, highlight rolloff, and shadow response.",
+                            "Aggressive curves can clip or crush detail. Filmic may reduce midtone contrast.",
+                        ),
+                    ),
                 ],
             ),
             "system": TileScreen(
                 tile_id="system",
                 title="System",
                 items=[
-                    SettingItem("version", "Version", ItemKind.INFO, "0.1.0-dev", description="Silver Lantern version"),
-                    SettingItem("display", "Display", ItemKind.INFO, "320x240 logical", description="Simulator display target"),
-                    SettingItem("live_view_cap", "Live View", ItemKind.INFO, "Unavailable", description="Capability status"),
-                    SettingItem("fusion_cap", "Fusion", ItemKind.INFO, "Unavailable", description="Capability status"),
-                    SettingItem("about", "About", ItemKind.ACTION, "Open", description="Project information"),
+                    SettingItem(
+                        "version", "Version", ItemKind.INFO, "0.1.0-dev",
+                        description="Silver Lantern version",
+                        help=_h(
+                            "Shows the current Silver Lantern software version.",
+                            "Check when reporting issues or comparing builds.",
+                            "Informational only; no image settings change.",
+                            "Host simulator build identifier; not camera firmware version.",
+                        ),
+                    ),
+                    SettingItem(
+                        "display", "Display", ItemKind.INFO, "320x240 logical",
+                        description="Simulator display target",
+                        help=_h(
+                            "Shows the logical display size used by the UI.",
+                            "Use to confirm layout targets the EOS 30D LCD constraints.",
+                            "Informational only; rendering is fixed to this logical size.",
+                            "This is a host simulator target, not a claim of camera framebuffer access.",
+                        ),
+                    ),
+                    SettingItem(
+                        "live_view_cap", "Live View", ItemKind.INFO, "Unavailable",
+                        description="Capability status",
+                        help=_h(
+                            "Reports whether genuine sensor Live View is available.",
+                            "Check before expecting live sensor preview.",
+                            "No behavior unless hardware capability becomes verified and implemented.",
+                            "Unavailable on EOS 30D until genuine sensor Live View is supported with evidence.",
+                            "Unavailable until genuine sensor Live View is supported",
+                        ),
+                    ),
+                    SettingItem(
+                        "fusion_cap", "Fusion", ItemKind.INFO, "Unavailable",
+                        description="Capability status",
+                        help=_h(
+                            "Reports whether Fusion multi-frame features are available.",
+                            "Check before planning multi-frame workflows.",
+                            "No behavior; gated Fusion controls remain unavailable.",
+                            "Fusion is a planned objective, not implemented in this build.",
+                            fusion_na,
+                        ),
+                    ),
+                    SettingItem(
+                        "host_mode", "Host Only", ItemKind.INFO, "Simulator",
+                        description="No camera controls connected",
+                        help=_h(
+                            "Indicates settings are host-simulator state, not camera controls.",
+                            "Read this to avoid assuming camera behavior from UI changes.",
+                            "Prevents over-claiming: UI changes do not drive camera hardware.",
+                            "Camera connectivity, storage, and sensor paths are not connected in this simulator.",
+                        ),
+                    ),
+                    SettingItem(
+                        "about", "About", ItemKind.ACTION, "Open",
+                        description="Project information",
+                        help=_h(
+                            "Shows project information for Silver Lantern.",
+                            "Use to confirm this is the host GUI simulator.",
+                            "Displays a status message; no files or hardware are touched.",
+                            "Host-only simulator. No camera payloads, no sensor simulation.",
+                        ),
+                    ),
                 ],
             ),
         }
@@ -321,6 +615,17 @@ class GuiApp:
             return None
         return self._screens.get(self.active_tile)
 
+    def get_detail_item(self) -> Optional[SettingItem]:
+        if self.screen != Screen.DETAIL or self.active_tile is None or self.detail_key is None:
+            return None
+        screen = self._screens.get(self.active_tile)
+        if screen is None:
+            return None
+        for item in screen.items:
+            if item.key == self.detail_key:
+                return item
+        return None
+
     def get_setting(self, tile_id: str, key: str) -> SettingItem:
         screen = self._screens[tile_id]
         for item in screen.items:
@@ -335,7 +640,11 @@ class GuiApp:
             return self.status
         if self.screen == Screen.HOME:
             return self._handle_home(event)
-        return self._handle_tile(event)
+        if self.screen == Screen.TILE:
+            return self._handle_tile(event)
+        if self.screen == Screen.DETAIL:
+            return self._handle_detail(event)
+        return self.status
 
     # --- home ---
 
@@ -363,7 +672,7 @@ class GuiApp:
             self.screen = Screen.TILE
             self.active_tile = tile.id
             screen = self._screens[tile.id]
-            screen.clamp()
+            screen.clamp(self.VISIBLE_SETTINGS)
             self.status = f"{tile.label} settings"
         elif event == BACK:
             self.status = "Home"
@@ -388,16 +697,48 @@ class GuiApp:
             return self.status
         if event == UP:
             screen.selected = (screen.selected - 1) % len(screen.items)
-            screen.clamp()
+            screen.clamp(self.VISIBLE_SETTINGS)
             self.status = screen.items[screen.selected].label
         elif event == DOWN:
             screen.selected = (screen.selected + 1) % len(screen.items)
-            screen.clamp()
+            screen.clamp(self.VISIBLE_SETTINGS)
             self.status = screen.items[screen.selected].label
         elif event == SET:
             item = screen.items[screen.selected]
+            self.screen = Screen.DETAIL
+            self.detail_key = item.key
+            if item.is_available(self):
+                self.status = f"{item.label}: {item.display_value(self)}"
+            else:
+                self.status = item.unavailable_reason(self)
+            screen.clamp(self.VISIBLE_SETTINGS)
+        return self.status
+
+    # --- detail/help ---
+
+    def _handle_detail(self, event: str) -> str:
+        screen = self.get_active_screen()
+        item = self.get_detail_item()
+        if screen is None or item is None:
+            self.screen = Screen.TILE if screen else Screen.HOME
+            self.detail_key = None
+            self.status = "Back"
+            return self.status
+        if event == BACK:
+            self.screen = Screen.TILE
+            self.detail_key = None
+            self.status = item.label
+            return self.status
+        if not item.is_available(self):
+            # Prevent accidental activation of unavailable features.
+            self.status = item.unavailable_reason(self)
+            return self.status
+        if event == UP:
+            self.status = item.adjust(self, -1)
+        elif event == DOWN:
+            self.status = item.adjust(self, 1)
+        elif event == SET:
             self.status = item.activate(self)
-            screen.clamp()
         return self.status
 
     # --- Live View shortcut ---
@@ -414,16 +755,19 @@ class GuiApp:
 
     def snapshot(self) -> dict:
         screen = self.get_active_screen()
+        detail = self.get_detail_item()
         return {
             "screen": self.screen,
             "home_index": self.home_index,
             "home_focus": self.home_focus,
             "live_view_focused": self.is_live_view_focused(),
             "active_tile": self.active_tile,
+            "detail_key": self.detail_key,
             "status": self.status,
             "live_view_supported": self.live_view.supported,
             "live_view_label": self.live_view.label,
             "tile_selected": screen.selected if screen else None,
+            "detail_item": detail.key if detail else None,
             "settings": {
                 tid: {it.key: it.display_value(self) for it in sc.items}
                 for tid, sc in self._screens.items()

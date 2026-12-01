@@ -1,14 +1,14 @@
 # Silver Lantern GUI Simulator (Host)
 
 **Status:** `[SRC]` `[HOST]` (portable host simulator only; no camera execution claim)  
-**Branch/worktree:** `gui/simulator`  
+**Branch/worktree:** `gui/polish` (based on `gui/simulator` 2cc7aa2)  
 **Date:** 2026-11-30
 
 ## Purpose
 
-This adds an isolated, portable host-side simulator for Silver Lantern's original
-graphical interface, targeting the Canon EOS 30D product direction. It is not a
-camera payload, not a flasher GUI patch, and not evidence of on-camera behavior.
+Polished, isolated, portable host-side simulator for Silver Lantern's graphical
+interface, targeting the Canon EOS 30D product direction. It is not a camera
+payload, not a flasher GUI patch, and not evidence of on-camera behavior.
 
 ## Display and aesthetic
 
@@ -16,81 +16,78 @@ camera payload, not a flasher GUI patch, and not evidence of on-camera behavior.
 - Palette: charcoal backgrounds, silver typography, amber highlights.
 - Style: compact photographic-instrument aesthetic.
 - Rendering: programmatic Pillow drawing only; no AI-generated graphical assets,
-  no external font files, no Canon firmware assets. Text uses a small built-in
-  5x7 bitmap font defined in code for deterministic output.
+  no external font files, no Canon firmware assets. Text uses a built-in 5x7
+  bitmap font; icons are original 24x24 1-bit bitmaps in `simulator/icons.py`.
 
 ## Main tiles
 
-The home screen has six main tiles:
+Home screen has six main tiles with original bitmap icons and concise descriptions:
 
-| Tile | Purpose | Capability notes |
-|---|---|---|
-| Emulsion | Film simulation profile and look controls | Profiles grounded in `engine/profiles/*.film` names |
-| Fusion | Multi-frame fusion modes | **Capability-gated**: Fusion is a planned objective, not implemented |
-| Exposure | Exposure/tone display controls | Host simulator settings only; no physical hardware control claims |
-| Low Light | NR and multi-frame merge controls | Grounded in engine scope; camera acquisition not claimed |
-| Develop | Development adjustments | Host simulator settings only |
-| System | Version and capability status | Reports Live View/Fusion unavailable |
+| Tile | Icon concept | Purpose | Capability notes |
+|---|---|---|---|
+| Emulsion | Film strip | Film looks and grain | Profiles grounded in `engine/profiles/*.film` names |
+| Fusion | Layered photos | Multi-frame capture | **Gated**: planned objective, not implemented |
+| Exposure | Aperture | Tone and metering | Host simulator settings only |
+| Low Light | Moon and stars | Noise and merge | Host simulator settings only |
+| Develop | Adjustment sliders | Color and tone | Host simulator settings only |
+| System | Gear | Status and info | Reports Live View/Fusion unavailable; host-only |
 
 ## Navigation
 
-Logical input events (AGENTS.md model): **UP/DOWN** are logical navigation events
-mapped from physical controls, not physical buttons.
+Logical input events (AGENTS.md model): **UP/DOWN** are logical navigation
+events mapped from physical controls, not physical buttons.
 
-- **Dial / UP-DOWN**: move focus/selection.
-- **SET**: open tile, activate selected setting, or activate Live View shortcut.
-- **BACK**: return from a tile settings screen to home.
+- **UP/DOWN**: move focus/selection; adjust value in detail view.
+- **SET**: open tile, open setting detail/help, cycle/toggle in detail, or
+  activate Live View shortcut.
+- **BACK**: return from detail to tile, or tile to home.
 
-The home focus includes the six tiles and the bottom Live View shortcut.
+## Contextual help
 
-## Live View shortcut
+Every adjustable setting has contextual help accessible through existing logical
+controls. Press `SET` on a setting row to open a detail/help screen showing:
+what the feature does, when to use it, what it affects, tradeoffs, and why
+unavailable when applicable. Detail view allows UP/DOWN adjustment and SET
+cycling.
 
-A bottom Live View shortcut is always visible. Genuine sensor Live View is not
-supported for the EOS 30D, so the shortcut remains **visibly unavailable**:
+Required terminology preserved: **Halation**, **Multi-Frame Merge**,
+**Super Resolution**, **Zebras**, **Film Grain**, **Push/Pull**,
+**Frame Alignment**, **Chroma NR**, **Highlight Bloom**.
 
-- dimmed styling when unfocused,
-- amber focus outline when selected,
-- label reads `Live View unavailable`,
-- activation reports: `Unavailable until genuine sensor Live View is supported`,
-- no simulated Live View, no sensor readout, no fake preview.
+## Educational diagrams
 
-## Capability-gated controls
+Deterministic programmatic diagrams appear in detail screens where helpful:
+Film Grain comparison, Halation glow, Highlight Bloom spread, Multi-Frame Merge,
+Zebras clipping warning, EV Comp, Tone Curve, Frame Alignment, and
+Super Resolution. Diagrams are explanatory only; they never simulate genuine
+sensor Live View or misrepresent unavailable capabilities.
 
-Unavailable capabilities are reported as unavailable and cannot be silently
-simulated. Fusion controls (`Mode`, `Alignment`, `Frames`) are capability-gated:
-they display `Unavailable`, include an explicit unavailable reason, and ignore
-activation/adjustment while the capability is false.
+## Live View and capability gating
 
-## Platform Contract v0.2 alignment
+Bottom Live View shortcut is always visible and remains **visibly unavailable**
+until genuine sensor Live View is supported. Activating it reports:
+`Unavailable until genuine sensor Live View is supported`.
 
-Reviewed: `docs/handover/PLATFORM_CONTRACT_V2.md` (proposal, not implemented API).
+Fusion controls are capability-gated: unavailable, red-styled, and cannot be
+activated/adjusted. Unavailable capabilities are reported as unavailable; no
+simulated sensor data.
 
-Aligned where practical:
+## Host-only identification
 
-- Logical input events are used (UP/DOWN/SET/BACK); UP/DOWN are logical, not
-  physical buttons.
-- Unavailable features are reported unavailable; no simulated Live View/sensor data.
-- 320x240 preview/display target matches the contract's preview target.
-- Capability state is explicit (`live_view`, `fusion`).
-
-Incompatibilities / non-implementation (documented, out of scope to change here):
-
-- This simulator does not implement the proposed v0.2 C ABI (`platform_*`,
-  `SlFrame`, `SlCapabilitySet`, `SlConfig`, arena/file APIs). It is a Python host
-  simulator for GUI behavior and rendering.
-- It does not provide `platform_poll_input_event`, file I/O, persistence,
-  display adapter negotiation, or camera frame acquisition.
-- It does not modify `docs/PLATFORM_CONTRACT.md`, shared platform code, or the
-  photography engine worktree.
+Settings are host-simulator state unless proven otherwise. Detail screens show
+`HOST-ONLY` badges and System includes a "Host Only: Simulator" status item to
+avoid implying camera functionality.
 
 ## Files
 
-- `simulator/model.py` - deterministic GUI state machine and logical events.
-- `simulator/render.py` - actual 320x240 renderer (Pillow, programmatic).
+- `simulator/model.py` - deterministic GUI state machine, help content, logical events.
+- `simulator/render.py` - 320x240 renderer (Pillow, programmatic).
+- `simulator/icons.py` - original 24x24 bitmap icon library.
 - `simulator/__init__.py` - package exports.
-- `tools/gui_screenshots.py` - generates screenshots using `simulator.render`.
+- `tools/gui_screenshots.py` - generates screenshots using actual renderer.
 - `simulator/tests/test_gui.py` - deterministic tests.
-- `docs/evidence/gui/*.png` - screenshots generated from the actual renderer.
+- `docs/evidence/gui/*.png` - screenshots generated from actual renderer.
+- `docs/GUI_DESIGN_SPEC.md` - design spec and native-port considerations.
 
 ## Run
 
@@ -105,18 +102,14 @@ python tools/gui_screenshots.py
 
 Executed in this worktree on 2026-11-30:
 
-- `python -m pytest simulator/tests -q` — **34 passed**.
-- `python tools/gui_screenshots.py` — **10 screenshots generated** using the
+- `python -m pytest simulator/tests -q` — **44 passed**.
+- `python tools/gui_screenshots.py` — **23 screenshots generated** using the
   actual implemented renderer.
 
-Test coverage includes:
-
-- Navigation: dial UP/DOWN wrap, SET open, BACK return, all six tiles open.
-- Settings changes: choice cycling, toggle, persistence after back.
-- Rendering boundaries: 320x240 size, RGB mode, long text clamping, all screens
-  render without exceptions.
-- Unavailable capabilities: Live View shortcut unavailable and visible, Fusion
-  controls gated and unchangeable, system capability status.
+Coverage includes navigation, detail/help access, both-direction adjustment,
+terminology preservation, help content presence, capability gating, unavailable
+activation prevention, host-only identification, rendering bounds, long text
+clamping/wrapping, deterministic output, and screenshot generation.
 
 ## Safety / scope
 
