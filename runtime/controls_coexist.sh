@@ -44,9 +44,8 @@ mutant() {
 }
 
 mutant "display gate removed" \
-    sed -i -e 's/if (cx->state != SL_CX_FOREGROUND || cx->shooting) { cx->refused_presents++; return SL_ERR_BUSY; }/if (0) { cx->refused_presents++; return SL_ERR_BUSY; }/' \
-           -e 's/if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->revoke_epoch != epoch) {/if (0) {/' \
-           "$OUT/sl_coexist.c"
+    perl -0pi -e 's/if \(cx->state != SL_CX_FOREGROUND \|\| cx->shooting \|\| cx->power_off \|\|\r?\n\s*cx->revoke_epoch != epoch \|\| !cx_guest_owns\(cx\)\) \{/if (0) {/s' \
+         "$OUT/sl_coexist.c"
 
 mutant "capture gate removed" \
     sed -i 's/cx->shooting = 1;/cx->shooting = 0;/' "$OUT/sl_coexist.c"

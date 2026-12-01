@@ -81,11 +81,24 @@ and the service-status derivation, `A:/SL/` provisioning and Canon-side locking 
 
 **2026-12-01, emulated GUI coexistence `[SRC]` `[HOST]`:** `gui/sl_gui_coexist.c`
 arbitrates one display owner between a stand-in stock menu/shooting state and the portable
-Silver Lantern menu. Entry requires the stock menu and an idle shutter; exit returns to the
-stock cursor; MENU and shutter controls always reclaim the display; a guest fault releases
-it. Stock input/state and shooting state are compared across sessions. 636 checks, 9/9
-negative controls, 23/23 screenshot parity, ARM cross-compile OK. Host-only: U05 remains
-BLOCKED and no concurrent-coexistence claim is made. Details: `docs/GUI_COEXISTENCE.md`.
+Silver Lantern menu. Ownership is one `sl_gui_display_t` (`gui/sl_gui_display.c`), shared
+with the runtime policy when both run together. Entry requires the stock menu and an idle
+shutter; exit returns to the stock cursor; MENU and shutter controls always reclaim the
+display; a guest fault or Canon-side revocation releases it. Stock input/state and shooting
+state are compared across sessions. 661 checks, 14/14 negative controls, 23/23 screenshot
+parity, ARM cross-compile OK. Host-only: U05 remains BLOCKED and no concurrent-coexistence
+claim is made. Details: `docs/GUI_COEXISTENCE.md`.
+
+**2026-12-01, integrated 30D adapter + policy + GUI ownership `[SRC]` `[HOST]`:**
+`runtime/test_integrated.c` runs the offline 30D adapter, the coexistence policy and the GUI
+ownership model together over simulated services and one shared display authority. It covers
+asynchronous display revocation between rows, shutter priority (including a mid-frame
+shutter interrupt), resource cleanup after exit/revocation/fault/power-off, a configuration
+round trip through a labelled in-memory storage graft, and 64 repeated sessions with no
+grant, lock, file-handle or authority-transition growth. 1316 checks, 11/11 integrated
+negative controls; ARM stack/libc gates still pass for the portable library. Host-only, not
+camera evidence; concurrent coexistence stays BLOCKED (R-14, R-20). Details:
+`docs/INTEGRATION_30D_COEXIST_GUI.md`.
 
 **2026-12-01, normal-operation GUI services `[RE]` `[HOST]` `[EMU]`:** Canon's 1.0.6
 `MAIN_FIRMWARE` contains the same GUI core as the flasher with application globals: magic

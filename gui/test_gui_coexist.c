@@ -49,11 +49,54 @@ static void open_stock_menu(sl_gui_coexist_t *co, sl_gui_platform_t *p) {
 static int enter_via_stock(sl_gui_coexist_t *co, sl_gui_platform_t *p) {
     p->menu.cursor = p->menu.sl_entry_item;
     sl_gui_coexist_event(co, p, SL_GUI_COEX_SET);
-    return co->owner;
+    return (int)sl_gui_coexist_owner(co);
 }
 
 static void ev(sl_gui_coexist_t *co, sl_gui_platform_t *p, sl_gui_coex_event_t e) {
     sl_gui_coexist_event(co, p, e);
+}
+
+/* ---- shared display authority ---- */
+static void test_display_authority(void) {
+    sl_gui_display_t d;
+    sl_gui_platform_t p;
+    sl_gui_coexist_t co;
+    printf("display authority\n");
+    sl_gui_display_init(&d);
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_STOCK, "authority starts stock");
+    CHECK(sl_gui_display_changes(&d) == 0, "no transitions yet");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_STOCK) == 0, "repeat is a no-op");
+    CHECK(sl_gui_display_changes(&d) == 0, "repeat not counted");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_SL) == 1, "grant SL");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_SL) == 0, "duplicate grant is a no-op");
+    CHECK(sl_gui_display_changes(&d) == 1, "one transition");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_NONE) == 0, "NONE refused");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_SL, "NONE did not change owner");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_STOCK) == 1, "grant stock");
+    CHECK(sl_gui_display_changes(&d) == 2, "two transitions");
+
+    /* A model bound to an external authority reads and writes that one object. */
+    sl_gui_display_init(&d);
+    sl_gui_platform_init(&p);
+    sl_gui_coexist_init_with_display(&co, &p, &d);
+    CHECK(sl_gui_coexist_display(&co) == &d, "model uses the external authority");
+    open_stock_menu(&co, &p);
+    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_SL, "authority says SL");
+    CHECK(sl_gui_display_changes(&d) == 1, "one transition for entry");
+    CHECK(sl_gui_coexist_exit(&co, &p, NULL) == SL_GUI_COEX_OK, "exit");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_STOCK, "authority says stock");
+    CHECK(sl_gui_display_changes(&d) == 2, "one transition for exit");
+
+    /* Canon-side revocation, not a stock control: returns the display once. */
+    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "re-entered");
+    CHECK(sl_gui_coexist_revoke(&co, &p, "Canon dialog") == SL_GUI_COEX_OK, "revoked");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_STOCK, "revocation released");
+    CHECK(co.forced_exits == 1, "revocation counted once");
+    CHECK(sl_gui_coexist_revoke(&co, &p, "again") == SL_GUI_COEX_NOT_ACTIVE,
+          "second revocation refused");
+    CHECK(co.forced_exits == 1, "not double counted");
+    CHECK(sl_gui_display_changes(&d) == 4, "revocation was one transition");
 }
 
 /* ---- tests ---- */
@@ -474,6 +517,7 @@ static void test_negative_controls(void) {
 
 int main(void) {
     test_init();
+    test_display_authority();
     test_display_ownership();
     test_stock_input_preserved();
     test_entry_and_exit();

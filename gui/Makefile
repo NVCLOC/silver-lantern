@@ -10,7 +10,7 @@ CFLAGS  ?= -O2 -std=c99 -Wall -Wextra -Wpedantic -Wno-unused-parameter
 LDFLAGS ?=
 LDLIBS  ?= -lm
 
-SRC := sl_gui_model.c sl_gui_render.c sl_gui_coexist.c
+SRC := sl_gui_model.c sl_gui_render.c sl_gui_display.c sl_gui_coexist.c
 OBJ := $(SRC:.c=.o)
 
 all: test_gui test_gui_coexist gui_screenshots
@@ -24,7 +24,7 @@ test_gui_coexist: test_gui_coexist.c $(OBJ)
 gui_screenshots: gui_screenshots.c $(OBJ)
 	$(CC) $(CFLAGS) -I. -o $@ gui_screenshots.c $(OBJ) $(LDFLAGS) $(LDLIBS)
 
-%.o: %.c sl_gui.h sl_gui_coexist.h
+%.o: %.c sl_gui.h sl_gui_display.h sl_gui_coexist.h
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 
 test: test_gui test_gui_coexist

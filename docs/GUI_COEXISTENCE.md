@@ -38,8 +38,14 @@ state:
 | `shutter` | `IDLE`, `EXPOSING` or `WRITING` |
 | `half_pressed`, `mode`, `shots` | shooting state |
 
-`sl_gui_coexist_t` owns the display owner (`STOCK` or `SL`), the portable Silver
-Lantern GUI application, transition counters and a status string.
+`sl_gui_coexist_t` holds the portable Silver Lantern GUI application, transition
+counters and a status string. Display ownership is not stored in the model: it lives
+in one `sl_gui_display_t` (`gui/sl_gui_display.h`), which the model reads and writes.
+A standalone instance uses its embedded `own_display`; `sl_gui_coexist_init_with_display`
+binds an external authority instead, so the runtime coexistence policy
+(`runtime/sl_coexist.h`) and the GUI model share one owner. `sl_gui_coexist_owner`
+reports that object, and a repeated grant is a no-op that is not counted as a
+transition.
 
 ### 2.1 Events
 
@@ -77,6 +83,7 @@ remain logical events mapped from the Quick Control Dial, not buttons.
 | `sl_gui_coexist_enter` | stock menu open, shutter idle, guest not active | owner `SL`; guest starts at Home; `entries++` | `BUSY`, `NO_STOCK_MENU` or `ALREADY_ACTIVE`; nothing changes |
 | `sl_gui_coexist_exit` | owner `SL` | owner `STOCK`; guest navigation reset; stock menu remembered | `NOT_ACTIVE` |
 | `sl_gui_coexist_fail` | owner `SL` | owner `STOCK`; `forced_exits++`; display released; next entry allowed | `NOT_ACTIVE` |
+| `sl_gui_coexist_revoke` | owner `SL` | owner `STOCK`; `forced_exits++`; guest navigation reset; next entry allowed | `NOT_ACTIVE` |
 | stock `MENU`/half/full while `SL` | owner `SL` | owner `STOCK`; `forced_exits++`; event consumed by stock | — |
 
 Setting values live in the GUI application and survive sessions; only navigation
@@ -95,6 +102,10 @@ discarding configuration.
 - **Guest fault.** `sl_gui_coexist_fail` returns the display to stock, releases
   the render gate immediately, preserves stock state, and permits a later entry
   (recovery) that starts at Home.
+- **Canon revocation.** `sl_gui_coexist_revoke` handles a display takeover that
+  has no stock control event (dialog, playback, card door): it returns the display,
+  counts one forced exit if the guest held it, resets guest navigation and allows
+  a later entry.
 - **Stock reclaim.** `MENU` or a shutter press while Silver Lantern owns the
   display returns control to stock first. A half press leaves the stock menu
   open; a full press closes it and starts an exposure only when idle; `MENU` is
@@ -108,16 +119,20 @@ All commands run in WSL (Ubuntu, `cc` 13.3.0), from `gui/`.
 | Check | Command | Result |
 |---|---|---|
 | Portable GUI regression | `make test` → `./test_gui` | **279 passed, 0 failed** |
-| Coexistence model | `make test` → `./test_gui_coexist` | **636 passed, 0 failed** |
-| Negative controls | `make controls` | **9/9 mutants rejected** |
-| ARM cross-compile | `make cross` | **ARM build OK**; max stack in the new module 24 B (`sl_gui_coexist_event`) |
+| Coexistence model | `make test` → `./test_gui_coexist` | **661 passed, 0 failed** |
+| Negative controls | `make controls` | **14/14 mutants rejected** |
+| ARM cross-compile | `make cross` | **ARM build OK**; max stack in the ownership module 24 B (`sl_gui_coexist_revoke`, `sl_gui_coexist_event`) |
 | Screenshot parity | `make screenshots && python3 check_parity.py` | **23 ok, 0 diff, 0 missing** (unchanged renderer) |
 
-Coverage: initial ownership; stock input preservation across guest input; display
+Coverage: initial ownership; the shared display authority (duplicate grants are
+no-ops, `NONE` is refused, an external authority is read and written by the model,
+Canon revocation counts once); stock input preservation across guest input; display
 ownership (framebuffer and callback backend); entry and exit; 64 repeated
 transitions; setting persistence across sessions; busy entry in both phases;
 entry without the stock menu; double entry; guest fault and recovery; stock
-priority for `MENU`, half and full press; unknown events; backend gating.
+priority for `MENU`, half and full press; unknown events; backend gating. The
+three-way integration with the 30D adapter and the runtime policy is in
+`docs/INTEGRATION_30D_COEXIST_GUI.md`.
 
 ### 5.1 Reproduction
 
@@ -129,8 +144,9 @@ make screenshots && python3 check_parity.py
 
 Host toolchain: Ubuntu 24.04, `cc` 13.3.0, GNU Make 4.3, `arm-none-eabi-gcc`
 for `make cross`. Source SHA-256 at this verification:
-`sl_gui_coexist.c a62b631a…d10e`, `sl_gui_coexist.h ed8d05c5…bf93`,
-`test_gui_coexist.c 019883ba…a155`, `controls.sh 6a1854d9…527d`.
+`sl_gui_display.c b3167fa1…29b6`, `sl_gui_display.h 93f0d662…caae`,
+`sl_gui_coexist.c 012423c0…efcf`, `sl_gui_coexist.h 29e4bdef…1102`,
+`test_gui_coexist.c 6f9ce8ca…437e`, `controls.sh 667299c7…23c6`.
 
 ### 5.1 Negative controls
 
@@ -147,7 +163,12 @@ binary to fail.
 | stock input not counted | 1 |
 | `MENU` does not reclaim | 7 |
 | fault keeps ownership | 6 |
-| exit keeps ownership | 139 |
+| exit keeps ownership | 142 |
+| entry does not claim display | 242 |
+| revoke keeps ownership | 4 |
+| reclaim keeps ownership | 6 |
+| duplicate authority grant counted | 8 |
+| authority accepts `NONE` | 3 |
 
 ### 5.2 Self-review
 
