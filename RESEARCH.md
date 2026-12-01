@@ -442,7 +442,7 @@ updater FIR:
   ROM/flash writes.
 - Six payload mutations and two ROM mutations are rejected at every base.
 - The host-built card is an MBR/FAT16 image with `EOS_DEVELOP` at 0x2B and `BOOTDISK` at 0x40
-  in the VBR and a byte-exact root `AUTOEXEC.BIN`: 31 checks, 12/12 mutations rejected.
+  in the VBR and a byte-exact root `AUTOEXEC.BIN`: 32 checks, 14/14 mutations rejected.
 - The loading gate remains `WITHHELD`: the seven required route-B prerequisites are not
   `[EXEC]`, and 7/7 gate controls hold, including a synthetic all-`[EXEC]` route that passes.
 
