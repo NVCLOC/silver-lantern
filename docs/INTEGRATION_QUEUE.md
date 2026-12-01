@@ -18,7 +18,7 @@ Cross-thread coordination. Changes to the shared contract require review by both
 
 ## Completed (M3)
 - [x] Platform: one authoritative offline ARM alpha executable + acceptance checklist
-      (`arm_alpha/`, `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`,
+      (`arm_alpha/`, `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`,
       `tools/arm_alpha_build.py`); the two earlier alpha builds reconciled; photography frozen.
 - [x] Runtime failure diagnosis: `docs/RUNTIME_FAILURE_DIAGNOSIS.md`.
 - [x] Evidence matrix (8+1 candidate causes ranked).

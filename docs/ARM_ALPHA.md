@@ -7,7 +7,7 @@ No camera execution, no firmware image, no flash or bootflag change, not deploya
 embedded integration target (`6447c89`) into this single target.
 **Code:** `arm_alpha/sl_alpha.c`, `arm_alpha/Makefile`, `arm_alpha/budgets.json`,
 `tools/arm_alpha_build.py`
-**Related:** `docs/ALPHA_INTEGRATION.md` (inventory, service ledger, freeze, dependency
+**Related:** `docs/EMBEDDED_ARCHITECTURE.md` (inventory, service ledger, freeze, dependency
 gates), `docs/PLATFORM_ADAPTER_30D.md`, `docs/handover/PLATFORM_CONTRACT_V2.md`,
 `docs/PLATFORM_RESOURCE_BUDGET.md`, `RISK_REGISTER.md` R-23/R-24/R-26
 
@@ -53,7 +53,7 @@ Nothing here is evidence about the EOS 30D beyond the adapter facts already reco
 | profiles | the storage directory passed on the command line must hold `engine/profiles/*.film`; the release stage ships them |
 | CR2 support | optional third argument; the RAW job needs the simulated 512 KB budget (R-24) |
 | photography feature surface | frozen by `docs/PHOTOGRAPHY_FREEZE.sha256` (35 files); verified on every run and re-recorded only explicitly |
-| linked module set | classified in `arm_alpha/Makefile`, verified against the object files and documented in `docs/ALPHA_INTEGRATION.md` |
+| linked module set | classified in `arm_alpha/Makefile`, verified against the object files and documented in `docs/EMBEDDED_ARCHITECTURE.md` |
 
 ## 3. Linker requirements and the produced image
 
@@ -198,7 +198,7 @@ A second emulated run must reproduce the same transcript and the same artifacts.
 ## 8. Dependency gates
 
 `tools/arm_alpha_build.py` also enforces the dependency surface on every run; details are in
-`docs/ALPHA_INTEGRATION.md`:
+`docs/EMBEDDED_ARCHITECTURE.md`:
 
 | Gate | What it rejects |
 |---|---|

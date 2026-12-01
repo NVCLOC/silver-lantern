@@ -2,16 +2,15 @@
 #   make test      host regression tests (SIMULATED platform + 30D adapter over emulated
 #                  services); SL_TEST_CR2=<30D .CR2> adds RAW jobs
 #   make controls  negative controls: runtime and adapter mutants that `test` must reject
-#   make demo      host demonstration; output in build/demo_storage (SL_TEST_CR2 adds a RAW job)
-#   make arm       armv5te soft-float build: libslruntime.a (portable runtime) and
-#                  runtime_demo.elf (+ SIMULATED platform, newlib semihosting), the adapter
-#                  object, and the stack and libc gates
-#   make arm-run   runtime_demo.elf under qemu-arm user mode; its JPEGs must equal the host demo's
-#                  (emulation, not camera evidence)
+#   make arm       armv5te soft-float build: libslruntime.a (portable runtime), the adapter,
+#                  file adapter and arbiter objects, and the stack and libc gates
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
 #   make normal-input  normal-operation 30D key map: routing and custom-menu navigation
-#   (The offline alpha executable is a separate target: see arm_alpha/ and tools/arm_alpha_build.py.)
+#   The one integrated executable of the embedded application is arm_alpha/ (gates in
+#   tools/arm_alpha_build.py, architecture in docs/EMBEDDED_ARCHITECTURE.md). This Makefile
+#   holds the unit and integration tests of the same objects; sl_simpf.c is test
+#   infrastructure here and is not linked into the alpha.
 
 ENGINE := ../engine/src
 GUI    := ../gui
@@ -41,7 +40,7 @@ H_ADAPTER  := $(addprefix $(HOST)/,sl_30d.o sl_30d_emu.o sl_cf_emu.o)
 H_REF      := $(addprefix $(HOST)/,$(HOST_REF:.c=.o))
 H_OBJ      := $(H_PORTABLE) $(H_SIM) $(H_REF)
 
-all: $(HOST)/test_runtime $(HOST)/runtime_demo $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d
+all: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d
 
 $(HOST)/%.o: %.c | $(HOST)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -58,9 +57,6 @@ coexist: $(HOST)/test_coexist
 
 coexist-controls: $(HOST)/test_coexist
 	bash controls_coexist.sh
-
-$(HOST)/runtime_demo: runtime_demo.c $(H_OBJ)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
 # The 30D adapter over emulated camera services. sl_30d.c is the only sl_input_event client
 # in this binary, so sl_simpf.o (the simulator's client) is deliberately not linked.
@@ -108,18 +104,6 @@ controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_inp
 	bash controls_cf.sh
 	bash controls_integrated.sh
 
-# Demo storage: the profiles, plus the CR2 named by SL_TEST_CR2 (private files stay outside Git).
-DEMO_CR2 := $(if $(SL_TEST_CR2),SAMPLE.CR2)
-define stage_storage
-	rm -rf $(1) && mkdir -p $(1) && cp ../engine/profiles/*.film $(1)/
-	$(if $(SL_TEST_CR2),cp '$(SL_TEST_CR2)' $(1)/SAMPLE.CR2)
-endef
-
-DEMO_DIR := build/demo_storage
-demo: $(HOST)/runtime_demo
-	$(call stage_storage,$(DEMO_DIR))
-	./$(HOST)/runtime_demo $(DEMO_DIR) $(DEMO_CR2)
-
 # ---- ARM (the DIGIC II toolchain flags used across the repo) ----
 ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter \
              -ffunction-sections -fdata-sections -fstack-usage
@@ -142,9 +126,6 @@ $(ARM)/%.o: %.c | $(ARM)
 $(ARM)/libslruntime.a: $(A_OBJ)
 	rm -f $@ && $(CROSS)ar rcs $@ $^
 
-$(ARM)/runtime_demo.elf: runtime_demo.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(ARM)/libslruntime.a
-	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) --specs=rdimon.specs -Wl,--gc-sections -o $@ $^ -lm
-
 # Stack gate: fails when any function on the runtime's paths (runtime, CR2 source, GUI, film,
 # JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
 # (host-only screenshot helper holding a whole framebuffer) is never called and is excluded.
@@ -155,15 +136,14 @@ LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
 # sl_30d.c, sl_fio.c and sl_store.c are compiled for the target too: the adapters must stay
 # libc-free and stack-bounded, even though the emulated services (sl_30d_emu.c, sl_cf_emu.c) are
 # host-only.
-arm: $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o
+arm: $(ARM)/libslruntime.a $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o
 	@cat $(addprefix $(ARM)/,$(STACK_SU:=.su)) \
 	  | sort -t'	' -k2 -n -r | awk -F'\t' -v lim=$(STACK_LIMIT) \
 	  '$$1 ~ /:sl_gui_render_ppm$$/ { next } ++n<=5 { print "  stack", $$2, $$1 } $$2+0 > lim { bad=1; print "  OVER LIMIT", $$2, $$1 } END { if (bad) exit 1; print "stack budget OK (<=", lim, "bytes per frame)" }'
 	@bad=$$($(CROSS)nm -u $(ARM)/sl_runtime.o $(ARM)/sl_coexist.o $(ARM)/sl_cr2src.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o | awk 'NF==2 {print $$2}' | sort -u | grep -vE '$(LIBC_OK)' || true); \
 	  if [ -n "$$bad" ]; then echo "  libc gate FAILED: $$bad"; exit 1; fi; echo "libc gate OK (runtime and adapters: contract only, no file I/O or allocator)"
 	@$(CROSS)size -t $(ARM)/libslruntime.a | tail -1 | awk '{ print "libslruntime.a text", $$1, "data", $$2, "bss", $$3 }'
-	@$(CROSS)size $(ARM)/runtime_demo.elf | tail -1 | awk '{ print "runtime_demo.elf text", $$1, "data", $$2, "bss", $$3 }'
-	@sha256sum $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf
+	@sha256sum $(ARM)/libslruntime.a $(ARM)/sl_30d.o
 	@$(CROSS)gcc --version | head -1
 
 # The offline alpha symbol gates (linked-ELF resolution, forbidden process/persistence
@@ -178,14 +158,7 @@ coexist-arm-run: $(ARM)/test_coexist.elf
 	qemu-arm -cpu arm926 $(ARM)/test_coexist.elf build/arm_coexist_storage
 	@sha256sum $(ARM)/test_coexist.elf
 
-ARM_DEMO_DIR := build/arm_storage
-arm-run: $(ARM)/runtime_demo.elf demo
-	$(call stage_storage,$(ARM_DEMO_DIR))
-	qemu-arm -cpu arm926 $(ARM)/runtime_demo.elf $(ARM_DEMO_DIR) $(DEMO_CR2)
-	@for f in $(DEMO_DIR)/*.JPG; do cmp "$$f" "$(ARM_DEMO_DIR)/$${f##*/}" || exit 1; \
-	  echo "  ARM == host: $${f##*/} $$(sha256sum < "$$f" | cut -c1-16)"; done
-
 clean:
 	rm -rf build
 
-.PHONY: all test integrated controls demo arm arm-run coexist coexist-controls coexist-arm-run clean
+.PHONY: all test integrated controls arm coexist coexist-controls coexist-arm-run clean

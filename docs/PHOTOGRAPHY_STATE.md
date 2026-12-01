@@ -6,7 +6,7 @@
 > photography-freeze gate in `tools/arm_alpha_build.py`; it covers the film/color/grain/
 > profile/RAW/JPEG/image/CR2 sources, their headers, `runtime/sl_cr2src.[ch]` and all 13
 > `.film` profiles. A photography change must be an explicit re-freeze with a recorded
-> rationale (see `docs/ALPHA_INTEGRATION.md` §3). The alpha does not exercise photography:
+> rationale (see `docs/EMBEDDED_ARCHITECTURE.md` §3). The alpha does not exercise photography:
 > with no storage capability, develop jobs are refused. Existing host results below remain
 > the evidence baseline; they are not advanced by the alpha build.
 

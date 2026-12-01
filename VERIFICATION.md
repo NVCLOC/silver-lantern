@@ -1918,7 +1918,7 @@ The second build system (`runtime/` alpha targets, its harness, its gate runner 
 `release/alpha/`) was removed; its acceptance gates were ported into `sl_alpha.c` and its
 dependency gates into `tools/arm_alpha_build.py`. It is a normal executable, not a firmware
 image and not a payload: nothing is flashed and no Canon code is loaded or modified. Details:
-`docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`.
+`docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
 
 Recorded build: branch `integration/arm-alpha-reconcile-43aa`, commit
 `45945b245b5a1e182219f8473e79e832d67a9c8e`, clean tracked tree, source tree digest
@@ -1941,7 +1941,7 @@ arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2, gcc 13.3.0 (Ubuntu 24.04), Py
 | Size report separates emulated platform memory from portable runtime memory: portable runtime 5,132 B of data+BSS (text 75,354), emulated platform 334,792 B of data+BSS (text 3,488), harness 7,617 B, C library 2,672 B, unattributed 339 B; groups plus residual equal the section totals exactly. The emulated 334,788 B of device state is charged to the emulated platform, not the harness that hosts it. | `[SRC]` | memory report in `tools/arm_alpha_build.py`, `BUDGETS.json` |
 | The whole image is 63x the 8 KiB camera image reserve and is explicitly not deployable; no camera fit is claimed. R-24 stays open. | `[DOC]` | `BUDGETS.json`, `docs/ARM_ALPHA.md` §5 |
 | Two independent builds in different directories are byte-identical: ELF sha256 `48e122a249e46026171c82b4af89b4038cfa541fb254395dafa8ba69379929f6`. Source tree digest recorded so the image can be checked without the commit id. | `[HOST]` | `tools/arm_alpha_build.py`, `BUILD_INFO.json` |
-| Dependency gates: 20 linked modules classified and documented; 35 frozen photography files match; 7/7 services implemented by the emulated body with 0 camera bodies and 15/15 contract entries assigned; 7 camera-facing sources carry no flash/bootflag/file token; the core objects reference the contract and allowlisted libc only. | `[SRC]` `[HOST]` | `docs/ALPHA_INTEGRATION.md`, driver output |
+| Dependency gates: 20 linked modules classified and documented; 35 frozen photography files match; 7/7 services implemented by the emulated body with 0 camera bodies and 15/15 contract entries assigned; 7 camera-facing sources carry no flash/bootflag/file token; the core objects reference the contract and allowlisted libc only. | `[SRC]` `[HOST]` | `docs/EMBEDDED_ARCHITECTURE.md`, driver output |
 | Image symbol surface: no process-spawn, mount, chmod, truncate, symlink or unlink symbol; the host-only PPM helper is not linked. `remove`/`rename` appear only through the SIMULATED storage platform and the unreachable JPEG file developer, and the core-object gate proves camera-side code does not reference them. | `[SRC]` | ELF gates |
 | Negative controls: 10/10 rejected — text ceiling, stack limit, host PIE against the static gate, `-O1` against reproducibility, mischarged device state, forged freeze hash, unclassified module, planted `fopen(`, injected `system` reference, removed service assignment. | `[HOST]` | `make -C arm_alpha controls` |
 

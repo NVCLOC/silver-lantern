@@ -261,7 +261,7 @@ host and armv5te, 10/10 negative controls rejected. The size report separates em
 platform memory (334,792 B, simulator state) from portable runtime memory (5,132 B) instead of
 reporting one inflated total. Photography is frozen (`docs/PHOTOGRAPHY_FREEZE.sha256`). The
 target contains no FIR, bootflag, flash or card write path and is not an installer. No camera
-claim. Details: `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`, `VERIFICATION.md`.
+claim. Details: `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`, `VERIFICATION.md`.
 
 **2026-11-30, volatile coexistence: cause of the failed runtime transitions established `[RE]`
 `[EMU]`.** A firmware update is an MPU-supervised session: the menu sends `{0x61,0}`, the main CPU
@@ -381,7 +381,7 @@ exposure, and low-light remain the primary objectives.
       or other handover is to be re-run: Canon defines no session resume (R-14, R-20).
 - [x] Establish one authoritative offline alpha executable and its gate driver
       (`arm_alpha/`, `tools/arm_alpha_build.py`, `docs/ARM_ALPHA.md`,
-      `docs/ALPHA_INTEGRATION.md`); the two earlier alpha builds are reconciled into it and
+      `docs/EMBEDDED_ARCHITECTURE.md`); the two earlier alpha builds are reconciled into it and
       the duplicate `runtime/` target is removed; photography frozen.
 - [ ] Replace the emulated 30D service body with a camera-side implementation and measure the
       on-camera RAM/code/stack context. Blocked by a loader context and M4 (R-24).

@@ -26,6 +26,7 @@ user mode (newlib rdimon semihosting).  No Canon firmware or private RAW fixture
 from __future__ import annotations
 
 import argparse
+import tempfile
 import contextlib
 import hashlib
 import io
@@ -62,14 +63,21 @@ INPUT_GLOBS = [
     "arm_alpha/budgets.json",
     "docs/PHOTOGRAPHY_FREEZE.sha256",
     "runtime/*.h",
+    "runtime/sl_coexist.c",
     "runtime/sl_runtime.c",
     "runtime/sl_cr2src.c",
-    "runtime/sl_simpf.c",
+    "runtime/sl_denoise_stream.c",
     "runtime/sl_30d.c",
+    "runtime/sl_fio.c",
+    "runtime/sl_store.c",
+    "runtime/sl_input_30d.c",
     "runtime/sl_30d_emu.c",
+    "runtime/sl_cf_emu.c",
     "gui/*.h",
     "gui/sl_gui_model.c",
     "gui/sl_gui_render.c",
+    "gui/sl_gui_display.c",
+    "gui/sl_gui_coexist.c",
     "payload/text/*.h",
     "payload/text/sl_input.c",
     "engine/src/*.h",
@@ -78,7 +86,7 @@ INPUT_GLOBS = [
     "VERSION",
     "tools/arm_alpha_build.py",
 ]
-ARTIFACTS = ["ALPHA_CHART.JPG", "ALPHA_30D_LCD.PPM", "ALPHA_SIMULATED_LCD.PPM"]
+ARTIFACTS = ["ALPHA_CHART.JPG", "ALPHA_30D_LCD.PPM"]
 DOCS = ["LICENSE", "THIRD_PARTY_LICENSES.md", "VERSION"]
 
 # The dependency surface.  Every linked translation unit must belong to exactly one group
@@ -86,9 +94,11 @@ DOCS = ["LICENSE", "THIRD_PARTY_LICENSES.md", "VERSION"]
 # the inventory gate work from.
 GROUP_VARS = (("PORTABLE", "portable-runtime"), ("EMULATED", "emulated-platform"),
               ("APP", "application-harness"))
-# Device state the harness declares statically.  It is emulated platform memory, not
-# runtime memory, even though the storage lives in the harness object.
-DEVICE_SYMBOLS = ("g_emu", "g_sim")
+# State the harness declares statically.  The emulated devices and Canon's side are emulated
+# platform memory; the adapter, policy and runtime instances are the product's own state.
+# Both are charged to their group even though the storage lives in the harness object.
+DEVICE_SYMBOLS = ("g_emu", "g_cf", "g_stock", "g_co")
+PRODUCT_STATE_SYMBOLS = ("g_ad", "g_pf", "g_cx", "g_rt")
 
 # Photography feature freeze: film/colour/grain/JPEG/RAW and the CR2 source.  Changing any
 # of these is a feature change and needs an explicit re-freeze plus a recorded rationale.
@@ -104,6 +114,7 @@ FROZEN = [
     "engine/src/profile_io.c", "engine/src/profile_io.h",
     "engine/src/raw_dev.c", "engine/src/raw_dev.h",
     "runtime/sl_cr2src.c", "runtime/sl_cr2src.h",
+    "runtime/sl_denoise_stream.c", "runtime/sl_denoise_stream.h",
 ] + [p.relative_to(REPO).as_posix() for p in sorted((REPO / "engine" / "profiles").glob("*.film"))]
 FREEZE_FILE = REPO / "docs" / "PHOTOGRAPHY_FREEZE.sha256"
 
@@ -112,17 +123,47 @@ FREEZE_FILE = REPO / "docs" / "PHOTOGRAPHY_FREEZE.sha256"
 # stdio, which is how the emulated run is observed, and the linked-image symbol gate still
 # forbids process and persistence symbols there.
 CAMERA_FACING = [
-    "runtime/sl_runtime.c", "runtime/sl_coexist.c", "runtime/sl_cr2src.c",
-    "runtime/sl_30d.c", "runtime/sl_30d_emu.c",
-    "gui/sl_gui_model.c", "payload/text/sl_input.c",
+    "runtime/sl_coexist.c", "runtime/sl_runtime.c", "runtime/sl_cr2src.c",
+    "runtime/sl_denoise_stream.c", "runtime/sl_30d.c", "runtime/sl_fio.c",
+    "runtime/sl_store.c", "runtime/sl_input_30d.c",
+    "gui/sl_gui_model.c", "gui/sl_gui_display.c", "payload/text/sl_input.c",
 ]
 FORBIDDEN_PERSISTENCE = [
     "0xF8000004", "0xFF800000", "EnableBootDisk", "DisableBootDisk",
     "fopen(", "fwrite(", "system(", "rename(", "remove(",
 ]
-# Core objects (runtime, CR2 source, adapter, GUI model, key decoder) may reference the
-# contract and these libc helpers only: no file I/O, no allocator, no process call.
-CORE_OBJECTS = ("sl_runtime.o", "sl_cr2src.o", "sl_30d.o", "sl_gui_model.o", "sl_input.o")
+# Core objects (policy, runtime, CR2 source, NR stream, adapter, file adapter, arbiter, key
+# decoders, GUI model, display authority) may reference the contract and these libc helpers
+# only: no file I/O, no allocator, no process call.
+CORE_OBJECTS = ("sl_coexist.o", "sl_runtime.o", "sl_cr2src.o", "sl_denoise_stream.o",
+                "sl_30d.o", "sl_fio.o", "sl_store.o", "sl_input_30d.o", "sl_input.o",
+                "sl_gui_model.o", "sl_gui_display.o")
+
+# The product's entry surface: what a loader and Canon's hooks call (sl_coexist.h, sl_30d.h,
+# sl_input_30d.h, sl_gui_display.h).  The product closure is everything the linker keeps from
+# the PORTABLE objects with these as the only roots; its undefined symbols are the product's
+# real external dependencies on the target.
+PRODUCT_ROOTS = ("sl_cx_init_with_display", "sl_cx_init", "sl_cx_display", "sl_cx_notify",
+                 "sl_cx_filter_key", "sl_cx_power_off", "sl_cx_iterate",
+                 "sl_30d_init", "sl_30d_platform", "sl_30d_shutdown", "sl_30d_capture_signal",
+                 "sl_30d_classify_key", "sl_gui_display_init")
+# Every external symbol the closure may need, by class.  A new dependency fails the gate until
+# it is classified here and documented (docs/EMBEDDED_ARCHITECTURE.md, section 4).
+PRODUCT_EXTERNAL = {
+    "compiler-runtime": re.compile(r"^__aeabi_\w+$"),
+    "libc-memory-string": re.compile(r"^(memcpy|memmove|memset|memcmp|strchr|strcmp|strlen|"
+                                     r"strncpy|strpbrk)$"),
+    "libc-format": re.compile(r"^v?snprintf$"),
+    "libm": re.compile(r"^pow$"),
+    # Reachable by linkage only: the frozen JPEG encoder's FILE sink (jpeg_flush,
+    # sl_jpeg_end) and the LJ92 FILE bitstream (bs_file_fill) share functions with the
+    # streaming paths the runtime uses.  The runtime never passes a FILE; on the alpha image
+    # these resolve to newlib stdio over rdimon semihosting.
+    "host-stdio-alloc": re.compile(r"^(fclose|fflush|fread|fseek|fwrite|realloc)$"),
+}
+# Symbols that belong to emulator infrastructure or the harness: the product must not need any.
+NON_PRODUCT_SYMBOL_RE = re.compile(r"^(sl_30d_emu_|sl_cf_emu_|sl_gui_coexist_|sl_gui_platform_|"
+                                   r"sl_simpf|g_emu$|g_cf$|g_stock$|g_co$)")
 LIBC_ALLOWED = re.compile(
     r"^(sl_|memcpy$|memmove$|memset$|memcmp$|strlen$|strcmp$|strncpy$|strchr$|"
     r"v?snprintf$|__aeabi_)")
@@ -132,7 +173,7 @@ LIBC_ALLOWED = re.compile(
 # only) uses rename(); the core-object gate below is what forbids them in camera-side code.
 FORBIDDEN_SYMBOL_RE = re.compile(
     r"^(system|popen|execv|execve|execl|execle|execlp|mount|chmod|truncate|symlink|unlink)$")
-DOC_INVENTORY = REPO / "docs" / "ALPHA_INTEGRATION.md"
+DOC_INVENTORY = REPO / "docs" / "EMBEDDED_ARCHITECTURE.md"
 UNATTRIBUTED_MEMORY_LIMIT = 256
 
 
@@ -403,7 +444,8 @@ def check_persistence(sources: list[str] | None = None,
         for token in FORBIDDEN_PERSISTENCE:
             pat = re.escape(token)
             if token.endswith("("):
-                pat = r"(?<![A-Za-z0-9_])" + pat
+                # a libc call, not a member call such as the FIO service's svc.remove(
+                pat = r"(?<![A-Za-z0-9_.>])" + pat
             if re.search(pat, text):
                 hits.append(f"{rel}:{token}")
     if hits:
@@ -578,11 +620,11 @@ def static_gates(elf: Elf, gate: Gate):
     text = elf.section(".text")
     gate.check(text is not None and text["addr"] <= elf.entry < text["addr"] + text["size"],
                "entry point inside .text")
-    handlers = [n for n in ("sl_input_event", "sl_30d_input_event", "sl_simpf_input_event")
-                if n in elf.symbols]
-    gate.check(len(handlers) == 3,
-               "both platform input clients linked under distinct names",
-               ", ".join(handlers))
+    gate.check("sl_input_event" in elf.symbols and "sl_cx_iterate" in elf.symbols and
+               "sl_30d_platform" in elf.symbols,
+               "one platform: the 30D adapter is the input client, under the policy")
+    simulated = sorted(n for n in elf.symbols if n.startswith(("sl_simpf", "sl_30d_input_event")))
+    gate.check(not simulated, "no second (simulated) platform is linked", ", ".join(simulated))
     names = set(elf.symbols)
     names.update(u.split()[-1] for u in elf.undefined if u.split())
     forbidden = sorted(n for n in names if FORBIDDEN_SYMBOL_RE.match(n))
@@ -655,7 +697,8 @@ def object_symbols(build_dir: Path, obj: str) -> set[str]:
 
 
 def memory_attribution(elf: Elf, build_dir: Path, groups: dict[str, str],
-                       device_symbols=DEVICE_SYMBOLS) -> dict:
+                       device_symbols=DEVICE_SYMBOLS,
+                       product_state_symbols=PRODUCT_STATE_SYMBOLS) -> dict:
     """Attribute every loadable ELF byte to a code group, by linked symbol.
 
     Each symbol's size is taken from the linked image (not from the object file), so linker
@@ -676,6 +719,7 @@ def memory_attribution(elf: Elf, build_dir: Path, groups: dict[str, str],
         defined[obj] = object_symbols(build_dir, obj)
 
     dev = set(device_symbols)
+    product_state = set(product_state_symbols)
     per_group = {g: {"text_bytes": 0, "data_bytes": 0, "bss_bytes": 0}
                  for g in ("portable-runtime", "emulated-platform",
                            "application-harness", "c-library")}
@@ -690,7 +734,8 @@ def memory_attribution(elf: Elf, build_dir: Path, groups: dict[str, str],
     # cannot be counted twice.
     symbols = elf.sized_symbols()
     charged_ranges: set[tuple[int, int]] = set()
-    for sym in sorted(symbols, key=lambda s: (s["name"] not in dev, s["section_index"],
+    pinned = dev | product_state
+    for sym in sorted(symbols, key=lambda s: (s["name"] not in pinned, s["section_index"],
                                               s["value"], s["name"])):
         size = sym["size"]
         if not size:
@@ -702,6 +747,9 @@ def memory_attribution(elf: Elf, build_dir: Path, groups: dict[str, str],
         cls = sym["section_class"]
         if sym["name"] in dev:
             charge("emulated-platform", cls, size)
+            continue
+        if sym["name"] in product_state:
+            charge("portable-runtime", cls, size)
             continue
         owners = {groups[o] for o, names in defined.items() if o in groups and sym["name"] in names}
         if len(owners) == 1:
@@ -801,6 +849,80 @@ def dependency_gates(gate: Gate) -> dict:
                        "sha256": normalized_sha256(FREEZE_FILE)}}
 
 
+def callers_of(build_dir: Path, objects: list[str], kept: set[str],
+               targets: set[str]) -> dict[str, list[str]]:
+    """Kept product functions that call each target (from the objects' call relocations)."""
+    out: dict[str, set[str]] = {t: set() for t in targets}
+    for obj in objects:
+        func = None
+        for line in read([CROSS + "objdump", "-dr", build_dir / obj]).splitlines():
+            m = re.match(r"^[0-9a-f]+ <(.+)>:$", line)
+            if m:
+                func = m.group(1)
+                continue
+            m = re.search(r"R_ARM_(?:CALL|JUMP24|PC24|ABS32)\s+(\S+)$", line)
+            if m and func in kept and m.group(1) in out:
+                out[m.group(1)].add(f"{obj[:-2]}:{func}")
+    return {t: sorted(v) for t, v in out.items()}
+
+
+def check_product_closure(undefined: list[str]) -> tuple[bool, str, dict]:
+    classes: dict[str, list[str]] = {k: [] for k in PRODUCT_EXTERNAL}
+    unknown, foreign = [], []
+    for sym in sorted(set(undefined)):
+        if NON_PRODUCT_SYMBOL_RE.match(sym):
+            foreign.append(sym)
+            continue
+        for cls, pat in PRODUCT_EXTERNAL.items():
+            if pat.match(sym):
+                classes[cls].append(sym)
+                break
+        else:
+            unknown.append(sym)
+    if foreign:
+        return False, "product needs emulator/harness symbols: " + ", ".join(foreign), classes
+    if unknown:
+        return False, "unclassified product dependency: " + ", ".join(unknown), classes
+    return True, "; ".join(f"{k} {len(v)}" for k, v in classes.items()), classes
+
+
+def product_closure_gate(build_dir: Path, gate: Gate) -> dict:
+    """Link the PORTABLE objects alone from the product entry points and report what remains.
+
+    This is the product as a camera build would link it, minus the harness and the emulators:
+    the linker keeps only code reachable from PRODUCT_ROOTS, and every undefined symbol left
+    is an external dependency the target must provide.
+    """
+    print("product closure (PORTABLE objects only, product entry points as roots)")
+    objects = [o for o, g in sorted(link_groups().items()) if g == "portable-runtime"]
+    out = build_dir / "product_closure.elf"
+    cmd = [CROSS + "gcc", "-march=armv5te", "-marm", "-mfloat-abi=soft", "-nostdlib",
+           "-nostartfiles", "-Wl,--gc-sections", "-Wl,-e," + PRODUCT_ROOTS[6],
+           "-Wl,--unresolved-symbols=ignore-all", "-Wl,--no-warn-rwx-segments",
+           "-Wl,--build-id=none", "-o", str(out)]
+    cmd += [f"-Wl,-u,{r}" for r in PRODUCT_ROOTS]
+    cmd += [str(build_dir / o) for o in objects]
+    run(cmd)
+    undefined = [ln.split()[-1] for ln in read([NM, "-u", out]).splitlines() if ln.split()]
+    kept = {ln.split()[-1] for ln in read([NM, "--defined-only", out]).splitlines()
+            if len(ln.split()) == 3}
+    roots_kept = all(r in kept for r in PRODUCT_ROOTS)
+    gate.check(roots_kept, "every product entry point is in the closure")
+    ok, detail, classes = check_product_closure(undefined)
+    gate.check(ok, "product external dependencies are classified", detail)
+    host = classes.get("host-stdio-alloc", []) + classes.get("libm", [])
+    who = callers_of(build_dir, objects, kept, set(host))
+    for sym in host:
+        print(f"    {sym:8s} <- {', '.join(who.get(sym, [])) or '?'}")
+    size = read([SIZE, out]).splitlines()[-1].split()
+    return {"objects": objects, "roots": list(PRODUCT_ROOTS),
+            "text_bytes": int(size[0]), "data_bytes": int(size[1]), "bss_bytes": int(size[2]),
+            "external": classes, "host_dependency_callers": who,
+            "note": "Product code reachable from its entry points, linked without the harness, "
+                    "emulators or any library. Undefined symbols are what a target must "
+                    "provide. Not a camera fit claim."}
+
+
 def core_dependency_gate(build_dir: Path, gate: Gate) -> None:
     symbols = []
     for obj in CORE_OBJECTS:
@@ -857,9 +979,14 @@ def check_run_output(log: str, gate: Gate, label: str):
     m = re.search(r"checks: (\d+), failures: (\d+)", log)
     gate.check(m is not None and m.group(2) == "0",
                f"{label}: {m.group(1) if m else '?'} checks, 0 failures")
-    for marker in (".data copied by the C runtime", ".bss zeroed by the C runtime",
-                   ".rodata readable", "dial input selected Portra 400",
-                   "develop refused", "chart developed through the contract"):
+    for marker in ("A0 image", "A1 initialisation", "A2 stock menus", "A3 Silver Lantern menu",
+                   "A4 stock photography coexistence", "A5 resource ownership", "A6 shutdown",
+                   "A7 photography path"):
+        gate.check(f"\n{marker}" in log, f"{label}: gate group {marker} ran")
+    for marker in (".data copied by the C runtime", "WAIT_CANON step touches no display",
+                   "LCD equals the GUI frame", "no SL row is presented after the capture",
+                   "concurrent mode made no card call", "nothing accumulates",
+                   "not freed under the suspended step", "chart developed through the contract"):
         gate.check(marker in log, f"{label}: {marker}")
 
 
@@ -1073,6 +1200,7 @@ def gate_all(args, elf_path: Path):
     memory_totals = memory_gates(report, gate, limits["limits"])
     deps = dependency_gates(gate)
     core_dependency_gate(elf_path.parent, gate)
+    deps["product_closure"] = product_closure_gate(elf_path.parent, gate)
     if memory_totals != {k: totals[k] for k in memory_totals}:
         gate.fail("memory report totals match the size gate")
     return gate, elf, totals, worst, limits, report, deps
@@ -1109,7 +1237,6 @@ def flow_release(args):
     arts1 = artifact_hashes(store1)
     gate.check(set(arts1) == set(ARTIFACTS), "every expected artifact produced")
     gate.check(ppm_is_rendered(store1 / "ALPHA_30D_LCD.PPM"), "30D LCD PPM carries a rendered screen")
-    gate.check(ppm_is_rendered(store1 / "ALPHA_SIMULATED_LCD.PPM"), "simulated LCD PPM carries a rendered screen")
     jpeg = (store1 / "ALPHA_CHART.JPG").read_bytes()
     gate.check(jpeg[:2] == b"\xff\xd8" and len(jpeg) > 1000, "developed artifact is a JPEG")
 
@@ -1265,6 +1392,51 @@ def flow_controls(args):
         ok, _ = check_core_dependencies(["sl_rt_init", "memcpy", "system"])
         return not ok
 
+    def closure_foreign():
+        ok, _, _ = check_product_closure(["memcpy", "__aeabi_idiv", "sl_30d_emu_key"])
+        return not ok
+
+    def closure_unclassified():
+        ok, _, _ = check_product_closure(["memcpy", "malloc"])
+        return not ok
+
+    # Behaviour controls: the executable's own acceptance gates (A1..A7) must fail when the
+    # product loses the property they check.  Each mutant edits one product source in a
+    # temporary copy, rebuilds the host executable from the same link set and runs it.
+    def behaviour(rel: str, old: str, new: str, gate_line: str):
+        def fn():
+            src = REPO / rel
+            text = src.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if text.count(old) != 1:
+                print(f"    mutation did not apply to {rel}")
+                return False
+            with tempfile.TemporaryDirectory() as tmp:
+                tmpd = Path(tmp)
+                mutant = tmpd / src.name
+                mutant.write_text(text.replace(old, new), encoding="utf-8")
+                sources = []
+                for obj in sorted(link_groups()):
+                    path = source_for(obj)
+                    sources.append(str(mutant if path == src else path))
+                cpp = [f"-I{REPO / d}" for d in ("arm_alpha", "runtime", "gui", "engine/src",
+                                                 "engine", "payload/text")]
+                exe = tmpd / "sl_alpha_mutant"
+                build_proc = run(["cc", "-O2", "-std=c99", "-w", *cpp, "-o", str(exe), *sources,
+                                  "-lm"], check=False)
+                if build_proc.returncode != 0:
+                    print(f"    mutant did not build: {rel}")
+                    return False
+                store = stage_storage(tmpd / "run")
+                rc, log = run_host(exe, store)
+                if rc < 0:          # killed by a signal: the mutant crashed the product
+                    return True
+                if rc == 0 or f"[FAIL] {gate_line}" not in log:
+                    print(f"    exit {rc}; failing lines: " +
+                          "; ".join(l.strip() for l in log.splitlines() if "[FAIL]" in l)[:400])
+                    return False
+                return True
+        return fn
+
     def service_gap():
         emu = (REPO / "runtime" / "sl_30d_emu.c").read_text(encoding="utf-8")
         mutated = re.sub(r"\bs\.log\s*=", "s.log_disabled =", emu, count=1)
@@ -1284,7 +1456,44 @@ def flow_controls(args):
     control("module inventory", inventory_gap, "an unclassified object must be rejected")
     control("persistence scan", persistence, "an fopen( in a camera-facing source must be caught")
     control("core dependencies", core_dependency, "a system( reference in a core object must fail")
+    control("product closure: emulator", closure_foreign,
+            "a product dependency on an emulator symbol must fail")
+    control("product closure: new libc", closure_unclassified,
+            "an unclassified dependency (malloc) must fail")
     control("service boundary", service_gap, "a missing service assignment must be rejected")
+    control("A1 storage withheld", behaviour(
+        "runtime/sl_coexist.c", "    o->max_path_bytes = 0;\n}", "}",
+        "the policy withholds every file capability in concurrent mode (R-29)"),
+        "a policy that leaves the card path visible must fail A1")
+    control("A4 display gate", behaviour(
+        "runtime/sl_coexist.c",
+        "    if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->power_off || !cx_guest_owns(cx)) {\n"
+        "        cx->refused_presents++;\n        return SL_ERR_BUSY;\n    }\n"
+        "    for (int row = 0; row < h; row++) {\n        sl_status_t st;\n"
+        "        if (cx->state != SL_CX_FOREGROUND || cx->shooting || cx->power_off ||\n"
+        "            cx->revoke_epoch != epoch || !cx_guest_owns(cx)) {",
+        "    if (0) {\n        cx->refused_presents++;\n        return SL_ERR_BUSY;\n    }\n"
+        "    for (int row = 0; row < h; row++) {\n        sl_status_t st;\n        if (0) {",
+        "no SL row is presented after the capture notification"),
+        "drawing on after a capture between rows must fail A4")
+    control("A6 power-off display", behaviour(
+        "runtime/sl_coexist.c",
+        "    cx_set_owner(cx, 0);                             /* Canon's screen before the handler returns */\n",
+        "",
+        "display returned and session released before the handler returns (SL-016)"),
+        "a power-off that keeps the display must fail A6")
+    control("A6 lifetime owner", behaviour(
+        "runtime/sl_coexist.c",
+        "    if (!cx->in_step && cx->rt.running) sl_rt_shutdown(&cx->rt);",
+        "    if (cx->rt.running) sl_rt_shutdown(&cx->rt);",
+        "display returned at once; the session is not freed under the suspended step"),
+        "freeing the session under a suspended step must fail A6")
+    control("A2 Canon keys", behaviour(
+        "runtime/sl_input_30d.c",
+        "    case 0xA1: return key(SL_30D_KEY_CANON, SL_INPUT_NONE, 0); /* INFO  */",
+        "    case 0xA1: return key(SL_30D_KEY_NAV, SL_INPUT_SET, 1);    /* INFO  */",
+        "INFO is Canon's even inside SL's menu: it returns the display"),
+        "SL taking Canon's INFO key must fail A2")
     print(f"controls: {rejected}/{total} rejected")
     return 0 if rejected == total else 2
 

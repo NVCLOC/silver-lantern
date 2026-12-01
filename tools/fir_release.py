@@ -366,24 +366,39 @@ def audit_selfcheck(canon: bytes, ks: bytes, rom: bytes) -> dict:
 
 
 # ----------------------------------------------------------------- ARM executable (stage 4)
+# The runtime library and adapter come from `make -C runtime arm` (stack and libc gates); the
+# executable is the one integrated alpha, arm_alpha/ (docs/EMBEDDED_ARCHITECTURE.md).
+ARM_ARTIFACTS = ("libslruntime.a", "sl_30d.o", "sl_alpha.elf")
+
+
+def arm_paths() -> dict:
+    arm = REPO / "runtime" / "build" / "arm"
+    return {"libslruntime.a": arm / "libslruntime.a", "sl_30d.o": arm / "sl_30d.o",
+            "sl_alpha.elf": REPO / "arm_alpha" / "build" / "sl_alpha.elf"}
+
+
 def arm_build() -> dict:
     run(["make", "-C", "runtime", "clean"])
-    log = sanitize_log(run(["make", "-C", "runtime", "arm"]))
-    arm = REPO / "runtime" / "build" / "arm"
-    lib, elf, adapter = arm / "libslruntime.a", arm / "runtime_demo.elf", arm / "sl_30d.o"
-    for p in (lib, elf, adapter):
+    run(["make", "-C", "arm_alpha", "clean"])
+    log = sanitize_log(run(["make", "-C", "runtime", "arm"]) + run(["make", "-C", "arm_alpha", "arm"]))
+    paths = arm_paths()
+    for p in paths.values():
         must(p.is_file(), "ARM build did not produce %s" % p)
+    lib, adapter, elf = paths["libslruntime.a"], paths["sl_30d.o"], paths["sl_alpha.elf"]
 
     attrs = run(["arm-none-eabi-readelf", "-A", str(adapter)])
     must("Tag_CPU_arch: v5TE" in attrs, "ARM object is not built for ARMv5TE")
     hdr = run(["arm-none-eabi-readelf", "-h", str(elf)])
-    must("Machine:" in hdr and "ARM" in hdr, "runtime_demo.elf is not an ARM executable")
-    must("soft-float ABI" in hdr, "runtime_demo.elf is not soft-float ABI")
+    must("Machine:" in hdr and "ARM" in hdr, "sl_alpha.elf is not an ARM executable")
+    must("soft-float ABI" in hdr, "sl_alpha.elf is not soft-float ABI")
     size = run(["arm-none-eabi-size", str(lib), str(elf)])
 
-    return {"log": log, "libslruntime.a": sha256_file(lib), "runtime_demo.elf": sha256_file(elf),
-            "sl_30d.o": sha256_file(adapter), "target": "armv5te, soft-float, Version5 EABI",
-            "size": size.strip().splitlines()[-2:], "gates": "stack and libc gates passed (make arm)"}
+    out = {"log": log, "target": "armv5te, soft-float, Version5 EABI",
+           "size": size.strip().splitlines()[-2:],
+           "gates": "stack and libc gates passed (make -C runtime arm); integrated alpha built "
+                    "(make -C arm_alpha arm)"}
+    out.update({name: sha256_file(p) for name, p in paths.items()})
+    return out
 
 
 # ----------------------------------------------------------------- loading gate (stage 7)
@@ -680,7 +695,7 @@ def main(argv=None) -> int:
     else:
         arm = arm_build()
         arm_second = arm_build()
-        must(all(arm[k] == arm_second[k] for k in ("libslruntime.a", "runtime_demo.elf", "sl_30d.o")),
+        must(all(arm[k] == arm_second[k] for k in ARM_ARTIFACTS),
              "ARM build is not reproducible")
         (stage / "logs" / "arm-build.log").write_text(arm["log"], encoding="utf-8")
         print("    %s; double build identical" % arm["target"])
@@ -706,8 +721,8 @@ def main(argv=None) -> int:
     shutil.copy2(work / "payload-a" / "build.log", stage / "logs" / "payload-build.log")
     if not args.skip_arm:
         (stage / "arm").mkdir()
-        for name in ("libslruntime.a", "runtime_demo.elf", "sl_30d.o"):
-            shutil.copy2(REPO / "runtime" / "build" / "arm" / name, stage / "arm" / name)
+        for name, path in arm_paths().items():
+            shutil.copy2(path, stage / "arm" / name)
 
     print("7/7 loading gate")
     gate = evaluate_gate(request, evidence)
@@ -736,8 +751,9 @@ def main(argv=None) -> int:
         components += [
             component(stage, stage / "arm" / "libslruntime.a", "arm-artifact", "verified-not-loadable",
                       "Integrated portable runtime library for armv5te; no evidenced 30D loader."),
-            component(stage, stage / "arm" / "runtime_demo.elf", "arm-artifact", "verified-not-loadable",
-                      "ARM runtime demo executable; no evidenced 30D loader."),
+            component(stage, stage / "arm" / "sl_alpha.elf", "arm-artifact", "verified-not-loadable",
+                      "Integrated alpha executable for qemu-arm user mode (SIMULATED services); "
+                      "not a firmware image; no evidenced 30D loader."),
             component(stage, stage / "arm" / "sl_30d.o", "arm-artifact", "verified-not-loadable",
                       "EOS 30D platform adapter object; no evidenced 30D loader."),
         ]

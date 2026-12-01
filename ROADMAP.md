@@ -10,7 +10,7 @@ byte-identical builds are required; 66/66 checks pass per architecture, 10/10 ne
 are rejected, the dependency surface is gated, and the size report separates emulated platform
 memory from portable runtime memory. Photography is frozen, and no camera service body exists.
 This is `[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED.
-Details: `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`.
+Details: `docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
 
 ## Status and scoring
 
@@ -177,6 +177,6 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
 5. Implement the original six-tile portable interface independently of camera integration.
 6. Reconcile API aliases, test counts and progress on every documentation refresh.
 7. Keep photography frozen for the embedded alpha; do not expand the frozen module/profile set
-   without an explicit re-freeze and a recorded rationale (`docs/ALPHA_INTEGRATION.md` §3).
+   without an explicit re-freeze and a recorded rationale (`docs/EMBEDDED_ARCHITECTURE.md` §3).
 8. Replace the emulated 30D service body only when a loader/RAM/stack context exists; the
    alpha target is not a firmware installer.
