@@ -1123,3 +1123,71 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## Normal-operation 30D input interface (2026-12-01, research/30d-normal-input-4f2a): offline
+
+Method and scope: `tools/normal_input_check.py` re-derives the normal-operation MPU key path
+from Canon's 1.0.6 `MAIN_FIRMWARE` and runs the real callback, type-2 dispatch, GUI event
+handler and command handler under Unicorn; `runtime/sl_input_30d.[ch]` encodes the class map;
+`runtime/test_input_30d.c` drives the real coexist policy and GUI model from raw classes. No
+camera access, no firmware change, no deployment, no write of any kind. Everything below is
+`[RE]`, `[SRC]`, `[HOST]` and `[EMU]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Normal-operation keys reach MainCtrl as `{2, class, param}` through callback `0xFF81DA68`, ring `0xFA20`, `MainMessQueue` `*0x2AF20`, type 2 -> `0xFF823010` -> `0xFF822E84` -> `0xFF81B8A4` | `tools/normal_input_check.py` F1, re-derived from the image each run | `[RE]` |
+| The GUI key map, event table and command handler are the ones the map claims, including the `0xA3` 10-entry table, dial sign, event 4/6/0x0A/2 commands and the MENU/INFO/PLAY mode strings | F2/F3/F4, eight groups; 7/7 one-word controls rejected | `[RE]` `[EMU]` |
+| Every class `0xA0..0xBF` and the dial edge parameters produce Canon's measured events through the real callback and type-2 dispatch; the guarded `0xA5`/`0xB0` branches are tested on the handler | E1: 64 class/parameter cases; E2: four guarded cases; RESULT: PASS | `[EMU]` |
+| Events map to the expected GUI commands, and commands `0x80F`/`0x829`/`0x10000000` request MENU/INFO/PLAY modes | E3: 16 event -> command cases; E4: 6 command -> mode cases; RESULT: PASS | `[EMU]` |
+| MENU/INFO/PLAY/SET and the dials are classified as navigation or Canon-owned as documented; unproven classes are never taken | `runtime/sl_input_30d.c`; `make normal-input` checks every class and the dial edges | `[SRC]` `[HOST]` |
+| With SL in `FOREGROUND`, raw QCD/SET/MENU classes move the custom menu; in `BACKGROUND`, MENU, both dials, INFO, PLAY and unknown classes pass to Canon; the shutter always yields | `runtime/test_input_30d.c` against the real coexist policy and GUI model; `PASS: 0 failing checks` | `[SRC]` `[HOST]` |
+| The gated `poll_input_event` accepts a NULL timestamp like the other platform implementations | Defect found by the new test; `runtime/sl_coexist.c` now guards the pointer; full regression below | `[SRC]` `[HOST]` |
+
+Commands (WSL, repository root unless noted):
+
+- `python3 tools/normal_input_check.py <item1_MAIN_FIRMWARE.bin>`: `RESULT: PASS` — F1–F4 and
+  E1–E4 ok, 7/7 controls rejected. The 64 class cases are groups E1; total emulated cases are
+  64 + 4 + 16 + 6.
+- `cd runtime && make normal-input`: `PASS: 0 failing checks`.
+- `cd runtime && make test`: `test_runtime: 224 passed, 0 failed`; `test_30d: 188 passed,
+  0 failed`; `test_input_30d: PASS`. (Genuine RAW job tests skipped: `SL_TEST_CR2` not set.)
+- `cd runtime && make controls`: `controls: 11/11 mutants rejected`; `controls_30d: 12/12
+  mutants rejected`.
+- `cd runtime && make coexist`: `PASS: 0 failing checks` (26 checks). `make coexist-arm-run`:
+  `PASS: 0 failing checks` under `qemu-arm -cpu arm926`.
+- `cd runtime && make arm`: stack budget OK (worst frame 920 B, unchanged), libc gate OK;
+  `libslruntime.a` text 105734, data 4, bss 5136; `runtime_demo.elf` text 156236.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009,
+  qemu-arm, Python 3, capstone 5.0.7, unicorn 2.1.4.
+
+Hashes (SHA-256, full):
+
+```
+7e9b510fd518d9afab98aa4e0a4239d65464ddb00093f208e9e36157775d6b96  runtime/sl_input_30d.c
+a5c7fde9d47b291fe0bbbd3d77c1918bd16c97dba63179e834f6b082fefc8428  runtime/sl_input_30d.h
+0112d25879212782d70d87ddfc43726f92c6be0bc6462ea0692f0419fd39d91a  runtime/test_input_30d.c
+5611ddb08a8a928ca72d6ce95911b195cb3d3d8b1ab2478ccd58821f1f3a6a52  runtime/sl_coexist.c
+53528c9a00a416bfa8f7511595366bf7d0c33932e2d5c4e46720c5d615bd5738  tools/normal_input_check.py
+6e163ac07b1b18b8a891db43ef4e3a35828bd60c3e1e569961413e09fed27e2f  build/host/test_input_30d
+fc618c844bac5e861550895225bccfd73541ab8a3a640103dbed815eb31bb97c  build/arm/libslruntime.a
+a3a88940ca51de66c1740b4960e99e90af647160cc0cfd0358269e9b75047b6c  build/arm/runtime_demo.elf
+bdb1b9485dc13aa16de7d69e74be470dc0aec8f45687e4fc74615dbe34c9374a  build/arm/test_coexist.elf
+```
+
+### Self-review: normal-operation input (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** Every address is from the 30D 1.0.6 image; the only hardware input results are the updater QCD/SET runs (`docs/SL_INPUT.md` §6, §11). Normal-operation names are labelled `[RE]`; no family assumption is used. |
+| 2 | Identities and addresses traced | **Pass.** `tools/normal_input_check.py` re-derives the callback, ring, queue, class switch, GUI table, event table, command handler and mode strings on every run, with one-word controls. |
+| 3 | Related-model carry-over labelled | **Pass.** No other body is used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No performance claim; the new module adds one frame-free switch. |
+| 5 | Reversibility / brick safety | **Pass.** Host and Unicorn only; nothing written to camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon code under Unicorn; real policy and GUI model. The Canon side of the host test is a labelled model, so no tag above `[HOST]`/`[EMU]`. The seven mutable-table controls prove the checks can fail. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[EMU]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-28 (names are `[RE]`, not recorded; a normal-operation key log is the next
+hardware step), R-17 (MENU still unknown in the updater), R-14/R-20 (concurrent coexistence
+and any MPU experiment remain blocked), R-24 (no loader or RAM/stack context).

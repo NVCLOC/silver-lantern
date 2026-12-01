@@ -193,6 +193,28 @@ Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md`
   run (2026-11-30) gave the same result: Quick Control Dial and SET work, the Main Dial does
   not.
 
+## Normal-operation key input (main firmware, 1.0.6) `[RE]` + `[EMU]`
+- Path: MPU dispatcher `0xFFA6684C` → key callback `0xFF81DA68` (slot `0xB9A4`, registered
+  `0xFF81D9EC`/`0xFF81D9F8`) → `{2, class, param}` in a 101-slot ring at `0xFA20` →
+  `MainMessQueue` `*0x2AF20` (100) → MainCtrl `0xFF81B470` (priority 21), type 2 →
+  `0xFF823010` → `0xFF822E84` (class switch `0xA2..0xB7`, table `0xFF822EBC`) →
+  `0xFF81B8A4` (GUI key table `0xFF81B904`, `0xA0..0xB8`) → event sink `0xFF82A954`
+  (`{1, event, 0, 0}` to GUI queue `*0x2A000`) → `0xFF8252C8` (event table `0xFF825368`)
+  → `0xFF90F0F4(command)` → `0xFF8249E8` → `0xFF825930(mode)`.
+- Named by Canon's own map: `0xA0` MENU (event 4 → command `0x80F` → MENU mode 2), `0xA1`
+  INFO (event 6 → `0x829` → mode 4), `0xA4` PLAY (event `0x0A` → `0x10000000` → mode 1),
+  `0xA6` SET (event 2 → command `0x812`). Strings: `[GUI] request MENU/INFO/PLAY mode`
+  (`0xFF824850`/`0xFF824868`/`0xFF824880`).
+- Dials: `0xA9`/`0xAA`, param `01..7F` = next ×param, `80..FF` = previous ×(256−param);
+  rear Quick Control Dial is `0xAA` on hardware, the second dial is `0xA9` (Main Dial by
+  elimination, not directly observed here). `0xA3` param `0..9` → events `0x30..0x39`
+  (10-position selector; physical control not established). `0xA7`/`0xA8` are press/release
+  buttons (`0x20/21`, `0x22/23`); `0xB0`/`0xB5` guard event `0x3F`; `0xB8` event `0x3E`.
+- `0xA2`, `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are handled by MainCtrl
+  before the GUI map (status bits / MPU sends); `0xAD`, `0xB1..0xB4`, `0xB9..0xBF` fall to
+  the default and produce no GUI event. MENU is known here but still unknown in the updater
+  (R-17): the two contexts are different. Details and validation: `docs/NORMAL_INPUT_30D.md`.
+
 ## Firmware-update session (ICU ↔ MPU) `[RE]` + `[EMU]`
 Canon names the main CPU "ICU" and the control microcontroller "MPU" (flasher `0x8061E8`).
 Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COEXISTENCE.md` §2.

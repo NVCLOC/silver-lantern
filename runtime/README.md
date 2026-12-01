@@ -65,7 +65,7 @@ host stdio. It is the same adapter a camera build would link; only the service b
 | Service | 30D adapter |
 |---|---|
 | Display | 320x240 RGB888 in, packed 4bpp out through the GUI draw context (GUI_CTX buffer, stride, lock). Bounds, stride, format and context are validated; the lock is always released. |
-| Input | MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in this context (R-17). |
+| Input | Updater: MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in that context (R-17). Normal operation: `sl_input_30d.c` encodes Canon's own map (MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA`; others unlabelled), `[RE]`/`[EMU]`. |
 | Memory | Arenas granted inside the service's static reserve; the reported budget is exactly that reserve, or 0. |
 | Storage | Disabled: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
 | Disabled | Live View, full-field preview, RAW capture, exposure info, timing. |
@@ -75,8 +75,9 @@ reserve (the documented, unmeasured target), CF presence flag, and fault injecti
 context, stride, reserve size and card state. It is labelled SIMULATED and is host only.
 
 ```
-make test       # test_runtime 224 + test_30d 188 checks
+make test       # test_runtime 224 + test_30d 188 + test_input_30d checks
 make controls   # 11 runtime mutants + 12 adapter mutants
+make normal-input  # normal-operation key map, routing and custom-menu navigation
 make arm        # adapter is also cross-compiled and gated (stack <= 1 KB, contract only)
 ```
 
@@ -148,9 +149,10 @@ outside Git (under `artifacts/`).
 
 `sl_simpf.c` is the simulated platform. Its log lines and demo files are labelled `SIMULATED`.
 It maps the 30D controls (Quick Control Dial -> DOWN/UP, Main Dial -> RIGHT/LEFT, SET, MENU,
-INFO; JUMP is unmapped). This mapping is a proposal and has not been verified on hardware.
-`sl_simpf_key` feeds 30D MPU key messages through `payload/text/sl_input.c`, whose dial and SET
-decoding is hardware-tested.
+INFO; JUMP is unmapped). The LEFT/RIGHT part remains a proposal and has not been verified on
+hardware; the normal-operation map (`docs/NORMAL_INPUT_30D.md`) evidences both dials as
+next/previous (`UP`/`DOWN`) and MENU as `0xA0`. `sl_simpf_key` feeds 30D MPU key messages
+through `payload/text/sl_input.c`, whose dial and SET decoding is hardware-tested.
 
 ## Not done yet
 

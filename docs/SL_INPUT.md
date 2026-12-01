@@ -38,6 +38,10 @@ rebuilds byte-identical. `sl_text.c` is compiled unchanged into the new blob.
 So every key message in class `0xA0..0xBF`, including MENU, which Canon's relay drops, reaches
 the message task as `{7, code, param}`. That is where SL input reads it, in task context.
 
+**This is the updater context only.** Normal operation routes every class through MainCtrl's
+own GUI map, where `0xA0` is MENU, `0xA1` INFO, `0xA4` PLAY and `0xA6` SET; see
+`docs/NORMAL_INPUT_30D.md`. The flasher findings here (MENU silent, R-17) still stand.
+
 ## 2. Interface (`payload/text/sl_input.h`)
 
 ```c

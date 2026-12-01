@@ -54,7 +54,10 @@ Other facts used, from the documents named:
   current window. Packed 4bpp, 2 pixels per byte, odd-edge read-modify-write
   (`docs/handover/NATIVE_DISPLAY.md` §6.1, §6.2; `docs/PLATFORM_ADAPTER_30D.md` §2).
 - **Input.** The rear Quick Control Dial is `0xAA` (CW `01`, CCW `FF`), SET is `0xA6`; the Main
-  Dial and MENU send nothing in this context (`docs/SL_INPUT.md` §6, §11; R-17).
+  Dial and MENU send nothing *in the updater* (`docs/SL_INPUT.md` §6, §11; R-17). Normal
+  operation has its own map: MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials
+  `0xA9`/`0xAA` (`docs/NORMAL_INPUT_30D.md`, `[RE]`/`[EMU]`). This policy still passes MENU
+  to Canon when Canon owns the screen, so Canon's menu is unchanged.
 - **Storage.** The updater context has no filesystem (R-23), so any storage SL uses must be
   granted by the context it runs in.
 - **Preemption.** DIGIC II runs one core with priority preemption (VxWorks-style, lower number
@@ -241,7 +244,7 @@ lifecycle: WAIT_CANON@0 BACKGROUND@800 FOREGROUND@1500 BACKGROUND@2200 FOREGROUN
 | **Task CPU costs are placeholders** | The timing results are a model, not a measurement; only the priorities and the queue depth are `[RE]` |
 | **SL's stack is not checked against a known Canon task stack** | The 1 KB/frame gate is a target, not a fact |
 | **The GUI context's callable lifetime on hardware** | Drawing is proven for the flasher's callback, not for `GuiMainTask` (R-25) |
-| **MENU has no code in this context** (R-17) | SL cannot be opened from a physical MENU press; the entry gesture is still a design question |
+| **MENU has no code in the updater** (R-17) | SL cannot be opened from a physical MENU press in the updater; the entry gesture is still a design question. Normal operation names MENU `0xA0` `[RE]` (`docs/NORMAL_INPUT_30D.md`), but the concurrent context itself stays blocked. |
 
 No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim follows from any of this.
 

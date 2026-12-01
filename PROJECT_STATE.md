@@ -24,6 +24,19 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-01, normal-operation input map: MENU/INFO/PLAY/SET named `[RE]` `[EMU]`, offline.**
+- The normal firmware's own path (`0xFFA6684C` → `0xFF81DA68` → `MainMessQueue` → MainCtrl
+  type 2 → `0xFF822E84` → `0xFF81B8A4` → `0xFF82A954` → `0xFF8252C8` → `0xFF90F0F4` →
+  `0xFF8249E8` → `0xFF825930`) is traced and emulated.
+- `0xA0` MENU, `0xA1` INFO, `0xA4` PLAY are named by Canon's mode requests; `0xA6` SET and
+  `0xA9`/`0xAA` dials are the same events Canon maps; `0xA3` is a 10-position selector;
+  `0xA7`/`0xA8` are press/release buttons. Labels beyond those are not established.
+- MENU remains unknown in the updater (R-17): the flasher never sends it. This map does not
+  change the hardware-tested updater result.
+- `runtime/sl_input_30d.c` encodes the map; `tools/normal_input_check.py` re-derives it and
+  rejects 7/7 mutants; `runtime/test_input_30d.c` drives the real policy and GUI from raw
+  classes. Details: `docs/NORMAL_INPUT_30D.md`.
+
 **2026-12-01, normal-boot feasibility: no supported architecture today `[RE]`, offline.**
 - Flash geometry closed: sector 0 (8 KB) holds the marker and the bootflag; board adjustment is
   in sector 1.
@@ -139,7 +152,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[RE]`/`[EMU]` normal-operation map: MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA` (`docs/NORMAL_INPUT_30D.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)
