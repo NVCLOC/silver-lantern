@@ -60,6 +60,9 @@ int sl_jpeg_write(const char *path, const unsigned char *rgb, int stride, int wi
 /* Peak memory (bytes) observed by JPEG encoders in this process. */
 size_t sl_jpeg_peak_memory(void);
 
+/* Returns 1 if encoder has no recorded error, 0 if NULL or failed. */
+int sl_jpeg_ok(const sl_jpeg_encoder_t *j);
+
 /* Memory-buffer access for path==NULL encoders. Valid only after sl_jpeg_end(). */
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size);
 

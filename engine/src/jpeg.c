@@ -442,6 +442,8 @@ int sl_jpeg_write(const char *path, const unsigned char *rgb, int stride, int wi
 
 size_t sl_jpeg_peak_memory(void) { return g_jpeg_peak; }
 
+int sl_jpeg_ok(const sl_jpeg_encoder_t *j) { return j && j->ok; }
+
 const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size) {
     if (size) *size = 0;
     if (!j || !j->mem_mode || !j->finalized) return NULL;
