@@ -1123,3 +1123,51 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## Normal-startup loader evidence (2026-12-01)
+
+Method and scope: `tools/loader_check.py` re-derives every fact below from Canon's decrypted
+1.0.6 `MAIN_FIRMWARE` item. Positive run plus one mutation control per fact that can be
+mutated, and one logic control for the branch arithmetic. No camera access, no firmware
+change, no deployment, no write of any kind. Input sha256 `0eb3bf7f…88e3`. Details:
+`docs/LOADER_MECHANISMS_30D.md`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Cold entry: `0xFF810000` `mov r0,#2` -> `0xFF810054`; `0xFF810074` `ldr pc,=0xFF81008C` | L1, word checks; control changes the entry word | `[RE]` |
+| `usrInit 0xFF810B6C` starts `usrRoot 0xFF810A10` (0x4000 stack) through `kernelInit 0xFFB3B104` at `0xFF810C28` | L2, literal at `0xFF810C60`; control changes the literal | `[RE]` |
+| `usrRoot` -> `0xFF8104B0` (`0xFF810B40`) -> tail branch `0xFF8112E4` | L3, branch-target arithmetic; control covers the enclosing path | `[RE]` |
+| The heap `[0x200000,0x800000)` is initialised before the first task | L4 (`mov r1,#0x800000`, `mov r0,#0x200000`, `bl 0xFFB17E84`); control changes the base | `[RE]` |
+| `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at `0xFF811328` | L5 + L6, exact words and pool literals; controls change the call target and the name | `[RE]` |
+| `Startup` installs flash at `0xF8000000`, then creates `ShootMain` and `MainCtrl` | L7 (`0xFF810FB8` -> `0xFFB28A5C`, `0xFF81109C` -> `0xFF811460`, `0xFF8110A8` -> `0xFF81B308`); control changes the flash base | `[RE]` |
+| No VxWorks shell task: no `tShell`/`usrShell`/`cmdExec`/`Shell`/`shell`/`spawn` string | L8, full-image string scan; control injects `tShell` | `[RE]` |
+| CP15 c9 lockdown exists only in the uncalled warm-reset block `0xFF81017C` (two MCRs, `0x40000006`, no caller, no literal) | L9, opcode scan + exact sequence + reference scan; control injects a c9 word | `[RE]` |
+| A `bl` at `0xFF811328` reaches `0x00800000` (delta `0x00FEECD0`) by the 32-bit wrap; `0x02000000` is unreachable | L10; logic control accepts the wrap and rejects `0x02000000` | `[RE]` |
+| Only `EnableBootDisk`/`DisableBootDisk` build `0xF8000004`; a third immediate site builds `0xFF810004`; the literal `0xF8000004` appears nowhere | L11, L12; control adds a fourth immediate site | `[RE]` |
+| The boot glue `0xFFB4301C` -> `0xFF810408` can continue at `0xFF810004` or `0x00810000`, selected by the ROM-header words at `0x00810000`/`+8`; nothing in the image writes them | L13, exact words + unique shift site; control changes the shift | `[RE]` |
+
+Results, WSL Python 3.12.3, 2026-12-01:
+
+- `positive: PASS`, L1-L13.
+- 12/12 mutation controls rejected, each tripping exactly its target (create target, task
+  name, heap base, injected `tShell`, injected c9 word, flash base, extra flag immediate,
+  `usrRoot` literal, `Startup` entry word, `0x00810000` shift, and the `0xF8000000`+4 flag
+  alias in both the `add #4` and `ldr [#4]` forms).
+- Branch logic control passes both sides.
+
+### Self-review: normal-startup loader evidence (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** L1-L13 are read from the 1.0.6 image. The `AUTOEXEC.BIN` base, the bootloader's behaviour and the MPU's state on a flagged boot stay labelled unknown. |
+| 2 | Identities and addresses traced | **Pass.** Every address is asserted by `loader_check.py`; the branch range is modelled with the 32-bit wrap rather than a signed-only interval. |
+| 3 | Related-model carry-over | **Pass.** The 5Dc shell hijack and the `0x00800000` resident base are explicitly sibling templates; no 5Dc address is used as a 30D value. |
+| 4 | Performance estimates | **None.** The priority/queue note is a scheduling statement, not a measurement. |
+| 5 | Reversibility / brick safety | **Pass.** No flash, NVRAM, bootflag or camera write; only a read-only dump is proposed, behind M1. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** Checks run on Canon's real decrypted image; no mock is validated. |
+| 7 | Evidence tags | **Pass.** `[RE]` only for image facts; the route-B design consequence is labelled a hypothesis. |
+
+Open: R-21 (no evidenced instruction-side install path), B-R1/B-R3 (bootloader and per-body
+backup), H-6 (`AUTOEXEC.BIN` base), H-7 (MPU state on a flagged boot).

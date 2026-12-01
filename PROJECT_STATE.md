@@ -36,6 +36,21 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
 
+**2026-12-01, normal-startup loader mechanisms audited `[RE]`:** the first-task hook is pinned
+on the 30D itself: `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
+`0xFF811328`, in the root task after the heap exists and before Canon's flash/GUI/MPU bring-up.
+The 30D has no VxWorks shell task, so the 5Dc `create_task_cmd_shell` hijack has no
+name-identifiable counterpart; `Startup` is the only `usrRoot` task. A `bl` from the site
+reaches `0x00800000` through the 32-bit wrap, so the branch needs no trampoline. Canon's c9
+cache-lockdown sequence exists only in the uncalled warm-reset block (`0xFF81017C`), and no
+evidenced path installs new instructions at a ROM address (D4), so the cache hook is withdrawn
+from the 30D normal-boot design. A boot-glue dispatcher (`0xFF810408`) can continue at
+`0xFF810004` or a `0x00810000` image selected by a header check; no writer of that image is in
+the image, so it is recorded, not proposed. The bootflag is built only by
+`EnableBootDisk`/`DisableBootDisk`; nothing else in the image reads it. Route B stays the only
+normal-boot candidate, still behind B-R1/B-R3 and M4. Details:
+`docs/LOADER_MECHANISMS_30D.md`; `tools/loader_check.py` (13 checks, 12/12 controls rejected).
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
@@ -172,8 +187,11 @@ exposure, and low-light remain the primary objectives.
       restart is not functional; causes are hypotheses, not findings (`VERIFICATION.md`).
 - [x] Host film engine built and test suite run: `38 passed, 0 failed`; ARM cross-compile OK.
 - [x] Research artifacts recovered from temp scratchpad into `artifacts/` (git-ignored).
-- [ ] Pin 30D address provenance (boot flag, bootloader entries, display shadow table,
-      `create_task_cmd_shell`) on a ROM dump; replace sibling-body constants in `bl_match`.
+- [x] Pin the 30D first-task hook site: `CreateTask("Startup")` @ `0xFF811328` (2026-12-01,
+      `docs/LOADER_MECHANISMS_30D.md`).
+- [ ] Pin the bootloader entries, the `AUTOEXEC.BIN` load base and the `0x00810000` image on a
+      read-only dump; `bl_match` in `payload/runtime/task.c` stays a labelled sibling
+      comparison until then.
 - [ ] Make the emulator claim reproducible: commit `tools/emu_boot.py`, automate clone-vs-ROM
       check, add image-size guard to `build.sh` (done).
 - [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started

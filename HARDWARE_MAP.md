@@ -56,21 +56,31 @@ Confirmed by decrypting and dissecting `30d00106.fir`:
 
 ## 3. Loader / boot path `[RE]` + reuse
 
-- **Boot method to adapt:** 40D `cache_hack` (`platform/40d`) — hook `taskCmdShell` creation
-  to insert our init task, run from locked I-cache, then hand control to Canon firmware.
+- **Boot method to adapt:** 40D `cache_hack` (`platform/40d`) — hook the first task creation
+  to insert our init task, then hand control to Canon firmware.
   The ML **5Dc** port (`platform/unmaintained/5DC.111/init.c`) is the closest *working
   template* (DIGIC II/VxWorks): it patches `create_task_cmd_shell` via `cache_fake`,
-  reserves 512 KB of RAM, and starts `ml_init_task`. We adapt its structure; **the 30D
-  cache-patch addresses are not the 5Dc ones** and must be found in the 30D ROM.
+  reserves 512 KB of RAM, and starts `ml_init_task`.
+  *Pinned 2026-12-01 `[RE]` (`docs/LOADER_MECHANISMS_30D.md` §2):* the 30D has no shell task —
+  no `tShell`/`usrShell`/`cmdExec`/`Shell` string exists in the image. The first (and only
+  `usrRoot`) task is **`Startup`**, created by
+  `CreateTask("Startup", prio 0x19, stack 0x2000, entry 0xFF810F9C)` at **`0xFF811328`**. The
+  hook runs in the root task after the heap exists and before the flash/ROM-manager install;
+  Canon's GUI/input/FS/MPU services are not up. A `bl` from the site reaches `0x00800000`
+  through the 32-bit wrap, so the transfer needs no trampoline.
+  *Not closed:* the 30D has Canon's c9 lockdown sequence (`0xFF81017C`), but only in the
+  uncalled warm-reset block, and no evidenced way to make a fetch at a ROM address return new
+  instructions (D4). The cache hook is withdrawn from the 30D normal-boot critical path.
 - **FIR flasher / custom-payload load address = `0x00800000`.** `[RE]` The FIR "flasher" runs
   via the in-camera *Firmware update* menu; its `cstart` (flasher offset `0x54`) sets up DIGIC II
   MMIO (`0xC0400000`, `0xC0000000` watchdog/clock), loads `SP = 0x00001900`, then does an
   absolute `LDR PC,=0x008000BC` — i.e. the flasher image is linked/loaded at **`0x00800000`**.
+  The whole FIR file sits at `0x00800000` and code runs at `+0x30` (`docs/CFW_DISPLAY_POC.md` §6).
   So a custom diagnostic FIR = the official 1.0.6 header (`0x30` bytes, ModelID `0x80000234`) +
   our payload linked at `0x00800000` in place of the flasher, re-checksummed (`eos_fsum`) and
-  re-encrypted. This matches the 5Dc precedent ("bootloader copies our code to 0x800000") and
-  is the proven 350D/5Dc custom-code channel. **Verify by round-tripping the official FIR
-  before building a custom one; not yet run on hardware.**
+  re-encrypted. **The `0x00800000` base is FIR-only; it does not evidence the `AUTOEXEC.BIN`
+  load base** (`docs/LOADER_MECHANISMS_30D.md` §3.1). **Verify by round-tripping the official
+  FIR before building a custom one.**
 - **FIR loading mechanism verified on the actual camera (2026-11-30):** the operator's 30D
   accepted Canon's signed 1.0.6 FIR through *Firmware update* and rebooted to 1.0.6. This
   proves the delivery channel our code will use works on this body — but it was **Canon's**
@@ -80,8 +90,16 @@ Confirmed by decrypting and dissecting `30d00106.fir`:
   ROM contains the matching Canon event procedures:
   - `EnableBootDisk` `@0xFF9373C8` `[RE]`
   - `DisableBootDisk` `@0xFF9374AC` `[RE]`
+  `[RE]` 2026-12-01: these two are the **only** sites in the image that build `0xF8000004`
+  (`mov #0xF0000004` + `add #0x08000000`); the literal appears nowhere and no other code reads
+  the flag. The consumer is outside the image.
   These are the reversible levers; **we will not call them until a volatile diagnostic FIR
   has run and reported the card/flag state** (see `RISK_REGISTER.md` R-01).
+- **Boot-glue continuation at `0x00810000` `[RE]`:** the VxWorks boot glue `0xFFB4301C`
+  tail-calls `0xFF810408`, which compares the words at `0x00810000`/`0x00810008` with the
+  ROM's first word and `"Copy"` and continues at `0xFF810004` on a match, else at
+  `0x00810000`. No code in the image writes `0x810000` or the `"Copy"` word; purpose unknown.
+  Recorded, not proposed as a hook (`docs/LOADER_MECHANISMS_30D.md` §3.3).
 - **CF access lamp:** `0xC02200A0`, **bit 1** (`orr #2` on / `bic #2` off, read-modify-write)
   `[EXEC, 30D 1.0.6 — blinked on hardware 2026-11-30]` — ROM `0xFFACD70C` (on) / `0xFFACD6D0` (off), called from `SRec_Cf`,
   `CFTestTask`, `ShootMain` and the `SCap.c` capture-error path. The firmware builds the
@@ -143,10 +161,11 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
 
 ## 5. Known unknowns (must be pinned on hardware before relying on them)
 
-- ~~Exact 30D flasher RAM load address~~ **FOUND: `0x00800000`** (§3). The
-  `create_task_cmd_shell` cache-patch site (needed only for the *resident* runtime, a later
-  phase — not the one-shot volatile diagnostic) is still unpinned (5Dc has `0xFF811218`; the
-  30D equivalent is **not** assumed equal).
+- ~~Exact 30D flasher RAM load address~~ **FOUND: `0x00800000`** (§3). The first-task hook site
+  is **FOUND: `0xFF811328`** (`CreateTask("Startup", ...)`, §3). The `create_task_cmd_shell`
+  name has no 30D counterpart (no shell task); the 5Dc `0xFF811218` value is not assumed equal.
+  Still open: an instruction-side install path for a hook (D4), and the `AUTOEXEC.BIN` load
+  base/entry.
 - The RAM map / free region for the extension (5Dc reserves 512 KB; 30D has less total RAM).
 - Whether `SetLvFrameRateTime` + `LiveviewImagePass` can be driven to deliver **full-field**
   (not 5×/10× crop) frames to a RAM buffer. This is the Phase 1 gate.
