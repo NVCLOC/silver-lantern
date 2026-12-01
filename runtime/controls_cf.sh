@@ -67,5 +67,6 @@ mutant "shutdown while Canon records"                  $S 's@if (s->capture) ret
 R=sl_runtime.c
 mutant "interrupted job forgotten"                     $R 's@    job->cleanup = 1;@    job->cleanup = 0;@'
 mutant "retained close forgotten"                      $R 's@        if (!close_done(st)) return st;          /\* retained: retry, never forget the handle \*/@        if (0) return st;@'
+mutant "config save abandons a retained slot handle"   $R 's@    if (!close_done(cst)) {                   /\* retained: retry the close before anything new \*/@    if (0) { @'
 
 echo "controls_cf: $n/$n mutants rejected"

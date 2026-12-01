@@ -2174,3 +2174,84 @@ Residual after this change: R-42 (per-row check under a modelled GUI lock) and R
 across a mid-step power cut) stay open until `fix/runtime-lifetime-sl015-018-4b97` is
 integrated; R-33's fail-safe split-update window is unchanged.
 
+
+## Storage ownership, interrupted jobs and exclusive output (2026-12-01, audit/storage-sl026-033-20261201): offline
+
+Base `6728c57`. Resolves SL-026-SL-033 (storage and image preservation) on a unique
+isolated branch. Method: reproduce each defect first over the emulated CF card and the
+simulated platform, then fix at the ownership layer, then keep the reproducer as a regression
+test plus a negative control. No camera access, no card write, no deployment; every result is
+`[SRC]`/`[HOST]`. The capture signal is still an integration point (R-32), so the claim is
+offline only.
+
+### Reproduced before the fix
+
+At `6728c57`, the new tests added to `runtime/test_cf.c` gave **14 failing checks**:
+
+| Defect | Observation at the base commit |
+|---|---|
+| SL-028 interrupted cleanup | A shot starting inside the first output write left `idle=1 live=2 pending=0`, `last_job_status=-9`, the partial `RACE.JPG` on the card, two store handles and Canon's card still owned; `sl_rt_shutdown` proceeded as if clean. |
+| SL-029 output creation race | A competitor creating `RACE.JPG` between the runtime's exists check and its `SL_FILE_WRITE` open was truncated: `develop` returned `SL_OK` and the sentinel bytes were gone. |
+| SL-031 failed close | A service close failure returned `SL_ERR_IO` while the SL handle and the service fd were both lost: `sl_store_files_live == 0`, one open emulator handle, no possible retry (`SL_ERR_INVALID_ARG` on the second close). |
+| SL-027 in-call signal | A capture signal delivered inside a service write left no record; the bytes landed and the close reported success. |
+
+### After the fix
+
+| ID | State | Resolution and evidence |
+|---|---|---|
+| SL-026 | P0 RESOLVED `[SRC]` `[HOST]` (7fa3388) | The fail-closed path is preserved and extended: `sl_coexist.c` clears `SL_CAP_FILE_CREATE_EXCL` and every storage property (namespace, capture arbitration, exclusive create, durable sync, atomic rename), keeps `max_path_bytes = 0`, and every file entry point still refuses without a platform call. `test_integrated` asserts the cleared set; `make coexist` V9/V10 still show `storage_refused == 0 && file_calls == 0`. |
+| SL-027 | P0 RESOLVED for detection `[SRC]` `[HOST]` (7fa3388); residual R-44 | Every card call is bracketed; a signal inside the bracket is reported by `sl_store_set_capture` (return 1), counted in `exclusion_lost`, and marks the write handle suspect. Its close releases the handle and returns `SL_ERR_UNTRUSTED`; the runtime fails the job and removes the output. A signal between calls remains exact (next entry blocks, card counters unchanged). Tests: in-call and between-call handshake; controls "capture handshake ignored", "raced output reported clean" rejected. The write cannot be recalled: R-44. |
+| SL-028 | P0 RESOLVED `[SRC]` `[HOST]` (7fa3388) | Teardown is resumable and owns the handles and output name until confirmed: `sl_rt_idle` is 0 while cleanup is pending, no new job starts, `sl_rt_shutdown` returns `SL_ERR_BUSY` and keeps the runtime alive, and later steps finish the closes and remove the failed output. Test: `test_repro_interrupted_job` (idle 0, live 2 while Canon records; after the shot: 0 handles, 0 pending bytes, no `RACE.JPG`, `last_job_status == SL_ERR_UNTRUSTED`). Controls "interrupted job forgotten", "retained close forgotten" rejected. |
+| SL-029 | P0 RESOLVED `[SRC]` `[HOST]` (7fa3388); residual R-46 | `SL_FILE_CREATE_EXCL` plus the optional `create_excl` service and `SL_CAP_FILE_CREATE_EXCL`. The runtime removes the exists+open path and opens outputs exclusively; the mode is never emulated with exists+create, and a platform without the wrapper refuses the job. Tests: competitor wins at the create instant -> `SL_ERR_EXISTS`, sentinel intact; control "exclusive create falls back to truncate" rejected. The evidenced FIO shape has no wrapper: R-46. |
+| SL-030 | P1 RESOLVED `[SRC]` `[HOST]` (7fa3388) | One bit per property: `SL_STORAGE_NAMESPACE_SAFE`, `SL_STORAGE_CAPTURE_ARBITRATED`, `SL_STORAGE_EXCLUSIVE_CREATE`, `SL_STORAGE_DURABLE_SYNC`; `SL_STORAGE_WRITE_SAFE` is only the legacy conjunction of the first two and is no longer set by any producer. The adapter advertises namespace + modelled arbitration + exclusive create, never sync or rename; the simulator advertises namespace + exclusive create only. Assertions in `test_cf` and the "sync advertised" control. |
+| SL-031 | P1 RESOLVED `[SRC]` `[HOST]` (7fa3388); residual R-45 | Retained/spent semantics defined and implemented in `sl_fio.c` and `sl_store.c`: `SL_OK`, `SL_ERR_NOT_FOUND` and `SL_ERR_INVALID_ARG` spend the handle; any other close failure retains it for a retry, keeps `files_live` and refuses shutdown. The config slot uses the same rule. Test: transient close failure -> live 1, service fd still open, retry -> `SL_OK`, 0 handles; control "failed close consumes the caller's handle" rejected. |
+| SL-032 | P1 RESOLVED for the modelled faults `[SRC]` `[HOST]` (7fa3388); residual R-47 | Saves are resumable: a retained slot handle keeps the runtime running until it closes; a handle-free torn/blocked save is abandoned at shutdown so the previous valid slot stays live; the pending sequence is retained so a retry never invents a new one. Tests: save blocked by capture writes nothing, torn write falls back to the live slot, close failure commits on the retry, each record CRC-validated on load. No durability claim: the adapter has no sync (`SL_STORAGE_DURABLE_SYNC` clear). |
+| SL-033 | P1 RESOLVED for the covered paths `[SRC]` `[HOST]` (7fa3388) | Card removal after output creation: handles close, the output removal fails and is retained until the card returns, then completes; no handle leaks and no stale output survives. Existing short-I/O, read_at position/offset, stale-handle and path-confinement tests still pass, including their controls. |
+
+### Commands and results (clean rebuild)
+
+- `make clean && make test`: `test_runtime` 452, `test_30d` 502, `test_cf` 542 passed, 0
+  failed; `test_input_30d` PASS 0 failing; `test_integrated` 1342 passed, 0 failed.
+- `make controls`: runtime 18/18, 30D adapter 15/15, file adapter 34/34 (11 new) and
+  integrated 15/15 mutants rejected; `make coexist` PASS including V9/V10.
+- `make arm`: stack gate OK (worst frame 920 B, GUI detail screen), libc gate OK
+  (`sl_store.o`/`sl_runtime.o` need only `mem*`/`str*`/`snprintf`), `libslruntime.a` text
+  119,473 B.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+- Hashes from the clean rebuild: `build/host/test_cf`
+  `8d88e6e892b218898d029dfe64d61b70c90697a73eaab6c7ca525247834e3c09`;
+  `build/arm/libslruntime.a`
+  `823c02f89b87359e674094bbbd624c8f205d0ea018c41bdaabb36c4096757a5d`;
+  `build/arm/sl_store.o`
+  `90a642d0e10bb703f571b18b371292f66d9001c3a5d988e2c8e41508b97349a6`;
+  `build/arm/sl_runtime.o`
+  `acf8d10efbe7a8b88d6537ea1e4d31b45934587d9eca58ccc7542febcba30ecb`.
+  Sources: `sl_store.c` `406507f872bde3e78cd820a3fb0b299624c36270cc36c115a4ab0c1d2ba0a02e`,
+  `sl_store.h` `06235ddbed1d20aa82670be39980bb7ad5760a31e6f6ba19085d603eb3080e83`,
+  `sl_fio.c` `604a556236e3485afbe15cb6d7a692dd0b077bcf1d8653be5fcbf6aaf7f4a965`,
+  `sl_fio.h` `37ace6a55bdbb32522ce8f6a22f9a5bb06d95b09ddd51acad12af91643500271`,
+  `sl_runtime.c` `015e970980c73dc7a575afc11a09d67e503379352388fecd46714e148523b9dc`,
+  `sl_runtime.h` `a3944bff1c18d73345615e0ebcc683db933ef9980fd5bcaa12c21f1cc7d01a50`,
+  `sl_contract.h` `19c57239f8a01036283d023dcaf521de93f689497b5023d3ec555346bd196984`,
+  `sl_30d.c` `999dd0355bddf18d428b9bb0142ac34abd7903839b7b12945857d19e2ccb09f5`,
+  `sl_coexist.c` `e308dfb55a2dfbf5616c83409d4921b3c1ce34bdca353a02513c087ede39e0a5`,
+  `test_cf.c` `1aa24816faad3ff15d1f76b8197b3d9fd779bddba1d7ceb7b9c5f224e5abf314`,
+  `controls_cf.sh` `f1aa0259d923260985c01c9da06e4d759f7c21f98bc6f9e7e1bc8d4c4385142f`.
+
+### Self-review: storage ownership (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The FIO shape, the absence of a lock and `SRec_Cf` priority 25 are the existing 30D `[RE]` facts (R-29/R-30). The capture signal stays labelled an integration point (R-32). `FIO_CreateFile` behaviour on an existing file is *not* evidenced, so exclusive create is capability-gated and absent on the 30D adapter over a real service (R-46), not assumed. |
+| 2 | Identities and addresses traced | **Pass.** No new address; the change is SL-side ownership over the already-evidenced wrappers. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing or throughput claim; the 4 KB queue and handle bounds are design limits. ARM stack and link size measured. |
+| 5 | Reversibility / brick safety | **Pass.** Host and arm-none-eabi compile only; the card is emulated host memory. Nothing writes a camera, card, flash, NVRAM or bootflag. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real adapter, arbiter, runtime and policy run over an emulated card that refuses and counts calls; the defect reproducers failed at the base commit and every new behaviour has a rejected mutant. The card and the services remain labelled models. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-44 (a write inside a card call is detected, not prevented; the capture hook is an
+integration point), R-45 (a retained failed close can leak a bounded fd and blocks shutdown),
+R-46 (no evidenced create-if-absent in the FIO shape, so a camera build refuses outputs), R-47
+(no sync, so durability is unproven), plus R-29 (no file/card interlock: concurrent storage is
+still withheld) and R-30 (status derivation untraced).
