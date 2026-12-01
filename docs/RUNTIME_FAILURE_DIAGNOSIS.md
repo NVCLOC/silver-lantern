@@ -119,7 +119,21 @@ abort from writing to flash-backed addresses, a partial fake corrupting Canon's 
 the jump to 0xFF810000 not completing. The diagnosis remains unverified (per user
 instruction: do not assume the ROM write caused the crash).**
 
-## 9a3. Next isolation test (pending)
+**Added 2026-11-30 ([RE], from `docs/CFW_DISPLAY_POC.md` §6):** the FIR file is loaded whole
+at `0x800000`, so payload code runs at `0x800030`. `payload/resident/link.ld` links at
+`0x800000`, and `sl_res.bin` holds 6 absolute self-pointers (e.g. `0x8002A8`, `0x8001B4`) that
+would be 0x30 bytes off. This is a plausible, untested contributor to the crash.
+
+## 9a3. Next isolation test (pending) — packaged and Skeptic-reviewed
+
+Candidate: isolation payload (jump to 0xFF810000, NO cache fake, NO ROM writes).
+Purpose: determine whether jumping to Canon's reset vector from the FIR context works at
+all. If it works (menu appears) → the cache fake (ROM writes) was the crash cause.
+If it crashes → the jump itself is broken → the entire "run Canon's boot from FIR
+context" approach is non-viable.
+
+Candidate: `artifacts/candidates/isolation/30D00107.FIR` (392 B, SHA 349bb475…).
+Skeptic review: pending.
 
 Candidate: isolation payload (jump to 0xFF810000, NO cache fake, NO ROM writes).
 Purpose: determine whether jumping to Canon's reset vector from the FIR context works at

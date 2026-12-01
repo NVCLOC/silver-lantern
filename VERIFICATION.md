@@ -66,7 +66,27 @@ are explicitly **not** evidence of camera behaviour.
 > **Scope (2026-11-30, per retroactive M2 Skeptic review):** `[EXEC]` here covers the *volatile
 > diagnostic payload only*. It does **not** cover the resident runtime (warm restart), which has
 > not achieved normal camera operation. LED attribution is inferred, not independently verified.
-## Camera feature `[FEAT]` — none yet
+## CFW display PoC (2026-11-30) — offline only, pending hardware
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Whole FIR loaded at `0x800000`; flasher code at `0x800030` | string xref deltas; `0x801638` header copy; emulated checksum control reproduces Canon's value | `[RE]`+`[EMU]` |
+| Invalid data checksum → Canon's `InitializeGUI` → error dialog (3 static strings); no flash write reachable | caller/message-flow trace (`docs/CFW_DISPLAY_POC.md` §1) | `[RE]` |
+| CFW FIR fails `0x801624`; Canon FIR passes (control) | Unicorn run of real flasher code, every build of `tools/cfw_fir.py` | `[EMU]` |
+| Flasher font covers `C F W` | glyphs rendered offline from `HCanonGothic` | `[RE]` |
+| Candidate `92fdf14b…b9a1` = Canon flasher + 55 changed string bytes only | `tools/cfw_fir.py` self-check | `[HOST]` |
+
+Skeptic subagent not run (user directive: no subagents); lead self-review in `docs/CFW_DISPLAY_POC.md` §7.
+
+## Camera feature `[FEAT]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Custom text "CFW" shown on the 30D (fw 1.0.6) rear LCD | 2026-11-30, operator-run; card held only `30D00107.FIR` sha256 `92fdf14b…b9a1`; LCD showed Canon's dialog box reading "CFW", lines 2–3 blank, exactly as predicted offline | `docs/evidence/cfw_lcd_2026-11-30.jpg`, `docs/CFW_DISPLAY_POC.md` |
+
+> Scope: Canon's unmodified flasher code drew the box; only its data was modified (text and a
+> deliberately failing data index). This is a display-method `[FEAT]`, not an `[EXEC]` of our own
+> instructions. Post-test recovery (normal boot, still 1.0.6) is pending the operator's report.
 ## Photographic quality `[PHOTO]` — none yet
 
 ---

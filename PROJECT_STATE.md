@@ -24,6 +24,11 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-11-30, display PoC: PASSED `[FEAT]`.** "CFW" was shown on the 30D LCD by a write-free FIR
+that reuses Canon's own flasher GUI and forces its error dialog (photo:
+`docs/evidence/cfw_lcd_2026-11-30.jpg`; method: `docs/CFW_DISPLAY_POC.md`). Also: the FIR loads
+whole at `0x800000`, so payload code runs at `0x800030`, not `0x800000`.
+
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
 FIR is built and verified offline** `[HOST]` (payload load address `0x00800000` found;
