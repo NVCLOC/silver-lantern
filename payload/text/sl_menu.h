@@ -9,10 +9,11 @@
 
 #define SL_MENU_ENTRIES 3   /* one entry per text line slot (SL_TEXT_LINES) */
 
-enum { SL_BTN_UP, SL_BTN_DOWN, SL_BTN_SET };
+enum { SL_BTN_UP, SL_BTN_DOWN, SL_BTN_SET, SL_BTN_BACK };
 
-/* UP/DOWN move the cursor and wrap around; SET selects the entry under the cursor.
- * Any other value is ignored. */
+/* UP/DOWN move the cursor and wrap around; SET selects the entry under the cursor; BACK
+ * clears the selection. Any other value is ignored. On the 30D, UP/DOWN come from the Quick
+ * Control Dial, SET from SET and BACK from MENU (sl_input.h). */
 void sl_menu_button(int btn);
 
 /* The entry last selected with SET, or -1 before the first SET. */

@@ -167,7 +167,8 @@ void sl_menu_draw(void);        /* call from sl_text_render(); line = "<c><s> NA
 
 It is portable C. Its only externals are `sl_text_line` and `sl_str`. It is **not** linked into
 the verified blob, whose build and hash are unchanged. The camera has no button input path yet,
-so on hardware the menu could only show its initial state. Reading real keys is a separate step.
+so on hardware the menu could only show its initial state. `SL_BTN_BACK` (from MENU) clears the
+selection. Real keys come from `sl_input` (`docs/SL_INPUT.md`, offline only).
 
 `wsl -e bash payload/text/test_menu.sh` runs three checks:
 - **Host test** (`test_menu.c`): ten steps of simulated UP/DOWN/SET presses, including both

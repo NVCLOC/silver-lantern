@@ -37,7 +37,15 @@ kept as the verified baseline, tag `sl-text-verified-1`. Method and tests: `docs
 
 **Next: SL menu, offline only (`[SRC]` `[HOST]`).** A portable three-entry menu
 (`payload/text/sl_menu.h`) on the text interface, tested with simulated buttons. It is not linked
-into the verified blob, and there is no camera button input yet.
+into the verified blob.
+
+**2026-11-30, SL input: offline only (`[RE]` `[EMU]` `[HOST]`).** Button input in the dialog
+environment comes from the flasher's MPU key callback (`0x805D7C`, slot `0x4534`). Our `sl_key`
+replaces it, forwards to Canon unchanged, and decodes dial rotation to UP/DOWN and SET to SET,
+exactly as Canon's own relay does (checked against that code in emulation over 1000 messages).
+MENU maps to BACK, but its MPU code is not in the flasher and stays unassigned. A key-log
+candidate (FIR `3206788a…1990`) is built and verified, not deployed. Hardware dependencies
+H1–H6: `docs/SL_INPUT.md` §4.
 
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
@@ -62,7 +70,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). Camera button input not started. |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[RE]`/`[EMU]`/`[HOST]` button input: dial and SET decode verified against Canon's relay, MENU code unknown, not run on hardware (`docs/SL_INPUT.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)

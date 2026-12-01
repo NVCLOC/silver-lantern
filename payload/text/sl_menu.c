@@ -19,6 +19,8 @@ void sl_menu_button(int btn)
         cursor = cursor < SL_MENU_ENTRIES - 1 ? cursor + 1 : 0;
     else if (btn == SL_BTN_SET)
         selected = cursor;
+    else if (btn == SL_BTN_BACK)
+        selected = -1;
 }
 
 int sl_menu_selected(void)

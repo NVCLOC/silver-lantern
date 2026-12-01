@@ -76,6 +76,18 @@ demonstrated** and is the open risk (R-07). Our plan:
 - The ROM exposes `SelectAfeGainIso`/`SetAfeGain` — we will characterize whether any
   additional *analog* AFE gain step exists via controlled RAW tests before promising it.
 
+## 4a. Button input in the flasher (trace) `[RE]`
+
+Traced 2026-11-30 on the decrypted 1.0.6 flasher (Capstone, ARM): MPU dispatcher `0x8B99B8`
+(class routing at `0x8B9ACC..0x8B9AE8`) → key slot `0x4534` (setter `0x8B9CE0`, registered at
+`0x801318`) → Canon `0x805D7C` (posts message 7) → message task jump table `0x806444`
+(codes `0xA0..0xAC`; only `0xA6`, `0xA9`, `0xAA` handled) → CtrlSrv `0x870084` → handler chain
+`*0x2950` walked by `0x86FC34`. Event meaning: confirm-dialog handler `0x804898` (`0x80B`/`0x80D`
+move the selection), popup widgets `0x87FD18`/`0x884D48` (`0x812` with `0x818`/`0x81D`). The
+relay semantics are re-checked on every build by running `0x806420` in Unicorn
+(`tools/sl_input_fir.py`). No related-model data is used; MENU's code is left unknown. Details:
+`docs/SL_INPUT.md`.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

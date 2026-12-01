@@ -279,3 +279,33 @@ Regression and controls: the `tools/sl_text_fir.py` self-check and `tools/test_s
 (7/7 rejected) were re-run from the tag. `payload/text/test_menu.sh` passes, with 7/7 mutants
 rejected. Reproducible build: from tag `sl-text-candidate-1` with arm-none-eabi-gcc 13.2.1 (WSL),
 blob `77debf11…73c3` and FIR `f8f7a27b…fd31`, both identical to the tested files.
+
+### SL input, offline (2026-11-30)
+
+Lead self-review against the AGENTS.md checklist, for the input design (M1: a diagnostic
+payload is designed, but not yet handed over for a physical test). No subagent was used.
+Method and evidence: `docs/SL_INPUT.md`.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Every input fact is from the 30D 1.0.6 flasher. The physical controls are the Quick Control Dial, the Main Dial, SET and MENU (AGENTS.md input model). UP/DOWN are logical events from dial rotation. Unproven on hardware: H1–H6 (`SL_INPUT.md` §4). |
+| 2 | Addresses traced | **Pass.** The trace is in `RESEARCH.md` §4a and `HARDWARE_MAP.md`. The relay semantics are re-derived on every build by running Canon's `0x806420` in emulation. |
+| 3 | No carry-over from related models | **Pass.** No other model's key codes are used. MENU stays unassigned rather than guessed (R-17). |
+| 4 | Performance estimates | n/a. The stack figure is measured (`-fstack-usage`), for SL frames only. |
+| 5 | Reversibility | **Pass.** FIR only, through Canon's error path. The two flasher words are the only changes; `sl_key` forwards to Canon first; there is no flash/NVRAM/bootflag path. Worst case is a hang from the redraw context (R-16), recovered by a battery pull. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The decoder runs as packaged ARM code against Canon's own relay code (the oracle), not against a model of it. Canon's GUI primitives are stubs, so the redraw is `[EMU]` call-pattern evidence only. `test_menu.sh` is `[HOST]`. |
+| 7 | Tags | **Pass.** `[RE]` `[EMU]` `[HOST]` only. No `[EXEC]`/`[FEAT]` claim for input. |
+
+Regression and controls (all through WSL Bash): `tools/sl_input_fir.py`: the oracle control
+passes, 1000 messages match Canon's relay, and the call pattern and confinement hold.
+`tools/test_sl_input_fir.py`: 8/8 mutants rejected. `payload/text/test_menu.sh`: 20 steps,
+14/14 mutants rejected, ARM externals `sl_str sl_text_line`. The baselines are unchanged: SL text
+`tools/test_sl_text_fir.py` rejects 7/7, the blob is `77debf11…73c3`, the FIR is
+`f8f7a27b…fd31`, and CFW is `92fdf14b…b9a1`.
+
+Reproducible build (arm-none-eabi-gcc 13.2.1, WSL; Python 3 with unicorn 2.1.4 and capstone
+5.0.7): blob `build/input/sl_input.bin` is 1,088 B, sha256 `74905eef…db4cc`. FIR
+`30D00107.FIR` is 1,068,608 B, sha256 `3206788a…1990`. Both are the same from a clean rebuild
+on Windows Python and on WSL.
+
+Open: R-16 (redraw context), R-17 (MENU code), H1–H6. Not deployed.
