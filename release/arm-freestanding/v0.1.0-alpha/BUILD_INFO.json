@@ -1,0 +1,55 @@
+{
+  "schema": "silver-lantern.arm-freestanding-build-info.v1",
+  "product": "silver-lantern",
+  "version": "0.1.0-alpha",
+  "git_commit": "f01ddb7ca383f238874750700a9b8d57009e8e31",
+  "git_branch": "platform/freestanding-arm-runtime-7d2c",
+  "git_tree_clean": true,
+  "source_date_epoch": 1796168950,
+  "build_time_utc": "2026-12-01T23:49:10Z",
+  "target": "armv5te-soft-float",
+  "link": "freestanding: -nostdlib -nostartfiles, no crt0/libc/libm/rdimon/semihosting",
+  "toolchain": {
+    "cross": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
+    "host": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "qemu": "qemu-arm version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)"
+  },
+  "flags": {
+    "cflags": [
+      "-march=armv5te",
+      "-marm",
+      "-mfloat-abi=soft",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-pie",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-fstack-usage",
+      "-O2",
+      "-std=c99",
+      "-Wall",
+      "-Wextra",
+      "-Wno-unused-parameter"
+    ],
+    "ldflags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-no-pie",
+      "-Wl,-T,link.ld",
+      "-Wl,--gc-sections",
+      "-Wl,--build-id=none"
+    ],
+    "cppflags": [
+      "-DSL_ENGINE_NO_HOST_IO",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/arm_alpha/freestanding",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/runtime",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/gui",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/engine/src",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/engine",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/payload/text"
+    ]
+  },
+  "deployable_firmware": false,
+  "camera_claim": false,
+  "note": "Offline verification image over SIMULATED services; not a payload, not deployable, no camera service body."
+}

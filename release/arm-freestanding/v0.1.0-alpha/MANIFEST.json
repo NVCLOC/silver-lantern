@@ -1,0 +1,39 @@
+{
+  "schema": "silver-lantern.arm-freestanding-manifest.v1",
+  "image": "sl_rt_ft.elf",
+  "elf_sha256": "927bfaa6fb90f71bf0294e3494b12c155b0ff8b325fbdba903024edf79e7848c",
+  "elf_bytes": 162580,
+  "text_bytes": 128568,
+  "data_bytes": 4,
+  "bss_bytes": 197400,
+  "stack_bytes": 8192,
+  "stack_guard_bytes": 64,
+  "worst_linked_frame_bytes": 912,
+  "worst_linked_frame_function": "draw_detail_screen",
+  "worst_static_chain_bytes": 2152,
+  "worst_static_chain_root": "_start",
+  "undefined_symbols": 0,
+  "archive_members": [
+    "libgcc.a"
+  ],
+  "checks": 49,
+  "output_sha256": "34e813e5f79e9e01b1d6c7dfb96d53219103e75d3c282d2a3d6341d354a51a9a",
+  "frame_sha256": "ae54b8282801b024b66730d3a625f2fdf786e729c035da39ce89cd157fae3c71",
+  "unsupported_features": [
+    "storage (no card, no file service)",
+    "Live View",
+    "Fusion"
+  ],
+  "limits": {
+    "text_bytes": 140000,
+    "data_bytes": 4096,
+    "bss_bytes": 212992,
+    "static_total_bytes": 360000,
+    "stack_bytes": 8192,
+    "stack_frame_bytes": 1024,
+    "stack_chain_bytes": 4096,
+    "undefined_symbols": 0,
+    "allocated_reserve_bytes": 65536
+  },
+  "deployable_firmware": false
+}
