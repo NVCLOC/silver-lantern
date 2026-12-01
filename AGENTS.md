@@ -1,4 +1,4 @@
-# AGENTS — roles and the Skeptic protocol
+# AGENTS — roles, branches, and self-review protocol
 
 ## Roles
 
@@ -6,19 +6,71 @@
   integration, and keeping the authoritative files (`PROJECT_STATE`, `HARDWARE_MAP`,
   `RESEARCH`, `ROADMAP`, `VERIFICATION`, `RISK_REGISTER`, `THIRD_PARTY_LICENSES`) in sync
   with reality.
-- **Skeptic** (one independent subagent): challenges every major decision. Spawned at each
-  milestone, not kept idle. Its findings are logged in `VERIFICATION.md` under "Skeptic
-  reviews" and must be answered (accepted / rebutted with evidence / deferred as a risk).
+- No reviewer, Skeptic, or additional subagent is spawned. Do not spawn subagents for
+  review or for any other part of the work. Review is done by the lead through the
+  self-review checklist below, backed by automated regression tests, negative controls,
+  and reproducible builds.
 
-## What the Skeptic must attack
+## Project-wide operating rules
 
-1. Unsupported hardware assumptions (e.g. "DIGIC II can do X because it's DIGIC II").
-2. Misidentified firmware functions / wrong addresses / wrong register meaning.
-3. Compatibility claimed from a *related* model without 30D-specific evidence.
-4. Unrealistic processing-performance estimates not backed by measurement.
-5. Unsafe install/flash procedures; anything that could brick or persistently alter the camera.
-6. Tests that validate mocks instead of real behaviour.
-7. Completion claims without the evidence tag they require (`VERIFICATION.md`).
+- **Shell**: run Linux commands (`build.sh`, `make`, `tools/*`, any POSIX script) through
+  WSL Bash. Do not execute Bash syntax directly in Windows PowerShell.
+- **Branches and worktrees**:
+  - Platform work belongs on `master`, in the main checkout
+    `C:/Users/Ari/.t3/projects/silver-lantern`.
+  - Photography engine work belongs on `photography/engine`, in its dedicated worktree
+    `C:/Users/Ari/.t3/worktrees/silver-lantern/photography-engine-cc101d2fa3fe95b2`.
+- **Verify before implementing**: run `git branch --show-current`, `git worktree list`, and
+  `git status` in the target location first. Confirm the branch and worktree match the
+  work being done before editing anything.
+- **Preserve others' work**: keep existing uncommitted changes and other agents' changes.
+  Do not reset, checkout, stash, clean, or overwrite files you did not write for the current
+  task. Stage and commit only the paths your task owns (`git commit -- <path>`).
+- **Scope**: focus only on the assigned objective. Avoid unrelated changes and unnecessary
+  architectural deliberation. Do not speculate about hidden tests, and do not create
+  unnecessary API aliases.
+- **Progress**: implement and verify achievable work. Do not substitute progress reports
+  for implementation. If the full assignment cannot be completed, implement and verify the
+  largest independently functional portion and state exactly what remains.
+- **Commit**: commit completed, verified changes before finishing.
+
+## Hardware input model (EOS 30D)
+
+Use the camera's physical controls only: the rear Quick Control Dial, SET, MENU, the top
+Main Dial, and the existing buttons. UP and DOWN are logical navigation events mapped from
+those controls; they are not physical buttons. Do not design UI or payloads that assume a
+physical UP/DOWN button.
+
+## Self-review checklist
+
+Before a milestone claim is recorded in `VERIFICATION.md`, the lead checks each item and
+records the result (pass / fail / deferred as a risk in `RISK_REGISTER.md`):
+
+1. Hardware assumptions are supported by evidence for this camera. Claims about a chip
+   (e.g. "DIGIC II can do X") need a source or measurement, not family resemblance.
+2. Firmware function identities, addresses, and register meanings are traced to a source
+   or a dump, and the trace is noted in `RESEARCH.md`.
+3. Compatibility claimed from a *related* model is labelled as such, and is not carried
+   over to the 30D without 30D-specific evidence.
+4. Processing-performance estimates are backed by a measurement, or labelled as estimates.
+5. Install and flash procedures are checked for reversibility and for any step that could
+   brick or persistently alter the camera (see M4 below).
+6. Tests exercise real behaviour (real binaries, real files, real hardware captures where
+   available), not only mocks. A test that only validates a mock is recorded as such and
+   does not support any tag above `[HOST]`.
+7. Every completion claim carries the evidence tag it requires (`VERIFICATION.md`).
+
+## Verification support mechanisms
+
+- **Automated regression tests** run on every change that touches firmware-facing code,
+  loader code, or tools. A failing test blocks the milestone claim.
+- **Negative controls**: each positive test has a companion that must fail when the
+  behaviour under test is absent (for example, a payload with the target address wrong, or
+  a feature disabled). A test without a demonstrated failing control is not counted as
+  evidence.
+- **Reproducible builds**: builds are scripted (`build.sh` / tools in `tools/`, run via
+  WSL Bash) and the output hash and toolchain version are recorded in `VERIFICATION.md`
+  with each milestone claim, so another person can rebuild and compare.
 
 ## Verification tags (shared vocabulary)
 
@@ -26,7 +78,7 @@
 Rule: **host/emulator success is never evidence of camera compatibility.** A claim may only
 carry the highest tag whose evidence exists.
 
-## Milestones that require a Skeptic pass before proceeding
+## Milestones that require a self-review pass before proceeding
 
 - M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding). ← **now**
 - M1: Diagnostic payload design, before it is handed to the user for a physical test.
@@ -34,10 +86,13 @@ carry the highest tag whose evidence exists.
 - M3: First `[FEAT]`/`[PHOTO]` claim.
 - M4: Any step that writes the bootflag or flashes persistent state.
 
+At each milestone the lead runs the self-review checklist, the automated regression tests,
+and the negative controls, rebuilds from the recorded toolchain to confirm the hash, and
+writes the results under "Self-review" in `VERIFICATION.md`. Findings that are not resolved
+are logged in `RISK_REGISTER.md`.
+
 ## Working agreements
 
-- Keep orchestration light: one Skeptic; extra research/impl agents only when they clearly
-  save work.
 - Don't declare the project (or the runtime) "functional" until `[EXEC]` exists.
 - Reversible validation before installation; establish compatibility before flashing.
 - The lead proceeds autonomously through research, source, host testing, compilation, and
