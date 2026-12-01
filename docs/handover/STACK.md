@@ -1,5 +1,14 @@
 # Stack diagnostic handover (master, unfinished)
 
+> **Resolved offline 2026-12-01 on branch `diag/stack-readout-fix`.** The code changes below are
+> committed. Build reproduced (blob `3daa0dbb…c321`, FIR `951ec3d6…02f6`). Input path shown
+> unchanged from `605f32a`. Negative controls: 17/17 mutants rejected, plus the unmodified-build
+> acceptance check; the "18" counted that check. Candidate archived as `FIR_MANIFEST.md` #13
+> (`artifacts/candidates/sl_input_stack_fix/`). Docs updated in `docs/SL_INPUT.md` §9–§11,
+> `VERIFICATION.md`, `RISK_REGISTER.md` R-16 and `PROJECT_STATE.md`. Camera stack headroom is
+> **unverified**: hardware re-test (task 5 below) remains open. The CRLF-only diffs (task 3) no
+> longer exist on `master`. The text below is the original handover.
+
 ## Scope
 
 - Reviewed on `master` in `C:/Users/Ari/.t3/projects/silver-lantern` at commit `c438afa` with local uncommitted changes present.

@@ -134,7 +134,7 @@ Not proven: that the message-task candidate `84d85890…4432` is free of freezes
 | The message-task build runs on the 30D: the box is shown, the Quick Control Dial and SET are taken, and no freeze was reported | operator-run, FIR `d4c272eb…5411`, 2026-11-30 (report corrected the same day); final `M`/`N`/`F` not recorded | `[EXEC]` `[FEAT]` |
 | The Main Dial gives no response there | same run, operator report; not pursued for now | `[EXEC]` (negative) |
 | Freedom from freezes under the §10 soak | no soak result reported | open |
-| Message-task stack headroom | **not confirmed**: no `F` value recorded | open (R-16) |
+| Message-task stack headroom | **not confirmed**: no `F` value recorded; offline, this build's readout shows `F----` on Canon's real task layout (2026-12-01, below) | open (R-16) |
 | Every key code `0xA0..0xBF` reaches the message task through Canon's dispatcher and key callback, as `{7, code, param}` | disassembly (`RESEARCH.md` §4a); `tools/sl_input_fir.py` runs Canon's dispatcher `0x8B99B8` and key callback on raw messages for all 32 key codes (posts `{7, code, param}`), with classes `0x9A`/`0xC0` as controls | `[RE]` `[EMU]` |
 | The check detects a delivery break for one key code | `tools/test_sl_input_fir.py`: a dispatcher bound of `0xA9` instead of `0xBF` (SET works, dial does not) is rejected; it passed every earlier check | `[EMU]` |
 | Canon's relay of key events reaches no handler on this path, and no CtrlSrv path sends to the MPU | disassembly: CtrlSrv default case, empty chain `*0x2950`; branch scan of MPU send callers | `[RE]` |
@@ -441,6 +441,46 @@ Regression and controls (unchanged since `a4b8a5c`): `tools/sl_input_fir.py` pas
 Build (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4, capstone 5.0.7): a clean rebuild
 gives blob `ac54f16a…f6d54` (1,272 B) and FIR `d4c272eb…85411` (1,068,792 B), byte-identical
 (`cmp`) to the candidate copy and to the FIR that ran.
+
+### SL input stack readout corrected, offline (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist (M1: a diagnostic payload before any physical
+test). No subagent was used. Nothing was deployed; no hardware was touched.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Canon's message task has the task name `"tNONAME_TA"` at the bottom of its 0x1000-byte stack (`pName` TCB+0x34 = base − 0x1000) and `pStackLimit` = base − 0x1000 + 12 | `canon_msg_task` in `tools/sl_input_fir.py`: Canon's flasher boots to `usrRoot` `0x80108C`, then `memInit` `0x8ED0F8`, task-module init `0x8C1A50` and `CreateTask` `0x8C1F28` run as the error path calls it; `taskStackAllot` `0x8E0498` | `[EMU]` `[RE]` |
+| The deployed readout (`605f32a`, blob `ac54f16a…f6d54`, FIR `d4c272eb…5411`) cannot measure that task: it shows `F----` | the corrected verifier on the `605f32a` blob, rebuilt byte-identical from `master`: `stack readout, Canon's task (0xFCC never used): b'LAST DOWN N02 F----'` | `[EMU]` |
+| The corrected readout reports the never-used bytes of Canon's real task (`F0FCC` in emulation) and of 4 valid layout variants, and `F----` for 8 invalid ones | `tools/sl_input_fir.py` passes: Canon's task + 13 layout cases (including the deep-byte case) | `[EMU]` |
+| Input behaviour is unchanged from `605f32a` | the same verifier passes the input checks (32 key codes through Canon's dispatcher, 1000 messages decode == Canon's relay, case 7 = show + flush + Canon's relay, confinement); `sl_input.o` and `sl_text.o` are byte-identical to the `605f32a` build, `sl_input_event` is identical, `sl_text_render` differs only in the inlined stack check (+11 instructions = +44 B) and literal-pool offsets | `[HOST]` `[EMU]` |
+| Stack headroom on the camera | **unverified**: the corrected candidate has not run | open (R-16) |
+
+Negative controls: `tools/test_sl_input_fir.py` accepts the unmodified build and rejects 17/17
+mutants, each with its expected reason. The handover's "18" counted the acceptance check with
+the 17 mutants; there is no 18th mutant. The 17 are the 13 kept from the previous record
+(15/15, minus the two readout mutants that were rewritten) and four readout mutants: TCB/base
+check removed, name/size check removed, name bound 16 B instead of 12, and limit = base − 0x1000
+(the `605f32a` check). The last one is the deployed bug as a mutant.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The layout comes from the 30D 1.0.6 flasher's own `CreateTask` in emulation (MMIO as RAM, `.data` copy done directly); it is not yet observed on the camera. |
+| 2 | Addresses traced | **Pass.** `0x8000BC`, `0x8000FC`, `0x80108C`, `0x8ED0F8`, `0x8C1A50`, `0x8C1F28`, `0x8E0498`, TCB+0x34/+0x78/+0x7C; `docs/SL_INPUT.md` §9. |
+| 3 | No carry-over from related models | **Pass.** No other model is used. |
+| 4 | Performance estimates | **Open.** Headroom is unverified; the candidate exists to measure it. |
+| 5 | Reversibility | **Pass.** The same two flasher words as `605f32a`; the scan only reads; no flash, NVRAM or bootflag path. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** Canon's real kernel code builds the task; Canon's real dispatcher and case 7 run the input path. Emulation only. |
+| 7 | Tags | **Pass.** `[HOST]` `[EMU]` only. No `[EXEC]`/`[FEAT]` for this build. |
+
+Reproducible build (arm-none-eabi-gcc 13.2.1 20231009, WSL; Python 3, unicorn 2.1.4):
+`bash payload/text/build_input.sh` gives blob 1,316 B, sha256
+`3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321`;
+`tools/sl_input_fir.py <30d00106.fir> <30d106.dec> build/input/sl_input.bin <out>` gives FIR
+1,068,836 B, sha256 `951ec3d69e4f9db8a2987276d780925b74c83369af10de31a8b15a28a3ba02f6`
+(self-check: 6 flasher bytes changed, words `0x801C60` and `0x806280` only). The `605f32a`
+sources from `master` rebuild to `ac54f16a23af720c7df373179ba7d0c663d36a0fed5d51db53d33e80641f6d54`.
+Candidate copy: `artifacts/candidates/sl_input_stack_fix/` (git-ignored). The deployed
+`artifacts/candidates/sl_input_stack/30D00107.FIR` is unchanged (`d4c272eb…85411`).
 
 ## Volatile coexistence and the failed runtime transitions (2026-11-30): offline
 

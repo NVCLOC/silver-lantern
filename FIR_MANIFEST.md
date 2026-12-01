@@ -30,6 +30,7 @@ Development pre-release manifest for project-generated Canon EOS 30D firmware-up
 | 10 | `artifacts/candidates/sl_input_task/30D00107.FIR` | `84d85890c297155408b3aef431f45d57ccdf8a7f4fc45b8e929221977c694432` | 1068600 | Verified (freeze fix, no freeze reported) |
 | 11 | `artifacts/candidates/sl_text/30D00107.FIR` | `f8f7a27b13d9b0f3078a5bc3a517146cbf091a0069d9f73d233c80ee41e0fd31` | 1068304 | Verified (run-time text) |
 | 12 | `artifacts/recovered_scratchpad/sl_rt/30D00107.FIR` | `e78b56197ec21d0eeea18ebfb0446d6f8721d32a2834123af2260c325e3b943f` | 1638 | Duplicate of #2 (superseded recovery copy) |
+| 13 | `artifacts/candidates/sl_input_stack_fix/30D00107.FIR` | `951ec3d69e4f9db8a2987276d780925b74c83369af10de31a8b15a28a3ba02f6` | 1068836 | Experimental (offline-verified; not run on camera; not in `dev-prerelease`) |
 
 ## Detailed entries
 
@@ -165,6 +166,18 @@ Development pre-release manifest for project-generated Canon EOS 30D firmware-up
 - **Known defects/limitations:** duplicate of #2; retained for provenance.
 - **Classification:** Duplicate/superseded.
 
+### 13. `artifacts/candidates/sl_input_stack_fix/30D00107.FIR`
+
+- **SHA-256:** `951ec3d69e4f9db8a2987276d780925b74c83369af10de31a8b15a28a3ba02f6`
+- **Size:** 1068836 bytes
+- **Blob:** `sl_input.bin`, 1316 bytes, `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321` (copy and `SHA256SUMS` in the same directory).
+- **Source commit:** the commit on branch `diag/stack-readout-fix` that adds this entry (stack-readout correction on top of `605f32a`'s code).
+- **Build configuration:** as #9; the readout also accepts the 12-byte task-name reservation at the bottom of the stack (`docs/SL_INPUT.md` §9).
+- **Purpose/functionality:** measure message-task stack headroom; #9's readout shows `F----` on Canon's real task layout.
+- **Physical/offline verification:** `[HOST]` `[EMU]` only (`VERIFICATION.md`, 2026-12-01): reproducible build, Canon-task emulation + 13 layout cases, 17/17 mutants rejected + unmodified-build acceptance, input path unchanged from #9. Not deployed; not run on the camera.
+- **Known defects/limitations:** stack headroom unverified; soak not run; Main Dial and MENU send nothing (as #9).
+- **Classification:** Experimental (offline-verified diagnostic; no deployment endorsement).
+
 ## Missing artifacts
 
 - Some intermediate builds are not archived as separate FIR files; their evidence is in
@@ -202,17 +215,17 @@ The report does not establish that any of the 12 artifacts is a safe installatio
 
 | Field | Deployed stack diagnostic | Corrected offline diagnostic |
 |---|---|---|
-| Source | `605f32a`; deployment record `a8b6776` | Unfinished local source changes; handover `9238c85` |
-| FIR name | `30D00107.FIR` | Build/test output named `30D00107.FIR` or `sl_input_test.FIR` in reports |
+| Source | `605f32a`; deployment record `a8b6776` | branch `diag/stack-readout-fix` (entry #13); handover `9238c85` |
+| FIR name | `30D00107.FIR` (#9) | `30D00107.FIR` (#13) |
 | Size | 1,068,792 bytes | 1,068,836 bytes |
 | FIR SHA-256 | `d4c272eb4242d76796cd3609fae59397b515db282ffaa02ac649e64257c85411` | `951ec3d69e4f9db8a2987276d780925b74c83369af10de31a8b15a28a3ba02f6` |
-| Blob SHA-256 | `ac54f16a…f6d54` (partial; obtain full value locally) | `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321` |
+| Blob SHA-256 | `ac54f16a23af720c7df373179ba7d0c663d36a0fed5d51db53d33e80641f6d54` (rebuilt from `master`, 2026-12-01) | `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321` |
 | Purpose | Task-context input and stack watermark | Correct invalid stack readout while preserving input behavior |
-| Hardware | Rear dial, SET, display worked; no freeze reported; `F----`; soak unrecorded | Not run on camera |
-| Offline | Input verifier and negative controls reported passed | Reproducible build; Canon task emulation + 13 layout cases reported; 17 explicit rejected mutants + one acceptance check |
+| Hardware | Rear dial, SET, display worked; no freeze reported; `M`/`N`/`F` not recorded; soak unrecorded | Not run on camera |
+| Offline | Input verifier and negative controls passed; the corrected verifier shows `F----` for it on Canon's real task layout | Reproducible build; Canon task emulation + 13 layout cases; 17/17 mutants rejected + one acceptance check (the "18" in earlier reports) |
 | Classification | Historical experimental; invalid stack measurement | Unreleased, offline-verified research candidate; no deployment endorsement |
 
-`F----` means validation failed, not that the stack is exhausted. The correction has not established physical stack headroom or sustained input reliability. The source commit and archived artifact for the corrected build remain to be reconciled. Do not infer that the historical release contains it.
+`F----` means validation failed, not that the stack is exhausted. The correction has not established physical stack headroom or sustained input reliability. The corrected build is archived as #13; the historical release does not contain it.
 
 ## Reconciliation procedure for the repository maintainer
 
