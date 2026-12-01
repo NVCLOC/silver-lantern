@@ -4,9 +4,11 @@ Goal: Silver Lantern code composes text at run time and draws it on the 30D rear
 replaces the static dialog strings of the `cfw-display-baseline` tag. Nothing is written to
 flash, NVRAM or the bootflag. Prepared 2026-11-30, firmware 1.0.6.
 
-**Status: verified offline only (`[SRC]` `[HOST]` `[EMU]`). Not yet run on hardware.** Skeptic M1:
-**APPROVE WITH CONDITIONS** for the FIR-only test (`docs/SKEPTIC_REVIEW_SL_TEXT.md`). The answers
-are logged in `VERIFICATION.md`. The physical test (§5) needs the operator.
+**Status: PASSED on hardware, 2026-11-30 (`[EXEC]` `[FEAT]`, operator report).** Candidate
+`f8f7a27b…fd31` (tag `sl-text-candidate-1`) ran on the operator's 30D, and the box showed the
+three run-time lines of §2. It is kept as the verified baseline, tag `sl-text-verified-1` (§5).
+Skeptic M1: **APPROVE WITH CONDITIONS** (`docs/SKEPTIC_REVIEW_SL_TEXT.md`); the answers are in
+`VERIFICATION.md`. A portable menu built on this interface is in §6 (offline only).
 
 ## 1. What changed from the baseline
 
@@ -73,7 +75,7 @@ build. Stack use is 104 B down to Canon's text call, against 112 B for Canon's o
 | The flasher font is a fixed 22 px cell, 20 px high. 23 chars fit in the box (20 + 23·22 = 526 < 560), and Canon's own longest line here is 23 chars | font table parse (`Font` in the tool) | `[RE]` |
 | The loader copies the file into RAM **through its last byte**. Canon's 1.0.6 index `[…, 0x1E0, 0x37FCD5]` makes `0x801624` sum up to file offset `0x48487D`, which is exactly the file size (4,737,149 B). That check passed during the official update on this body. Residual: a different file size could in principle be handled differently, but every size observed from 392 B to 4.7 MB has been accepted | data-index arithmetic + the official update on this body | `[RE]` |
 | The flasher's own memory does not reach `0x904A00`. `.data` is DMA-copied to `0x1900..0x5570` (`0x8000CC`), `.bss` is zeroed over `0x5570..0x15510` (`0x800F5C`), and the heap and task stacks are in `0x15510..0x200000` (`0x800BB8`, `0x8004E0`). Code above `0x900000` already runs (`0x8010E0: bl 0x900178`) | disassembly (Skeptic F2) | `[RE]` |
-| **Open:** whether VxWorks cacheLib (`0x8FE9D8`, `0x8D9684`) enables the MPU with the image region read-only. If it does, our first variable write (`font`, after the box fill) aborts | not resolved (Skeptic F3) | — |
+| Our variables in the blob (`0x904xxx`) are writable from the GUI task while the box is drawn. `sl_draw` writes `font`, `org_x` and `org_y` before the first text call, and line 3 needs the `draws` write, yet the text appeared. This resolves Skeptic F3 for this context; whether cacheLib (`0x8FE9D8`, `0x8D9684`) protects other regions is still unknown | hardware pass (§5) | `[EXEC]` |
 | No flash write is reachable: the error path is unchanged (`docs/CFW_DISPLAY_POC.md` §1). Our code calls only the three GUI primitives above (enforced in emulation) | message-flow trace + emulation confinement | `[RE]`+`[EMU]` |
 
 ## 4. Offline verification (runs on every build)
@@ -124,6 +126,7 @@ What the emulation **does not** prove:
 | Blob | `build/text/sl_text.bin`, 784 B, sha256 `77debf11686ea1e939ec489e97eeebbc4b72a79e97ae7c150fa71b7c02ce73c3` (arm-none-eabi-gcc 13.2.1, WSL) |
 | FIR | `30D00107.FIR`, 1,068,304 B, sha256 `f8f7a27b13d9b0f3078a5bc3a517146cbf091a0069d9f73d233c80ee41e0fd31` (copy in `artifacts/candidates/sl_text/`, git-ignored) |
 | Header | ModelID `0x80000234`, version `1.0.7`, `data_off` `0x1049B0` (Canon's) |
+| CF card | deployed to `E:\30D00107.FIR` 2026-11-30, hash verified on the card; it replaced the baseline `92fdf14b…` (still kept in `artifacts/candidates/cfw/`); DCIM untouched |
 
 The procedure is the same as `docs/CFW_DISPLAY_POC.md` §4, including the recovery steps.
 
@@ -134,6 +137,47 @@ The procedure is the same as `docs/CFW_DISPLAY_POC.md` §4, including the recove
 | Empty yellow box, no text | `sl_draw` ran the box fill, then either (a) the text calls returned without drawing, or (b) the first write to our own variables hit a read-only MPU region (§3, open), which hangs the GUI task. If the camera stops responding, (b) is likely. Pull the battery and report it. |
 | Black LCD or hang, CF lamp off | Likely the blob is not in RAM or our code faulted. Pull the battery. Flash writes are unreachable from our code and from Canon's error path (the write path is unchanged). |
 
+**Result (2026-11-30): pass.** The operator reported the first outcome: the box showed the three
+lines of §2. This is `[EXEC]` of Silver Lantern instructions and `[FEAT]` run-time text on the
+LCD. Still to add: the photo (`docs/evidence/sl_text_lcd_2026-11-30.jpg`) and the N/x/y/w/h
+values read from it. Until then, the line 3 values are only the emulated prediction.
+
+**Verified baseline: tag `sl-text-verified-1`** (same commit as `sl-text-candidate-1`). On
+2026-11-30 it was rebuilt from the tag with arm-none-eabi-gcc 13.2.1 (WSL). The blob
+(`77debf11…73c3`) and the FIR (`f8f7a27b…fd31`) are identical to the tested files, and all 7
+negative controls still reject. Do not change `sl_text.c`, `demo.c`, `link.ld`, `build.sh` or
+`tools/sl_text_fir.py` without making a new candidate tag. The blob hash above is the check.
+
 Reverting to the baseline means rebuilding with `tools/cfw_fir.py`. Its output is still
 byte-identical to `92fdf14b…b9a1`; this is re-checked after the refactor. The tree that
 produces this candidate is tagged `sl-text-candidate-1`.
+
+## 6. Menu (`payload/text/sl_menu.h`): offline only
+
+A minimal menu on top of §2. It has three entries (`FILM SIMULATION`, `MULTI EXPOSURE`, `ABOUT`),
+one per line slot, driven by button events from the caller.
+
+```c
+enum { SL_BTN_UP, SL_BTN_DOWN, SL_BTN_SET };
+void sl_menu_button(int btn);   /* UP/DOWN move the cursor and wrap; SET selects; others ignored */
+int  sl_menu_selected(void);    /* last entry selected, or -1                                    */
+void sl_menu_draw(void);        /* call from sl_text_render(); line = "<c><s> NAME",
+                                   c = '>' under the cursor, s = '*' on the selected entry      */
+```
+
+It is portable C. Its only externals are `sl_text_line` and `sl_str`. It is **not** linked into
+the verified blob, whose build and hash are unchanged. The camera has no button input path yet,
+so on hardware the menu could only show its initial state. Reading real keys is a separate step.
+
+`wsl -e bash payload/text/test_menu.sh` runs three checks:
+- **Host test** (`test_menu.c`): ten steps of simulated UP/DOWN/SET presses, including both
+  wraps, unknown button values, and moving away from a selection. Each step checks all three
+  drawn lines and `sl_menu_selected()`, and that every line fits in 23 printable chars.
+  `sl_text_line` only records here, so this is `[HOST]` evidence.
+- **Negative controls:** seven mutants of `sl_menu.c` must fail the same test: SET ignored,
+  DOWN moves up, no wrap at the bottom, no wrap at the top, cursor not drawn, selection not
+  drawn, and lines drawn in the wrong slots.
+- **ARM build:** `sl_menu.c` compiles with the blob's flags. Its undefined symbols must be
+  exactly `sl_str sl_text_line`, so it has no libgcc helper and no Canon call of its own. It
+  must contain no `ldrd`/`strd`/coprocessor/`svc` instruction. A wrap written with `%` was
+  checked to trip this guard (`__aeabi_idivmod`).

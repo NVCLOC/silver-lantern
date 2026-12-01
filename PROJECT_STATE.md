@@ -29,11 +29,15 @@ that reuses Canon's own flasher GUI and forces its error dialog (photo:
 `docs/evidence/cfw_lcd_2026-11-30.jpg`; method: `docs/CFW_DISPLAY_POC.md`). Also: the FIR loads
 whole at `0x800000`, so payload code runs at `0x800030`, not `0x800000`.
 
-**Next display step, verified offline only (`[SRC]` `[HOST]` `[EMU]`): SL text.** The dialog's
-draw callback now points at Silver Lantern code, which composes its text when the box is drawn.
-Canon's dialog strings are untouched: the only flasher change is the 4-byte callback word. The
-interface is `payload/text/sl_text.h`; the candidate is `f8f7a27b…fd31`; method and tests are in
-`docs/SL_TEXT.md`. It has not run on hardware yet, so there is no `[EXEC]` for this path.
+**2026-11-30, SL text: PASSED on hardware `[EXEC]` `[FEAT]`** (operator report; photo pending).
+The dialog's draw callback points at Silver Lantern code, which composed three lines at run time
+and drew them on the 30D LCD. Canon's dialog strings are untouched: the only flasher change is
+the 4-byte callback word. The interface is `payload/text/sl_text.h`. The FIR `f8f7a27b…fd31` is
+kept as the verified baseline, tag `sl-text-verified-1`. Method and tests: `docs/SL_TEXT.md`.
+
+**Next: SL menu, offline only (`[SRC]` `[HOST]`).** A portable three-entry menu
+(`payload/text/sl_menu.h`) on the text interface, tested with simulated buttons. It is not linked
+into the verified blob, and there is no camera button input yet.
 
 Phase 0/1 feasibility **established on firmware evidence** `[RE]`; the operator's camera is
 on **firmware 1.0.6** (Canon-official update, verified); a **validated volatile diagnostic
@@ -58,7 +62,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[SRC]` menu model + LCD layout; render pending `[EXEC]`. |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). Camera button input not started. |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)

@@ -78,7 +78,7 @@ are explicitly **not** evidence of camera behaviour.
 
 Skeptic subagent not run (user directive: no subagents); lead self-review in `docs/CFW_DISPLAY_POC.md` §7.
 
-## SL text: run-time text via the flasher GUI (2026-11-30): offline only, pending hardware
+## SL text: run-time text via the flasher GUI (2026-11-30): passed on hardware
 
 | Claim | How verified | Tag |
 |---|---|---|
@@ -88,11 +88,23 @@ Skeptic subagent not run (user directive: no subagents); lead self-review in `do
 | SL callback makes Canon's exact call pattern with run-time strings; counter advances across draws; partial redraw handled; confined to the blob + 3 primitives; writes only its stack and its own variables; sanitizer cuts and replaces bytes; glyphs and widths fit | Unicorn (ARM946 model), every build; `r4–r11` canaries with clobbering stubs (Canon's callback as control); 7 negative controls rejected (`tools/test_sl_text_fir.py`) | `[EMU]` |
 | Loader copies the file into RAM through EOF | Canon's 1.0.6 data checksum covers bytes up to exactly the file size, and it passed during the official update on this body | `[RE]` |
 | Flasher `.data`/`.bss`/heap/stacks stay below `0x200000`, clear of `0x904A00` | init disassembly `0x8000CC`, `0x800F5C`, `0x800BB8`, `0x8004E0` (Skeptic F2) | `[RE]` |
-| Run-time MPU permissions over the image region | **open** (Skeptic F3) | — |
+| Run-time MPU permissions over the image region | resolved for the GUI draw context: the blob's variable writes come before the text, and the text appeared on hardware (Skeptic F3) | `[EXEC]` |
 | Baseline preserved: `tools/cfw_fir.py` still builds `92fdf14b…b9a1` after the refactor | rebuilt and hashed | `[HOST]` |
 
 Not proven offline: pixel output (the primitives are stubbed in emulation) and the run-time MPU
-state. Skeptic M1: see "Skeptic reviews" below.
+state. The hardware pass under "Camera feature" below now covers both. Skeptic M1: see "Skeptic
+reviews" below.
+
+### SL menu (`payload/text/sl_menu.c`), 2026-11-30: offline only
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Three entries; UP/DOWN move the cursor and wrap both ways; SET selects; unknown buttons are ignored; the selection survives cursor moves; each line is drawn in its slot, ≤23 printable chars | `payload/text/test_menu.sh`: 10-step simulated-button host test of the real `sl_menu.c` (`sl_text_line` records, does not draw) | `[SRC]`+`[HOST]` |
+| The test detects broken behaviour | 7 mutants of `sl_menu.c`, all rejected by the same test | `[HOST]` |
+| Fits the blob unchanged: only `sl_str` and `sl_text_line` are external; no libgcc helper; no forbidden instruction | ARM compile with `build.sh`'s flags, `nm -u`, objdump scan; a `%` mutant shows `__aeabi_idivmod` (control for the guard) | `[SRC]` |
+| Verified blob untouched | `build.sh` still produces `77debf11…73c3` with the menu files present | `[HOST]` |
+
+Not covered: the menu has not run on the camera, and there is no camera button input yet.
 
 ## Camera feature `[FEAT]`
 
@@ -103,6 +115,18 @@ state. Skeptic M1: see "Skeptic reviews" below.
 > Scope: Canon's unmodified flasher code drew the box; only its data was modified (text and a
 > deliberately failing data index). This is a display-method `[FEAT]`, not an `[EXEC]` of our own
 > instructions. Post-test recovery (normal boot, still 1.0.6) is pending the operator's report.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Silver Lantern code runs on the 30D and draws run-time text on the LCD: the flasher's dialog box showed the three lines of `docs/SL_TEXT.md` §2 (`SILVER LANTERN` / `ID 80000234 V 1.0.7` / `N…`) instead of Canon's strings | 2026-11-30, operator-run, pass reported by the operator; card held `30D00107.FIR` sha256 `f8f7a27b…fd31` (tag `sl-text-candidate-1`) | `docs/SL_TEXT.md` §5; photo pending |
+
+> Scope: `[EXEC]` of our own instructions (`sl_draw` at `0x904A00`, reached through the patched
+> callback word) and `[FEAT]` run-time text, inside Canon's flasher GUI only. It says nothing
+> about the main firmware, the resident runtime or Live View. The evidence is the operator's
+> report; the photo and the N/x/y/w/h values read from it are still to be added. Nothing was
+> written to flash, NVRAM or the bootflag. Verified baseline: tag `sl-text-verified-1`, rebuilt
+> from the tag to the same blob (`77debf11…73c3`) and FIR (`f8f7a27b…fd31`) hashes.
+
 ## Photographic quality `[PHOTO]` — none yet
 
 ---
@@ -234,3 +258,24 @@ bootflag write.
 | F7: flash safety | **Pass.** The §5 wording is now "unreachable from our code and from Canon's error path". |
 | F8: the candidate depended on uncommitted inputs | **Fixed:** committed and tagged `sl-text-candidate-1`; the candidate was re-verified from the tag. |
 | F9: tag wording | **Fixed:** the M1 line, the §3 wording, and "N/x/y/w/h from the photo". |
+
+## Self-review
+
+### SL text hardware pass + SL menu (2026-11-30)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used, per the user's directive.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** The run was on the operator's 30D, fw 1.0.6. It answers the MPU question (F3) for the GUI draw context only. |
+| 2 | Addresses traced | **Pass.** Unchanged from the candidate (`docs/SL_TEXT.md` §3). The menu adds no addresses. |
+| 3 | No carry-over from related models | **Pass.** |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** FIR-only test through Canon's error path, with nothing persistent written. The menu work touched no hardware. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The `[EXEC]`/`[FEAT]` claim rests on the hardware run. The menu test runs the real `sl_menu.c` but records `sl_text_line` calls instead of drawing them, so it supports `[HOST]` only. |
+| 7 | Tags | **Pass, one open item.** The `[FEAT]` row cites the operator's report; the photo and the N/x/y/w/h values are still to be added. |
+
+Regression and controls: the `tools/sl_text_fir.py` self-check and `tools/test_sl_text_fir.py`
+(7/7 rejected) were re-run from the tag. `payload/text/test_menu.sh` passes, with 7/7 mutants
+rejected. Reproducible build: from tag `sl-text-candidate-1` with arm-none-eabi-gcc 13.2.1 (WSL),
+blob `77debf11…73c3` and FIR `f8f7a27b…fd31`, both identical to the tested files.
