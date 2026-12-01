@@ -308,4 +308,9 @@ Reproducible build (arm-none-eabi-gcc 13.2.1, WSL; Python 3 with unicorn 2.1.4 a
 `30D00107.FIR` is 1,068,608 B, sha256 `3206788a…1990`. Both are the same from a clean rebuild
 on Windows Python and on WSL.
 
-Open: R-16 (redraw context), R-17 (MENU code), H1–H6. Not deployed.
+Open: R-16 (redraw context), R-17 (MENU code), H1–H6.
+
+Handover for the physical test (2026-11-30, at `90e0793`): a clean rebuild into an empty directory
+gave blob `74905eef…db4cc` and FIR `3206788a…1990`, byte-identical (`cmp`) to the candidate copy.
+`sl_input_fir.py` passed, `test_sl_input_fir.py` rejected 8/8, and `test_menu.sh` passed. The FIR
+was copied to `E:\30D00107.FIR`, and its hash on the card matches. It has not been run on the camera.

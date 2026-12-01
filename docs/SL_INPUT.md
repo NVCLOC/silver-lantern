@@ -6,8 +6,8 @@ events of `payload/text/sl_menu.h`: dial CCW/CW to `SL_BTN_UP`/`SL_BTN_DOWN`, SE
 and MENU to `SL_BTN_BACK`. Nothing is written to flash, NVRAM or the bootflag. Firmware 1.0.6,
 prepared 2026-11-30.
 
-**Status: offline only (`[RE]` `[EMU]` `[HOST]`).** The candidate is built and verified but not
-deployed. No input claim holds on hardware yet. The verified SL text baseline
+**Status: offline only (`[RE]` `[EMU]` `[HOST]`).** The candidate is built, verified and copied
+to the CF card, but not yet run on the camera. No input claim holds on hardware yet. The verified SL text baseline
 (`sl-text-verified-1`, FIR `f8f7a27b…fd31`, blob `77debf11…73c3`) is untouched and still rebuilds
 byte-identical. `sl_text.c` is compiled unchanged into the new blob.
 
@@ -128,13 +128,14 @@ task works (§4).
 The ambiguity: if nothing changes on screen, either no key messages arrive (H1) or the redraw did
 not run (H6). This log cannot tell the two apart.
 
-## 5. Candidate (built, not deployed)
+## 5. Candidate (on the CF card, not yet run)
 
 | Field | Value |
 |---|---|
 | Blob | `build/input/sl_input.bin`, 1,088 B, sha256 `74905eefac8345c178d570cc85dbcf14105793417c218b19bc6b7f63709db4cc` (arm-none-eabi-gcc 13.2.1, WSL) |
 | FIR | `30D00107.FIR`, 1,068,608 B, sha256 `3206788aabe806c0e7971a358e36c17fb6a807696221cce4e53f47590b851990` (copy in `artifacts/candidates/sl_input/`, git-ignored) |
 | Flasher changes | `0x801C60` `0x8019F0 → 0x904B38` (`sl_draw`), `0x80156C` `0x805D7C → 0x904C00` (`sl_key`) |
+| CF card | deployed to `E:\30D00107.FIR` 2026-11-30 after a clean rebuild matched both hashes; card hash verified; the card held only DCIM, which is untouched |
 
 A physical test follows `docs/CFW_DISPLAY_POC.md` §4, including recovery. The box should first
 show `KEYS M00 RAW 0000` / `U00 D00 S00 B00` / `LAST - N01`. Then, one action at a time: turn the
