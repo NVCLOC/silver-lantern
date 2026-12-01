@@ -161,7 +161,9 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
   case-7 word `0x806280`), case 7 `0x806420`: `0xA9`/`0xAA` (dials; param signed detents) →
   CtrlSrv `0x870084` events `0x80B` (param > 0x7F, ×256−param) / `0x80D` (×param);
   `0xA6` → `0x812` (SET). Other codes dropped. MENU code: not in the flasher.
-- CtrlSrv handler chain `*0x2950` (push `0x86F854`); the error dialog has none.
+- CtrlSrv handler chain `*0x2950` (push `0x86F854`); the error dialog has none. CtrlSrv task
+  `0x870258` is created at boot (`0x801234` → `0x8708C8`, priority `0x19`); pre-dispatch hook
+  `*0x6A0C` = `0x870E24` (returns 1); special events `0x81F..0x82C` (`0x8704A0`).
 - Redraw (task context only): `0x88BAB0(win)` show + invalidate (sem `*0x2C4C`), `0x88F6D0()`
   GUI update (sems `*0x9268`, `*0x926C`, `*0x9278`). See `docs/SL_INPUT.md`.
 - Message task stack: 4096 B (kernel default `*0x111A8` = `0x1000`, set by `0x8CC898`). Canon
@@ -169,7 +171,9 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
   `pStackLimit`; filled with `0xEE` at creation (`0x8E0220`). Interrupts run on `*0x12FA0`, and
   preemption saves into the TCB, so neither uses the task stack.
 - Keys on hardware (2026-11-30): Quick Control Dial `0xAA` (CW `01`, CCW `FF`), SET `0xA6`.
-  Main Dial and MENU send nothing to this callback in the flasher dialog.
+  Main Dial and MENU send nothing to this callback in the flasher dialog. In the message-task
+  run the Quick Control Dial sent nothing either (switch position unrecorded; R-19). The power
+  switch is the "Power/Quick Control Dial switch" (30D manual p.15) `[DOC]`.
 
 ## Runtime boot (FIR → restart Canon firmware with our task) `[RE]` + `[EMU]`
 - Warm-reset block `0xFF81017C–0xFF810244` (caches/MPU off, INTC `0xC0200000` all-masked,

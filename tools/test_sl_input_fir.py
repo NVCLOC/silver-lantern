@@ -33,6 +33,13 @@ def swap(old, new):
     return m
 
 
+def bound_a9(img, tail):
+    """Mutator: Canon's dispatcher ends the key class at 0xA9 instead of 0xBF (0x8B9ACC), so
+    0xAA (the Quick Control Dial) goes to another callback: SET works, the rear dial does not."""
+    assert u32(img, 0x8B9ACC - LOAD) == 0xE35000BF, "dispatcher bound moved"
+    struct.pack_into("<I", img, 0x8B9ACC - LOAD, 0xE35000A9)
+
+
 def rejects(name, img, dec):
     try:
         verify(img, dec)
@@ -48,6 +55,7 @@ if __name__ == "__main__":
     enc, dec, blob = (open(p, "rb").read() for p in sys.argv[1:4])
     verify(image(enc, dec, blob), dec)
     print("ok   %-36s accepted" % "unmodified build")
+    rejects("dial not routed to the key callback", image(enc, dec, blob, bound_a9), dec)
     rejects("case-7 hook not patched", image(enc, dec, blob,
             lambda img, t: struct.pack_into("<I", img, MSG7_JT - LOAD, RELAY)), dec)
     rejects("redraw in the ISR (key callback -> blob)", image(enc, dec, blob,

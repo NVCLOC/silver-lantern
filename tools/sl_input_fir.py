@@ -47,6 +47,10 @@ EV = {0x80B: "U", 0x80D: "D", 0x812: "S"}      # Canon GUI events -> SL_BTN UP/D
 RELAY, RELAY_END, GUI_POST, TIMESTAMP = 0x806420, 0x806544, 0x870084, 0x8C9964
 PRIMS = {**T.PRIMS, SHOW: ("show", 1), FLUSH: ("flush", 0), GUI_POST: ("post", 4),
          TIMESTAMP: ("ts", 1)}
+DISPATCH, KEY_SLOT, MSGQ_VAR = 0x8B99B8, 0x4534, 0x1BDC  # MPU dispatcher (SIO3 ISR), queue [RE]
+ALLOC, POSTQ, ASSERT = 0x8C2C84, 0x8C0C4C, 0x8D286C      # malloc, PostMessageQueue, assert [RE]
+MPU_SLOTS = (0x4530, 0x4538, 0x453C, 0x4540, 0x4544, 0x4548)  # the dispatcher's other callbacks
+MSG_BUF, RAW_BUF, OTHER, QUEUE = 0x55000, 0x55100, 0x55200, 0x5B0C0  # emulation-only addresses
 
 
 def place(img, blob):
@@ -102,7 +106,7 @@ class Emu:
             for r in self.R[1:] + [A.UC_ARM_REG_R12]:
                 uc.reg_write(r, 0xDEAD0000 | r)
             uc.reg_write(A.UC_ARM_REG_CPSR, uc.reg_read(A.UC_ARM_REG_CPSR) ^ 0xF0000000)
-            uc.reg_write(self.R[0], FONT_H if name == "font" else 0)
+            uc.reg_write(self.R[0], {"font": FONT_H, "alloc": MSG_BUF}.get(name, 0))
             uc.reg_write(A.UC_ARM_REG_PC, uc.reg_read(A.UC_ARM_REG_LR))
         elif self.confine:
             if self.confine[0] <= addr < self.confine[1]:
@@ -189,6 +193,28 @@ def canon_relay(dec, cases):
     return out
 
 
+def mpu_post(img, code, param):
+    """Interrupt side, Canon's code only: run the MPU dispatcher 0x8B99B8 on the raw message
+    {3, code, param} with the key callback that the packaged flasher registers on the error path
+    (literal 0x80156C, loaded at 0x801318) and the other class callbacks stubbed. Returns the
+    message posted to the message task's queue *0x1BDC as (type, code, param), or None."""
+    emu = Emu(img, stubs={ALLOC: ("alloc", 1), POSTQ: ("postq", 2), ASSERT: ("assert", 3),
+                          OTHER: ("other", 2)})
+    mu = emu.mu
+    for slot in MPU_SLOTS:
+        mu.mem_write(slot, struct.pack("<I", OTHER))
+    mu.mem_write(KEY_SLOT, struct.pack("<I", u32(img, KEY_POOL - LOAD)))
+    mu.mem_write(MSGQ_VAR, struct.pack("<I", QUEUE))
+    mu.mem_write(RAW_BUF, bytes([3, code, param]))
+    calls = emu.call(DISPATCH, 0, RAW_BUF)
+    assert not [c for c in calls if c[0] == "assert"], "Canon's key callback asserted: %r" % calls
+    posts = [a for name, a in calls if name == "postq"]
+    if not posts:
+        return None
+    assert posts == [(QUEUE, MSG_BUF)], "posted %r" % posts
+    return struct.unpack("<III", mu.mem_read(MSG_BUF, 12))
+
+
 def counters(line):
     """'U01 D00 S00 B00' -> {'U': 1, 'D': 0, 'S': 0, 'B': 0}"""
     return {f[0]: int(f[1:], 16) for f in line.decode().split()}
@@ -244,10 +270,20 @@ def verify(img, dec):
         prev = now
     emu.check_insns()
 
-    # A short sequence on a fresh instance: the full lines, as the operator will read them.
+    # Interrupt side: every key code reaches the message task the same way, through Canon's
+    # dispatcher and key callback, as {7, code, param}; other classes do not (control).
+    for code in range(0xA0, 0xC0):
+        for param in (0x01, 0xFF):
+            m = mpu_post(img, code, param)
+            assert m == (7, code, param), \
+                "MPU key 0x%02X,0x%02X reached the message task as %r" % (code, param, m)
+    for code in (0x9A, 0xC0):
+        assert mpu_post(img, code, 0x01) is None, "class 0x%02X posted to the message task" % code
+
+    # A short sequence on a fresh instance, from raw MPU messages to the lines the operator reads.
     emu = Emu(img, confine=(SL_BASE, LOAD + len(img)))
     for code, param in ((0xA9, 0x01), (0xA9, 0xFF), (0xAA, 0x02), (0xA6, 0x00)):
-        emu.msg(msg7, code, param)
+        emu.msg(msg7, *mpu_post(img, code, param)[1:])
     txt, text = lines()
     assert txt == [b"KEYS M04 RAW A600", b"U01 D03 S01 B00", b"LAST SET N01 F----"], txt
     shown = [text]
@@ -303,6 +339,7 @@ if __name__ == "__main__":
     print("self-check OK: %d flasher bytes changed (words 0x%X, 0x%X only); FIR check -> error"
           " dialog path" % (n, CB_POOL, MSG7_JT))
     print("emulation OK: Canon relay oracle matches the RE; key callback (ISR) stays Canon's;"
+          " every key code 0xA0-0xBF reaches the message task through Canon's dispatcher;"
           " decode == Canon relay for %d key messages; case 7 = show + flush + Canon's relay;"
           " stack readout 9 cases; confined; glyphs fit" % ncases)
     for _, (_, _, x, y, s, *_r) in text:
