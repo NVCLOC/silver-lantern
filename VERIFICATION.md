@@ -394,3 +394,9 @@ the blob is `77debf11…73c3`. Baselines rebuilt from their tags: `sl-input-keyl
 Reproducible build (arm-none-eabi-gcc 13.2.1, WSL; Python 3, unicorn 2.1.4, capstone 5.0.7): blob
 1,272 B, sha256 `ac54f16a…f6d54`. FIR 1,068,792 B, sha256 `d4c272eb…85411`. A clean rebuild in
 an empty directory, packaged by WSL Python, is byte-identical (`cmp`) to the Windows Python build.
+
+Handover for the physical test (2026-11-30, at `605f32a`): a clean rebuild into an empty directory
+gave blob `ac54f16a…f6d54` and FIR `d4c272eb…85411`, byte-identical (`cmp`) to the candidate copy.
+`sl_input_fir.py` passed (1000 messages, 9 readout cases), and `test_sl_input_fir.py` rejected all
+negative controls. The FIR replaced the key-log FIR `3206788a…1990` at `E:\30D00107.FIR`; its hash
+on the card matches, and it is the only FIR on the card. It has not been run on the camera.

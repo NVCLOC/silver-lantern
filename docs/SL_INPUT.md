@@ -312,7 +312,7 @@ before the message task exists, so it shows `F----`.
 | FIR | `30D00107.FIR`, 1,068,792 B, sha256 `d4c272eb4242d76796cd3609fae59397b515db282ffaa02ac649e64257c85411` (copy in `artifacts/candidates/sl_input_stack/`, git-ignored) |
 | Flasher changes | `0x801C60` `0x8019F0 → 0x904B38` (`sl_draw`), `0x806280` `0x806420 → 0x904BAC` (`sl_msg7`). `0x80156C` is unchanged (`0x805D7C`) |
 | Writes | none to flash, NVRAM or the bootflag. The blob writes only its own variables and stack |
-| CF card | not deployed. `E:\30D00107.FIR` still holds the key-log FIR `3206788a…1990`, which must be replaced |
+| CF card | deployed to `E:\30D00107.FIR` 2026-11-30 at `605f32a`, replacing the key-log FIR `3206788a…1990`, after a clean rebuild matched both hashes; card hash verified; the card holds only DCIM (untouched) and this FIR. Not yet run |
 
 **Preparation.**
 
