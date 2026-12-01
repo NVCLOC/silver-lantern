@@ -13,22 +13,8 @@
 #define ALIGN8(n) (((size_t)(n) + 7u) & ~(size_t)7u)
 
 /* The packed 4bpp pixel is an index into Canon's live 16-entry palette, not a luma level
- * (header and docs/handover/NATIVE_GUI_NORMAL.md).  Pick the nearest entry in a
- * perceptually weighted RGB metric: 2R + 5G + 1B, the usual integer approximation of
- * luminance sensitivity.  The palette comes from the service on every draw; this function
- * never assumes a fixed palette.  Ties go to the lower index, so the result is stable. */
-static unsigned nearest_palette(const uint8_t *pal, unsigned r, unsigned g, unsigned b) {
-    unsigned best = 0, bestd = 0xFFFFFFFFu;
-    for (unsigned i = 0; i < SL_30D_PALETTE_ENTRIES; i++) {
-        int dr = (int)r - pal[i * 3 + 0];
-        int dg = (int)g - pal[i * 3 + 1];
-        int db = (int)b - pal[i * 3 + 2];
-        unsigned d = 2u * (unsigned)(dr * dr) + 5u * (unsigned)(dg * dg) +
-                     (unsigned)(db * db);
-        if (d < bestd) { bestd = d; best = i; }
-    }
-    return best;
-}
+ * (header and docs/handover/NATIVE_GUI_NORMAL.md).  The mapping itself lives in
+ * sl_30d_pixel.c, shared with the GUI display adapter so there is one interpretation. */
 
 static void a_log(void *ctx, const char *msg) {
     sl_30d_t *a = (sl_30d_t *)ctx;
@@ -261,16 +247,7 @@ static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int
             const uint8_t *src = (const uint8_t *)f->pixels +
                                  (size_t)(ry - y + r) * (size_t)f->stride_bytes +
                                  (size_t)(rx - x) * 3u;
-            uint8_t *row = v.fb + (size_t)(ry + r) * (size_t)SL_30D_LCD_ROW_BYTES;
-            for (int i = 0; i < rw; i++) {
-                size_t px = (size_t)(rx + i);
-                uint8_t *b = row + (px >> 1);
-                unsigned idx = nearest_palette(v.palette, src[i * 3 + 0], src[i * 3 + 1],
-                                               src[i * 3 + 2]);
-                /* Even x is the low nibble, odd x the high nibble (fast fill 0xFF926CB0). */
-                if (px & 1u) *b = (uint8_t)((*b & 0x0Fu) | (uint8_t)(idx << 4));
-                else         *b = (uint8_t)((*b & 0xF0u) | (uint8_t)idx);
-            }
+            sl_30d_pack_row(v.fb, v.stride, rx, ry + r, src, rw, v.palette);
         }
     }
     a->svc.display_end(a->svc.ctx, v.generation);

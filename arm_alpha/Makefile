@@ -41,7 +41,7 @@ vpath %.c . $(RUNTIME) $(GUI) $(ENGINE) $(INPUT)
 #             storage arbiter, key decoders, GUI, engine.  What a camera build would link.
 #   EMULATED  SIMULATED services and Canon-side model: 30D services, CF volume, stock menu.
 #   APP       this executable's harness: plays Canon's tasks, checks the gates, writes files.
-PORTABLE := sl_coexist.c sl_runtime.c sl_cr2src.c sl_denoise_stream.c             sl_30d.c sl_fio.c sl_store.c sl_input_30d.c sl_input.c             sl_gui_model.c sl_gui_render.c sl_gui_display.c             jpeg.c film.c color.c grain.c profile_io.c config.c raw_dev.c             cr2_decode.c cr2_meta.c lj92.c image.c
+PORTABLE := sl_coexist.c sl_runtime.c sl_cr2src.c sl_denoise_stream.c             sl_30d.c sl_30d_pixel.c sl_fio.c sl_store.c sl_input_30d.c sl_input.c             sl_gui_model.c sl_gui_render.c sl_gui_display.c sl_gui_d30.c             jpeg.c film.c color.c grain.c profile_io.c config.c raw_dev.c             cr2_decode.c cr2_meta.c lj92.c image.c
 EMULATED := sl_30d_emu.c sl_cf_emu.c sl_gui_coexist.c
 APP      := sl_alpha.c
 SRC      := $(APP) $(PORTABLE) $(EMULATED)
@@ -65,7 +65,7 @@ LIB_OBJ  := $(addprefix $(BUILD)/,$(LIB_SRC:.c=.o))
 HOST_LIB_OBJ := $(addprefix $(HOSTBUILD)/,$(LIB_SRC:.c=.o))
 ACCEPT_OBJ   := $(ACCEPTHOST)/$(ACCEPT:.c=.o)
 ARM_ACCEPT_OBJ := $(ACCEPTBUILD)/$(ACCEPT:.c=.o)
-DEP := $(RUNTIME)/sl_contract.h $(RUNTIME)/sl_runtime.h $(RUNTIME)/sl_cr2src.h        $(RUNTIME)/sl_coexist.h $(RUNTIME)/sl_denoise_stream.h $(RUNTIME)/sl_30d.h        $(RUNTIME)/sl_fio.h $(RUNTIME)/sl_store.h $(RUNTIME)/sl_input_30d.h        $(RUNTIME)/sl_30d_emu.h $(RUNTIME)/sl_cf_emu.h        $(GUI)/sl_gui.h $(GUI)/sl_gui_display.h $(GUI)/sl_gui_coexist.h $(INPUT)/sl_input.h $(INPUT)/sl_menu.h
+DEP := $(RUNTIME)/sl_contract.h $(RUNTIME)/sl_runtime.h $(RUNTIME)/sl_cr2src.h        $(RUNTIME)/sl_coexist.h $(RUNTIME)/sl_denoise_stream.h $(RUNTIME)/sl_30d.h        $(RUNTIME)/sl_fio.h $(RUNTIME)/sl_store.h $(RUNTIME)/sl_input_30d.h        $(RUNTIME)/sl_30d_pixel.h $(RUNTIME)/sl_30d_emu.h $(RUNTIME)/sl_cf_emu.h $(RUNTIME)/sl_gui_d30.h        $(GUI)/sl_gui.h $(GUI)/sl_gui_display.h $(GUI)/sl_gui_coexist.h $(INPUT)/sl_input.h $(INPUT)/sl_menu.h
 
 ARM_FLAGS  := -march=armv5te -marm -mfloat-abi=soft -ffunction-sections -fdata-sections -fstack-usage
 # Extra flags for analysis builds only (tools/resource_report.py uses -fno-inline so the

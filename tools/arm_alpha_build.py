@@ -68,9 +68,11 @@ INPUT_GLOBS = [
     "runtime/sl_cr2src.c",
     "runtime/sl_denoise_stream.c",
     "runtime/sl_30d.c",
+    "runtime/sl_30d_pixel.c",
     "runtime/sl_fio.c",
     "runtime/sl_store.c",
     "runtime/sl_input_30d.c",
+    "runtime/sl_gui_d30.c",
     "runtime/sl_30d_emu.c",
     "runtime/sl_cf_emu.c",
     "gui/*.h",
@@ -124,8 +126,9 @@ FREEZE_FILE = REPO / "docs" / "PHOTOGRAPHY_FREEZE.sha256"
 # forbids process and persistence symbols there.
 CAMERA_FACING = [
     "runtime/sl_coexist.c", "runtime/sl_runtime.c", "runtime/sl_cr2src.c",
-    "runtime/sl_denoise_stream.c", "runtime/sl_30d.c", "runtime/sl_fio.c",
-    "runtime/sl_store.c", "runtime/sl_input_30d.c",
+    "runtime/sl_denoise_stream.c", "runtime/sl_30d.c", "runtime/sl_30d_pixel.c",
+    "runtime/sl_fio.c", "runtime/sl_store.c", "runtime/sl_input_30d.c",
+    "runtime/sl_gui_d30.c",
     "gui/sl_gui_model.c", "gui/sl_gui_display.c", "payload/text/sl_input.c",
 ]
 FORBIDDEN_PERSISTENCE = [
@@ -136,8 +139,9 @@ FORBIDDEN_PERSISTENCE = [
 # decoders, GUI model, display authority) may reference the contract and these libc helpers
 # only: no file I/O, no allocator, no process call.
 CORE_OBJECTS = ("sl_coexist.o", "sl_runtime.o", "sl_cr2src.o", "sl_denoise_stream.o",
-                "sl_30d.o", "sl_fio.o", "sl_store.o", "sl_input_30d.o", "sl_input.o",
-                "sl_gui_model.o", "sl_gui_display.o")
+                "sl_30d.o", "sl_30d_pixel.o", "sl_fio.o", "sl_store.o",
+                "sl_input_30d.o", "sl_input.o",
+                "sl_gui_model.o", "sl_gui_display.o", "sl_gui_d30.o")
 
 # The product's entry surface: what a loader and Canon's hooks call (sl_coexist.h, sl_30d.h,
 # sl_input_30d.h, sl_gui_display.h).  The product closure is everything the linker keeps from
@@ -146,7 +150,8 @@ CORE_OBJECTS = ("sl_coexist.o", "sl_runtime.o", "sl_cr2src.o", "sl_denoise_strea
 PRODUCT_ROOTS = ("sl_cx_init_with_display", "sl_cx_init", "sl_cx_display", "sl_cx_notify",
                  "sl_cx_filter_key", "sl_cx_power_off", "sl_cx_iterate",
                  "sl_30d_init", "sl_30d_platform", "sl_30d_shutdown", "sl_30d_capture_signal",
-                 "sl_30d_classify_key", "sl_gui_display_init")
+                 "sl_30d_classify_key", "sl_gui_display_init", "sl_gui_d30_init",
+                 "sl_gui_d30_present", "sl_gui_d30_close")
 # Every external symbol the closure may need, by class.  A new dependency fails the gate until
 # it is classified here and documented (docs/EMBEDDED_ARCHITECTURE.md, section 4).
 PRODUCT_EXTERNAL = {

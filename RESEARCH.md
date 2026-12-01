@@ -297,6 +297,11 @@ checked by `tools/verify_native_gui.py`, 19 checks and 11/11 controls).
 - **Ownership.** The guest owns its window, not the screen. It clips to the window, keeps no
   framebuffer pointer, releases the lock on every path, and leaves a partial frame to
   Canon's next `gui_redraw` rather than restoring stock pixels itself.
+- **Shared pixel path, no new address.** The callback-side GUI adapter
+  (`runtime/sl_gui_d30.c`, `docs/GUI_DISPLAY_30D.md`) and the contract adapter now use one
+  RGB888 → packed-4bpp module (`runtime/sl_30d_pixel.c`): nearest live-palette entry by
+  2R + 5G + 1B, even x low nibble, odd x high nibble. It introduces no new firmware address;
+  the callback installation and window lifecycle are not traced and are not implemented.
 
 ## 4i. File interface for the normal-operation CF adapter `[RE]` `[SRC]`
 

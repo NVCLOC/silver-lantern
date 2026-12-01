@@ -278,6 +278,20 @@ restores the screen. `tools/verify_native_gui.py` 19 checks / 11 controls; adapt
 `test_30d` 234 checks, 15/15 mutants; host and ARM. No camera claim (R-26).
 Details: `docs/handover/NATIVE_GUI_NORMAL.md`.
 
+**2026-12-01, normal-operation GUI display adapter `[SRC]` `[HOST]`, offline:**
+`runtime/sl_gui_d30.c` is the callback-side presenter for the canonical GUI. It renders the
+portable GUI through the shared packed-4bpp mapping (`runtime/sl_30d_pixel.c`, one nearest
+live-palette entry per pixel), draws only when the single display authority says SL owns the
+screen, refuses while Canon's capture path is active (before the frame and before every row),
+clips to the callback's window, re-checks ownership per row, always releases the GUI lock, and
+returns the display to Canon on loss or capture. `close()` disables all further drawing and
+leaves the repaint to Canon's own `gui_redraw`; the adapter never restores Canon's pixels. It
+fails closed where the physical interface is unverified: no callback installation, window
+creation/destruction, palette programming, Canon draw primitives or non-320x240 context, and
+init refuses without the capture signal. The updater dialog is not used. `test_gui_d30` 203
+checks, 12/12 mutants; product closure gates and ARM stack/libc gates pass. No camera caller,
+so the alpha harness does not drive it. Details: `docs/GUI_DISPLAY_30D.md`; risk R-26.
+
 **2026-12-01, guest-coexistence policy audited against the 1.0.6 image `[RE]` `[SRC]` `[HOST]`
 `[EMU]`:** `runtime/sl_coexist.[ch]` now follows the power switch as MPU class `0x5C` into
 `MainCtrl`'s synchronous handler (K8/K9; cleanup runs inside it, not in a deferred SL task),
@@ -397,7 +411,7 @@ exposure, and low-light remain the primary objectives.
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
 | 6 | Low-light / extended ISO | `[SRC]`/`[HOST]` denoise + multi-frame merge + tests. Sensor characterization pending real RAWs. |
-| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[RE]`/`[EMU]` normal-operation map: MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA` (`docs/NORMAL_INPUT_30D.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` normal-operation draw context, live 16-entry palette and window ownership traced; adapter clips to the window, re-checks ownership per row and leaves stock restoration to Canon's redraw (`docs/handover/NATIVE_GUI_NORMAL.md`). |
+| 7 | UI | `[EXEC]`/`[FEAT]` run-time text on the LCD through the flasher GUI (SL text). `[SRC]`/`[HOST]` three-entry menu with simulated buttons (`payload/text/sl_menu.h`). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input on hardware (key log, with intermittent freezes). `[EXEC]`/`[FEAT]` Quick Control Dial and SET input with the freeze fix (message task), no freeze reported; stack headroom unconfirmed; Main Dial and MENU send nothing there (`docs/SL_INPUT.md`). `[RE]`/`[EMU]` normal-operation map: MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA` (`docs/NORMAL_INPUT_30D.md`). `[SRC]`/`[HOST]` host-only stock/SL display and input arbitration (`docs/GUI_COEXISTENCE.md`). `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` normal-operation draw context, live 16-entry palette and window ownership traced; adapter clips to the window, re-checks ownership per row and leaves stock restoration to Canon's redraw (`docs/handover/NATIVE_GUI_NORMAL.md`). `[SRC]`/`[HOST]` callback-side GUI display adapter renders the canonical GUI inside the window, refuses during capture and fails closed on unverified interfaces (`docs/GUI_DISPLAY_30D.md`). |
 | 8 | Image output | `[SRC]` JPEG/TIFF/DNG writers (host); in-camera encode pending `[EXEC]`. |
 
 ## The two foundational answers (Execution Directive §17)
@@ -442,8 +456,10 @@ exposure, and low-light remain the primary objectives.
       loader is still absent, so this is `[EMU]` only (`docs/NORMAL_STARTUP_ALPHA.md`).
 - [ ] Read-only dump FIR for the bootloader, sector 0/1 and the ROM-manager stores (M1 review
       first); this is the next evidence step for route B.
-- [ ] Normal-context display/input/storage adapter and a measured RAM/code budget; the updater
-      adapter (`runtime/sl_30d.c`) does not fit normal operation.
+- [x] Normal-context display adapter for the canonical GUI (`runtime/sl_gui_d30.c`) — host and
+      ARM build only, no camera caller (2026-12-01); input/storage adapters and a measured
+      RAM/code budget remain; the updater adapter (`runtime/sl_30d.c`) does not fit normal
+      operation.
 - [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started
       inside the MPU's open update session (`docs/VOLATILE_COEXISTENCE.md` §3). No warm restart
       or other handover is to be re-run: Canon defines no session resume (R-14, R-20).

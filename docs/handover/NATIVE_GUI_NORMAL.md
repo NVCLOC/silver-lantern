@@ -163,6 +163,12 @@ typedef struct {
   partial frame to Canon's stock redraw;
 - keeps no pointer or pixel between frames.
 
+The **callback-side** half for the canonical GUI is `runtime/sl_gui_d30.c`
+(`docs/GUI_DISPLAY_30D.md`): it is called from the window's draw callback, renders the
+portable GUI through the same packed-4bpp mapping, refuses while Canon captures, gates on the
+single display authority and per-row ownership, and on close leaves the repaint to Canon.
+Installing that callback and creating a window are not in the evidence and are fail-closed.
+
 ## 7. Verification
 
 `python3 tools/verify_native_gui.py <image>` — **PASS, 19/19 checks, 11/11 controls

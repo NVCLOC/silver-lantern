@@ -28,7 +28,7 @@ CPPFLAGS := -I. -I$(ENGINE) -I$(GUI) -I$(INPUT)
 
 # The portable runtime and the engine/GUI code it links. cr2_decode and image come in with
 # raw_dev's stdio developer, which the runtime never calls (dropped by --gc-sections on ARM).
-PORTABLE := sl_runtime.c sl_coexist.c sl_input_30d.c sl_cr2src.c sl_denoise_stream.c sl_fio.c sl_store.c sl_gui_model.c sl_gui_render.c sl_gui_display.c jpeg.c film.c color.c grain.c \
+PORTABLE := sl_runtime.c sl_coexist.c sl_input_30d.c sl_cr2src.c sl_denoise_stream.c sl_fio.c sl_store.c sl_30d_pixel.c sl_gui_model.c sl_gui_render.c sl_gui_display.c sl_gui_d30.c jpeg.c film.c color.c grain.c \
             profile_io.c config.c raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
 # The SIMULATED platform and the 30D MPU key decoder it feeds (host and ARM demo only).
 SIM      := sl_simpf.c sl_input.c
@@ -45,7 +45,8 @@ H_ADAPTER  := $(addprefix $(HOST)/,sl_30d.o sl_30d_emu.o sl_cf_emu.o)
 H_REF      := $(addprefix $(HOST)/,$(HOST_REF:.c=.o))
 H_OBJ      := $(H_PORTABLE) $(H_SIM) $(H_REF)
 
-all: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d
+all: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
+     $(HOST)/test_gui_d30
 
 $(HOST)/%.o: %.c | $(HOST)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -94,6 +95,14 @@ probe: $(HOST)/resource_probe
 	rm -rf build/probe_storage && mkdir -p build/probe_storage
 	cp ../engine/profiles/*.film build/probe_storage/
 	$(HOST)/resource_probe build/probe_storage $(SL_TEST_CR2)
+
+# Normal-operation GUI display adapter: real adapter, renderer, model, authority and
+# coexistence model over the emulated 30D display services.
+$(HOST)/test_gui_d30: test_gui_d30.c $(HOST)/sl_gui_d30.o $(HOST)/sl_30d_pixel.o \
+                      $(HOST)/sl_30d_emu.o $(HOST)/sl_gui_model.o $(HOST)/sl_gui_render.o \
+                      $(HOST)/sl_gui_display.o $(HOST)/sl_gui_coexist.o \
+                      sl_gui_d30.h sl_30d.h sl_30d_pixel.h sl_30d_emu.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(filter %.c %.o,$^) -lm
 
 normal-input: $(HOST)/test_input_30d
 	./$(HOST)/test_input_30d
@@ -152,25 +161,27 @@ interleave-repro:
 	bash repro_4b97028.sh
 
 test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
-      $(HOST)/test_integrated $(HOST)/test_lifecycle
+      $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
 	./$(HOST)/test_cf
 	./$(HOST)/test_input_30d
 	./$(HOST)/test_integrated
 	./$(HOST)/test_lifecycle
+	./$(HOST)/test_gui_d30
 
 integrated: $(HOST)/test_integrated
 	./$(HOST)/test_integrated
 
 controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
-          $(HOST)/test_integrated $(HOST)/test_lifecycle
+          $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh
 	bash controls_input_30d.sh
 	bash controls_integrated.sh
 	bash controls_lifecycle.sh
+	bash controls_gui_d30.sh
 
 # ---- ARM (the DIGIC II toolchain flags used across the repo) ----
 ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter \
@@ -178,8 +189,9 @@ ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unu
 STACK_LIMIT ?= 1024
 A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
 
-$(H_OBJ) $(A_OBJ) $(IL_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h sl_fio.h sl_store.h sl_coexist.h $(GUI)/sl_gui_display.h
-$(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o: sl_30d.h sl_30d_emu.h sl_fio.h sl_store.h
+$(H_OBJ) $(A_OBJ) $(IL_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h sl_fio.h sl_store.h sl_coexist.h $(GUI)/sl_gui_display.h sl_gui_d30.h
+$(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o: sl_30d.h sl_30d_emu.h sl_fio.h sl_store.h sl_30d_pixel.h
+$(HOST)/sl_30d_pixel.o $(ARM)/sl_30d_pixel.o $(HOST)/sl_gui_d30.o $(ARM)/sl_gui_d30.o: sl_30d_pixel.h sl_gui_d30.h
 $(HOST)/sl_cf_emu.o: sl_cf_emu.h
 $(HOST)/sl_gui_coexist.o: $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h
 $(HOST)/sl_input_30d.o $(ARM)/sl_input_30d.o: sl_input_30d.h
@@ -199,7 +211,7 @@ $(ARM)/libslruntime.a: $(A_OBJ)
 # JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
 # (host-only screenshot helper holding a whole framebuffer) is never called and is excluded.
 # 1 KB matches the GUI's per-frame target; the camera task stack size is not yet known.
-STACK_SU := sl_runtime sl_coexist sl_input_30d sl_cr2src sl_denoise_stream sl_gui_model sl_gui_render sl_gui_display jpeg film color config profile_io raw_dev cr2_meta lj92 sl_30d sl_fio sl_store
+STACK_SU := sl_runtime sl_coexist sl_input_30d sl_cr2src sl_denoise_stream sl_gui_model sl_gui_render sl_gui_display sl_gui_d30 sl_30d_pixel jpeg film color config profile_io raw_dev cr2_meta lj92 sl_30d sl_fio sl_store
 # Libc gate: the runtime's own objects call no file I/O or allocator (only the contract).
 LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
 # sl_30d.c, sl_fio.c and sl_store.c are compiled for the target too: the adapters must stay

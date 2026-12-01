@@ -2841,3 +2841,54 @@ Lead self-review; no subagent used.
 Open: R-56 (no evidenced MENU/SET held-state source; the chord stays gated off on the 30D),
 R-34 (normal-operation names are `[RE]`, not recorded), R-17 (MENU still unknown in the
 updater), R-14/R-20 (no loader or MPU session resume), R-24 (no RAM/stack context).
+
+## Normal-operation GUI display adapter (2026-12-01, `gui/normal-display-adapter`): offline
+
+Base `47bde7f`, unique isolated branch `gui/normal-display-adapter`. The callback-side display
+adapter for the canonical GUI (`runtime/sl_gui_d30.c`) is implemented over the 30D
+normal-operation display evidence, with the shared packed-4bpp mapping moved into
+`runtime/sl_30d_pixel.c`. It preserves Canon ownership (single authority, window-only draws,
+per-row re-check), refuses to draw during a capture (before the frame and per row), restores
+stock by stopping and leaving the repaint to Canon's own `gui_redraw`, and fails closed where
+the physical interface is unverified (no callback installation, no window lifecycle, no
+palette writes, no Canon draw primitives, no non-320x240 context, no missing capture signal).
+The updater dialog is not targeted or used. Details, controls and the self-review:
+`docs/GUI_DISPLAY_30D.md`.
+
+### Commands and results (WSL, clean rebuild)
+
+- `cd runtime && make test`: `test_runtime` 452, `test_30d` 502, `test_cf` 542,
+  `test_integrated` 1342 and `test_gui_d30` **203** passed, 0 failed; `test_input_30d` PASS.
+- `cd runtime && make controls`: 18/18 runtime, 15/15 30D adapter, 34/34 file adapter,
+  15/15 integrated and **12/12 GUI display** mutants rejected.
+- `cd runtime && make arm`: stack gate OK (worst frame 920 B), libc gate OK,
+  `libslruntime.a` text 121,709 B.
+- `cd gui && make test && make controls`: 279 + 661 checks passed, 14/14 mutants rejected.
+- `python3 tools/arm_alpha_build.py`: 82 checks on armv5te and on the host, 0 failures;
+  reproducible second run; ARM and host artifacts byte-identical; text 196,508 B,
+  data 2,024 B, BSS 206,284 B (within 196,608 / 4,096 / 360,448); 29/29 linked modules
+  classified and documented; ELF SHA-256 `debe1ee00f28556f973f3e3f6045142177374aac9c8f2f49e0f812c5129d86a3`.
+- `python3 tools/arm_alpha_build.py --controls`: 17/17 gate controls rejected, including the
+  module-inventory, core-dependency, persistence and product-closure controls.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009;
+  qemu-arm 8.2.2.
+
+`sl_gui_d30.o` and `sl_30d_pixel.o` are in the product link set; the adapter entry points are product-closure roots and pull the pixel module in.
+The alpha harness does not yet invoke a Canon callback, so the linker drops them from the
+emulated image and its budget is unchanged. Source hashes are recorded in
+`docs/GUI_DISPLAY_30D.md` section 7.
+
+### Self-review: normal-operation GUI display adapter (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Context lifetime, window ownership, packed 4bpp addressing and the live-palette interpretation are 30D 1.0.6 `[RE]`/`[EMU]` facts; the capture signal is the `CaptureEventFlag`/SCap path and stays an integration point (R-32). |
+| 2 | Identities, addresses, register meanings traced | **Pass.** No new address; the adapter consumes the already-traced service view. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the updater dialog is out of scope. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** No timing claim; ARM stack measured, worst frame 920 B. |
+| 5 | Reversibility / brick safety | **Pass.** Host and ARM compile only; the LCD is emulated memory; no flash, bootflag, card or NVRAM write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real adapter, renderer, model, authority and coexistence model over the SIMULATED service body; every guard has a rejected mutant. No tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-26 (the callback installation, the live palette values and the blit cost remain
+unverified on hardware), R-27 (window size/redraw frequency unmeasured). No camera claim.

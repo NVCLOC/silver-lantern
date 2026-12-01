@@ -31,11 +31,24 @@ mutant "read-only card still reports files"     $A 's/if (a->has_fs) {/if (1) {/
 mutant "released grant stays allocated"      $A 's/g->live = 0;/;/'
 mutant "live grant not counted"              $A 's/a->grants_live++;/;/'
 mutant "right/bottom display bounds dropped" $A 's/x > SL_30D_LCD_W - w || //'
-mutant "packed nibble order swapped"         $A 's/if (px & 1u)/if (!(px \& 1u))/'
 mutant "display context never released"      $A 's/a->svc.display_end(a->svc.ctx, v.generation);/;/g'
 mutant "contract minor reported as 1"        $A 's/v.minor = SL_CONTRACT_MINOR;/v.minor = 1;/'
 mutant "window clipping ignored"             $A 's/rx = x > v.x ? x : v.x;/rx = x;/'
 mutant "per-row ownership not rechecked"     $A 's/if (!a->svc.display_owned(a->svc.ctx, v.generation) || !guest_permitted(a)) {/if (0) {/'
-mutant "live palette ignored"                $A 's/unsigned idx = nearest_palette(/unsigned idx = 0 * nearest_palette(/'
+
+# The pixel mapping is one shared module (sl_30d_pixel.c); mutate it instead of sl_30d.o.
+P=sl_30d_pixel.c
+mutant_pixel() {   # name, sed expression
+    tr -d '\r' < "$P" > "$T/orig_p.c"
+    sed "$2" "$T/orig_p.c" > "$T/$P"
+    if cmp -s "$T/orig_p.c" "$T/$P"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
+    POBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d_pixel|sl_simpf)\.o$')
+    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_30d.c "$T/$P" $POBJS -lm
+    if timeout 300 "$T/t" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
+    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
+    n=$((n + 1))
+}
+mutant_pixel "packed nibble order swapped"   's/if (px & 1u)/if (!(px \& 1u))/'
+mutant_pixel "live palette ignored"          's/unsigned idx = sl_30d_nearest_palette(/unsigned idx = 0 * sl_30d_nearest_palette(/'
 
 echo "controls_30d: $n/$n mutants rejected"

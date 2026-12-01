@@ -96,6 +96,7 @@
 #include "sl_fio.h"
 #include "sl_store.h"
 #include "sl_gui_display.h"
+#include "sl_30d_pixel.h"   /* packed 4bpp mapping, shared with the GUI display adapter */
 
 /* Rear LCD, packed 4bpp.  GUI_CTX stride is the pixel stride; a row is stride/2 bytes. */
 #define SL_30D_LCD_W            320
@@ -109,8 +110,6 @@
 #define SL_30D_EVENT_QUEUE      32
 #define SL_30D_MAX_GRANTS       8
 #define SL_30D_KEY_DRAIN_MAX    256 /* MPU messages examined per poll; a liveness bound */
-
-#define SL_30D_PALETTE_ENTRIES  16
 
 /* One normal-operation GUI draw callback, as the service reports it.  All fields are in
  * the GUI context's coordinate space; the window is the sub-rectangle Canon is repainting.
