@@ -1,7 +1,7 @@
 # Config / Film Recipe Backend (portable)
 
-**Status:** `[HOST]` implementation + host tests. No camera storage integration.  
-**Branch:** `photography/config-backend` (based on `photography/engine`).
+**Status:** `[HOST]` implementation + independently runnable host tests + ARM object cross-compile. No camera storage integration.  
+**Branch:** `photography/config-backend-recovery` (recovered from local `photography/config-backend` commit `ecc96d6`; original preserved).
 
 ## Purpose
 
@@ -18,15 +18,18 @@ create a competing film engine.
 | File | Role |
 |---|---|
 | `engine/src/config.h` | Public API, types, status codes, format constants. |
-| `engine/src/config.c` | Portable core: defaults, validation, CRC32, serialize/parse, profile selection, sim/preview apply/capture. No filesystem assumptions. |
-| `engine/src/config_file.c` | Host-side persistence (`sl_config_save_file`, `sl_config_load_file`) using stdio temp+fsync+rename+backup. |
-| `engine/tests/run.c` | `test_config()` — round-trip, corruption, boundary, forward-compat, persistence/recovery, negative controls. |
+| `engine/src/config.c` | Portable core: defaults, validation, CRC32, serialize/parse, profile selection/recipe helpers. No filesystem assumptions. |
+| `engine/src/config_apply.c` | Optional sim/preview apply/capture glue (separate so core is independently buildable). |
+| `engine/src/config_file.c` | Host-side persistence (`sl_config_save_file`, `sl_config_load_file`) with dual-slot sequence recovery + legacy backup/primary migration. |
+| `engine/tests/config_test.c` | Independently runnable host tests (serialization, corruption, invalid values, missing files, interrupted saves, dual-slot recovery, deterministic behavior, allocation ownership). |
+| `engine/tests/run.c` | Legacy integrated suite includes `test_config()` (pre-existing; full suite build may be blocked by unrelated missing engine sources in this snapshot). |
 
 ## Data model
 
 `sl_config_t` (persistent fields only; transient menu cursor/open excluded):
 
 - `version` — schema version (`SL_CONFIG_VERSION == 1`).
+- `sequence` — monotonic save sequence used by dual-slot persistence recovery.
 - `profile_name[SL_PROFILE_NAME_MAX]`, `profile_index` — film profile selection.
   Name preferred when found; index fallback; both stored.
 - `use_custom_recipe`, `custom_recipe: sl_profile_t` — custom recipe settings.
@@ -54,6 +57,7 @@ Header (16 bytes):
 
 Payload v1: profile name/index, custom recipe flag, serialized `sl_profile_t`
 fields (explicit field order), ME/output/preview fields, 8 reserved u32s.
+`reserved[0]` stores the save `sequence` for dual-slot recovery; `reserved[1..7]` are zero/reserved.
 Total serialized size is fixed for v1 (`sl_config_serialized_size()`).
 
 CRC32 uses the standard Ethernet polynomial `0xEDB88320`.
@@ -79,23 +83,31 @@ Status codes: `SL_CFG_OK`, `SL_CFG_ERR_INVALID_ARG`, `SL_CFG_ERR_BAD_MAGIC`,
 
 ## Persistence and interrupted-save recovery
 
-Host persistence (`config_file.c`) is intentionally separate from portable core:
+Host persistence (`config_file.c`) is intentionally separate from portable core and
+does **not** assume unverified FAT rename atomicity.
 
-1. Serialize validated config to a bounded buffer.
-2. Write to `<path>.tmp`, `fflush` + `fsync`.
-3. Best-effort backup existing primary to backup path (`backup_path` or `<path>.bak`).
-4. Rename temp over primary (`rename` on POSIX, `MoveFileExA(REPLACE_EXISTING|WRITE_THROUGH)` on Windows).
-5. Write updated backup with new known-good content.
+### Dual-slot design
 
-Load path:
+- Two slots: `<path>.s0` and `<path>.s1`, each a complete serialized config file.
+- Each saved config carries an incrementing `sequence` (payload `reserved[0]`).
+- Save: read slot headers/sequences, select the inactive/older slot, serialize with
+  `sequence = latest_valid + 1`, write `<path>.tmp`, `fflush`+`fsync`, then rename temp
+  to the target slot. If rename fails, fall back to direct slot write.
+- If rename is not atomic, the target slot may be corrupted/torn, but the other slot
+  remains untouched. This is the recovery property: at most one slot is at risk.
+- Best-effort compatibility/redundancy: also writes `<path>.bak` (or `backup_path`) and
+  legacy `<path>` after a successful slot save.
 
-- Missing primary returns `SL_CFG_ERR_NOT_FOUND` and defaults.
-- Corrupt/malformed/unsupported primary falls back to backup.
-- If both fail, returns negative error and defaults. No partial apply.
+### Load path
 
-This gives interrupted-save recovery for common host failure modes. It does not claim
-camera power-loss safety until a camera storage backend proves fsync/rename/atomicity
-semantics per Platform Contract v0.2.
+- Read both slots; pick the highest-sequence valid config.
+- If no slot is valid, try `backup_path`/`<path>.bak`, then legacy `<path>`.
+- Missing data returns `SL_CFG_ERR_NOT_FOUND` and defaults.
+- Corrupt/unsupported data returns negative error and defaults. No partial apply.
+
+This provides interrupted-save recovery without assuming FAT atomic rename. Camera
+power-loss/storage semantics remain **unverified** until a camera storage backend proves
+its behavior per Platform Contract v0.2.
 
 ## Platform Contract v0.2 alignment
 
@@ -121,9 +133,11 @@ Intentional differences / incompatibilities (documented, no platform code modifi
   backend. No `SlCapabilitySet` dependency is introduced here.
 - **Custom recipe:** v0.2 sample `SlConfig` omits embedded recipe; this task requires
   custom recipe settings. `sl_profile_t` is embedded/serialized as explicit fields.
-- **Atomicity:** v0.2 suggests temp+sync+atomic rename or dual-slot sequence files.
-  Host implementation uses temp+fsync+rename+backup. Dual-slot sequence scheme can be
-  added in a platform-specific storage adapter if rename/atomicity is unavailable.
+- **Atomicity/persistence:** v0.2 suggests temp+sync+atomic rename or dual-slot sequence files
+  and does not assume updater-context filesystem access. Host implementation uses dual-slot
+  sequence files (`.s0`/`.s1`, sequence in payload `reserved[0]`) plus temp+fsync+rename into
+  the inactive slot and best-effort legacy backup/primary writes. This does not assume FAT
+  atomic rename: a torn rename/write risks only the target slot while the other remains valid.
 - **Display/input enums:** uses existing engine enums/types (`sl_blend_t`,
   `sl_simulator_t`, `sl_preview_opts_t`) for portability within the engine.
 
@@ -145,39 +159,51 @@ Intentional differences / incompatibilities (documented, no platform code modifi
 
 ## Verification
 
-Host tests added in `engine/tests/run.c` (`test_config`, 100 checks):
+### Independently runnable host tests (`[HOST]`)
 
-- Defaults, serialized size, round-trip equality.
-- Forward-compatible unknown trailing bytes with CRC/size update.
-- Bad magic, bad checksum, truncated, too-small, malformed total_size,
-  unsupported version — all return defaults/no partial apply.
-- Boundary-value clamping for all configurable ranges.
-- Profile selection by index/name fallback and custom recipe resolution.
-- Apply/from simulator and preview options.
-- Host persistence round-trip, backup validity, missing-file defaults.
-- Corrupt primary with valid backup fallback.
-- Both corrupt/missing -> defaults.
-- Interrupted-save simulation: temp file left behind, primary remains loadable.
-- Save overwrite updates backup.
-- NULL/invalid argument negative controls.
+`engine/tests/config_test.c` compiles and runs independently of the full engine test suite.
 
-Commands run (WSL, worktree `photography-config-backend-c4f2a1b8d9e0f3a7`):
+Covers: defaults, deterministic serialize/round-trip, invalid args, bad magic/checksum,
+truncated, too-small, too-large, malformed total_size, unsupported version, forward-compatible
+unknown trailing fields, boundary/range validation, profile selection/name fallback, custom
+recipe resolution, file round-trip, missing file defaults, corrupt primary with backup
+fallback, both corrupt/missing defaults, interrupted-save with temp left behind, dual-slot
+sequence recovery after newest slot corruption, and allocation ownership (caller-provided
+buffers/structs, no heap ownership transfer).
+
+Commands run (WSL, worktree `config-backend-recovery`):
 
 ```sh
-cd engine
-cc ... -c src/config.c src/config_file.c   # host compile (via make/object build)
-# isolated config harness (links existing engine objs + config objs)
-cc -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -I. -o /tmp/sl_cfg_test /tmp/sl_cfg_harness.c <objs> -lm
-/tmp/sl_cfg_test
-# => config
-# => == 100 passed, 0 failed ==
-
-arm-none-eabi-gcc -march=armv5te -mfloat-abi=soft -std=c99 -Wall -c src/config.c -I src -o /tmp/config.arm.o
-# => ELF 32-bit LSB relocatable, ARM, EABI5
+cd /mnt/c/Users/Ari/.t3/worktrees/silver-lantern/config-backend-recovery/engine
+cc -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -I./src -o /tmp/sl_config_test \
+  tests/config_test.c src/config.c src/config_file.c src/film.c src/color.c src/grain.c -lm
+/tmp/sl_config_test
+# => config_test (independent)
+# => == 110 passed, 0 failed ==
 ```
 
-Notes: full `make test` on this branch state is blocked by pre-existing missing
-engine sources referenced by the Makefile/tests (preview/simulator/platform_host/tile/
-calib/lut3d/align/cr2_meta). This change was verified with a config-focused harness
-and ARM object compilation for the portable config core. No camera/firmware/NVRAM
-operations performed.
+### ARM cross-compilation (`[HOST]` build sanity)
+
+```sh
+cd /mnt/c/Users/Ari/.t3/worktrees/silver-lantern/config-backend-recovery/engine
+arm-none-eabi-gcc -march=armv5te -mfloat-abi=soft -std=c99 -Wall -Wextra -Wno-unused-parameter \
+  -c src/config.c -I src -o /tmp/sl_config.arm.o
+arm-none-eabi-gcc -march=armv5te -mfloat-abi=soft -std=c99 -Wall -Wextra -Wno-unused-parameter \
+  -c src/config_apply.c -I src -o /tmp/sl_config_apply.arm.o
+file /tmp/sl_config.arm.o /tmp/sl_config_apply.arm.o
+# => /tmp/sl_config.arm.o:       ELF 32-bit LSB relocatable, ARM, EABI5 version 1 (SYSV), not stripped
+# => /tmp/sl_config_apply.arm.o: ELF 32-bit LSB relocatable, ARM, EABI5 version 1 (SYSV), not stripped
+```
+
+`config_file.c` is host-side persistence (stdio/POSIX/Win32) and is not part of the ARM bare-metal
+cross target.
+
+### Existing integrated config tests
+
+`engine/tests/run.c` still contains `test_config()` from the recovered work. The full
+`make test` in this recovered snapshot is blocked by pre-existing missing engine sources
+referenced by the Makefile/tests (`preview.c`, `simulator.c`, `platform_host.c`, `tile.c`,
+`calib.c`, `lut3d.c`, `align.c`), not by config backend changes. The independently runnable
+`config_test.c` is the authoritative verification for this assignment.
+
+No camera/firmware/NVRAM/bootflag operations performed.

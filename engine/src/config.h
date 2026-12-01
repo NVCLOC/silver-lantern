@@ -53,6 +53,7 @@ enum {
 /* Persistent configuration. Transient UI state (menu cursor/open) is excluded. */
 typedef struct {
     uint32_t version;                 /* config schema version */
+    uint32_t sequence;                /* monotonic save sequence for dual-slot recovery */
 
     /* Film profile selection. profile_name is preferred when non-empty and found;
      * profile_index is a fallback. Both are stored for robustness. */
@@ -156,16 +157,18 @@ void sl_config_from_preview_opts(sl_config_t *c, const sl_preview_opts_t *o);
 
 /* ---- Host-side persistence (stdio). Portable format, host filesystem implementation. ---- */
 
-/* Save config to path with interrupted-save recovery. Writes to a temp file in the
- * same directory, flushes, then renames over path. Also writes a backup at
- * path ".bak" (or provided backup_path when non-NULL). Returns SL_CFG_OK on success. */
+/* Save config using dual-slot persistence that does not assume unverified FAT
+ * atomic rename. Two slot files (<path>.s0, <path>.s1) are written with an
+ * incrementing sequence number stored in the config payload. A save writes the
+ * inactive slot, flushes/fsyncs it, then updates a small manifest/legacy backup.
+ * An interrupted write leaves the other slot intact. Returns SL_CFG_OK on success. */
 int sl_config_save_file(const sl_config_t *c, const char *path, const char *backup_path);
 
-/* Load config from path. On missing file returns SL_CFG_ERR_NOT_FOUND and sets *c to
- * defaults. On malformed/corrupt/unsupported content, tries backup_path (if non-NULL)
- * then path+".bak" style fallback is NOT implicit except when backup_path==NULL? See
- * implementation: if backup_path is NULL, uses "<path>.bak". If primary fails validation,
- * backup is attempted. If all fail, *c is set to defaults and a negative error is returned. */
+/* Load config from dual-slot storage. Reads both slots, selects the highest-sequence
+ * valid config. If no slot is valid, attempts backup_path (or "<path>.bak" when
+ * backup_path is NULL) and legacy single-file path for migration/recovery. On missing
+ * data returns SL_CFG_ERR_NOT_FOUND and sets *c to defaults. On corrupt/unsupported
+ * data, returns a negative error and sets *c to defaults. No partial apply. */
 int sl_config_load_file(sl_config_t *c, const char *path, const char *backup_path, sl_config_report_t *report);
 
 /* ---- Utilities ---- */

@@ -45,6 +45,7 @@ void sl_config_defaults(sl_config_t *c) {
     if (!c) return;
     memset(c, 0, sizeof *c);
     c->version = SL_CONFIG_VERSION;
+    c->sequence = 0;
     c->profile_name[0] = 0;
     c->profile_index = 0;
     c->use_custom_recipe = 0;
@@ -164,7 +165,7 @@ int sl_config_validate(sl_config_t *c) {
  *   i32 me_mode, i32 me_frames, fx blend_intensity
  *   i32 extended_iso_stops, fx nr_strength, i32 raw_preserve, i32 output_quality
  *   i32 show_histogram, i32 show_exposure, i32 show_profile, i32 downscale_mode
- *   u32 reserved[8]
+ *   u32 reserved[8]  (reserved[0] = save sequence for dual-slot recovery)
  */
 
 static size_t recipe_payload_size(void) {
@@ -279,7 +280,8 @@ int sl_config_serialize(const sl_config_t *c, uint8_t *buf, size_t cap) {
     wr_i32(p, tmp.show_exposure); p += 4;
     wr_i32(p, tmp.show_profile); p += 4;
     wr_i32(p, tmp.downscale_mode); p += 4;
-    for (i = 0; i < 8; i++) { wr_u32(p, 0u); p += 4; }
+    wr_u32(p, tmp.sequence); p += 4;
+    for (i = 1; i < 8; i++) { wr_u32(p, 0u); p += 4; }
 
     crc = sl_config_crc32(buf + SL_CONFIG_HEADER_BYTES, need - SL_CONFIG_HEADER_BYTES);
     wr_u32(buf + 12, crc);
@@ -388,8 +390,9 @@ int sl_config_parse(sl_config_t *c, const uint8_t *buf, size_t len, sl_config_re
     out.show_exposure = rd_i32(p); p += 4;
     out.show_profile = rd_i32(p); p += 4;
     out.downscale_mode = rd_i32(p); p += 4;
-    /* reserved[8] - read/ignore for forward compat */
-    p += 4 * 8;
+    /* reserved[8] - reserved[0] is save sequence; rest ignored for forward compat */
+    out.sequence = rd_u32(p); p += 4;
+    p += 4 * 7;
 
     if (p < end) rep.unknown_fields = 1;
 
@@ -459,46 +462,4 @@ void sl_config_set_custom_recipe(sl_config_t *c, const sl_profile_t *recipe) {
     c->use_custom_recipe = 1;
 }
 
-/* ---- apply / capture ---- */
-
-void sl_config_apply_sim(const sl_config_t *c, sl_simulator_t *s, int profile_count) {
-    if (!c || !s) return;
-    if (profile_count > 0) sl_sim_set_profile_index(s, (int)c->profile_index);
-    sl_sim_set_blend_mode(s, (sl_blend_t)c->me_mode);
-    sl_sim_set_me_frames(s, (int)c->me_frames);
-    sl_sim_set_extended_iso(s, (int)c->extended_iso_stops);
-    sl_sim_set_nr_strength(s, c->nr_strength);
-    sl_sim_set_raw_preserve(s, (int)c->raw_preserve);
-    sl_sim_set_output_quality(s, (int)c->output_quality);
-    sl_sim_set_show_histogram(s, (int)c->show_histogram);
-}
-
-void sl_config_from_sim(sl_config_t *c, const sl_simulator_t *s) {
-    if (!c || !s) return;
-    c->profile_index = sl_sim_profile_index(s);
-    c->me_mode = (int32_t)sl_sim_blend_mode(s);
-    c->me_frames = sl_sim_me_frames(s);
-    c->extended_iso_stops = sl_sim_extended_iso_stops(s);
-    c->nr_strength = sl_sim_nr_strength(s);
-    c->raw_preserve = sl_sim_raw_preserve(s);
-    c->output_quality = sl_sim_output_quality(s);
-    c->show_histogram = sl_sim_show_histogram(s);
-}
-
-void sl_config_apply_preview_opts(const sl_config_t *c, sl_preview_opts_t *o) {
-    if (!c || !o) return;
-    o->show_histogram = c->show_histogram ? 1 : 0;
-    o->show_exposure = c->show_exposure ? 1 : 0;
-    o->show_profile = c->show_profile ? 1 : 0;
-    o->blend_intensity = c->blend_intensity;
-    o->downscale_mode = clampi((int)c->downscale_mode, 0, 2);
-}
-
-void sl_config_from_preview_opts(sl_config_t *c, const sl_preview_opts_t *o) {
-    if (!c || !o) return;
-    c->show_histogram = o->show_histogram ? 1 : 0;
-    c->show_exposure = o->show_exposure ? 1 : 0;
-    c->show_profile = o->show_profile ? 1 : 0;
-    c->blend_intensity = o->blend_intensity;
-    c->downscale_mode = clampi(o->downscale_mode, 0, 2);
-}
+/* sim/preview apply/capture moved to config_apply.c for independent core builds. */
