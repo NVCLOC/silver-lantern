@@ -1,0 +1,153 @@
+# EOS 30D platform adapter — Platform Contract v0.2 (offline)
+
+**Status:** `[SRC]` `[HOST]` only. No camera execution, no firmware change, no deployment.
+**Date:** 2026-12-01
+**Code:** `runtime/sl_30d.c`, `runtime/sl_30d_emu.c`, `runtime/test_30d.c`
+**Related:** `docs/handover/PLATFORM_CONTRACT_V2.md`, `runtime/README.md`,
+`docs/handover/NATIVE_DISPLAY.md`, `docs/SL_INPUT.md`, `docs/CF_READONLY_ACCESS.md`,
+`docs/PLATFORM_RESOURCE_BUDGET.md`
+
+## 1. What this is
+
+`runtime/` contains the unified Silver Lantern runtime: one session
+(`init -> step* -> shutdown`) over a `sl_platform_t` table of Platform Contract v0.2
+functions. Until now the only table implementation was the host simulator
+(`sl_simpf.c`), which uses stdio and `malloc`. This change adds the **EOS 30D adapter**:
+the table implementation whose services are the 30D facilities the project has evidence
+for, plus the explicitly disabled ones.
+
+The adapter is deliberately separated from the body it runs on:
+
+| Layer | File | Role |
+|---|---|---|
+| Adapter | `sl_30d.c` / `sl_30d.h` | Maps v0.2 calls onto five camera services; owns capability reporting and arena bookkeeping. Portable C, no file I/O, no allocator. |
+| Services | `sl_30d_services_t` | Display draw context, MPU key queue, static RAM reserve, CF presence, log. |
+| Emulated body | `sl_30d_emu.c` / `sl_30d_emu.h` | Offline implementation of those five services: packed 4bpp LCD, key queue, 64 KB reserve, card flag. Host only. |
+| Tests | `test_30d.c` | Initialisation, shutdown, resource ownership, capability exactness, display/input/memory/storage behaviour, runtime integration. |
+
+The same `sl_30d.c` is what a camera-side service implementation would link against; only
+the body changes. Nothing about a host pass is camera evidence.
+
+## 2. Facts the adapter uses, and their source
+
+| Fact | Tag | Source | Used for |
+|---|---|---|---|
+| The flasher GUI exposes a draw context (GUI_CTX) with width `+0x08`, height `+0x0C`, stride `+0x04`, buffer base `+0x10`, lock `+0x14`; it is only valid inside a draw callback | `[RE]` `[EMU]` | `docs/handover/NATIVE_DISPLAY.md` §6.1, §6.5 | `display_begin/end`; present refuses with `SL_ERR_BUSY` outside a draw context |
+| The fast fill path addresses `buf + (x>>1) + y*(stride>>1)` and writes packed 4bpp nibbles, 2 pixels/byte, with RMW at odd edges | `[RE]` `[EMU]` | same §6.2 (real code under Unicorn, with mutation controls) | LCD geometry (`320x240`, stride 320, 160 B/row, 38 400 B), even=low / odd=high nibble, RMW |
+| The flasher's MPU dispatcher passes every class `0xA0..0xBF` to one key callback; Canon's relay handles `0xA9`/`0xAA` (dials, signed detent count) and `0xA6` (SET) | `[RE]` `[EMU]` | `docs/SL_INPUT.md` §1, §3; `RESEARCH.md` §4a | `input_pop` + `payload/text/sl_input.c` decode |
+| Rear Quick Control Dial = `0xAA`, CW `01` = DOWN / CCW `FF` = UP; SET = `0xA6`; Main Dial and MENU send nothing in this context | `[EXEC]` `[FEAT]` on the 30D (2026-11-30) | `docs/SL_INPUT.md` §6, §11 | advertised logical events: UP, DOWN, SET only |
+| MENU's code is unknown and unassigned (`SL_KEY_MENU = -1`) | `[RE]` (negative) | `docs/SL_INPUT.md` §1, R-17 | MENU is not advertised and BACK is dropped |
+| The updater context has no filesystem: only the tty driver, `/null` and `/tyCo/0`; no catFs/ATA/FSU code, no CF controller constant; main-firmware `FIO_*` globals overlap the flasher `.bss` | `[RE]` | `docs/CF_READONLY_ACCESS.md`, `RESEARCH.md` §4b' | every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, `max_path_bytes = 0` |
+| The CF slot is physically present (Type I/II) | `[DOC]` | `HARDWARE_MAP.md` §1 | `has_cf`, from one presence probe at init |
+| Image reserve ≤ 8 KB is **code+data+bss**; no on-camera allocator exists; 64 KB is an unmeasured target | `[RE]` / build constraint | `docs/PLATFORM_RESOURCE_BUDGET.md` | the adapter grants only what its service supplies and reports that number (R-24) |
+| Sensor nominal 3504×2336 | `[DOC]` | `HARDWARE_MAP.md` §1 | `raw_width/raw_height` (nominal; not a readout claim) |
+
+Compatibility that comes from a related model is not used. The display facts are 30D 1.0.6
+flasher code; the input facts are 30D hardware runs.
+
+## 3. Enabled surface
+
+| Service | Contract behaviour |
+|---|---|
+| Contract version | `0.2` |
+| Display | 320×240, accepts `SL_FMT_RGB888` only, partial present (rows), converts to the packed 4bpp LCD. Rejects wrong format (`SL_ERR_UNSUPPORTED`), bad stride/bounds/frame (`SL_ERR_INVALID_ARG`), no draw context (`SL_ERR_BUSY`). Never leaves the GUI lock held. |
+| Input | Non-blocking. Raw MPU messages are decoded by the hardware-tested `sl_input_key()`. Logical UP/DOWN/SET only; `SL_INPUT_NONE` with `SL_OK` when nothing is pending. Timestamps are 0 and `tick_ms_resolution` is 0 (no timing service claimed). |
+| Memory | Arenas granted inside the service reserve, first-fit, aligned to 8, recorded per grant and returned on release. `ram_budget_bytes`/`largest_block` = the reserve size; `SL_ALLOC_STATIC_ARENA`; with no reserve, `SL_ALLOC_NONE`/0. |
+| Logging | Forwarded to the service log, which labels its own output. |
+
+## 4. Explicitly disabled
+
+| Capability | Reported | Behaviour |
+|---|---|---|
+| Live View / frame acquisition | `has_live_view = 0`, `SL_CAP_FRAME_ACQUIRE` clear | No acquire function exists in the table; nothing simulates frames |
+| Full-field preview / preview fps | `has_full_field_preview = 0`, `max_preview_fps = 0` | — |
+| Still RAW capture | `SL_CAP_RAW_CAPTURE` clear | — |
+| Exposure information | `SL_CAP_EXPOSURE_INFO` clear | — |
+| Storage read/write/seek/read-at/sync | `SL_CAP_FILE_*` all clear, `max_path_bytes = 0` | All eight file entry points return `SL_ERR_UNSUPPORTED` and make no service call; `storage_flags` is `SL_STORAGE_UPDATER_CONTEXT` only (no mounted FS, FIO, write-safe or atomic-rename claim) |
+| Timing | `SL_CAP_TIMING` clear | No tick/msleep service; the adapter does not invent one |
+| MENU / LEFT / RIGHT / PLAY / DELETE / shutter events | Absent from `input_flags` | Codes other than the dials and SET decode to nothing |
+| Native LCD pixel format | Not advertised (`SL_FMT_NATIVE_LCD` unset) | The adapter takes RGB888 and does the packing itself |
+
+Unknown capability is treated as unavailable, per v0.2 §4.3.
+
+## 5. Lifecycle and ownership
+
+- `sl_30d_init` validates the service table (display begin/end, input pop, card presence and
+  log are required; the reserve pair may be absent, which means no memory), asks the card
+  service **once**, and records the reserve. A failure retains nothing.
+- `sl_30d_platform` returns the full v0.2 table. Before init and after shutdown every service
+  call returns `SL_ERR_UNSUPPORTED` and the capability set is empty.
+- Arena grants are first-fit in the reserve. `arena_release` only releases a grant whose base
+  matches; unknown or already-released arenas are ignored, never double-counted.
+- `sl_30d_shutdown` returns `SL_ERR_BUSY` while a grant is live, so a caller that forgot
+  `sl_rt_shutdown` is told rather than silently forgiven. It is idempotent, and a second
+  call after success returns `SL_OK`.
+- A display present always pairs `display_begin` with `display_end`, including on the
+  stride-mismatch error path.
+
+## 6. Verification (offline)
+
+Commands (WSL, from `runtime/`):
+
+```
+make test        # test_runtime 224 + test_30d 188 checks
+make controls    # 11 runtime mutants + 12 adapter mutants, all rejected
+make arm         # armv5te: adapter object compiled too; stack and libc gates pass
+```
+
+`test_30d` covers, with positive cases and controls:
+
+- init rejection for NULL/incomplete service tables, one-sided reserve pairs, double init,
+  shutdown idempotence, re-init after shutdown, and the stopped-adapter surface;
+- exact capability contents: enabled flags, disabled flags, formats, geometry, input bits,
+  storage flags, RAM numbers, `tick_ms_resolution`, and no write past a smaller
+  `struct_size`;
+- display: nibble packing and RMW at even/odd x, all rejected bound/format/stride/frame
+  cases without touching the framebuffer, no lock taken for rejected calls, release on a
+  bad stride, refusal outside a draw context, and a full-frame packed golden;
+- input: dial counts in both directions, SET, ignored codes, a full sweep of `0xA0..0xBF`
+  that must never emit an unadvertised event, queue bound behaviour, and the stopped state;
+- memory: two live grants, NOMEM at the reserve edge, gap reuse, double release, unknown
+  base, `SL_ERR_BUSY` on shutdown with a live grant, and no-reserve behaviour;
+- storage: all eight entry points return `SL_ERR_UNSUPPORTED`, no file calls, and the card
+  service is probed only once;
+- the runtime over the adapter: session arena accounting, GUI redraw into the emulated LCD
+  compared against an independently packed golden, input driving the GUI, develop refused
+  with no file/card access, config-save refusal, a too-small reserve and no reserve
+  (`SL_ERR_NOMEM`), display-context loss surfacing as `SL_ERR_BUSY`, and 100 full
+  init/shutdown cycles with no grant, lock or counter growth.
+
+Adapter mutants rejected: Live View claimed; mounted filesystem claimed; RAM budget
+overclaimed; LEFT advertised; SET emitted as MENU; storage stub reports success; released
+grant stays allocated; live grant not counted; right/bottom display bounds dropped; nibble
+order swapped; display context never released; contract minor reported as 1.
+
+Deliberate fault injection is supplied by the emulated body: draw context absent, stride
+mismatch, too-small reserve, empty reserve, absent card.
+
+## 7. Self-review (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Display facts are 30D 1.0.6 flasher code (`[RE]`/`[EMU]`); input is 30D hardware (`[EXEC]`/`[FEAT]`); storage absence is `[RE]`. No DIGIC-family inference. |
+| 2 | Addresses/registers traced | **Pass.** No new address is used; the facts are GUI_CTX fields and MPU key codes already traced in `RESEARCH.md` §4a (§ 4f added) and `docs/handover/NATIVE_DISPLAY.md`. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No new performance claim. The emulator's 64 KB reserve is labelled as the unmeasured target; the adapter would report whatever a real service grants. |
+| 5 | Reversibility/brick safety | **Pass.** No firmware, bootflag, NVRAM or camera write. Host-only tests. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real runtime, GUI, engine, `sl_input.c` decoder and adapter run against the emulated body; the emulator is explicitly labelled, and no test result supports a tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** New claims are `[SRC]`/`[HOST]`. No `[EXEC]`/`[FEAT]`/`[PHOTO]` added. |
+
+## 8. Not proven / open
+
+- **Nibble → visible colour.** Only the packed 4bpp addressing is proven. The adapter maps
+  RGB888 to a 4-bit luma nibble; the 30D's palette/colour mapping is unknown
+  (`NATIVE_DISPLAY.md` §6.3, §10). On-camera output would need visual confirmation before
+  any `[FEAT]` display claim (R-25).
+- **GUI context lifetime.** The adapter acquires and releases per present and never keeps
+  the pointer. Whether the runtime's row-by-row present path can run inside a Canon draw
+  callback, and with which task/stack, is unverified (R-16, R-24).
+- **RAM budget.** No measured on-camera reserve exists, so the real adapter reports 0
+  bytes / `SL_ALLOC_NONE` and the runtime refuses to start (`SL_ERR_NOMEM`). The emulated
+  64 KB is the documented target only (R-24).
+- **Storage.** Still none in any SL context (R-23). The runtime therefore runs
+  configuration-free and refuses develop jobs.

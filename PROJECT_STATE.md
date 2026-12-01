@@ -45,7 +45,11 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   saved but not yet rendered.
 - Results: 247 host checks with each of 4 CR2 fixtures, and 15/15 negative controls. The ARM
   build under qemu-arm gives the same JPEGs as the host.
-- Everything runs on simulated platform services only. No camera adapter exists.
+- Everything runs on simulated platform services only. An offline EOS 30D adapter
+  (`runtime/sl_30d.c`, `docs/PLATFORM_ADAPTER_30D.md`) now implements the v0.2 table over
+  emulated display, input and memory services and explicitly disables storage, Live View,
+  RAW capture and exposure. 188 adapter checks, 12/12 adapter controls, `[HOST]` only; no
+  camera adapter has run on hardware.
 
 Details: `VERIFICATION.md`, "One portable runtime".
 

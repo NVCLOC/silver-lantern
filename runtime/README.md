@@ -1,8 +1,9 @@
 # Silver Lantern portable runtime (Platform Contract v0.2)
 
-Status: `[SRC][HOST]`, plus `[EMU]` for the ARM build run under `qemu-arm` user mode. No camera
-adapter exists, and nothing here is evidence of EOS 30D behaviour. There are no firmware changes
-and no deployment.
+Status: `[SRC][HOST]`, plus `[EMU]` for the ARM build run under `qemu-arm` user mode. An
+offline **EOS 30D adapter** (`sl_30d.c`) exists over emulated camera services; it has not run
+on a camera and nothing here is evidence of EOS 30D behaviour. There are no firmware changes
+and no deployment. The adapter is described in `docs/PLATFORM_ADAPTER_30D.md`.
 
 This is the one authoritative runtime. It replaces the earlier `alpha/` runtime and the earlier
 `runtime/` lifecycle adapter. It keeps alpha's contract table, arenas and cooperative step, and
@@ -56,6 +57,34 @@ host_alpha uses). The rendering status of each setting:
   (film stream, denoise) that are not arena-backed yet. A job logs this when they are set.
 - **Display only:** zebra.
 
+## EOS 30D adapter (offline)
+
+`sl_30d.c` is the Platform Contract v0.2 table implemented against 30D services instead of
+host stdio. It is the same adapter a camera build would link; only the service body changes.
+
+| Service | 30D adapter |
+|---|---|
+| Display | 320x240 RGB888 in, packed 4bpp out through the GUI draw context (GUI_CTX buffer, stride, lock). Bounds, stride, format and context are validated; the lock is always released. |
+| Input | MPU key messages decoded with `payload/text/sl_input.c` (hardware-tested). Logical UP/DOWN/SET only; MENU is not sent in this context (R-17). |
+| Memory | Arenas granted inside the service's static reserve; the reported budget is exactly that reserve, or 0. |
+| Storage | Disabled: every file call returns `SL_ERR_UNSUPPORTED`, no file capability bit, and the card is probed once for `has_cf` only (R-23). |
+| Disabled | Live View, full-field preview, RAW capture, exposure info, timing. |
+
+`sl_30d_emu.c` is the emulated body used by `test_30d`: packed 4bpp LCD, MPU queue, 64 KB
+reserve (the documented, unmeasured target), CF presence flag, and fault injection for draw
+context, stride, reserve size and card state. It is labelled SIMULATED and is host only.
+
+```
+make test       # test_runtime 224 + test_30d 188 checks
+make controls   # 11 runtime mutants + 12 adapter mutants
+make arm        # adapter is also cross-compiled and gated (stack <= 1 KB, contract only)
+```
+
+Evidence, per-fact sources, the disabled list and the self-review are in
+`docs/PLATFORM_ADAPTER_30D.md`. No camera claim: the packed-nibble palette mapping,
+the GUI context's callable lifetime on hardware and any on-camera RAM budget remain open
+(R-24, R-25).
+
 ## Budgets enforced
 
 - **RAM:** the platform grants arenas against `ram_budget_bytes`.
@@ -78,10 +107,10 @@ host_alpha uses). The rendering status of each setting:
 
 ## Build and run (WSL)
 
-    make test       # 224 host checks (247 with SL_TEST_CR2=<30D .CR2>); each with a control
-    make controls   # 11 mutants of the runtime must fail `test` (15 with SL_TEST_CR2)
+    make test       # 412 host checks (435 with SL_TEST_CR2=<30D .CR2>); each with a control
+    make controls   # 23 mutants (11 runtime + 12 adapter) must fail `test`
     make demo       # two sessions: dial input -> config -> storage -> restart -> identical JPEGs
-    make arm        # libslruntime.a + runtime_demo.elf (armv5te soft-float), stack and libc gates
+    make arm        # libslruntime.a + runtime_demo.elf + the adapter object; stack and libc gates
     make arm-run    # the ARM demo under qemu-arm; every JPEG must equal the host demo's
 
 `demo` and `arm-run` also take `SL_TEST_CR2`, which adds a RAW job. Private CR2 files stay

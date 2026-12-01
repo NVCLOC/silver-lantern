@@ -1018,3 +1018,53 @@ Nothing is built, so there is no build hash. Tool hashes are recorded in the com
 
 Open: B-R1, B-R2 and B-R3 (R-22). The internals of the ProductParameter property store were not
 traced.
+
+## EOS 30D platform adapter, Platform Contract v0.2 (2026-12-01): offline
+
+Method and scope: `runtime/sl_30d.c` implements the v0.2 table over five 30D services;
+`runtime/sl_30d_emu.c` provides them offline (packed 4bpp LCD, MPU key queue, 64 KB static
+reserve, CF presence). Design, per-fact sources and the disabled list:
+`docs/PLATFORM_ADAPTER_30D.md`. No camera access, no firmware change, no deployment, no
+write of any kind. Everything below is `[HOST]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The v0.2 table is implemented for the 30D over display, input, memory and logging, and is accepted by the unified runtime | `runtime/test_30d`: runtime init/step/shutdown over the adapter, GUI redraw into the emulated LCD, 100 init/shutdown cycles | `[SRC]` `[HOST]` |
+| All unsupported capabilities are explicitly off: Live View, full-field preview, preview fps, RAW capture, exposure info, timing, every file capability, native LCD format and the MENU/arrow/play/delete/shutter events | exact `SlCapabilitySet` checks; 12/12 adapter mutants rejected | `[SRC]` `[HOST]` |
+| Storage is disabled rather than faked: eight file entry points return `SL_ERR_UNSUPPORTED`, no file capability bit, `max_path_bytes = 0`, `storage_flags` = updater context only, and the card service is probed once for `has_cf` | `test_30d` storage and runtime sections; runtime develop and config-save paths make zero file or card calls | `[SRC]` `[HOST]` |
+| Memory is only what the service grants: arenas are first-fit in the reserve, released grants are reusable, unknown/double release is ignored, and shutdown refuses (`SL_ERR_BUSY`) while a grant is live | `test_30d` memory section, plus cycles; mutants "released grant stays allocated" and "live grant not counted" rejected | `[SRC]` `[HOST]` |
+| Display geometry and packing follow the verified GUI_CTX facts: 320x240, stride 320, 160 B/row, even=low / odd=high nibble, RMW, lock always released, bounds/format/stride/context rejected before writing | `test_30d` display section incl. full-frame packed golden; mutants "bounds dropped", "nibble order swapped", "context never released" rejected | `[SRC]` `[HOST]` |
+| Input reuses the hardware-tested decoder and advertises only UP/DOWN/SET; other MPU codes produce no event, and a queue overflow is deterministic | full `0xA0..0xBF` sweep; 32-detent and 48-detent cases; mutants "SET emitted as MENU" and "LEFT advertised" rejected | `[SRC]` `[HOST]` |
+
+Commands (WSL, `runtime/`):
+
+- `make test`: `test_runtime` 224 passed, 0 failed; `test_30d` 188 passed, 0 failed.
+- `make controls`: 11/11 runtime mutants and 12/12 adapter mutants rejected. With
+  `SL_TEST_CR2` set, the four RAW-path runtime mutants run too (not run here).
+- `make arm`: armv5te soft-float build succeeds, including `sl_30d.o`; stack gate OK
+  (adapter worst frame 56 B, `a_present_rect`), libc gate OK (adapter undefined symbols:
+  `memset`, `sl_input_key`).
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1
+  20231009. The whole suite was rerun from a clean export of the staged tree
+  (`git checkout-index -a --prefix=...`), with the same counts and an identical
+  `sl_30d.o` hash. Hashes from that export: `build/host/test_30d` `c14e3614...c9fe9`;
+  `build/arm/sl_30d.o` `90072beb...8c38`; sources `sl_30d.c` `0ad2e8ea...1da0`,
+  `sl_30d.h` `e40734ad...95a8`, `sl_30d_emu.c` `63f84d52...161d`, `test_30d.c`
+  `53d3ed74...e9eb`.
+
+### Self-review: 30D adapter (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Display: 30D 1.0.6 flasher `[RE]`/`[EMU]`; input: 30D hardware `[EXEC]`/`[FEAT]`; storage absence `[RE]`; no family inference. |
+| 2 | Addresses/registers traced | **Pass.** No new address; GUI_CTX fields and MPU key codes are traced in `RESEARCH.md` 4a/4f and `docs/handover/NATIVE_DISPLAY.md`. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No new performance claim; the 64 KB emulated reserve is labelled the unmeasured target, and the adapter reports 0 when no reserve exists. |
+| 5 | Reversibility / brick safety | **Pass.** Offline only; nothing written to camera, flash, NVRAM, MPU or a card. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real runtime, GUI, engine, `sl_input.c` decoder and adapter; the body is an explicitly labelled emulator, so no tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-24 (no measured camera RAM/code/stack context), R-25 (nibble-to-colour mapping and
+GUI context lifetime unproven), R-23 (no storage), R-17 (MENU code unknown).

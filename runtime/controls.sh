@@ -7,7 +7,8 @@ set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 CPP="-I. -I../engine/src -I../gui -I../payload/text"
-OBJS=$(ls build/host/*.o)
+# The adapter objects define sl_input_event too; test_runtime links the simulator's client.
+OBJS=$(ls build/host/*.o | grep -v -E '/sl_30d(_emu)?\.o$')
 n=0
 
 mutant() {   # name, file, sed expression
