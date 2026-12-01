@@ -38,10 +38,13 @@ delivered, and no failure mode is treated as "handled" without evidence.
   size is unknown, it is a whole-block erase+program with a power-loss window, and
   Canon's FIR does not rewrite `0xF8000000–0xF800FFFF` in any traced step.
   It is blocked behind M4 authorization and is not implemented.
-- **Interrupted updates are the least-understood failure class.** Canon's own
-  update erases the main firmware and the bootloader; power loss there is a brick
-  risk that this project has never tested and has no tool to repair. The MPU side
-  of the update session is inferred, not observed.
+- **Interrupted updates are the least-understood failure class.** Canon's 1.0.6
+  update erases the main firmware, the bind resource and (twice) the marker/bootflag
+  block. It never erases the bootloader and never writes the MPU (*corrected
+  2026-12-01*, `docs/FIRMWARE_RECOVERY_ASSESSMENT.md`). Power loss there is a brick
+  risk that this project has never tested and has no tool to repair. Whether the
+  bootloader re-enters update mode is unknown. The MPU side of the update session is
+  inferred, not observed.
 
 ---
 
@@ -68,8 +71,11 @@ standard vendor procedure (labelled).
 ### 3.1 Firmware update menu → official Canon FIR re-flash
 
 - **What it is.** Re-running *Firmware update* with Canon's signed `30d00106.fir`.
-  Canon's flasher erases the main firmware from `0xF8010000` (94 × 64 KB) and
-  rewrites the bootloader at `0xF87F0000` (8 × 8 KB), only if it differs.
+  Canon's flasher erases the main firmware from `0xF8010000` (94 × 64 KB) and the
+  bind resource at `0xF85F0000` (3 × 64 KB), and rewrites the block holding the
+  update marker `0xF8000000` and the bootflag twice. The bootloader rewrite
+  (`0xF87F0000`, 8 × 8 KB, only if it differs) needs a type-5 item, which 1.0.6
+  does not carry (*corrected 2026-12-01*, `FIRMWARE_RECOVERY_ASSESSMENT.md` §2).
 - **Depends on functioning main firmware?** **Partially.** The menu entry point
   lives in the main firmware (`[DRV] CheckUpdateFile` `0xFFAAB1C8`, GUI check
   `0xFF86794C`), so a body that cannot boot the main firmware cannot reach it.
@@ -78,11 +84,11 @@ standard vendor procedure (labelled).
   bootloader is not in our images).
 - **30D status.** **`[EXEC]`** — the operator re-flashed official 1.0.6 on this
   body on 2026-11-30 and it restored normal operation.
-- **Limits.** It does **not** clear the bootflag in any traced step
-  (`CF_STARTUP_LOADING.md` §2.4): no traced step covers `0xF8000000–0xF800FFFF`.
-  It also cannot repair a corrupted bootloader or a lost flash block in the first
-  64 KB. Resource/patch/MPU/EEPROM writes during an update were **not traced**,
-  so a residual "does it touch the flag region?" question remains (§8, Q9).
+- **Limits.** It does **not** clear the bootflag: the marker writes copy the flag's
+  block and program it back unchanged (`CF_STARTUP_LOADING.md` §2.4, corrected
+  2026-12-01). It cannot repair a corrupted bootloader or a lost flash block in the
+  first 64 KB. 1.0.6 has no MPU/EEPROM/patch item. The `WriteResource` target is
+  still not traced (§8, Q8).
 - **Sources.** `HARDWARE_MAP.md` §2; `CF_STARTUP_LOADING.md` §2.4; `VERIFICATION.md`
   (Camera execution).
 
@@ -235,8 +241,9 @@ standard vendor procedure (labelled).
     adjustment data at `0xF8002000` and the ROM-manager regions at
     `0xF8004000`/`0xF8008000` is unknown. If it does, an interrupted write loses
     calibration/manager data that no traced Canon update path restores.
-  - Canon's FIR erases only `0xF8010000`+ and `0xF87F0000`+, so **re-flashing
-    Canon's FIR does not clear the flag** and does not restore the first 64 KB.
+  - Canon's 1.0.6 FIR rewrites the flag's block only to set and clear the update
+    marker, copying the flag unchanged, so **re-flashing Canon's FIR does not clear
+    the flag** and does not restore the first 64 KB (corrected 2026-12-01).
 - **Sources.** `CF_STARTUP_LOADING.md` §2.2–§2.4, §3, §5; `RISK_REGISTER.md`
   R-18, R-01; `HARDWARE_MAP.md` §3.
 
@@ -258,7 +265,7 @@ Columns: **Scenario** | **Recovery mechanism** | **Depends on functioning main f
 | Bootflag set, main fw won't boot | None available in-repo | — | **No recovery defined** | — | This is the M4 blocker. Bootloader side unverified (B2). |
 | Bootflag write interrupted by power loss | None — block lost/partial | — | **Not recoverable by traced means** | `[RE]` | Erased = enabled (fails open). R-18, R-01 |
 | Board-adjustment data lost (if block shared) | None in-repo | — | **Not recoverable by traced means** | (inference) | Block size unknown; Canon FIR does not cover the region. |
-| Official Canon FIR update interrupted | Re-flash if bootloader intact | Depends on bootloader | **Never tested on 30D** | (inference) | Canon warns against it; bootloader may be corrupted. §3.6, §8 Q4 |
+| Official Canon FIR update interrupted | Re-flash from the card, if the bootloader enters update mode | No (bootloader + MPU) | **Never tested on 30D** | `[RE]` preconditions; entry inferred | 1.0.6 leaves the bootloader and the MPU intact, and the marker stays armed. The bootloader's reaction and the MPU ack are unknown. `FIRMWARE_RECOVERY_ASSESSMENT.md` §1 |
 | Wrong firmware / identity-gate failure | Nothing ran; remove battery + card | No | Confirmed | `[EXEC]` | Gate fails safe; fingerprint is the protection. M0 |
 | Fingerprint passes but addresses wrong | Diagnostic reports; battery pull | No | Mitigated by design | `[RE]` | R-02; gate is code-word based, not ModelID string. |
 
@@ -326,12 +333,16 @@ gate exist.
 
 ### 7.3 Official Canon FIR update interrupted — unknown, high severity
 
-- Canon's flasher erases the main firmware (`0xF8010000`+) and the bootloader
-  (`0xF87F0000`+). An interruption can therefore corrupt either or both.
-- The bootloader is **not** in our images, so whether a corrupted bootloader can
-  be recovered by re-flashing (i.e. whether the 30D has a ROM-resident
-  fallback/DFU path) is **unknown**. This project has no tool to reprogram a
-  dead bootloader.
+- *Corrected 2026-12-01* (`FIRMWARE_RECOVERY_ASSESSMENT.md` §2, §4): 1.0.6 erases
+  the main firmware (`0xF8010000`+), the bind resource (`0xF85F0000`+) and the
+  marker/bootflag block. It does **not** erase the bootloader (no type-5 item), so
+  an interrupted 1.0.6 update leaves the bootloader intact. The marker
+  `0xF8000000` stays `0xFFFFFFFF` until every item has been written.
+- Whether the bootloader then loads a FIR from the card (marker check, image check
+  or forced mode) is **unknown**: the bootloader is not in our images, and 1.0.6
+  does not carry one. The flasher also waits, with no timeout, for the MPU's
+  acknowledgement before it writes. This project has no tool to reprogram a dead
+  bootloader.
 - Canon's update UI warns against interruption (general knowledge; not quoted
   from a manual in this repo — labelled (inference) for the warning text).
 - **Never tested on this body.** This is the single highest-severity unknown in
@@ -357,12 +368,12 @@ feature/recovery claim; **P3** = improves confidence but not blocking.
 |---|---|---|---|---|---|
 | Q1 | P1 | What is the bootflag's erase-block size, and does it share `0xF8002000` (board adjustment) or `0xF8004000`/`0xF8008000` (ROM-manager regions)? | Bounds the blast radius of an interrupted flag write; decides whether a flag write can destroy calibration data. | Block list is run-time (`*0xE0B8`); never read. | R-18, B3 |
 | Q2 | P1 | Does CF card removal actually recover a 30D that is stuck? | Determines whether the standard ML "remove card" step can be given to an operator. | Never tested on 30D; assumed from siblings. | SKEPTIC_REVIEW_ISOLATION §7 |
-| Q3 | P1 | Is an interrupted official Canon FIR update recoverable on the 30D (bootloader integrity)? | Highest-severity brick scenario; no tool exists to repair a dead bootloader. | Never tested; bootloader not in images. | §7.3, §3.6 |
+| Q3 | P1 | Is an interrupted official Canon FIR update recoverable on the 30D? | Highest-severity brick scenario. | *Narrowed 2026-12-01:* bootloader integrity is guaranteed for 1.0.6 (no type-5 item). Open: does the bootloader act on the armed marker (B-R1), and does the MPU acknowledge (B-R2)? | `FIRMWARE_RECOVERY_ASSESSMENT.md` §6 |
 | Q4 | P1 | Does the power switch end a hosted SL session without a battery pull? | Decides whether Route A ever needs a battery pull in normal use. | Predicted by P6/P9; not recorded on hardware. | VOLATILE_COEXISTENCE §8 |
 | Q5 | P2 | Does `DisableBootDisk` actually disable autoload on the 30D? | Required for the toggle-back path (R-01). | Routine traced; effect on boot unverified. | CF_STARTUP_LOADING §4 |
 | Q6 | P2 | Do the 30D bootloader entry addresses match the sibling values (`0xFFFF8AE0`, `0xFFFF89F0`)? | Needed to verify bootflag loading and any bootflag recovery test. | Bootloader not in images. | B2, CF_STARTUP_LOADING §5 |
 | Q7 | P2 | Does the bootloader set an "update in progress" flag, and how is it cleared? | Affects whether a volatile run that jumps into Canon's boot leaves a side-effect. | Unverified caveat. | SKEPTIC_REVIEW_ISOLATION §3 |
-| Q8 | P2 | Do resource/patch/MPU/EEPROM writes during an official update touch `0xF8000000–0xF800FFFF`? | Closes the "does re-flashing clear the flag?" question (currently: no, in traced steps). | Not traced. | CF_STARTUP_LOADING §2.4 |
+| Q8 | P2 | Do resource/patch/MPU/EEPROM writes during an official update touch `0xF8000000–0xF800FFFF`? | Closes the "does re-flashing clear the flag?" question. | *Partly answered 2026-12-01:* 1.0.6 has no patch/MPU/EEPROM item; the marker writes rewrite the block but keep the flag. Open: the `WriteResource` target (B-R6). | `FIRMWARE_RECOVERY_ASSESSMENT.md` §2, §4 |
 | Q9 | P2 | Does the identity fingerprint discriminate 1.0.4/1.0.5 from 1.0.6? | A wrong-firmware run must fail safe; recovery from a misidentified body depends on it. | Verified only against extracted MAIN_FIRMWARE, not a full ROM dump. | R-02, M0 |
 | Q10 | P3 | How does the MPU behave during the update session (resume message)? | Would unlock concurrent coexistence — but it is a persistent-write risk. | MPU firmware not available; inferred only. | R-20, VOLATILE_COEXISTENCE §6 |
 | Q11 | P3 | Is the bootloader's card-bootability check present on the 30D at all? | Determines whether Route B (bootflag + AUTOEXEC.BIN) is even possible. | No AUTOEXEC/BOOTDISK/EOS_DEVELOP string in main firmware/flasher; bootloader uninspectable. | CF_STARTUP_LOADING §2.1, B2 |
@@ -385,8 +396,9 @@ Q10 (explicitly not pursued; blocked by design).
 | Official Canon 1.0.6 FIR re-flash restores normal operation | Confirmed `[EXEC]` | `VERIFICATION.md` |
 | Route A writes nothing persistent | Confirmed `[RE]`/`[HOST]` | store audit, `transition_audit.py` |
 | Canon's flasher error path has no flash write | Confirmed `[RE]` | `CFW_DISPLAY_POC.md` §1 |
-| Canon's FIR erases main fw `0xF8010000`+ and bootloader `0xF87F0000`+ | Confirmed `[RE]` | `cf_startup_check.py` F3 |
-| Canon's FIR does not cover `0xF8000000–0xF800FFFF` | Confirmed `[RE]` | `CF_STARTUP_LOADING.md` §2.4 |
+| Canon's 1.0.6 FIR erases main fw `0xF8010000`+ and bind resource `0xF85F0000`+, not the bootloader (no type-5 item) | Confirmed `[RE]` (corrected 2026-12-01) | `recovery_check.py` R3–R5, R8 |
+| Every official update rewrites the marker/bootflag block twice (flag preserved) | Confirmed `[RE]` (corrects "does not cover `0xF8000000–0xF800FFFF`") | `recovery_check.py` R1, R2 |
+| Bootloader re-enters update mode on an armed marker | **Inference** (marker design; reader not in our images) | `FIRMWARE_RECOVERY_ASSESSMENT.md` §3 |
 | `EnableBootDisk`/`DisableBootDisk` shape (copy/erase/program block) | Confirmed `[RE]` | `cf_startup_check.py` F2 |
 | Erased flash reads `0xFFFFFFFF` = enabled | Confirmed `[RE]` | `CF_STARTUP_LOADING.md` §2.2, §3 |
 | No card-autoload route in main firmware/flasher | Confirmed `[RE]` (scoped) | `cf_startup_check.py` F1, F5 |

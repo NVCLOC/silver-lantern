@@ -525,3 +525,43 @@ FIRs match. `tools/m3_checks.py`: all passed. No payload source changed, so the 
 
 Open: the hardware observation in `docs/VOLATILE_COEXISTENCE.md` §8 (power-switch exit), and
 concurrent coexistence, which is blocked (R-14, R-20).
+
+## Firmware recovery assessment (2026-12-01): offline
+
+Method and evidence: `docs/FIRMWARE_RECOVERY_ASSESSMENT.md`. Checked by `tools/recovery_check.py`
+on the decrypted `30d00106.fir` (sha256 `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`).
+
+| Claim | How verified | Tag |
+|---|---|---|
+| A valid update arms the marker `0xF8000000 := 0xFFFFFFFF` after the MPU acks `{0x61,2}` and before any item is written; it clears it to `0` only on success | R1: instruction sequence `0x806330..0x8063A4`; 2 controls | `[RE]` |
+| The marker write `0x8022A8` copies the containing block to RAM, erases it and programs it back, so the bootflag's block is rewritten twice per update | R2; control | `[RE]` |
+| Items are dispatched by type: 3 main fw, 4 resource, 5 bootloader (only if its digest differs), 8 bind resource (`0xF85F0000`, 3 × 64 KB), 9–12 intercom writers (`0xC6`/`0xC8`/`0xCB`) | R3–R5: jump table `0x804460` and handlers; 2 controls | `[RE]` |
+| The MPU-ack waits (`0x8013C8`, `0x80634C`) have no timeout | R6: `TakeSemaphore` arms no timer for 0; control | `[RE]` |
+| `30d00106.fir` carries item types 8, 3 and 4 only: no bootloader, MPU/LPU ROM, EEPROM or patch item | R8: item directory; 2 controls (retagged item) | `[RE]` |
+| The flasher holds no literal into the main firmware or the bootloader | literal-pool scan of the flasher code; the one hit, `0xFFE00000`, is a float mask | `[RE]` (not in the checker) |
+| Re-flashing 1.0.6 from the menu completes on this body | operator, 2026-11-30 (Canon's code) | `[EXEC]` |
+
+Not proven: that the bootloader loads a FIR when the marker is armed or the main image is
+invalid; that the MPU acknowledges a session the main firmware did not open; the erase-block size
+at `0xF8000000`; the `WriteResource` target. Verdict: recovery of an unbootable main firmware is
+**not established** (R-22).
+
+### Self-review: firmware recovery assessment (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used. No hardware was touched,
+nothing was deployed, no firmware was changed.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Every new fact is read from the 30D 1.0.6 flasher and item directory. The bootloader's reaction to the marker is labelled inference, as are the MPU's behaviour and the ≤ 8 KB sector argument. |
+| 2 | Addresses traced | **Pass.** R1–R8 cite each address and are re-derived by the checker. Corrections are made in `CF_STARTUP_LOADING.md` §2.4/§3, `RECOVERY.md`, `CACHE_HOOK_DESIGN.md` §5, `RESEARCH.md` §4b/§4d and R-18. |
+| 3 | No carry-over from related models | **Pass.** No sibling address or behaviour is used as evidence. The "update mode on interrupted update" behaviour is not claimed for the 30D. |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** Offline only. Every proposed next step is a read-only dump behind an M1 review. Writes, intercom probes and deliberate update interruption stay behind M4 (R-01, R-18, R-20, R-22). |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The checker runs on Canon's real image. It is static: nothing is emulated, and no hardware run is claimed beyond the operator's 2026-11-30 re-flash. |
+| 7 | Tags | **Pass.** `[RE]` for new facts. The only `[EXEC]` cited predates this work. |
+
+Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_check.py` gives
+`positive: PASS` and rejects 8/8 negative controls. `tools/cf_startup_check.py` gives
+`positive: PASS` and rejects 4/4. No payload source changed and nothing is built, so there is no
+build hash. `tools/transition_audit.py` was not re-run: none of its inputs changed.

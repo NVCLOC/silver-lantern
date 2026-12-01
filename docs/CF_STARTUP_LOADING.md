@@ -83,18 +83,23 @@ on the unknown block size. The region boundaries (8 K / 8 K / 16 K / 32 K) look 
 parameter-block layout, which would put the flag alone in an 8 KB block. That is an
 **inference, not evidence**.
 
-### 2.4 Canon's FIR does not rewrite the bootflag block `[RE]`
+### 2.4 Canon's FIR rewrites the bootflag block but preserves the flag `[RE]`
 
 Canon's flasher (F3):
-- rewrites the bootloader at `0xF87F0000` as 8 × 8 KB sectors, only if it differs from the new
-  one (`0x8029D8`);
+- can rewrite the bootloader at `0xF87F0000` as 8 × 8 KB sectors, only if it differs from the
+  new one (`0x8029D8`). *Corrected 2026-12-01:* this runs only for a type-5 FIR item, and
+  `30d00106.fir` has none, so 1.0.6 never erases the bootloader
+  (`docs/FIRMWARE_RECOVERY_ASSESSMENT.md` R3, R4, R8);
 - erases the main firmware from `0xF8010000` in 94 × 64 KB steps (`0x802C0C`).
 
-Neither range covers `0xF8000000`–`0xF800FFFF`. Resource, patch, MPU/LPU and EEPROM writes
-(`[Firmup] WriteResource/WritePatch/WriteMpuRom/WriteEepRom`) were not traced. So no traced
-step of an official update clears the flag, and the claim that "re-flashing Canon's FIR restores
-normal boot" (formerly in `CACHE_HOOK_DESIGN.md` §5 and `PHYSICAL_VALIDATION.md`) is
-**unsupported** and has been corrected there.
+*Corrected 2026-12-01:* every official update also sets the update marker `0xF8000000` to
+`0xFFFFFFFF` before writing and back to `0` after success. It does this with a block
+read-modify-write (copy, erase, program) of the block that also holds the flag `0xF8000004`
+(assessment R1, R2). The copy preserves the flag, so an official re-flash still does **not
+clear** it. But the block *is* erased and reprogrammed twice per update. 1.0.6 carries no
+MPU/LPU/EEPROM/patch item (R8). The `WriteResource` target is not traced. The claim that
+"re-flashing Canon's FIR restores normal boot" (formerly in `CACHE_HOOK_DESIGN.md` §5 and
+`PHYSICAL_VALIDATION.md`) stays **unsupported** for a set flag.
 
 ## 3. Power-loss resilience
 
@@ -103,7 +108,7 @@ normal boot" (formerly in `CACHE_HOOK_DESIGN.md` §5 and `PHYSICAL_VALIDATION.md
 | While SL runs | Nothing was written. The next power-on boots stock 1.0.6. **`[EXEC]`**: battery pulls after the diagnostic and after key-log freezes were followed by normal boot and shooting on 1.0.6 | Same for the SL code itself, provided SL writes nothing |
 | While `EnableBootDisk`/`DisableBootDisk` runs, between erase and the end of programming | n/a (never called) | The **whole block is lost or partly programmed**. Erased flash reads `0xFFFFFFFF`, which is the "enabled" value, so an interrupted *disable* fails **open** (autoload stays on). If the block shares data with §2.3 (unknown), that data is lost, and §2.4 shows no traced Canon update path that restores it. Severity: possible persistent damage that an official FIR cannot repair |
 | While the bootloader loads `AUTOEXEC.BIN` | n/a | Expected to be read-only on siblings, so a reboot retries. Unverified on 30D |
-| During an official Canon FIR update | Not our code path. Canon warns against it; the bootloader and main firmware are erased then rewritten (§2.4) | same |
+| During an official Canon FIR update | Not our code path. 1.0.6 erases and rewrites the main firmware, the bind resource and the marker/flag block (twice), never the bootloader (§2.4). Recovery of an unbootable body is unverified (`docs/FIRMWARE_RECOVERY_ASSESSMENT.md`) | same |
 
 Route A is power-loss safe by construction, because nothing it does is persistent. Route B
 carries a one-time window, at each flag change, in which power loss can leave the flash in a
