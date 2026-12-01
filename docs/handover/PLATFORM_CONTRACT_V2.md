@@ -128,12 +128,20 @@ Capability flags (proposed):
 #define SL_CAP_FRAME_ACQUIRE      0x0200u
 #define SL_CAP_RAW_CAPTURE        0x0400u
 #define SL_CAP_EXPOSURE_INFO      0x0800u
+#define SL_CAP_FILE_CREATE_EXCL   0x1000u /* v0.2.x additive: atomic create-if-absent (SL-029) */
 
 #define SL_STORAGE_UPDATER_CONTEXT      0x0001u /* current context is updater/FIR */
 #define SL_STORAGE_FS_MOUNTED           0x0002u /* mounted filesystem proven */
 #define SL_STORAGE_FIO_AVAILABLE        0x0004u /* Canon FIO/SL file wrappers proven */
-#define SL_STORAGE_WRITE_SAFE           0x0008u /* write path proven safe for SL use */
 #define SL_STORAGE_ATOMIC_RENAME        0x0010u /* atomic rename/replace proven */
+/* v0.2.x additive (SL-030): one property per bit instead of one composite "write safe" flag. */
+#define SL_STORAGE_NAMESPACE_SAFE       0x0020u /* names confined to the SL root */
+#define SL_STORAGE_CAPTURE_ARBITRATED   0x0040u /* SL quiesces on a capture signal (modelled) */
+#define SL_STORAGE_EXCLUSIVE_CREATE     0x0080u /* create-if-absent is atomic */
+#define SL_STORAGE_DURABLE_SYNC         0x0100u /* sync reaches the media */
+/* Legacy composite: the conjunction of the two properties the old bit stood for. Durability
+ * was never part of it. Producers should set the individual bits. */
+#define SL_STORAGE_WRITE_SAFE (SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED)
 
 #define SL_FMT_RGB888             0x0001u
 #define SL_FMT_YUV422             0x0002u
@@ -278,14 +286,16 @@ enum {
     SL_ERR_TIMEOUT     = -8,
     SL_ERR_BUSY        = -9,
     SL_ERR_READ_ONLY   = -10,
-    SL_ERR_EXISTS      = -11
+    SL_ERR_EXISTS      = -11,
+    SL_ERR_UNTRUSTED   = -12  /* v0.2.x: a completed operation whose result cannot be trusted */
 };
 
 typedef enum {
-    SL_FILE_READ   = 0,
-    SL_FILE_WRITE  = 1, /* create/truncate */
-    SL_FILE_APPEND = 2,
-    SL_FILE_RDWR   = 3  /* only if explicitly supported */
+    SL_FILE_READ        = 0,
+    SL_FILE_WRITE       = 1, /* create/truncate */
+    SL_FILE_APPEND      = 2,
+    SL_FILE_RDWR        = 3, /* only if explicitly supported */
+    SL_FILE_CREATE_EXCL = 4  /* v0.2.x: create-if-absent; refused without the service wrapper */
 } SlFileMode;
 
 sl_file_t  platform_file_open(const char *path, SlFileMode mode);
@@ -315,6 +325,19 @@ sl_status_t platform_file_rename(const char *old_path, const char *new_path); /*
   `SL_ERR_UNSUPPORTED` if not possible.
 - **Thread/context safety:** unless explicitly documented, file handles are not thread-safe.
   Updater guest callbacks must not perform blocking file I/O unless the platform proves it safe.
+- **Close ownership (v0.2.x, SL-031):** close releases the handle on `SL_OK`, or when the
+  platform reports it already gone (`SL_ERR_NOT_FOUND`/`SL_ERR_INVALID_ARG`). Any other failure
+  leaves the handle owned by the caller so it can be retried; a leak is bounded and visible,
+  whereas a double close of a reused platform fd could release another caller's handle.
+- **Exclusive output (v0.2.x, SL-029):** `SL_FILE_CREATE_EXCL` must be atomic in the platform.
+  A platform without an atomic create-if-absent leaves `SL_CAP_FILE_CREATE_EXCL` clear; callers
+  must refuse to create an output rather than emulate it with exists+create/truncate.
+- **Untrusted results (v0.2.x, SL-027):** `SL_ERR_UNTRUSTED` means the operation completed but
+  its result cannot be trusted (for example a write whose exclusion from a concurrent writer
+  was lost). The handle is spent; the caller must discard the output.
+- **Capability split (v0.2.x, SL-030):** namespace confinement, capture arbitration, atomic
+  create and durability are separate storage bits. `SL_STORAGE_WRITE_SAFE` is a legacy
+  conjunction of namespace confinement and capture arbitration; it is not a durability claim.
 - **Error reporting:** all failures return negative `sl_status_t`; platform also logs via
   `platform_log`/`platform_report_error` with a stable error code.
 

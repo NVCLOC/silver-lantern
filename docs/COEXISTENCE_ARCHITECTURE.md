@@ -192,6 +192,34 @@ burst.
     Canon records, queues SL's writes whole (4 KB) and drains them in order. None of that is a
     lock Canon honours. `SRec_Cf` (25) can preempt SL at any instruction, including inside one
     `FIO_WriteFile`, and the capture signal itself is an untraced integration point (R-32).
+24a. The boundary is explicit rather than assumed (SL-027). Each card call is bracketed; a capture
+    signal delivered inside the bracket cannot recall the call, so the arbiter reports it
+    (`sl_store_set_capture` returns 1), counts it (`exclusion_lost`) and marks that write handle
+    suspect. Its close is still attempted, then reports `SL_ERR_UNTRUSTED`: the bytes may have
+    interleaved with Canon's, so the runtime fails the job and removes the output. A signal
+    between calls is exact: the next entry point refuses before touching the card. The
+    unavoidable window is the few instructions around the bracket, and a camera claim would
+    still need the interlock in 26.
+24b. Ownership is retained across a refused teardown (SL-028/SL-031). A job's input and output
+    handles and its output name stay owned until the platform confirms each close and (for a
+    failed or untrusted job) the removal; `sl_rt_idle()` is false meanwhile and no new job
+    starts. A failed close keeps the handle unless the adapter reports it already gone
+    (`SL_ERR_NOT_FOUND`/`SL_ERR_INVALID_ARG`), so a service whose fd outlives an error can be
+    retried instead of leaked; a permanently refused close keeps the adapter shut down. The
+    configuration save uses the same rule: a retained slot handle keeps the runtime running
+    until the close succeeds, while a save with no handle is abandoned at shutdown (its record
+    is invalid, so the previous slot stays live).
+24c. Outputs are created with create-if-absent (`SL_FILE_CREATE_EXCL`), never by checking then
+    truncating (SL-029). The mode needs the service's atomic `create_excl`; without it the
+    platform clears `SL_CAP_FILE_CREATE_EXCL` and the runtime refuses the job. The evidenced
+    FIO shape has no such wrapper, so a camera platform must keep the bit clear until one is
+    traced — the runtime then creates no output rather than risk replacing a winner's file.
+24d. Storage capabilities are one property per bit (SL-030): namespace confinement
+    (`SL_STORAGE_NAMESPACE_SAFE`), the modelled capture quiesce
+    (`SL_STORAGE_CAPTURE_ARBITRATED`), atomic create (`SL_STORAGE_EXCLUSIVE_CREATE`) and
+    durability (`SL_STORAGE_DURABLE_SYNC`, never claimed without a sync call). The old
+    `SL_STORAGE_WRITE_SAFE` remains only as the conjunction of the first two, so no reader can
+    mistake arbitration for durability.
 25. Therefore the policy does not use the adapter: it clears every file capability and refuses
     every file entry point, so a caller that ignores the capability set still cannot reach
     Canon's card. Storage is granted only if a card-level interlock is proven and the policy's

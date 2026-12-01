@@ -49,6 +49,8 @@ typedef struct {
 typedef struct {
     sl_rt_req_t req;
     int active, out_opened, is_cr2, y, w, h;
+    int cleanup;                 /* teardown started; handles and output retained until confirmed */
+    sl_status_t result;          /* outcome being reported when teardown completes */
     sl_file_t in, out;
     sl_status_t io_err;          /* first output write error, reported by the JPEG sink */
     sl_jpeg_encoder_t *enc;
@@ -75,6 +77,10 @@ typedef struct {
     sl_status_t disp_err;
     sl_config_t cfg;
     int cfg_dirty, cfg_slot;     /* slot holding cfg on storage, -1 = none */
+    int cfg_pending;             /* a save has been started (its record is not committed) */
+    int cfg_pending_slot;
+    uint32_t cfg_pending_seq;
+    sl_file_t cfg_fd;            /* a slot handle a failed close retained, -1 = none */
     int redraw;
     sl_rt_req_t queue[SL_RT_QUEUE];
     int q_head, q_count, next_id;
@@ -97,17 +103,21 @@ sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf);
 sl_status_t sl_rt_step(sl_runtime_t *rt);
 
 /* Queue a develop job (SL-owned storage names). The input is a CR2 (needs SL_CAP_FILE_READ_AT)
- * or a P6 PPM, told apart by its first bytes. Returns the job id (> 0),
- * SL_ERR_UNSUPPORTED without read+write storage, SL_ERR_INVALID_ARG, SL_ERR_BUSY. The job's
- * outcome is last_job_id / last_job_status once it finishes. */
+ * or a P6 PPM, told apart by its first bytes. Returns the job id (> 0), SL_ERR_UNSUPPORTED
+ * without read+write storage and atomic create-if-absent (SL_CAP_FILE_CREATE_EXCL),
+ * SL_ERR_INVALID_ARG, SL_ERR_BUSY. The job's outcome is last_job_id / last_job_status once it
+ * finishes. An output is created exclusively: an existing file is never replaced. */
 int sl_rt_submit_develop(sl_runtime_t *rt, const char *in_name, const char *out_name);
 
-/* 1 when no job is running or queued. */
+/* 1 when no job is running, queued or still being torn down. A job whose handles or partial
+ * output could not be released (Canon owns the card) keeps this 0 until the cleanup succeeds. */
 int sl_rt_idle(const sl_runtime_t *rt);
 
-/* End the session: abort the running job (its partial output is removed), drop the queue,
- * save configuration if it changed, release all memory. Returns the save status (SL_OK if
- * nothing to save; SL_ERR_UNSUPPORTED without writable storage). Safe when not running. */
+/* End the session: abort the running job and finish its teardown (closing every retained
+ * handle and removing a partial output), drop the queue, save configuration if it changed,
+ * release all memory. Returns SL_OK, the save status, or SL_ERR_BUSY when teardown cannot
+ * complete yet: in that case nothing is dropped, the runtime keeps running, and the caller
+ * must retry after the card is available. Safe when not running. */
 sl_status_t sl_rt_shutdown(sl_runtime_t *rt);
 
 /* Portable arena bookkeeping over platform-granted memory. */

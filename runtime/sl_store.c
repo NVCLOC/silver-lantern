@@ -41,12 +41,34 @@ static int handle_live(const sl_store_t *s, sl_file_t fd) {
     return fd >= 0 && fd < SL_FIO_MAX_FILES && s->live[fd];
 }
 
+/* Bracket one service call. The capture check happens inside the bracket, so a signal that
+ * arrives between the check and the call is still observed (SL-027). This is as close to an
+ * interlock as SL can get without one: the remaining window is the two increments. */
+static sl_status_t card_begin(sl_store_t *s, sl_file_t fd) {
+    s->in_call++;
+    s->in_call_fd = fd;
+    s->call_raced = 0;
+    if (s->capture) {
+        s->in_call--;
+        s->in_call_fd = -1;
+        s->refused++;
+        return SL_ERR_BUSY;
+    }
+    return SL_OK;
+}
+
+static void card_end(sl_store_t *s) {
+    s->in_call--;
+    s->in_call_fd = -1;
+}
+
 sl_status_t sl_store_init(sl_store_t *s, sl_fio_t *fio) {
     if (!s || !fio) return SL_ERR_INVALID_ARG;
     if (s->running) return SL_ERR_BUSY;
     if (!fio->running) return SL_ERR_INVALID_ARG;   /* nothing to arbitrate for */
     memset(s, 0, sizeof(*s));
     s->fio = fio;
+    s->in_call_fd = -1;
     s->running = 1;
     return SL_OK;
 }
@@ -58,8 +80,11 @@ sl_status_t sl_store_drain(sl_store_t *s) {
         sl_store_chunk_t *c = &s->chunks[s->head];
         size_t put = 0;
         sl_status_t st;
-        if (s->capture) return SL_ERR_BUSY;         /* a shot started between two calls */
+        if ((st = card_begin(s, c->fd)) != SL_OK) return st;   /* a shot started between calls */
         st = sl_fio_file_write(s->fio, c->fd, c->data, c->len, &put);
+        if (s->call_raced && c->fd >= 0 && c->fd < SL_FIO_MAX_FILES && s->wronly[c->fd])
+            s->suspect[c->fd] = 1;                  /* bytes may have interleaved with Canon */
+        card_end(s);
         s->drains++;
         if (put > c->len) {                         /* a service that over-reports: no progress */
             s->drain_errors++;
@@ -94,9 +119,20 @@ static sl_status_t ready(sl_store_t *s) {
     return SL_OK;
 }
 
-void sl_store_set_capture(sl_store_t *s, int active) {
-    if (!s || !s->running) return;
+int sl_store_set_capture(sl_store_t *s, int active) {
+    int raced = 0;
+    if (!s || !s->running) return 0;
+    if (active && s->in_call) {
+        /* Delivered inside a card call: the call cannot be recalled, so record that
+         * exclusion was lost for the handle it belongs to. */
+        raced = 1;
+        s->call_raced = 1;
+        s->exclusion_lost++;
+        if (s->in_call_fd >= 0 && s->in_call_fd < SL_FIO_MAX_FILES && s->wronly[s->in_call_fd])
+            s->suspect[s->in_call_fd] = 1;
+    }
     s->capture = active ? 1 : 0;
+    return raced;
 }
 
 size_t sl_store_abandon(sl_store_t *s) {
@@ -129,6 +165,7 @@ sl_status_t sl_store_shutdown(sl_store_t *s) {
     queue_clear(s);
     memset(s->live, 0, sizeof(s->live));
     memset(s->wronly, 0, sizeof(s->wronly));
+    memset(s->suspect, 0, sizeof(s->suspect));
     s->files_live = 0;
     return SL_OK;
 }
@@ -138,24 +175,26 @@ sl_status_t sl_store_shutdown(sl_store_t *s) {
 sl_file_t sl_store_file_open(sl_store_t *s, const char *name, SlFileMode mode) {
     sl_file_t fd;
     sl_status_t st;
+    int raced;
     if (!s || !s->running) return SL_ERR_UNSUPPORTED;
     st = ready(s);
     if (st != SL_OK) return st;
-    if (s->capture) {
-        s->refused++;
-        return SL_ERR_BUSY;                         /* a handle needs the card now */
-    }
+    if ((st = card_begin(s, -1)) != SL_OK) return st;   /* a handle needs the card now */
     fd = sl_fio_file_open(s->fio, name, mode);
+    raced = s->call_raced;
+    card_end(s);
     if (fd < 0) return fd;                          /* the adapter's status, unchanged */
     if (fd >= SL_FIO_MAX_FILES) return SL_ERR_IO;   /* the adapter never does this */
     s->live[fd] = 1;
-    s->wronly[fd] = (uint8_t)(mode == SL_FILE_WRITE);
+    s->wronly[fd] = (uint8_t)(mode != SL_FILE_READ);
+    if (raced && s->wronly[fd]) s->suspect[fd] = 1; /* a shot started while it was created */
     s->files_live++;
     return fd;
 }
 
 sl_status_t sl_store_file_close(sl_store_t *s, sl_file_t fd) {
     sl_status_t st;
+    int suspect;
     if (!s || !s->running) return SL_ERR_UNSUPPORTED;
     if (s->capture) {
         s->refused++;
@@ -164,11 +203,20 @@ sl_status_t sl_store_file_close(sl_store_t *s, sl_file_t fd) {
     st = ready(s);
     if (st != SL_OK) return st;
     if (!handle_live(s, fd)) return SL_ERR_INVALID_ARG;   /* unknown, or already closed */
+    if ((st = card_begin(s, fd)) != SL_OK) return st;
     st = sl_fio_file_close(s->fio, fd);
-    /* The handle is spent either way, as in the adapter; reporting the failure is the signal. */
+    card_end(s);
+    /* Retained unless the adapter reports the handle spent (SL-031). */
+    if (st != SL_OK && st != SL_ERR_NOT_FOUND && st != SL_ERR_INVALID_ARG) {
+        s->close_retained++;
+        return st;
+    }
+    suspect = s->suspect[fd];
     s->live[fd] = 0;
     s->wronly[fd] = 0;
+    s->suspect[fd] = 0;
     s->files_live--;
+    if (suspect) return SL_ERR_UNTRUSTED;   /* closed, but the bytes may have interleaved */
     return st;
 }
 
@@ -182,11 +230,10 @@ sl_status_t sl_store_file_read(sl_store_t *s, sl_file_t fd, void *buf, size_t le
     *out_read = 0;
     st = ready(s);
     if (st != SL_OK) return st;
-    if (s->capture) {
-        s->refused++;
-        return SL_ERR_BUSY;                         /* data cannot be invented from RAM */
-    }
-    return sl_fio_file_read(s->fio, fd, buf, len, out_read);
+    if ((st = card_begin(s, fd)) != SL_OK) return st;    /* data cannot be invented from RAM */
+    st = sl_fio_file_read(s->fio, fd, buf, len, out_read);
+    card_end(s);
+    return st;
 }
 
 sl_status_t sl_store_file_write(sl_store_t *s, sl_file_t fd, const void *buf, size_t len, size_t *out_written) {
@@ -215,7 +262,11 @@ sl_status_t sl_store_file_write(sl_store_t *s, sl_file_t fd, const void *buf, si
     }
     st = ready(s);
     if (st != SL_OK) return st;                     /* an undrainable queue blocks new writes */
-    return sl_fio_file_write(s->fio, fd, buf, len, out_written);
+    if ((st = card_begin(s, fd)) != SL_OK) return st;
+    st = sl_fio_file_write(s->fio, fd, buf, len, out_written);
+    if (s->call_raced && handle_write_ok(s, fd)) s->suspect[fd] = 1;
+    card_end(s);
+    return st;
 }
 
 sl_status_t sl_store_file_read_at(sl_store_t *s, sl_file_t fd, uint64_t offset, void *buf, size_t len,
@@ -229,11 +280,10 @@ sl_status_t sl_store_file_read_at(sl_store_t *s, sl_file_t fd, uint64_t offset, 
     *out_read = 0;
     st = ready(s);
     if (st != SL_OK) return st;
-    if (s->capture) {
-        s->refused++;
-        return SL_ERR_BUSY;
-    }
-    return sl_fio_file_read_at(s->fio, fd, offset, buf, len, out_read);
+    if ((st = card_begin(s, fd)) != SL_OK) return st;
+    st = sl_fio_file_read_at(s->fio, fd, offset, buf, len, out_read);
+    card_end(s);
+    return st;
 }
 
 sl_status_t sl_store_file_sync(sl_store_t *s, sl_file_t fd) {
@@ -241,11 +291,10 @@ sl_status_t sl_store_file_sync(sl_store_t *s, sl_file_t fd) {
     if (!s || !s->running) return SL_ERR_UNSUPPORTED;
     st = ready(s);
     if (st != SL_OK) return st;
-    if (s->capture) {
-        s->refused++;
-        return SL_ERR_BUSY;
-    }
-    return sl_fio_file_sync(s->fio, fd);            /* still unsupported: no sync wrapper */
+    if ((st = card_begin(s, fd)) != SL_OK) return st;
+    st = sl_fio_file_sync(s->fio, fd);              /* still unsupported: no sync wrapper */
+    card_end(s);
+    return st;
 }
 
 sl_status_t sl_store_file_exists(sl_store_t *s, const char *name) {
@@ -253,11 +302,10 @@ sl_status_t sl_store_file_exists(sl_store_t *s, const char *name) {
     if (!s || !s->running) return SL_ERR_UNSUPPORTED;
     st = ready(s);
     if (st != SL_OK) return st;
-    if (s->capture) {
-        s->refused++;
-        return SL_ERR_BUSY;
-    }
-    return sl_fio_file_exists(s->fio, name);
+    if ((st = card_begin(s, -1)) != SL_OK) return st;
+    st = sl_fio_file_exists(s->fio, name);
+    card_end(s);
+    return st;
 }
 
 sl_status_t sl_store_file_remove(sl_store_t *s, const char *name) {
@@ -265,9 +313,8 @@ sl_status_t sl_store_file_remove(sl_store_t *s, const char *name) {
     if (!s || !s->running) return SL_ERR_UNSUPPORTED;
     st = ready(s);
     if (st != SL_OK) return st;
-    if (s->capture) {
-        s->refused++;
-        return SL_ERR_BUSY;                         /* a remove is a card write */
-    }
-    return sl_fio_file_remove(s->fio, name);
+    if ((st = card_begin(s, -1)) != SL_OK) return st;    /* a remove is a card write */
+    st = sl_fio_file_remove(s->fio, name);
+    card_end(s);
+    return st;
 }

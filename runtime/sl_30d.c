@@ -80,11 +80,18 @@ static void a_caps(void *ctx, SlCapabilitySet *out) {
     out->raw_width = 3504;
     out->raw_height = 2336;
 
-    /* Storage: the physical slot, and the filesystem only if one is really mounted. */
+    /* Storage: the physical slot, and the filesystem only if one is really mounted. The
+     * capabilities are reported one property at a time (SL-030): the SL namespace is confined
+     * to the root, capture arbitration is the arbiter's modelled quiesce (not an interlock),
+     * exclusive create needs the service's create-if-absent wrapper, and durability is never
+     * claimed because the evidenced interface has no sync. */
     out->has_cf = a->has_cf;
     if (a->has_fs) {
         out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK | SL_CAP_FILE_READ_AT;
-        out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE | SL_STORAGE_WRITE_SAFE;
+        if (a->svc.fio.create_excl) out->flags |= SL_CAP_FILE_CREATE_EXCL;
+        out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
+                             SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED;
+        if (a->svc.fio.create_excl) out->storage_flags |= SL_STORAGE_EXCLUSIVE_CREATE;
         out->max_path_bytes = SL_FIO_NAME_MAX;
     } else if (!fio_present(&a->svc.fio)) {
         out->storage_flags = SL_STORAGE_UPDATER_CONTEXT;   /* no filesystem in this context */
@@ -487,7 +494,7 @@ sl_status_t sl_30d_shutdown(sl_30d_t *a) {
     return SL_OK;
 }
 
-void sl_30d_capture_signal(sl_30d_t *a, int active) {
-    if (!a || !a->running || !a->has_fs) return;  /* nothing mounted: nothing to arbitrate */
-    sl_store_set_capture(&a->store, active);      /* O(1): a word store, no card call */
+int sl_30d_capture_signal(sl_30d_t *a, int active) {
+    if (!a || !a->running || !a->has_fs) return 0;  /* nothing mounted: nothing to arbitrate */
+    return sl_store_set_capture(&a->store, active); /* O(1): a word store, no card call */
 }

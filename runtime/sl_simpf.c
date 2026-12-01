@@ -1,9 +1,12 @@
 /* sl_simpf.c -- SIMULATED Platform Contract v0.2. See sl_simpf.h. GPLv2. */
+#define _POSIX_C_SOURCE 200809L   /* open(O_EXCL)/fdopen: host-only simulator, not the camera */
 #include "sl_simpf.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "sl_input.h"   /* payload/text: 30D MPU key decode */
 #include "sl_menu.h"    /* SL_BTN_* */
@@ -30,9 +33,14 @@ static void sim_caps(void *ctx, SlCapabilitySet *out) {
     out->display_can_present_partial = 1;
     out->has_live_view = 0;            /* the 30D has none proven; the simulator does not fake it */
     if (s->storage_dir) {
-        out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC;
+        out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_READ_AT |
+                      SL_CAP_FILE_SYNC | SL_CAP_FILE_CREATE_EXCL;
         out->has_cf = 1;
-        out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_WRITE_SAFE;
+        /* One property per bit (SL-030): the simulator confines names to its directory and can
+         * create-if-absent atomically; it has no Canon capture path to arbitrate and no proven
+         * media durability. */
+        out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_NAMESPACE_SAFE |
+                             SL_STORAGE_EXCLUSIVE_CREATE;
         out->max_path_bytes = SIM_PATH_MAX;
     }
     out->ram_budget_bytes = s->ram_budget;
@@ -138,10 +146,18 @@ static sl_file_t sim_open(void *ctx, const char *name, SlFileMode mode) {
     int fd;
     s->file_calls++;
     if (!s->storage_dir) return SL_ERR_UNSUPPORTED;
-    if (mode != SL_FILE_READ && mode != SL_FILE_WRITE) return SL_ERR_UNSUPPORTED;
+    if (mode != SL_FILE_READ && mode != SL_FILE_WRITE && mode != SL_FILE_CREATE_EXCL)
+        return SL_ERR_UNSUPPORTED;
     if (!sim_path(s, name, path)) return SL_ERR_INVALID_ARG;
     for (fd = 0; fd < SIM_MAX_FILES && s->files[fd]; fd++) {}
     if (fd == SIM_MAX_FILES) return SL_ERR_BUSY;
+    if (mode == SL_FILE_CREATE_EXCL) {
+        int osfd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);   /* atomic create-if-absent */
+        if (osfd < 0) return SL_ERR_EXISTS;
+        s->files[fd] = fdopen(osfd, "wb");
+        if (!s->files[fd]) { close(osfd); remove(path); return SL_ERR_IO; }
+        return fd;
+    }
     s->files[fd] = fopen(path, mode == SL_FILE_READ ? "rb" : "wb");
     if (!s->files[fd]) return mode == SL_FILE_READ ? SL_ERR_NOT_FOUND : SL_ERR_IO;
     return fd;

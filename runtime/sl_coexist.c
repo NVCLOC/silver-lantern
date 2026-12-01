@@ -20,9 +20,14 @@ static void fw_caps(void *c, SlCapabilitySet *o) {
      * policy reports no file API at all (R-29). The sequential/updater context has none either
      * (R-23). */
     o->flags &= ~(SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK |
-                  SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC);
+                  SL_CAP_FILE_READ_AT | SL_CAP_FILE_SYNC | SL_CAP_FILE_CREATE_EXCL);
+    /* One bit per property (SL-030): none of namespace confinement, capture arbitration,
+     * exclusive create or durability is proven alongside Canon's capture path, so every
+     * storage property is withheld rather than a composite "write safe" flag. */
     o->storage_flags &= ~(SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
-                          SL_STORAGE_WRITE_SAFE | SL_STORAGE_ATOMIC_RENAME);
+                          SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED |
+                          SL_STORAGE_EXCLUSIVE_CREATE | SL_STORAGE_DURABLE_SYNC |
+                          SL_STORAGE_ATOMIC_RENAME);
     o->max_path_bytes = 0;
 }
 static sl_status_t fw_arena_init(void *c, SlArena *a, size_t n, SlAllocClass k) { return BASE(c)->arena_init(BASE(c)->ctx, a, n, k); }

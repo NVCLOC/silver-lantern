@@ -178,7 +178,14 @@ exists (R-29), not because the adapter could not serve it.
   concurrent coexistence policy R-29), the runtime makes no file calls. Configuration falls back
   to defaults, and save and jobs return `SL_ERR_UNSUPPORTED`. With a mounted filesystem, config,
   profiles, outputs and RAW reads go through `sl_fio` in 4 KB-bounded calls, with `sl_store`
-  quiescing the card and queueing SL's writes while Canon records.
+  quiescing the card and queueing SL's writes while Canon records. An output is created with
+  atomic create-if-absent (`SL_FILE_CREATE_EXCL`), so a file another writer just made is never
+  truncated; a platform without that service (clear `SL_CAP_FILE_CREATE_EXCL`) refuses the job
+  instead. A job's handles and partial output stay owned across a refused teardown
+  (`sl_rt_idle` is false until the close/removal succeeds), and a failed close keeps the handle
+  unless the adapter reports it spent. A capture signal delivered inside a card call cannot be
+  obeyed: the arbiter reports it and the written output is closed as `SL_ERR_UNTRUSTED`, so it
+  is removed instead of being claimed as clean.
 
 ## Build and run (WSL)
 

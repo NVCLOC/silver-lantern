@@ -38,7 +38,10 @@ enum {
     SL_ERR_TIMEOUT     = -8,
     SL_ERR_BUSY        = -9,
     SL_ERR_READ_ONLY   = -10,
-    SL_ERR_EXISTS      = -11
+    SL_ERR_EXISTS      = -11,
+    /* A completed operation whose result cannot be trusted: the arbiter closed a write handle
+     * whose bytes may have interleaved with a concurrent writer (SL-027). The handle is spent. */
+    SL_ERR_UNTRUSTED   = -12
 };
 
 /* v0.2 S4.2 capability flags. Unknown or absent means unavailable. */
@@ -54,12 +57,27 @@ enum {
 #define SL_CAP_FRAME_ACQUIRE 0x0200u
 #define SL_CAP_RAW_CAPTURE   0x0400u
 #define SL_CAP_EXPOSURE_INFO 0x0800u
+/* Additive, capability-gated extension of v0.2 (SL-029): create-if-absent is atomic in the
+ * platform's file service. A platform without it reports the bit clear and the runtime refuses
+ * to create an output rather than checking existence and then truncating a winner's file. */
+#define SL_CAP_FILE_CREATE_EXCL 0x1000u
 
 #define SL_STORAGE_UPDATER_CONTEXT 0x0001u
 #define SL_STORAGE_FS_MOUNTED      0x0002u
 #define SL_STORAGE_FIO_AVAILABLE   0x0004u
-#define SL_STORAGE_WRITE_SAFE      0x0008u
-#define SL_STORAGE_ATOMIC_RENAME   0x0010u
+/* Names are confined to the SL root: no traversal, no drive or directory syntax (SL-030). */
+#define SL_STORAGE_NAMESPACE_SAFE     0x0020u
+/* SL quiesces its own file calls on a capture signal. Modelled, not an interlock with Canon. */
+#define SL_STORAGE_CAPTURE_ARBITRATED 0x0040u
+/* Create-if-absent is atomic in the service (needs SL_CAP_FILE_CREATE_EXCL). */
+#define SL_STORAGE_EXCLUSIVE_CREATE   0x0080u
+/* A sync call reaches the media; clear when the interface has no sync (unproven durability). */
+#define SL_STORAGE_DURABLE_SYNC       0x0100u
+#define SL_STORAGE_ATOMIC_RENAME      0x0010u
+/* Legacy composite (SL-030): "proven safe to write" used to hide namespace protection,
+ * concurrency arbitration and durability in one bit. Kept as the conjunction of the two
+ * properties the old bit actually stood for; durability was never part of it. */
+#define SL_STORAGE_WRITE_SAFE (SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED)
 
 #define SL_FMT_RGB888     0x0001u
 #define SL_FMT_YUV422     0x0002u
@@ -127,7 +145,11 @@ typedef struct {
 } SlArena;
 
 typedef int32_t sl_file_t;           /* < 0 = invalid / error status */
-typedef enum { SL_FILE_READ = 0, SL_FILE_WRITE = 1, SL_FILE_APPEND = 2, SL_FILE_RDWR = 3 } SlFileMode;
+/* SL_FILE_WRITE creates or truncates (used for the alternate configuration slot).
+ * SL_FILE_CREATE_EXCL creates only if absent and is refused when the platform has no
+ * exclusive-create service (SL_CAP_FILE_CREATE_EXCL clear), never emulated by exists+create. */
+typedef enum { SL_FILE_READ = 0, SL_FILE_WRITE = 1, SL_FILE_APPEND = 2, SL_FILE_RDWR = 3,
+               SL_FILE_CREATE_EXCL = 4 } SlFileMode;
 
 /* A platform. Every pointer is required; a service the platform lacks is reported through
  * the capability set and its functions return SL_ERR_UNSUPPORTED. */

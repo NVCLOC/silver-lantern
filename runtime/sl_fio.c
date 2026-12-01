@@ -106,9 +106,15 @@ sl_file_t sl_fio_file_open(sl_fio_t *f, const char *name, SlFileMode mode) {
         f->unsupported++;                       /* not evidenced and not needed by the runtime */
         return SL_ERR_UNSUPPORTED;
     }
-    if (mode != SL_FILE_READ && mode != SL_FILE_WRITE) {
+    if (mode != SL_FILE_READ && mode != SL_FILE_WRITE && mode != SL_FILE_CREATE_EXCL) {
         f->rejects++;
         return SL_ERR_INVALID_ARG;
+    }
+    if (mode == SL_FILE_CREATE_EXCL && !f->svc.create_excl) {
+        /* Never emulate create-if-absent with exists+create (SL-029): the winner's file would
+         * be truncated. The platform reports the capability clear instead. */
+        f->unsupported++;
+        return SL_ERR_UNSUPPORTED;
     }
     if (!build_path(f, name, path)) {
         f->rejects++;
@@ -121,19 +127,28 @@ sl_file_t sl_fio_file_open(sl_fio_t *f, const char *name, SlFileMode mode) {
         f->rejects++;                           /* a handle budget, not a service error */
         return SL_ERR_BUSY;
     }
-    st = mode == SL_FILE_READ ? f->svc.open(f->svc.ctx, path, &sfd)
-                              : f->svc.create(f->svc.ctx, path, &sfd);
-    if (mode == SL_FILE_READ) f->opens++; else f->creates++;
+    if (mode == SL_FILE_READ) st = f->svc.open(f->svc.ctx, path, &sfd);
+    else if (mode == SL_FILE_CREATE_EXCL) st = f->svc.create_excl(f->svc.ctx, path, &sfd);
+    else st = f->svc.create(f->svc.ctx, path, &sfd);
+    if (mode == SL_FILE_READ) f->opens++;
+    else if (mode == SL_FILE_CREATE_EXCL) { f->creates++; f->excl_creates++; }
+    else f->creates++;
     if (st != SL_OK) return service_status(st);
     if (sfd < 0) {                              /* a service that reports no error but no fd */
         f->io_errors++;
         return SL_ERR_IO;
     }
     f->slots[slot].live = 1;
-    f->slots[slot].wronly = mode == SL_FILE_WRITE;
+    f->slots[slot].wronly = mode != SL_FILE_READ;
     f->slots[slot].sfd = sfd;
     f->files_live++;
     return slot;
+}
+
+/* A handle is spent when the service closes it or says it no longer exists. Any other failure
+ * leaves the service state unknown, so SL keeps ownership and the caller may retry (SL-031). */
+static int close_status_spent(sl_status_t st) {
+    return st == SL_OK || st == SL_ERR_NOT_FOUND || st == SL_ERR_INVALID_ARG;
 }
 
 sl_status_t sl_fio_file_close(sl_fio_t *f, sl_file_t fd) {
@@ -147,14 +162,17 @@ sl_status_t sl_fio_file_close(sl_fio_t *f, sl_file_t fd) {
         return SL_ERR_INVALID_ARG;
     }
     sfd = s->sfd;
-    /* Release SL ownership even when the service close fails: the handle is spent either
-     * way, and reporting the failure is the caller's only signal. */
+    st = f->svc.close(f->svc.ctx, sfd);
+    f->closes++;
+    if (!close_status_spent(st)) {
+        f->io_errors++;
+        f->close_retained++;
+        return service_status(st);              /* retained: the slot and sfd stay owned */
+    }
+    if (st != SL_OK) f->io_errors++;            /* the service reports the fd already gone */
     s->live = 0;
     s->sfd = -1;
     f->files_live--;
-    st = f->svc.close(f->svc.ctx, sfd);
-    f->closes++;
-    if (st != SL_OK) f->io_errors++;
     return service_status(st);
 }
 
