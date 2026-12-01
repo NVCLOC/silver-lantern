@@ -14,6 +14,7 @@ Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 | 206-entry event-procedure table incl. sensor AFE/CMOS/TG + EnableBootDisk | `tools/fw_analyze.py` BL-xref of `RegisterEventProcedure @0xFFB1195C` | `firmware/stubs/eos30d_106.eventprocs.txt` |
 | Sensor/capture handlers are real code (not dangling labels) | first-word entry check — valid `STMFD` frame, APCS `mov ip,sp`+`STMFD`, or bare-leaf `STR lr,[sp,#-4]!`/reg-setup (leaf procs/thunks skip `STMFD`) | run log, `HARDWARE_MAP.md` §4 note |
 | No card-autoload route in `MAIN_FIRMWARE`/flasher; bootflag set = whole-block copy, erase, program; Canon FIR erases only `0xF8010000`+ (main) and `0xF87F0000`+ (bootloader); board adj `0xF8002000` and ROM-manager regions in the first 64 KB | `tools/cf_startup_check.py` F1–F5: PASS; 4/4 negative controls rejected (2026-11-30) | `docs/CF_STARTUP_LOADING.md` |
+| No mounted filesystem in the updater: the flasher installs only the tty driver, adds only `/null` and `/tyCo/0`, and has no catFs/ATA/FSU code and no CF controller constant. Main-firmware `FIO_*` = VxWorks open/read/lseek/close/stat over catFs `A:`, and its globals overlap the flasher `.bss` | `tools/cf_readonly_check.py` C1–C7: PASS; 6/6 negative controls rejected, each tripping only its own check (2026-12-01) | `docs/CF_READONLY_ACCESS.md` |
 | ModelID/version strings are **not** in the loaded ROM; identity gate fingerprints code words | `0xFF810000`=`0xE3A00002` (reset stub); `0x80000234` word-aligned hits = 0 | Skeptic M0 below; `payload/src/stubs_30d_106.h` |
 
 ## Documentation `[DOC]`
@@ -485,3 +486,27 @@ FIRs match. `tools/m3_checks.py`: all passed. No payload source changed, so the 
 
 Open: the hardware observation in `docs/VOLATILE_COEXISTENCE.md` §8 (power-switch exit), and
 concurrent coexistence, which is blocked (R-14, R-20).
+
+### Self-review: CF read-only access investigation (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used. No camera access, no
+card or flash writes, no firmware change, nothing deployed.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every fact is read from the 30D 1.0.6 main firmware and flasher. The CF controller block comes from the ROM's own ATA driver. |
+| 2 | Addresses traced | **Pass.** `docs/CF_READONLY_ACCESS.md` cites each address, and `RESEARCH.md` §4b' records the trace. The checker re-derives C1–C7. |
+| 3 | No carry-over from related models | **Pass.** No sibling address is used. VxWorks ioLib semantics (`FIOSEEK`=7, `FIOWHERE`=8, `FIONREAD`=1) are read from the 30D `lseek` body, not assumed. |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** Offline only. Nothing is proposed for hardware. The SL-owned reader (B2) is named as needing M1 review. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The checker runs on the real Canon images. The negative result is structural (no driver, device or controller code), so it needs no execution. No `[EXEC]` claim is made. |
+| 7 | Tags | **Pass.** `[RE]` only. |
+
+Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): inputs `item1_MAIN_FIRMWARE.bin`
+SHA-256 `0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3` and `flasher.bin`
+SHA-256 `71c4b3ad013e7b9f4180995fcfd0c62f48cb3701dae556e94277636fb6a51eb3`.
+`python3 -I tools/cf_readonly_check.py <dir>` gives `positive: PASS`, 6/6 negative controls
+rejected, exit 0. `tools/cf_startup_check.py` is unchanged. Nothing is built, so there is no
+build hash.
+
+Open: R-22 (blockers B1, B2, B4 and B5 in `docs/CF_READONLY_ACCESS.md` §5).

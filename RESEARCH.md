@@ -123,6 +123,25 @@ official FIR does not clear the flag in any traced step. The first 64 KB of flas
 board adjustment data (`0xF8002000`) and ROM-manager regions (`0xF8004000`, `0xF8008000`).
 Working route: the Firmware-update menu each session (nothing persistent).
 
+## 4b'. CF read-only file access, normal firmware vs updater `[RE]`
+
+Reviewed 2026-12-01 (`docs/CF_READONLY_ACCESS.md`, checked by `tools/cf_readonly_check.py`).
+
+**Main firmware:** `FIO_OpenFile 0xFFAAEBA4` calls `open(path, flags, 0644)`, `FIO_ReadFile 0xFFAAEBDC`
+calls `read`, `0xFFAAEBE8` calls `lseek 0xFFB46B90` (`FIOSEEK`/`FIOWHERE`), `FIO_CloseFile 0xFFAAEC00`
+calls `close`, and `FIO_GetFileSize 0xFFAAEC18` calls `stat`. All are VxWorks 5.5.1 ioLib. Under
+them is device `"%c:"` = `A:` on Canon's catFs FAT driver. `catFsInit 0xFFAD2B84` calls
+`iosDrvInstall`, and `catFsDevCreate 0xFFAD2DCC` calls `iosDevAdd`. Below that are a cacheLRU6
+block cache and the ATA driver on CF controller `0xC0608040/44/48` with windows
+`0xC0600000/2000/4000/6000`. The FSU card manager mounts the card.
+
+**Flasher:** it links the same ioLib (open `0x8EEECC`, read `0x8EEA44`, lseek `0x8EE900`, close
+`0x8EEB38`), but `iosDrvInstall 0x8EE260` has one caller (ttyDrv) and `iosDevAdd 0x8EE0A4` has two
+(`/null`, `/tyCo/0`). No catFs/ATA/FSU code and no CF controller constant appear. So there is
+no FS in the updater. The ROM FS globals (`0xD240`, `0xD2FC`, …) lie in the flasher `.bss`
+`0x5570..0x15510`, so the ROM path cannot be borrowed. The bootloader's own CF reader is
+undumped.
+
 ## 4c. Coexistence with Canon photography after a FIR launch `[RE]` `[EMU]`
 
 Reviewed 2026-11-30 (`docs/VOLATILE_COEXISTENCE.md`, checked by `tools/transition_audit.py`).

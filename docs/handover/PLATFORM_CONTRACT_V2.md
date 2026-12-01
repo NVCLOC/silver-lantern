@@ -159,8 +159,8 @@ Capability flags (proposed):
 | 320x240 LCD present path in updater context | **Unverified (camera)** for this contract; separate hosted UI experiments exist | `docs/SL_TEXT.md`, `docs/CFW_DISPLAY_POC.md` show hosted LCD experiments; not yet wrapped as v0.2 `platform_display_present`. |
 | Live View / full-field continuous preview | **Unverified (camera)**; contract must report unavailable until proven | `PLATFORM_CONTRACT.md` v0.1, `PROJECT_STATE.md`. |
 | CF physical slot | **[DOC]** present on EOS 30D | `HARDWARE_MAP.md`, `CF_STORAGE.md`. |
-| Mounted filesystem/FIO usable by SL in updater/FIR context | **Unavailable / forbidden assumption** | `CF_STORAGE.md`: runtime tests observed no FIO/capture files; interrupted Opus investigation reported no mounted filesystem (reported, not committed artifact). Flasher string presence is not mount proof. |
-| Canon FIO wrappers in main firmware | **[RE]** addresses documented; **Unverified (camera)** for updater context use | `CF_STORAGE.md`, `rom30d.h`; context validity unproven. |
+| Mounted filesystem/FIO usable by SL in updater/FIR context | **Unavailable, `[RE]`** | `docs/CF_READONLY_ACCESS.md` (checked by `tools/cf_readonly_check.py`): the flasher installs only the tty driver and has no FS or CF driver code, so no `A:` device exists. Runtime tests also saw no FIO/capture files. |
+| Canon FIO wrappers in main firmware | **[RE]** open/read/seek(lseek)/close/size; **unusable** from updater context | `docs/CF_READONLY_ACCESS.md` §2; the ROM FS globals overlap the flasher `.bss`. |
 | General-purpose heap for large SL buffers | **Unverified (camera)** | `PLATFORM_RESOURCE_BUDGET.md`: 8 KB image reserve hard; 64 KB future heap target TBD, unmeasured. |
 
 ## 5. Memory budgets and allocation ownership
@@ -243,12 +243,12 @@ size_t platform_free_ram(void); /* advisory; not a guarantee of contiguous alloc
 
 ### 6.1 Context constraint
 
-**Do not assume updater-context filesystem access exists.** `docs/handover/CF_STORAGE.md`
-records that updater/FIR runtime tests saw no FIO/capture files, and an interrupted Opus
-investigation reported no mounted filesystem in the updater. The flasher contains
-`A:/log%03d.log` strings, so string presence is not proof of a mounted, usable filesystem.
-Until a specific file mechanism is reproduced and recorded with `[RE]`/`[EXEC]` evidence,
-all file APIs in updater context are **Unverified (camera)** and capability-gated.
+**Updater-context filesystem access does not exist (`[RE]`).** `docs/CF_READONLY_ACCESS.md`
+shows that the flasher installs no filesystem driver, adds no `A:` device and contains no CF
+controller code. Its `A:/log%03d.log` string is dead DbgMgr library code. Updater runtime tests
+also saw no FIO/capture files. In updater context every `SL_CAP_FILE_*` bit stays clear and
+`SL_STORAGE_FS_MOUNTED`/`SL_STORAGE_FIO_AVAILABLE` are never set. A future SL-owned CF reader
+would be a new, separately verified mechanism (blocker B2 there).
 
 ### 6.2 v0.1 gap
 
@@ -646,8 +646,9 @@ sl_status_t sl_config_apply(const SlConfig *c, sl_simulator_t *sim, sl_preview_o
 
 1. **File access shape:** choose `seek/tell/size` vs `read_at` vs both; require at least
    `read_at` for bounded CR2 access.
-2. **Updater storage proof:** reproduce and record the "no mounted filesystem in updater"
-   finding as `[RE]`/`[EXEC]` artifact before any updater file I/O design is relied on.
+2. **Updater storage proof:** done as `[RE]` (`docs/CF_READONLY_ACCESS.md`,
+   `tools/cf_readonly_check.py`): no mounted filesystem in the updater. Open: a storage-capable
+   SL context (blockers B1, B2, B4 there).
 3. **Camera RAM guarantee:** replace the 64 KB TBD target with a measured, context-specific,
    reproducible budget before camera RAW/JPEG claims.
 4. **Display native format:** confirm EOS 30D LCD present format/stride/addressing through a

@@ -12,7 +12,7 @@ Review existing CF access research and document the differences between Canon's 
 
 - **Normal photography / main firmware** has CF/FAT storage services. The 30D main firmware contains Canon FIO wrappers and `A:/` paths for data files such as `A:/MCTEST.BIN`, logs, TOF state, and debug image dumps (`[RE]`, `docs/CF_STARTUP_LOADING.md`, `HARDWARE_MAP.md`).
 - **Updater/FIR flasher context** is a different VxWorks environment loaded by the bootloader at `0x800000` for the Firmware-update session. Existing evidence shows it is not the same as normal shooting storage: warm-restart/runtime tests reported `FIO never available` / no capture files written (`[EXEC]` operator reports, `docs/RUNTIME_FAILURE_DIAGNOSIS.md`, `docs/VOLATILE_COEXISTENCE.md`), and the flasher's card-facing behavior is not established as a mounted, general-purpose filesystem for SL payload use.
-- **Interrupted Opus investigation (reported):** no mounted filesystem was found in the updater. This is recorded here as a reported investigation finding from the task context; it is not backed by a standalone committed artifact in this repo. It is consistent with the observed absence of working FIO/capture-file writes in updater-session runtime tests, but it should be treated as a lead to confirm, not as `[EXEC]`/`[RE]` proof on its own.
+- **Interrupted Opus investigation: completed 2026-12-01, now `[RE]`.** `docs/CF_READONLY_ACCESS.md`, checked by `tools/cf_readonly_check.py` (6/6 negative controls), shows that the flasher links VxWorks ioLib but installs only the tty driver. It adds only `/null` and `/tyCo/0`, contains none of the ROM's catFs/cacheLRU6/ATA/FSU code, and never names the CF controller block. No `A:` device exists in the updater, so there is no mounted filesystem there. The ROM's `FIO_*` path cannot be borrowed either, because its RAM globals overlap the flasher's `.bss`.
 - **Current supported alternative:** use the Firmware-update menu FIR launch (route A) for volatile SL sessions, with Canon's flasher kept as session owner. Do not assume file I/O from the flasher/updater context. For persistent data, use only mechanisms that have been separately verified on hardware; none are established here for updater-time CF writes.
 
 ## Verified evidence
@@ -55,6 +55,12 @@ Review existing CF access research and document the differences between Canon's 
 | Suitable SL use | Target for eventual coexistence, but no concurrent path exists. | Suitable for volatile, guest-in-flasher UI/input experiments; not a proven storage-capable runtime for arbitrary file operations. |
 
 ## Interrupted Opus investigation (reported)
+
+> **Resolved 2026-12-01.** Confirmed as `[RE]` in `docs/CF_READONLY_ACCESS.md`. Questions 1–4
+> and 7 below are answered there: 1, no volume is mounted; 2, the log path is dead DbgMgr code;
+> 3, the ROM FIO path cannot be called from the flasher; 4, no CF driver exists in the flasher,
+> and an SL-owned reader would be new code (blocker B2). The text below is kept as the
+> original record.
 
 The task context reports: **"The interrupted Opus investigation found no mounted filesystem in the updater."**
 
