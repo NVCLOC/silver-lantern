@@ -82,18 +82,21 @@ engine ARM cross-compile OK; `cf_startup_check` PASS 4/4, `cf_readonly_check` PA
 negative controls rejected, `test_sl_input_fir` 17/17 rejected. No camera access, no deploy.
 Prior volatile-coexistence/platform state remains as below.
 
-**2026-12-01, embedded alpha integration build `[SRC]` `[HOST]` `[EMU]`, offline executable
+**2026-12-01, reconciled ARM alpha executable `[SRC]` `[HOST]` `[EMU]`, offline executable
 only:** the portable runtime, the EOS 30D v0.2 adapter, the portable GUI, the hardware-tested
-MPU key decoder and the emulated service body now link as one acceptance target
-(`runtime/alpha_integration.c`; `make -C runtime alpha`, `alpha-arm`, `alpha-symbols`).
-`tools/alpha_integration.py` runs eight gates: provenance; a 20-module inventory; a 35-file
-photography freeze; the seven-entry service boundary (emulated body only, camera body absent,
-15/15 contract entries set); a persistence-free source scan; the host target (48 checks); the
-armv5te target under qemu-arm (48 checks); and the symbol surface (fully resolved, contract/
-libc only). Result: PASS, 48/48 on both architectures. Photography is frozen
-(`docs/PHOTOGRAPHY_FREEZE.sha256`). The target contains no FIR, bootflag, flash or card write
-path and is not an installer. No camera claim. Details: `docs/ALPHA_INTEGRATION.md`,
-`VERIFICATION.md`.
+MPU key decoder, the emulated service body and the simulated storage platform link as one
+executable (`arm_alpha/`; `python3 tools/arm_alpha_build.py`). Two parallel alpha builds — a
+standalone ARM executable and a separate `runtime/` integration target — were reconciled into
+this single authoritative target: its acceptance gates (contract, input, fail-closed, cycles)
+now run inside the same image, and its dependency gates moved into the one driver. The
+driver builds twice with an identical SHA-256, gates the ELF, budgets, stack, memory split and
+dependencies, runs the image twice under qemu-arm with identical transcripts and artifacts,
+and requires the host build to produce byte-identical artifacts. Result: PASS, 66/66 checks on
+host and armv5te, 10/10 negative controls rejected. The size report separates emulated
+platform memory (334,792 B, simulator state) from portable runtime memory (5,132 B) instead of
+reporting one inflated total. Photography is frozen (`docs/PHOTOGRAPHY_FREEZE.sha256`). The
+target contains no FIR, bootflag, flash or card write path and is not an installer. No camera
+claim. Details: `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`, `VERIFICATION.md`.
 
 **2026-11-30, volatile coexistence: cause of the failed runtime transitions established `[RE]`
 `[EMU]`.** A firmware update is an MPU-supervised session: the menu sends `{0x61,0}`, the main CPU
@@ -201,9 +204,10 @@ exposure, and low-light remain the primary objectives.
 - [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started
       inside the MPU's open update session (`docs/VOLATILE_COEXISTENCE.md` §3). No warm restart
       or other handover is to be re-run: Canon defines no session resume (R-14, R-20).
-- [x] Establish the offline embedded alpha integration target and gate runner
-      (`runtime/Makefile` `alpha`/`alpha-arm`/`alpha-symbols`, `tools/alpha_integration.py`,
-      `docs/ALPHA_INTEGRATION.md`); photography frozen.
+- [x] Establish one authoritative offline alpha executable and its gate driver
+      (`arm_alpha/`, `tools/arm_alpha_build.py`, `docs/ARM_ALPHA.md`,
+      `docs/ALPHA_INTEGRATION.md`); the two earlier alpha builds are reconciled into it and
+      the duplicate `runtime/` target is removed; photography frozen.
 - [ ] Replace the emulated 30D service body with a camera-side implementation and measure the
       on-camera RAM/code/stack context. Blocked by a loader context and M4 (R-24).
 - [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record

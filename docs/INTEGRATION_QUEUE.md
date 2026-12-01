@@ -17,8 +17,9 @@ Cross-thread coordination. Changes to the shared contract require review by both
 - [ ] Both: review platform contract v0.1; bump version on breaking changes.
 
 ## Completed (M3)
-- [x] Platform: offline embedded alpha integration target + acceptance checklist
-      (`docs/ALPHA_INTEGRATION.md`, `tools/alpha_integration.py`); photography frozen.
+- [x] Platform: one authoritative offline ARM alpha executable + acceptance checklist
+      (`arm_alpha/`, `docs/ARM_ALPHA.md`, `docs/ALPHA_INTEGRATION.md`,
+      `tools/arm_alpha_build.py`); the two earlier alpha builds reconciled; photography frozen.
 - [x] Runtime failure diagnosis: `docs/RUNTIME_FAILURE_DIAGNOSIS.md`.
 - [x] Evidence matrix (8+1 candidate causes ranked).
 - [x] Memory reconciliation: VxWorks pool ≈1.39 MB.

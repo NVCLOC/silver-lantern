@@ -1,27 +1,41 @@
 {
-  "schema": "silver-lantern.arm-alpha-budgets.v1",
+  "schema": "silver-lantern.arm-alpha-budgets.v2",
   "product": "silver-lantern",
   "target": "armv5te-soft-float (offline emulation image, not firmware)",
   "measured_at": "2026-12-01",
   "basis": [
-    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals.",
-    "Ceilings are regression gates with about 10% headroom over the figures measured when the alpha executable was introduced. They are not a hardware claim and not a camera fit budget.",
-    "bss is dominated by the two emulated devices the alpha must carry: the 38,400 B packed 4bpp LCD, the 65,536 B adapter reserve and the 230,400 B simulated RGB LCD = 334,336 B.",
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals. They are ceilings on one image, not a camera fit budget.",
+    "The same report attributes every loadable byte to a group: the portable runtime (runtime, adapter, MPU decoder, GUI, engine), the emulated platform (sl_simpf.c, sl_30d_emu.c and the device state they drive), the application harness, and the C library. Bytes no symbol covers are reported unattributed; the groups plus that residual equal the section totals.",
+    "bss is dominated by emulated platform state the alpha must carry: the 38,400 B packed 4bpp LCD, the 65,536 B adapter reserve and the 230,400 B simulated RGB LCD = 334,336 B. Those bytes are simulator state and never ship; they must not be read as a runtime requirement.",
+    "Ceilings are regression gates with about 10% headroom over the figures measured when the reconciled alpha executable was introduced.",
     "The camera-side image reserve from docs/PLATFORM_RESOURCE_BUDGET.md (8 KiB code+data+bss) is reported for comparison only. This executable is explicitly not sized for it and is not deployable."
   ],
   "limits": {
-    "text_bytes": 180224,
+    "text_bytes": 196608,
     "data_bytes": 4096,
     "bss_bytes": 360448,
-    "static_total_bytes": 540672,
+    "static_total_bytes": 557056,
     "stack_frame_bytes": 1024,
     "undefined_symbols": 0,
-    "dynamic_relocations": 0
+    "dynamic_relocations": 0,
+    "unattributed_memory_bytes": 512
   },
   "reference": {
     "camera_image_reserve_bytes": 8192,
     "adapter_reserve_bytes": 65536,
     "lcd_framebuffer_bytes": 38400,
     "simulated_framebuffer_bytes": 230400
+  },
+  "report": {
+    "groups": [
+      "portable-runtime",
+      "emulated-platform",
+      "application-harness",
+      "c-library"
+    ],
+    "unattributed": "linker output no symbol covers (alignment, veneers, merged read-only data)",
+    "device_symbols": ["g_emu", "g_sim"],
+    "device_symbols_group": "emulated-platform",
+    "source_lists": "arm_alpha/Makefile PORTABLE, EMULATED, APP"
   }
 }

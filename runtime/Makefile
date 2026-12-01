@@ -10,10 +10,7 @@
 #                  (emulation, not camera evidence)
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
-#   make alpha     OFFLINE embedded alpha integration target: runtime + 30D adapter +
-#                  GUI + MPU input over the emulated service body; prints one line per gate
-#   make alpha-arm the same target built armv5te and run under qemu-arm
-#   make alpha-symbols  symbol gate: linked ELF fully resolved, core objects contract/libc only
+#   (The offline alpha executable is a separate target: see arm_alpha/ and tools/arm_alpha_build.py.)
 
 ENGINE := ../engine/src
 GUI    := ../gui
@@ -62,15 +59,8 @@ $(HOST)/runtime_demo: runtime_demo.c $(H_OBJ)
 $(HOST)/test_30d: test_30d.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $^ -lm
 
-# Offline embedded alpha integration target. Same link set as test_30d, with the
-# acceptance harness instead of the unit tests. No firmware, bootflag or flash path.
-$(HOST)/alpha_integration: alpha_integration.c $(H_ADAPTER) $(H_PORTABLE) $(HOST)/sl_input.o
-	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(filter %.c %.o,$^) -lm
-
-alpha-host: $(HOST)/alpha_integration
-	./$(HOST)/alpha_integration
-
-alpha: alpha-host
+# Offline embedded alpha integration target lives in arm_alpha/ (one authoritative build);
+# runtime/Makefile keeps the unit tests and the ARM demo that share these objects.
 
 $(HOST) $(ARM):
 	mkdir -p $@
@@ -103,7 +93,6 @@ A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
 
 $(H_OBJ) $(A_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h
 $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(ARM)/sl_30d.o: sl_30d.h sl_30d_emu.h
-$(HOST)/alpha_integration $(ARM)/alpha_integration.elf: sl_contract.h sl_runtime.h sl_30d.h sl_30d_emu.h
 
 $(ARM)/%.o: %.c | $(ARM)
 	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -113,16 +102,6 @@ $(ARM)/libslruntime.a: $(A_OBJ)
 
 $(ARM)/runtime_demo.elf: runtime_demo.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(ARM)/libslruntime.a
 	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) --specs=rdimon.specs -Wl,--gc-sections -o $@ $^ -lm
-
-# The offline alpha integration target, armv5te. sl_30d_emu.c is the labelled SIMULATED
-# service body; it uses semihosting stdio only. No camera or persistent interface is used.
-$(ARM)/alpha_integration.elf: alpha_integration.c $(ARM)/sl_30d.o $(ARM)/sl_30d_emu.o $(ARM)/sl_input.o $(ARM)/libslruntime.a
-	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) --specs=rdimon.specs -Wl,--gc-sections -o $@ $(filter %.c %.o %.a,$^) -lm
-
-alpha-arm: $(ARM)/alpha_integration.elf
-	qemu-arm -cpu arm926 $(ARM)/alpha_integration.elf
-	@sha256sum $(ARM)/alpha_integration.elf
-	@$(CROSS)size $(ARM)/alpha_integration.elf | tail -1 | awk '{ print "alpha_integration.elf text", $$1, "data", $$2, "bss", $$3 }'
 
 # Stack gate: fails when any function on the runtime's paths (runtime, CR2 source, GUI, film,
 # JPEG, config, RAW decode) uses more than STACK_LIMIT bytes in one frame. sl_gui_render_ppm
@@ -144,26 +123,9 @@ arm: $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf $(ARM)/sl_30d.o
 	@sha256sum $(ARM)/libslruntime.a $(ARM)/runtime_demo.elf
 	@$(CROSS)gcc --version | head -1
 
-# Alpha symbol gate. The linked target must be fully resolved (no undefined symbols), and
-# the core runtime/adapter/GUI objects must reference only the contract and the allowlisted
-# libc helpers. The image must contain no process-spawn or persistence symbol: the offline
-# target has no installer, no shell and no rename/remove path. (The rdimon semihosting
-# library itself carries generic _read/_write/f* plumbing; SL code never references it, and
-# the core gate below checks that.)
-alpha-symbols: $(ARM)/alpha_integration.elf
-	@undef=$$($(CROSS)nm -u $(ARM)/alpha_integration.elf | sed -E 's/^[[:space:]]*U[[:space:]]+//' | grep -v '^$$' | sort -u); \
-	  if [ -n "$$undef" ]; then echo "alpha symbol gate FAILED (linked ELF undefined): $$undef"; exit 1; fi; \
-	  echo "alpha symbol gate OK: linked ELF has no undefined symbols"
-	@forbidden=$$($(CROSS)nm $(ARM)/alpha_integration.elf | grep -E ' (T|t|U|u|W|w) (system|popen|execv|execve|execl|execle|execlp|rename|remove|unlink|symlink|truncate|chmod|mount)$$' || true); \
-	  if [ -n "$$forbidden" ]; then echo "alpha symbol gate FAILED (process/persistence symbol in image): $$forbidden"; exit 1; fi; \
-	  echo "alpha symbol gate OK: no process-spawn or persistence symbol in the offline image"
-	@bad=$$($(CROSS)nm -u $(ARM)/sl_runtime.o $(ARM)/sl_coexist.o $(ARM)/sl_cr2src.o $(ARM)/sl_gui_model.o $(ARM)/sl_30d.o \
-	  | awk 'NF==2 {print $$2}' | sort -u | grep -vE '$(LIBC_OK)' || true); \
-	  if [ -n "$$bad" ]; then echo "alpha symbol gate FAILED (unexpected core undefined): $$bad"; exit 1; fi; \
-	  echo "alpha symbol gate OK: core objects use the contract and allowlisted libc only"
-	@host_only=$$($(CROSS)nm $(ARM)/alpha_integration.elf | grep -E ' (T|t) (sl_gui_render_ppm)$$' || true); \
-	  if [ -n "$$host_only" ]; then echo "alpha symbol gate FAILED (host-only helper linked): $$host_only"; exit 1; fi; \
-	  echo "alpha symbol gate OK: host-only PPM screenshot helper is not in the image"
+# The offline alpha symbol gates (linked-ELF resolution, forbidden process/persistence
+# symbols, contract-only core objects, absent host-only helper) live in the one authoritative
+# driver, tools/arm_alpha_build.py.
 
 $(ARM)/test_coexist.elf: test_coexist.c $(ARM)/sl_simpf.o $(ARM)/sl_input.o $(ARM)/libslruntime.a
 	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) --specs=rdimon.specs -Wl,--gc-sections -o $@ $^ -lm
@@ -183,5 +145,4 @@ arm-run: $(ARM)/runtime_demo.elf demo
 clean:
 	rm -rf build
 
-.PHONY: all test controls demo arm arm-run coexist coexist-arm-run clean \
-        alpha-host alpha alpha-arm alpha-symbols
+.PHONY: all test controls demo arm arm-run coexist coexist-arm-run clean

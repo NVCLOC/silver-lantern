@@ -6,7 +6,7 @@
 #   make host       the same sources for the host, for byte-for-byte comparison
 #   make run-arm    run the ARM ELF under qemu-arm user mode
 #   make check      build both, run both, compare every produced artifact
-#   make gate       size, relocation and stack gates on the ARM ELF
+#   make gate       ELF, relocation, stack and memory-attribution gates on the ARM ELF
 #   make controls   negative controls: each gate must reject its mutant
 #   make clean
 
@@ -24,13 +24,20 @@ INPUT   := ../payload/text
 CPPFLAGS := -I. -I$(RUNTIME) -I$(GUI) -I$(ENGINE) -I../engine -I$(INPUT)
 vpath %.c . $(RUNTIME) $(GUI) $(ENGINE) $(INPUT)
 
-# Runtime + GUI + engine code the runtime links, both platform implementations, and this app.
-SRC := sl_alpha.c \
-       sl_runtime.c sl_cr2src.c sl_simpf.c sl_30d.c sl_30d_emu.c \
-       sl_input.c \
-       sl_gui_model.c sl_gui_render.c \
-       jpeg.c film.c color.c grain.c profile_io.c config.c raw_dev.c \
-       cr2_decode.c cr2_meta.c lj92.c image.c
+# The link set, grouped by what the code is.  tools/arm_alpha_build.py parses these three
+# lists to attribute every linked byte, so the size report can separate the memory the
+# emulated platform carries from the memory the portable runtime needs.  Adding a source
+# file means adding it to exactly one list.
+#   PORTABLE  camera-side code: runtime, 30D adapter, MPU key decoder, GUI, engine
+#   EMULATED  the SIMULATED platform bodies: emulated 30D services and simulated storage
+#   APP       this executable's harness (stdio artifacts and acceptance gates)
+PORTABLE := sl_runtime.c sl_cr2src.c sl_30d.c sl_input.c \
+            sl_gui_model.c sl_gui_render.c \
+            jpeg.c film.c color.c grain.c profile_io.c config.c raw_dev.c \
+            cr2_decode.c cr2_meta.c lj92.c image.c
+EMULATED := sl_simpf.c sl_30d_emu.c
+APP      := sl_alpha.c
+SRC      := $(APP) $(PORTABLE) $(EMULATED)
 
 OBJ      := $(addprefix $(BUILD)/,$(SRC:.c=.o))
 HOST_OBJ := $(addprefix $(HOSTBUILD)/,$(SRC:.c=.o))

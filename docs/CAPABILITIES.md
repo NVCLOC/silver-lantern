@@ -36,7 +36,7 @@ These features are built and smoke-tested in the host release pipeline.
 | RAW decode/development host path (where tested) | Working host (scoped) | `[HOST]` engine tests; fixture-dependent tests marked/handled by suite | Genuine Canon CR2 fixture validation is environment-dependent; no private fixtures are packaged. |
 | JPEG encoder host path | Working host | `[HOST]` `test_jpeg_stream`, `test_film_jpeg` | Baseline 4:2:0 JPEG encode/decode checks on host. |
 | Official V3 branding assets | Working host/package asset | `[DOC]`/asset inclusion | V3 Shutter Lantern mark included under `assets/branding/`; not a camera UI feature claim. |
-| Offline embedded alpha integration target | Working host + emulated target | `[SRC]` `[HOST]` `[EMU]` `tools/alpha_integration.py` | Links the portable runtime, 30D adapter, GUI and MPU decoder over the **emulated** service body; eight gates, 48 checks on host and `armv5te`/qemu-arm. Photography frozen. Not a firmware installer. |
+| Offline ARM alpha executable | Working host + emulated target | `[SRC]` `[HOST]` `[EMU]` `tools/arm_alpha_build.py` | One authoritative target linking the portable runtime, 30D adapter, GUI, MPU decoder, simulated platform and **emulated** service body. 66 checks on host and `armv5te`/qemu-arm, 10/10 negative controls, reproducible double build, memory split (portable runtime vs emulated platform). Photography frozen. Not a firmware installer. |
 
 ## Unverified / not claimed for camera
 

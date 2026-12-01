@@ -1,12 +1,12 @@
 # Photography State — Silver Lantern (Thread B)
 
-> **FEATURE FREEZE (2026-12-01).** Photography is frozen for the embedded alpha integration
-> build. No new photography feature, profile, calibration or rendering path is part of this
-> alpha. The frozen surface is recorded in `docs/PHOTOGRAPHY_FREEZE.sha256` (35 files) and
-> enforced by gate A3 in `tools/alpha_integration.py`; it covers the film/color/grain/
+> **FEATURE FREEZE (2026-12-01).** Photography is frozen for the offline ARM alpha build. No
+> new photography feature, profile, calibration or rendering path is part of this alpha. The
+> frozen surface is recorded in `docs/PHOTOGRAPHY_FREEZE.sha256` (35 files) and enforced by the
+> photography-freeze gate in `tools/arm_alpha_build.py`; it covers the film/color/grain/
 > profile/RAW/JPEG/image/CR2 sources, their headers, `runtime/sl_cr2src.[ch]` and all 13
 > `.film` profiles. A photography change must be an explicit re-freeze with a recorded
-> rationale (see `docs/ALPHA_INTEGRATION.md` §6). The alpha does not exercise photography:
+> rationale (see `docs/ALPHA_INTEGRATION.md` §3). The alpha does not exercise photography:
 > with no storage capability, develop jobs are refused. Existing host results below remain
 > the evidence baseline; they are not advanced by the alpha build.
 

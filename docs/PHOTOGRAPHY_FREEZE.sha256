@@ -1,6 +1,6 @@
-# Photography feature freeze -- offline embedded alpha.
-# Verify with: python3 tools/alpha_integration.py
-# Re-record only with: python3 tools/alpha_integration.py --refreeze
+# Photography feature freeze -- offline alpha.
+# Verify with: python3 tools/arm_alpha_build.py
+# Re-record only with: python3 tools/arm_alpha_build.py --refreeze-photography
 
 cbc2b6b7c4e1c07d9c1dd77f733762c1a726af806efcd02f4ef14cc7b254496a  engine/profiles/cinestill800t.film
 48a9d306fe3a3ed269cd032d038b7644c1469c1cede96bae1090d461fdeb2b8c  engine/profiles/delta3200.film

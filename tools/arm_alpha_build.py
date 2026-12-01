@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Build, gate and package the Silver Lantern alpha executable for offline emulation.
 
-This is the release driver for `arm_alpha/`.  It builds the armv5te soft-float ELF twice
-and requires the two images to be byte-identical, checks the static-link, initialisation,
-relocation, ABI, stack and code/data/BSS budgets, runs the image under qemu-arm user mode,
-compares every produced artifact with the same sources built for the host, and stages a
-release directory with MANIFEST.json, SHA256SUMS, BUILD_INFO.json, BUDGETS.json and
-EMU_RUN.json.
+This is the release driver for `arm_alpha/`, the single authoritative alpha target: one
+armv5te soft-float ELF that links the portable runtime, the portable GUI, the EOS 30D
+platform adapter over its emulated services, the simulated storage platform and the MPU key
+decoder.  It builds the image twice and requires the two images to be byte-identical,
+checks the static link, initialisation, relocation, ABI, stack and code/data/BSS budgets,
+separates the memory the emulated platform carries from the memory the portable runtime
+needs, verifies the dependency surface (module inventory, service boundary, photography
+freeze, persistence-free camera sources, contract-only core objects), runs the image under
+qemu-arm user mode, compares every produced artifact with the same sources built for the
+host, and stages a release directory with MANIFEST.json, SHA256SUMS, BUILD_INFO.json,
+BUDGETS.json and EMU_RUN.json.
 
 Run from the repository root through WSL/Linux:
 
     python3 tools/arm_alpha_build.py
     python3 tools/arm_alpha_build.py --gate-only --build-dir build
     python3 tools/arm_alpha_build.py --controls
+    python3 tools/arm_alpha_build.py --refreeze-photography
 
 Nothing here is a firmware image: the output is an ordinary ARM ELF executed by qemu-arm
 user mode (newlib rdimon semihosting).  No Canon firmware or private RAW fixture is used.
@@ -54,6 +60,7 @@ INPUT_GLOBS = [
     "arm_alpha/sl_alpha.c",
     "arm_alpha/Makefile",
     "arm_alpha/budgets.json",
+    "docs/PHOTOGRAPHY_FREEZE.sha256",
     "runtime/*.h",
     "runtime/sl_runtime.c",
     "runtime/sl_cr2src.c",
@@ -73,6 +80,60 @@ INPUT_GLOBS = [
 ]
 ARTIFACTS = ["ALPHA_CHART.JPG", "ALPHA_30D_LCD.PPM", "ALPHA_SIMULATED_LCD.PPM"]
 DOCS = ["LICENSE", "THIRD_PARTY_LICENSES.md", "VERSION"]
+
+# The dependency surface.  Every linked translation unit must belong to exactly one group
+# (the lists live in arm_alpha/Makefile); the grouped objects are what the size report and
+# the inventory gate work from.
+GROUP_VARS = (("PORTABLE", "portable-runtime"), ("EMULATED", "emulated-platform"),
+              ("APP", "application-harness"))
+# Device state the harness declares statically.  It is emulated platform memory, not
+# runtime memory, even though the storage lives in the harness object.
+DEVICE_SYMBOLS = ("g_emu", "g_sim")
+
+# Photography feature freeze: film/colour/grain/JPEG/RAW and the CR2 source.  Changing any
+# of these is a feature change and needs an explicit re-freeze plus a recorded rationale.
+FROZEN = [
+    "engine/src/color.c", "engine/src/color.h",
+    "engine/src/cr2_decode.c", "engine/src/cr2_decode.h",
+    "engine/src/cr2_meta.c", "engine/src/cr2_meta.h",
+    "engine/src/film.c", "engine/src/film.h",
+    "engine/src/grain.c", "engine/src/grain.h",
+    "engine/src/image.c", "engine/src/image.h",
+    "engine/src/jpeg.c", "engine/src/jpeg.h",
+    "engine/src/lj92.c", "engine/src/lj92.h",
+    "engine/src/profile_io.c", "engine/src/profile_io.h",
+    "engine/src/raw_dev.c", "engine/src/raw_dev.h",
+    "runtime/sl_cr2src.c", "runtime/sl_cr2src.h",
+] + [p.relative_to(REPO).as_posix() for p in sorted((REPO / "engine" / "profiles").glob("*.film"))]
+FREEZE_FILE = REPO / "docs" / "PHOTOGRAPHY_FREEZE.sha256"
+
+# Camera-facing sources: they may not reach flash, a bootflag, or a file API.  The alpha
+# harness (arm_alpha/sl_alpha.c) is deliberately excluded: it writes PPM/JPEG artifacts with
+# stdio, which is how the emulated run is observed, and the linked-image symbol gate still
+# forbids process and persistence symbols there.
+CAMERA_FACING = [
+    "runtime/sl_runtime.c", "runtime/sl_coexist.c", "runtime/sl_cr2src.c",
+    "runtime/sl_30d.c", "runtime/sl_30d_emu.c",
+    "gui/sl_gui_model.c", "payload/text/sl_input.c",
+]
+FORBIDDEN_PERSISTENCE = [
+    "0xF8000004", "0xFF800000", "EnableBootDisk", "DisableBootDisk",
+    "fopen(", "fwrite(", "system(", "rename(", "remove(",
+]
+# Core objects (runtime, CR2 source, adapter, GUI model, key decoder) may reference the
+# contract and these libc helpers only: no file I/O, no allocator, no process call.
+CORE_OBJECTS = ("sl_runtime.o", "sl_cr2src.o", "sl_30d.o", "sl_gui_model.o", "sl_input.o")
+LIBC_ALLOWED = re.compile(
+    r"^(sl_|memcpy$|memmove$|memset$|memcmp$|strlen$|strcmp$|strncpy$|strchr$|"
+    r"v?snprintf$|__aeabi_)")
+# Installer and flash-adjacent calls that must not be reachable in the image at all.
+# remove/rename are deliberately not here: the SIMULATED storage platform implements its
+# contract file_remove with host remove(), and the JPEG file developer (unreachable, host
+# only) uses rename(); the core-object gate below is what forbids them in camera-side code.
+FORBIDDEN_SYMBOL_RE = re.compile(
+    r"^(system|popen|execv|execve|execl|execle|execlp|mount|chmod|truncate|symlink|unlink)$")
+DOC_INVENTORY = REPO / "docs" / "ALPHA_INTEGRATION.md"
+UNATTRIBUTED_MEMORY_LIMIT = 256
 
 
 class Failure(RuntimeError):
@@ -178,6 +239,216 @@ def source_digest(files: list[Path]) -> str:
 
 
 # --------------------------------------------------------------------------------------
+# dependency surface (supplied by the Makefile, the headers and the committed freeze)
+# --------------------------------------------------------------------------------------
+
+def make_var(text: str, name: str) -> list[str]:
+    """Read one (possibly backslash-continued) assignment out of a Makefile."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(rf"^{re.escape(name)}\s*:?=\s*(.*)$", line)
+        if not m:
+            continue
+        parts = [m.group(1)]
+        j = i
+        while parts[-1].rstrip().endswith("\\"):
+            parts[-1] = parts[-1].rstrip()[:-1]
+            j += 1
+            parts.append(lines[j])
+        return [tok for part in parts for tok in part.split()]
+    raise Failure(f"Makefile variable {name} not found")
+
+
+def link_groups() -> dict[str, str]:
+    """Map each linked object name to its group, from arm_alpha/Makefile.
+
+    The Makefile is the single source of truth: the report and the inventory gate both
+    read these lists, so a source added to the build but not classified is a gate failure
+    rather than a silent hole in the size report.
+    """
+    text = (ARM_DIR / "Makefile").read_text(encoding="utf-8")
+    mapping: dict[str, str] = {}
+    for var, group in GROUP_VARS:
+        for src in make_var(text, var):
+            obj = Path(src).with_suffix(".o").name
+            if obj in mapping:
+                raise Failure(f"{obj} listed in more than one build group")
+            mapping[obj] = group
+    if not mapping:
+        raise Failure("arm_alpha/Makefile lists no sources")
+    return mapping
+
+
+def source_for(obj: str) -> Path | None:
+    """Resolve a linked object back to its project source file."""
+    stem = obj[:-2] + ".c"
+    for base in (ARM_DIR, REPO / "runtime", REPO / "gui", REPO / "engine" / "src",
+                 REPO / "payload" / "text"):
+        p = base / stem
+        if p.is_file():
+            return p
+    return None
+
+
+def hash_lines() -> list[tuple[str, str]]:
+    """(LF-normalized hash, repo-relative path) for every frozen source."""
+    out = []
+    for rel in sorted(set(FROZEN)):
+        p = REPO / rel
+        if not p.is_file():
+            raise Failure(f"photography freeze: missing frozen file {rel}")
+        out.append((normalized_sha256(p), rel))
+    return out
+
+
+def parse_freeze(path: Path) -> dict[str, str]:
+    recorded: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            raise Failure(f"malformed freeze line: {line!r}")
+        recorded[parts[1].strip()] = parts[0]
+    return recorded
+
+
+def check_freeze(path: Path | None = None,
+                 recorded_override: dict[str, str] | None = None) -> tuple[bool, str]:
+    path = path or FREEZE_FILE
+    if not path.is_file():
+        return False, f"freeze manifest missing: {path.relative_to(REPO)}"
+    recorded = recorded_override if recorded_override is not None else parse_freeze(path)
+    actual = dict((rel, h) for h, rel in hash_lines())
+    changed = sorted(k for k in actual if k in recorded and actual[k] != recorded[k])
+    missing = sorted(set(actual) - set(recorded))
+    extra = sorted(set(recorded) - set(actual))
+    if changed or missing or extra:
+        detail = []
+        if changed:
+            detail.append("changed: " + ", ".join(changed))
+        if missing:
+            detail.append("not recorded: " + ", ".join(missing))
+        if extra:
+            detail.append("stale: " + ", ".join(extra))
+        return False, "photography freeze drift (" + "; ".join(detail) + ")"
+    return True, f"{len(actual)} frozen photography files match their recorded hashes"
+
+
+def write_freeze(path: Path | None = None) -> None:
+    path = path or FREEZE_FILE
+    lines = ["# Photography feature freeze -- offline alpha.",
+             "# Verify with: python3 tools/arm_alpha_build.py",
+             "# Re-record only with: python3 tools/arm_alpha_build.py --refreeze-photography",
+             ""]
+    lines += [f"{h}  {rel}" for h, rel in hash_lines()]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"  freeze recorded: {len(lines) - 4} files -> {path.relative_to(REPO)}")
+
+
+def typedef_fields(header: Path, typedef: str) -> list[str]:
+    text = header.read_text(encoding="utf-8")
+    m = re.search(r"typedef struct \{(.*?)\}\s*" + re.escape(typedef) + r"\s*;", text, re.S)
+    if not m:
+        raise Failure(f"{typedef} not found in {header}")
+    return re.findall(r"\(\*\s*(\w+)\s*\)", m.group(1))
+
+
+def check_services(emu_text: str | None = None,
+                   adapter_text: str | None = None) -> tuple[bool, str, dict]:
+    """One emulated service body, all services assigned, every contract entry set."""
+    svc_fields = typedef_fields(REPO / "runtime" / "sl_30d.h", "sl_30d_services_t")
+    contract_fields = typedef_fields(REPO / "runtime" / "sl_contract.h", "sl_platform_t")
+    emu = emu_text if emu_text is not None else \
+        (REPO / "runtime" / "sl_30d_emu.c").read_text(encoding="utf-8")
+    no_impl = [f for f in svc_fields if not re.search(rf"\bs\.{re.escape(f)}\s*=", emu)]
+    if no_impl:
+        return False, "emulated body misses services: " + ", ".join(no_impl), {}
+    others = []
+    for p in sorted((REPO / "runtime").glob("*.c")):
+        if p.name == "sl_30d_emu.c" or p.name.startswith("test_"):
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        assigned = [f for f in svc_fields if re.search(rf"\.\s*{re.escape(f)}\s*=", text)]
+        if len(assigned) >= 5:
+            others.append(p.name)
+    if others:
+        return False, "unexpected service body(s): " + ", ".join(others), {}
+    adapter = adapter_text if adapter_text is not None else \
+        (REPO / "runtime" / "sl_30d.c").read_text(encoding="utf-8")
+    missing = [f for f in contract_fields if not re.search(rf"\bp\.{re.escape(f)}\s*=", adapter)]
+    if missing:
+        return False, "adapter table misses contract entries: " + ", ".join(missing), {}
+    detail = {"contract_entries": len(contract_fields), "service_entries": len(svc_fields),
+              "emulated_body": len(svc_fields), "camera_body": 0}
+    return (True,
+            f"{len(svc_fields)}/{len(svc_fields)} services implemented by the emulated body; "
+            f"camera body absent; {len(contract_fields)}/{len(contract_fields)} contract "
+            f"entries assigned", detail)
+
+
+def check_persistence(sources: list[str] | None = None,
+                      extra: dict[str, str] | None = None) -> tuple[bool, str]:
+    """No flash/bootflag/file/process token in a camera-facing source."""
+    sources = sources if sources is not None else CAMERA_FACING
+    hits = []
+    for rel in sources:
+        if extra and rel in extra:
+            text = extra[rel]
+        else:
+            p = REPO / rel
+            if not p.is_file():
+                return False, f"camera-facing source missing: {rel}"
+            text = p.read_text(encoding="utf-8", errors="replace")
+        for token in FORBIDDEN_PERSISTENCE:
+            pat = re.escape(token)
+            if token.endswith("("):
+                pat = r"(?<![A-Za-z0-9_])" + pat
+            if re.search(pat, text):
+                hits.append(f"{rel}:{token}")
+    if hits:
+        return False, "persistence/file token in camera-facing code: " + ", ".join(hits)
+    return True, f"{len(sources)} camera-facing sources carry no flash/bootflag/file call"
+
+
+def check_inventory(groups: dict[str, str] | None = None,
+                    doc: Path | None = None) -> tuple[bool, str, list[dict]]:
+    """Every linked source exists, is classified, and is documented."""
+    groups = groups or link_groups()
+    doc = doc or DOC_INVENTORY
+    text = doc.read_text(encoding="utf-8") if doc.is_file() else ""
+    if not text:
+        return False, f"inventory document missing: {doc.relative_to(REPO)}", []
+    rows = []
+    undocumented = []
+    missing = []
+    for obj, group in sorted(groups.items()):
+        src = source_for(obj)
+        if src is None:
+            missing.append(obj)
+            continue
+        if src.name not in text:
+            undocumented.append(src.name)
+        rows.append({"object": obj, "group": group,
+                     "path": src.relative_to(REPO).as_posix(),
+                     "sha256": normalized_sha256(src)})
+    if missing:
+        return False, "linked sources not found: " + ", ".join(missing), rows
+    if undocumented:
+        return False, "linked modules not documented: " + ", ".join(sorted(undocumented)), rows
+    return True, f"{len(rows)} linked modules exist, are classified and are documented", rows
+
+
+def check_core_dependencies(symbols: list[str]) -> tuple[bool, str]:
+    """Runtime/CR2/adapter objects may reference the contract and allowlisted libc only."""
+    bad = sorted({s for s in symbols if not LIBC_ALLOWED.match(s)})
+    if bad:
+        return False, "unexpected core dependency: " + ", ".join(bad)
+    return True, "core objects reference the contract and allowlisted libc helpers only"
+
+
+
+# --------------------------------------------------------------------------------------
 # ELF facts and gates
 # --------------------------------------------------------------------------------------
 
@@ -204,9 +475,41 @@ class Elf:
         for line in read([READELF, "-S", "-W", self.path]).splitlines():
             m = pat.match(line)
             if m:
-                _, name, kind, addr, off, size, flags = m.groups()
-                out.append({"name": name, "type": kind, "addr": int(addr, 16),
-                            "off": int(off, 16), "size": int(size, 16), "flags": flags})
+                idx, name, kind, addr, off, size, flags = m.groups()
+                out.append({"index": int(idx), "name": name, "type": kind,
+                            "addr": int(addr, 16), "off": int(off, 16),
+                            "size": int(size, 16), "flags": flags})
+        return out
+
+    def section_class(self, ndx: str):
+        """'text', 'data', 'bss' or None for a symbol's section index."""
+        try:
+            i = int(ndx, 0)
+        except ValueError:
+            return None
+        for s in self.sections:
+            if s["index"] == i:
+                if "A" not in s["flags"]:
+                    return None
+                if "W" in s["flags"]:
+                    return "bss" if s["type"] == "NOBITS" else "data"
+                return "text"
+        return None
+
+    def sized_symbols(self):
+        """All defined FUNC/OBJECT symbols that live in a loadable section."""
+        pat = re.compile(r"^\s*\d+:\s+([0-9a-fA-F]+)\s+(\S+)\s+(FUNC|OBJECT)\s+\S+\s+\S+\s+(\S+)\s+(.*)$")
+        out = []
+        for line in read([READELF, "-s", "-W", self.path]).splitlines():
+            m = pat.match(line)
+            if not m:
+                continue
+            value, size, kind, ndx, name = m.groups()
+            cls = self.section_class(ndx)
+            if cls is None:
+                continue
+            out.append({"name": name.strip(), "size": int(size, 0), "kind": kind,
+                        "section_class": cls})
         return out
 
     def _symbols(self):
@@ -279,6 +582,14 @@ def static_gates(elf: Elf, gate: Gate):
     gate.check(len(handlers) == 3,
                "both platform input clients linked under distinct names",
                ", ".join(handlers))
+    names = set(elf.symbols)
+    names.update(u.split()[-1] for u in elf.undefined if u.split())
+    forbidden = sorted(n for n in names if FORBIDDEN_SYMBOL_RE.match(n))
+    gate.check(not forbidden,
+               "no process-spawn or persistence symbol in the image",
+               ", ".join(forbidden))
+    gate.check("sl_gui_render_ppm" not in elf.symbols,
+               "host-only PPM screenshot helper is not linked")
 
 
 def budget_gates(elf: Elf, limits: dict, gate: Gate, limits_override=None):
@@ -323,6 +634,169 @@ def stack_gate(build_dir: Path, elf: Elf, limits: dict, gate: Gate, limit_overri
                f"max frame {worst[0]} B ({worst[2]}) <= {limit} B",
                f"{len(linked)} linked functions with a .su frame")
     return worst
+
+
+# --------------------------------------------------------------------------------------
+# memory attribution
+# --------------------------------------------------------------------------------------
+
+def object_symbols(build_dir: Path, obj: str) -> set[str]:
+    """Symbol names defined by one project object (used to attribute ELF symbols)."""
+    path = build_dir / obj
+    if not path.is_file():
+        return set()
+    out = set()
+    for line in read([NM, "--defined-only", "-S", "-P", path]).splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1].lower() in ("t", "d", "b", "r", "w", "v", "n"):
+            out.add(parts[0])
+    return out
+
+
+def memory_attribution(elf: Elf, build_dir: Path, groups: dict[str, str],
+                       device_symbols=DEVICE_SYMBOLS) -> dict:
+    """Attribute every loadable ELF byte to a code group, by linked symbol.
+
+    Each symbol's size is taken from the linked image (not from the object file), so linker
+    merging and --gc-sections are reflected.  A symbol is charged to the group of the object
+    that defines it; the statically declared emulated devices are charged to the emulated
+    platform even though the harness hosts their storage.  Bytes no symbol covers (alignment,
+    veneers, linker-merged read-only data) are reported as unattributed, and the groups plus
+    that residual equal the section totals exactly.
+    """
+    totals = {"text": 0, "data": 0, "bss": 0}
+    for s in elf.sections:
+        cls = elf.section_class(str(s["index"]))
+        if cls:
+            totals[cls] += s["size"]
+
+    defined: dict[str, set[str]] = {}
+    for obj in sorted(set(groups) | {o.name for o in build_dir.glob("*.o")}):
+        defined[obj] = object_symbols(build_dir, obj)
+
+    dev = set(device_symbols)
+    per_group = {g: {"text_bytes": 0, "data_bytes": 0, "bss_bytes": 0}
+                 for g in ("portable-runtime", "emulated-platform",
+                           "application-harness", "c-library")}
+    unattributed_symbols: list[str] = []
+    ambiguous: list[str] = []
+
+    def charge(group, cls, size):
+        per_group[group][f"{cls}_bytes"] += size
+
+    for sym in elf.sized_symbols():
+        size = sym["size"]
+        if not size:
+            continue
+        cls = sym["section_class"]
+        if sym["name"] in dev:
+            charge("emulated-platform", cls, size)
+            continue
+        owners = {groups[o] for o, names in defined.items() if o in groups and sym["name"] in names}
+        if len(owners) == 1:
+            charge(owners.pop(), cls, size)
+        elif not owners:
+            charge("c-library", cls, size)
+        else:
+            ambiguous.append(sym["name"])
+            unattributed_symbols.append(sym["name"])
+
+    attributed = {c: sum(g[f"{c}_bytes"] for g in per_group.values()) for c in totals}
+    residual = {c: totals[c] - attributed[c] for c in totals}
+    for g in per_group.values():
+        g["memory_bytes"] = g["data_bytes"] + g["bss_bytes"]
+
+    device_bytes = 0
+    device_detail = {}
+    for sym in elf.sized_symbols():
+        if sym["name"] in dev:
+            device_detail[sym["name"]] = sym["size"]
+            device_bytes += sym["size"]
+
+    reserve = json.loads(BUDGET_FILE.read_text())["reference"]["camera_image_reserve_bytes"]
+    portable_memory = per_group["portable-runtime"]["memory_bytes"]
+    return {
+        "schema": "silver-lantern.arm-alpha-memory-report.v1",
+        "method": "linked ELF symbol sizes in loadable sections, charged to the group of the "
+                  "defining object; unattributed bytes are linker output no symbol covers",
+        "groups": per_group,
+        "totals": {f"{c}_bytes": n for c, n in totals.items()},
+        "unattributed": {f"{c}_bytes": n for c, n in residual.items()},
+        "unattributed_symbols": sorted(unattributed_symbols),
+        "ambiguous_symbols": sorted(ambiguous),
+        "device_state": {"symbols": device_detail, "total_bytes": device_bytes},
+        "camera_comparison": {
+            "camera_image_reserve_bytes": reserve,
+            "portable_runtime_memory_bytes": portable_memory,
+            "emulated_platform_memory_bytes": per_group["emulated-platform"]["memory_bytes"],
+            "note": "Emulated platform memory (the SIMULATED LCD, reserve and storage bodies) "
+                    "is simulator state and never ships; it must not be read as a runtime "
+                    "requirement. Neither figure is a camera fit claim.",
+        },
+    }
+
+
+def memory_gates(report: dict, gate: Gate, limits: dict | None = None):
+    totals = report["totals"]
+    print("memory attribution (linked symbols, loadable sections)")
+    labels = (("portable-runtime", "portable runtime"),
+              ("emulated-platform", "emulated platform"),
+              ("application-harness", "application harness"),
+              ("c-library", "C library"))
+    for key, label in labels:
+        g = report["groups"][key]
+        print(f"  {label:19s} text {g['text_bytes']:>7,}  data {g['data_bytes']:>5,}  "
+              f"bss {g['bss_bytes']:>7,}  memory {g['memory_bytes']:>7,}")
+    un = report["unattributed"]
+    print(f"  {'unattributed':19s} text {un['text_bytes']:>7,}  data {un['data_bytes']:>5,}  "
+          f"bss {un['bss_bytes']:>7,}  memory {un['data_bytes'] + un['bss_bytes']:>7,}")
+    print(f"  {'total':19s} text {totals['text_bytes']:>7,}  data {totals['data_bytes']:>5,}  "
+          f"bss {totals['bss_bytes']:>7,}  "
+          f"memory {totals['data_bytes'] + totals['bss_bytes']:>7,}")
+
+    for cls in ("text", "data", "bss"):
+        charged = sum(g[f"{cls}_bytes"] for g in report["groups"].values()) + un[f"{cls}_bytes"]
+        gate.check(charged == totals[f"{cls}_bytes"],
+                   f"{cls} attribution reconciles: {charged:,} B = ELF total")
+    mem_un = un["data_bytes"] + un["bss_bytes"]
+    mem_limit = (limits or {}).get("unattributed_memory_bytes", UNATTRIBUTED_MEMORY_LIMIT)
+    gate.check(mem_un <= mem_limit,
+               f"unattributed memory {mem_un:,} B <= {mem_limit:,} B")
+    gate.check(not report["ambiguous_symbols"],
+               "no symbol is defined by objects in two groups")
+    device = report["device_state"]["total_bytes"]
+    emu_mem = report["groups"]["emulated-platform"]["memory_bytes"]
+    gate.check(device > 0 and emu_mem >= device,
+               f"emulated platform carries its device state "
+               f"({device:,} B of {emu_mem:,} B memory)")
+    return totals
+
+
+def dependency_gates(gate: Gate) -> dict:
+    """Inventory, freeze, service boundary and persistence: the dependency surface."""
+    print("dependency surface")
+    inv_ok, inv_detail, modules = check_inventory()
+    gate.check(inv_ok, "module inventory", inv_detail)
+    freeze_ok, freeze_detail = check_freeze()
+    gate.check(freeze_ok, "photography freeze", freeze_detail)
+    svc_ok, svc_detail, services = check_services()
+    gate.check(svc_ok, "service boundary", svc_detail)
+    persist_ok, persist_detail = check_persistence()
+    gate.check(persist_ok, "persistence-free camera sources", persist_detail)
+    return {"modules": modules, "services": services,
+            "freeze": {"files": len(FROZEN),
+                       "sha256": normalized_sha256(FREEZE_FILE)}}
+
+
+def core_dependency_gate(build_dir: Path, gate: Gate) -> None:
+    symbols = []
+    for obj in CORE_OBJECTS:
+        for line in read([NM, "-u", build_dir / obj]).splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                symbols.append(parts[1])
+    ok, detail = check_core_dependencies(sorted(set(symbols)))
+    gate.check(ok, "core object dependencies", detail)
 
 
 # --------------------------------------------------------------------------------------
@@ -420,11 +894,13 @@ def classify(rel: str):
     return "file", "informational", ""
 
 
-def write_manifests(stage: Path, args, elf: Elf, totals: dict, worst, emu, git, digest):
+def write_manifests(stage: Path, args, elf: Elf, totals: dict, worst, emu, git, digest,
+                    report: dict, deps: dict):
     limits = json.loads(BUDGET_FILE.read_text())
     budgets = {
-        "schema": "silver-lantern.arm-alpha-budget-report.v1",
-        "measured_from": "bin/sl_alpha.elf (loadable sections) and the .su stack records",
+        "schema": "silver-lantern.arm-alpha-budget-report.v2",
+        "measured_from": "bin/sl_alpha.elf (loadable sections), its symbol table and the "
+                         ".su stack records",
         "limits": limits["limits"],
         "measured": totals,
         "stack_max_frame_bytes": worst[0],
@@ -433,6 +909,7 @@ def write_manifests(stage: Path, args, elf: Elf, totals: dict, worst, emu, git, 
         "camera_reserve_multiple": round(totals["static_total_bytes"] /
                                          limits["reference"]["camera_image_reserve_bytes"], 2),
         "deployable_firmware": False,
+        "memory": report,
         "notes": limits["basis"],
     }
     (stage / "BUDGETS.json").write_text(json.dumps(budgets, indent=2, sort_keys=True) + "\n")
@@ -517,6 +994,19 @@ def write_manifests(stage: Path, args, elf: Elf, totals: dict, worst, emu, git, 
         "source_tree_sha256": digest,
         "build_time_utc": iso_utc(args.epoch),
         "budgets": {k: totals[k] for k in totals},
+        "memory_split": {
+            "portable_runtime_memory_bytes":
+                report["groups"]["portable-runtime"]["memory_bytes"],
+            "emulated_platform_memory_bytes":
+                report["groups"]["emulated-platform"]["memory_bytes"],
+            "application_harness_memory_bytes":
+                report["groups"]["application-harness"]["memory_bytes"],
+            "c_library_memory_bytes": report["groups"]["c-library"]["memory_bytes"],
+            "unattributed_memory_bytes": report["unattributed"]["data_bytes"] +
+                                         report["unattributed"]["bss_bytes"],
+            "report": "BUDGETS.json memory",
+        },
+        "dependencies": deps,
         "components": components,
         "capability_boundary": {
             "what_runs": "The portable runtime and GUI over the EOS 30D platform adapter "
@@ -561,7 +1051,18 @@ def gate_all(args, elf_path: Path):
     static_gates(elf, gate)
     totals = budget_gates(elf, limits["limits"], gate)
     worst = stack_gate(elf_path.parent, elf, limits["limits"], gate)
-    return gate, elf, totals, worst, limits
+    groups = link_groups()
+    built = {p.name for p in elf_path.parent.glob("*.o")}
+    gate.check(built == set(groups),
+               "build objects match the classified link set",
+               f"{len(built)} objects, {len(groups)} classified")
+    report = memory_attribution(elf, elf_path.parent, groups)
+    memory_totals = memory_gates(report, gate, limits["limits"])
+    deps = dependency_gates(gate)
+    core_dependency_gate(elf_path.parent, gate)
+    if memory_totals != {k: totals[k] for k in memory_totals}:
+        gate.fail("memory report totals match the size gate")
+    return gate, elf, totals, worst, limits, report, deps
 
 
 def flow_release(args):
@@ -571,6 +1072,8 @@ def flow_release(args):
     args.epoch = source_date_epoch()
     print(f"source_tree_sha256 {digest}")
     print(f"git {git['commit']} ({git['branch']}), inputs clean: {git['clean']}")
+    if args.require_clean and not git["clean"]:
+        raise Failure(f"tracked inputs are dirty; commit before a release run (head {git['commit'][:12]})")
 
     for name in (args.build, args.build + "_repro"):
         shutil.rmtree(ARM_DIR / name, ignore_errors=True)
@@ -583,7 +1086,7 @@ def flow_release(args):
         raise Failure(f"builds are not reproducible: {h1} != {h2}")
     print(f"  [ok] two independent builds are byte-identical: {h1}")
 
-    gate, elf, totals, worst, limits = gate_all(args, elf1)
+    gate, elf, totals, worst, limits, report, deps = gate_all(args, elf1)
 
     print("emulated run (qemu-arm user mode)")
     store1 = stage_storage(ARM_DIR / args.build / "run_emu1")
@@ -646,7 +1149,8 @@ def flow_release(args):
         if src.is_file():
             shutil.copy2(src, dst)
 
-    budgets, build_info = write_manifests(stage, args, elf, totals, worst, emu, git, digest)
+    budgets, build_info = write_manifests(stage, args, elf, totals, worst, emu, git, digest,
+                                           report, deps)
     summary = {
         "stage": str(stage),
         "elf_sha256": h1,
@@ -654,6 +1158,8 @@ def flow_release(args):
         "source_tree_sha256": digest,
         "git_commit": git["commit"],
         "budgets": totals,
+        "memory_split": {g: report["groups"][g]["memory_bytes"]
+                         for g in report["groups"]},
         "stack_max_frame_bytes": worst[0],
         "manifest_sha256": sha256_file(stage / "MANIFEST.json"),
         "sha256sums_sha256": sha256_file(stage / "SHA256SUMS"),
@@ -714,11 +1220,58 @@ def flow_controls(args):
         ctrl_elf = build(args, ctrl, extra=["CFLAGS=-O1 -std=c99 -Wall -Wextra -Wno-unused-parameter"])
         return sha256_file(ctrl_elf) != sha256_file(elf_path)
 
+    def memory_device():
+        """Charging the device state to the harness must break the split."""
+        groups = link_groups()
+        with contextlib.redirect_stdout(io.StringIO()):
+            report = memory_attribution(elf, elf_path.parent, groups, device_symbols=())
+            gate = Gate()
+            memory_gates(report, gate, limits["limits"])
+        return gate.failures > 0
+
+    def freeze_tamper():
+        recorded = parse_freeze(FREEZE_FILE)
+        rel = sorted(recorded)[0]
+        forged = dict(recorded)
+        forged[rel] = "0" * 64
+        ok, _ = check_freeze(recorded_override=forged)
+        return not ok
+
+    def inventory_gap():
+        groups = dict(link_groups())
+        groups["unlisted_unit.o"] = "portable-runtime"
+        ok, _, _ = check_inventory(groups)
+        return not ok
+
+    def persistence():
+        ok, _ = check_persistence(["arm_alpha/sl_alpha.c"],
+                                  extra={"arm_alpha/sl_alpha.c": "void f(void) { fopen(\"x\", \"rb\"); }"})
+        return not ok
+
+    def core_dependency():
+        ok, _ = check_core_dependencies(["sl_rt_init", "memcpy", "system"])
+        return not ok
+
+    def service_gap():
+        emu = (REPO / "runtime" / "sl_30d_emu.c").read_text(encoding="utf-8")
+        mutated = re.sub(r"\bs\.log\s*=", "s.log_disabled =", emu, count=1)
+        if mutated == emu:
+            return False
+        ok, _, _ = check_services(emu_text=mutated)
+        return not ok
+
     print("negative controls")
     control("text budget", budget, "1 KiB ceiling must fail")
     control("stack budget", stack, "64 B frame limit must fail")
     control("static/relocation gate", static_link, "the host PIE binary is not a static ET_EXEC")
     control("reproducibility comparison", determinism, "-O1 build hash differs from -O2")
+    control("memory split", memory_device,
+            "device state charged to the harness must fail the emulated-platform check")
+    control("photography freeze", freeze_tamper, "a forged hash must not match the freeze")
+    control("module inventory", inventory_gap, "an unclassified object must be rejected")
+    control("persistence scan", persistence, "an fopen( in a camera-facing source must be caught")
+    control("core dependencies", core_dependency, "a system( reference in a core object must fail")
+    control("service boundary", service_gap, "a missing service assignment must be rejected")
     print(f"controls: {rejected}/{total} rejected")
     return 0 if rejected == total else 2
 
@@ -734,15 +1287,24 @@ def parse_args():
     p.add_argument("--gate-only", action="store_true")
     p.add_argument("--controls", action="store_true")
     p.add_argument("--no-release-copy", action="store_true")
+    p.add_argument("--require-clean", action="store_true",
+                   help="fail the release run if the tracked inputs have uncommitted changes")
+    p.add_argument("--refreeze-photography", action="store_true",
+                   help="explicitly re-record docs/PHOTOGRAPHY_FREEZE.sha256")
     return p.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.refreeze_photography:
+        write_freeze()
+        print("Re-freeze recorded. Review the diff and commit it as a photography feature change.")
+        return 0
     if args.controls:
         return flow_controls(args)
     if args.gate_only:
-        gate, elf, totals, worst, limits = gate_all(args, ARM_DIR / args.build_dir / "sl_alpha.elf")
+        gate, elf, totals, worst, limits, report, deps = gate_all(
+            args, ARM_DIR / args.build_dir / "sl_alpha.elf")
         print(f"gate result: {'FAIL' if gate.failures else 'OK'}")
         return 0 if gate.failures == 0 else 2
     return flow_release(args)
