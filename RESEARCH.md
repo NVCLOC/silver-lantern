@@ -102,6 +102,18 @@ Message-task stack: 4096 B, `0xEE`-filled, with its bounds in the TCB (traced in
 window list and makes about 120 indirect calls that depend on run-time state. It is measured
 on hardware through the fill instead.
 
+## 4b. CF loading at normal startup `[RE]`
+
+Reviewed 2026-11-30 (`docs/CF_STARTUP_LOADING.md`, checked by `tools/cf_startup_check.py`).
+Without an internal flash/NVRAM change there is no route to autoload from the card: the main
+firmware and flasher name no `AUTOEXEC`/`BOOTDISK`/`EOS_DEVELOP`, and the card files the
+firmware opens are data. The only trigger is the bootflag, and `EnableBootDisk` copies its flash
+block to RAM, erases it and programs it back (power-loss window; erased = enabled). Canon's
+flasher erases the main firmware from `0xF8010000` and the bootloader at `0xF87F0000`, so an
+official FIR does not clear the flag in any traced step. The first 64 KB of flash also holds
+board adjustment data (`0xF8002000`) and ROM-manager regions (`0xF8004000`, `0xF8008000`).
+Working route: the Firmware-update menu each session (nothing persistent).
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

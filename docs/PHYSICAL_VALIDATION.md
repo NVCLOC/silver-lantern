@@ -49,8 +49,9 @@ The older "2 blue / 3 blue / solid blue" description above is stale and must not
 **Recovery.**
 - The diagnostic makes no persistent change, so recovery = remove battery, remove card,
   reinsert, power on. The camera is unchanged.
-- General 30D recovery (for later, bootflag-touching phases, **not** this test): re-run the
-  firmware-update menu with the official Canon FIR, which restores normal boot.
+- Bootflag-touching phases (later, **not** this test): an official Canon FIR re-flash restores the
+  main firmware but, in every traced step, does not clear the bootflag
+  (`docs/CF_STARTUP_LOADING.md` §2.4). Recovery from those phases is not established on the 30D.
 
 **Diagnostic info to collect and report back.**
 - Exact LED sequence observed (count and color), and timing.

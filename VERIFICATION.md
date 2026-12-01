@@ -13,6 +13,7 @@ Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 | 30D ROM contains `LiveviewImagePass`/`SetLvFrameRateTime` handler `@0xFFA06068`/`[MC] LView Sw` (presence only; no full-field-preview evidence) | string + xref scan, handlers have valid ARM entries | `firmware/stubs/`, `HARDWARE_MAP.md` §4 |
 | 206-entry event-procedure table incl. sensor AFE/CMOS/TG + EnableBootDisk | `tools/fw_analyze.py` BL-xref of `RegisterEventProcedure @0xFFB1195C` | `firmware/stubs/eos30d_106.eventprocs.txt` |
 | Sensor/capture handlers are real code (not dangling labels) | first-word entry check — valid `STMFD` frame, APCS `mov ip,sp`+`STMFD`, or bare-leaf `STR lr,[sp,#-4]!`/reg-setup (leaf procs/thunks skip `STMFD`) | run log, `HARDWARE_MAP.md` §4 note |
+| No card-autoload route in `MAIN_FIRMWARE`/flasher; bootflag set = whole-block copy, erase, program; Canon FIR erases only `0xF8010000`+ (main) and `0xF87F0000`+ (bootloader); board adj `0xF8002000` and ROM-manager regions in the first 64 KB | `tools/cf_startup_check.py` F1–F5: PASS; 4/4 negative controls rejected (2026-11-30) | `docs/CF_STARTUP_LOADING.md` |
 | ModelID/version strings are **not** in the loaded ROM; identity gate fingerprints code words | `0xFF810000`=`0xE3A00002` (reset stub); `0x80000234` word-aligned hits = 0 | Skeptic M0 below; `payload/src/stubs_30d_106.h` |
 
 ## Documentation `[DOC]`

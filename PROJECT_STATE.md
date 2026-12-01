@@ -129,3 +129,6 @@ exposure, and low-light remain the primary objectives.
   extracted MAIN_FIRMWARE image; it is not confirmed to distinguish 1.0.4/1.0.5 from 1.0.6.
   Gate fails safe until then.
 - Black screen / LED activity is **not** evidence of successful runtime integration (Skeptic M2).
+- No CF autoload at normal startup without writing internal flash: the bootflag is the only
+  trigger, and an official FIR does not clear it. SL runs by a menu launch each session
+  (`docs/CF_STARTUP_LOADING.md`, R-18).
