@@ -1,0 +1,310 @@
+"""Deterministic 320x240 renderer for the Silver Lantern GUI simulator.
+
+Renders with Pillow using programmatic drawing only (no AI-generated assets,
+no external font files).  A small built-in 5x7 bitmap font keeps rendering
+deterministic across environments.
+"""
+
+from __future__ import annotations
+
+from io import BytesIO
+from typing import Iterable, Tuple
+
+from PIL import Image, ImageDraw
+
+from .model import GuiApp, ItemKind, Screen
+
+RENDER_WIDTH = 320
+RENDER_HEIGHT = 240
+
+# Palette: compact photographic-instrument aesthetic.
+CHARCOAL = (28, 30, 34)
+CHARCOAL_2 = (40, 43, 48)
+CHARCOAL_3 = (54, 58, 64)
+SILVER = (214, 216, 220)
+SILVER_DIM = (156, 161, 168)
+AMBER = (212, 160, 72)
+AMBER_DIM = (132, 98, 46)
+RED_DIM = (170, 86, 86)
+BLACK = (0, 0, 0)
+
+# 5x7 bitmap font, ASCII 32..126. Each glyph is 7 rows, each row 5 bits (MSB left).
+# Glyphs are defined as explicit pixel data in code (not AI-generated assets).
+_FONT_5X7 = {
+    " ": [0, 0, 0, 0, 0, 0, 0],
+    "!": [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+    '"': [0x0A, 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00],
+    "#": [0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00],
+    "$": [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
+    "%": [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+    "&": [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+    "'": [0x06, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+    "(": [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+    ")": [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+    "*": [0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00],
+    "+": [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+    ",": [0x00, 0x00, 0x00, 0x00, 0x06, 0x04, 0x08],
+    "-": [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+    ".": [0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06],
+    "/": [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
+    "0": [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+    "1": [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    "2": [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+    "3": [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+    "4": [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+    "5": [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+    "6": [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+    "7": [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+    "8": [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+    "9": [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+    ":": [0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00],
+    ";": [0x00, 0x06, 0x06, 0x00, 0x06, 0x04, 0x08],
+    "<": [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+    "=": [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+    ">": [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+    "?": [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+    "@": [0x0E, 0x11, 0x01, 0x0D, 0x15, 0x15, 0x0E],
+    "A": [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+    "B": [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+    "C": [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+    "D": [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+    "E": [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+    "F": [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+    "G": [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+    "H": [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+    "I": [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    "J": [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+    "K": [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+    "L": [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+    "M": [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+    "N": [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
+    "O": [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+    "P": [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+    "Q": [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+    "R": [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+    "S": [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+    "T": [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+    "U": [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+    "V": [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+    "W": [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+    "X": [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+    "Y": [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+    "Z": [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+    "[": [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+    "\\": [0x10, 0x10, 0x08, 0x04, 0x02, 0x01, 0x01],
+    "]": [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+    "^": [0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00],
+    "_": [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+    "`": [0x08, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00],
+    "a": [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
+    "b": [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1E],
+    "c": [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
+    "d": [0x01, 0x01, 0x0D, 0x13, 0x11, 0x11, 0x0F],
+    "e": [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
+    "f": [0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08],
+    "g": [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+    "h": [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11],
+    "i": [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
+    "j": [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+    "k": [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
+    "l": [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    "m": [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
+    "n": [0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11],
+    "o": [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
+    "p": [0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10],
+    "q": [0x00, 0x00, 0x0D, 0x13, 0x0F, 0x01, 0x01],
+    "r": [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
+    "s": [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E],
+    "t": [0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06],
+    "u": [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
+    "v": [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
+    "w": [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
+    "x": [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
+    "y": [0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+    "z": [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
+    "{": [0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02],
+    "|": [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+    "}": [0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08],
+    "~": [0x00, 0x08, 0x15, 0x02, 0x00, 0x00, 0x00],
+}
+
+
+def _glyph(ch: str):
+    return _FONT_5X7.get(ch, _FONT_5X7.get("?", _FONT_5X7[" "]))
+
+
+def text_width(text: str, scale: int = 1, spacing: int = 1) -> int:
+    if not text:
+        return 0
+    return len(text) * (5 * scale + spacing * scale) - spacing * scale
+
+
+def draw_text(img: Image.Image, x: int, y: int, text: str, color: Tuple[int, int, int], scale: int = 1, spacing: int = 1) -> int:
+    """Draw text with the built-in bitmap font. Returns x after last char."""
+    px = img.load()
+    w, h = img.size
+    advance = (5 + spacing) * scale
+    cx = x
+    for ch in text:
+        glyph = _glyph(ch)
+        for row, bits in enumerate(glyph):
+            for col in range(5):
+                if bits & (1 << (4 - col)):
+                    for sy in range(scale):
+                        for sx in range(scale):
+                            px_x = cx + col * scale + sx
+                            px_y = y + row * scale + sy
+                            if 0 <= px_x < w and 0 <= px_y < h:
+                                px[px_x, px_y] = color
+        cx += advance
+    return cx
+
+
+def draw_rect(draw: ImageDraw.ImageDraw, xy, fill=None, outline=None):
+    draw.rectangle(xy, fill=fill, outline=outline)
+
+
+def _clamp_text(text: str, max_px: int, scale: int = 1, spacing: int = 1) -> str:
+    if text_width(text, scale, spacing) <= max_px:
+        return text
+    ell = "..."
+    for i in range(len(text), -1, -1):
+        candidate = text[:i] + ell
+        if text_width(candidate, scale, spacing) <= max_px:
+            return candidate
+    return ell
+
+
+def _draw_header(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
+    draw_rect(draw, (0, 0, RENDER_WIDTH - 1, 28), fill=CHARCOAL_2)
+    draw.line((0, 28, RENDER_WIDTH - 1, 28), fill=AMBER_DIM)
+    draw_text(img, 8, 7, "SILVER LANTERN", AMBER, scale=2, spacing=1)
+    # Right side status: screen name
+    label = "HOME" if app.screen == Screen.HOME else (app.get_active_screen().title.upper() if app.get_active_screen() else "HOME")
+    tw = text_width(label, scale=1)
+    draw_text(img, RENDER_WIDTH - 8 - tw, 11, label, SILVER_DIM, scale=1)
+
+
+def _draw_footer(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
+    # Bottom Live View shortcut bar: always visible.
+    y0 = RENDER_HEIGHT - 30
+    draw.line((0, y0, RENDER_WIDTH - 1, y0), fill=CHARCOAL_3)
+    draw_rect(draw, (0, y0 + 1, RENDER_WIDTH - 1, RENDER_HEIGHT - 1), fill=CHARCOAL_2)
+
+    lv = app.live_view
+    focused = app.is_live_view_focused()
+    if lv.supported:
+        box_fill = CHARCOAL_3 if focused else CHARCOAL_3
+        box_outline = AMBER if focused else AMBER
+        text_color = AMBER
+        msg = "Live View"
+    else:
+        box_fill = CHARCOAL_3 if focused else CHARCOAL_2
+        box_outline = AMBER if focused else CHARCOAL_3
+        text_color = SILVER if focused else SILVER_DIM
+        msg = "Live View unavailable"
+    badge = "LV"
+
+    draw_rect(draw, (8, y0 + 6, 34, y0 + 24), fill=box_fill, outline=box_outline)
+    if focused:
+        draw_rect(draw, (7, y0 + 5, 35, y0 + 25), outline=AMBER)
+    draw_text(img, 14, y0 + 10, badge, text_color, scale=1)
+    draw_text(img, 40, y0 + 10, msg, text_color, scale=1)
+
+    # Status on the right
+    status = _clamp_text(app.status, 150, scale=1)
+    tw = text_width(status, scale=1)
+    draw_text(img, RENDER_WIDTH - 8 - tw, y0 + 10, status, SILVER_DIM, scale=1)
+
+
+def _draw_home(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
+    # 2 columns x 3 rows of tiles
+    margin_x = 10
+    margin_y = 38
+    gap = 8
+    cols = 2
+    tile_w = (RENDER_WIDTH - margin_x * 2 - gap) // cols
+    tile_h = 48
+    for i, tile in enumerate(app.tiles):
+        row = i // cols
+        col = i % cols
+        x0 = margin_x + col * (tile_w + gap)
+        y0 = margin_y + row * (tile_h + gap)
+        x1 = x0 + tile_w - 1
+        y1 = y0 + tile_h - 1
+        selected = (i == app.home_index) and not app.is_live_view_focused()
+        fill = CHARCOAL_3 if selected else CHARCOAL_2
+        outline = AMBER if selected else CHARCOAL_3
+        draw_rect(draw, (x0, y0, x1, y1), fill=fill, outline=outline)
+        label_color = AMBER if selected else SILVER
+        draw_text(img, x0 + 8, y0 + 8, tile.label.upper(), label_color, scale=1, spacing=1)
+        desc = _clamp_text(tile.description, tile_w - 16, scale=1)
+        draw_text(img, x0 + 8, y0 + 22, desc, SILVER_DIM, scale=1)
+        # Capability hint for gated tiles
+        if tile.id == "fusion" and not app.capabilities.get("fusion", False):
+            draw_text(img, x0 + 8, y0 + 34, "GATED", RED_DIM, scale=1)
+        if selected:
+            draw_text(img, x0 + tile_w - 14, y0 + 8, ">", AMBER, scale=1)
+
+
+def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> None:
+    screen = app.get_active_screen()
+    if screen is None:
+        draw_text(img, 12, 40, "No screen", RED_DIM, scale=1)
+        return
+    draw_text(img, 10, 36, screen.title.upper(), SILVER, scale=1)
+    draw.line((10, 48, RENDER_WIDTH - 10, 48), fill=CHARCOAL_3)
+
+    items = screen.items
+    screen.clamp()
+    visible = screen.visible_items(app.VISIBLE_SETTINGS)
+    y = 54
+    row_h = 28
+    for idx, item in visible:
+        selected = idx == screen.selected
+        available = item.is_available(app)
+        x0, y0, x1, y1 = 8, y, RENDER_WIDTH - 9, y + row_h - 2
+        fill = CHARCOAL_3 if selected else CHARCOAL_2
+        outline = AMBER if selected else CHARCOAL_3
+        draw_rect(draw, (x0, y0, x1, y1), fill=fill, outline=outline)
+
+        label_color = AMBER if selected else (SILVER if available else SILVER_DIM)
+        value_color = AMBER if selected and available else (SILVER_DIM if available else RED_DIM)
+        prefix = ">" if selected else " "
+        label = _clamp_text(f"{prefix} {item.label}", 170, scale=1)
+        draw_text(img, x0 + 6, y0 + 5, label, label_color, scale=1)
+        val = _clamp_text(item.display_value(app), 110, scale=1)
+        vw = text_width(val, scale=1)
+        draw_text(img, x1 - 8 - vw, y0 + 5, val, value_color, scale=1)
+
+        # description / capability note
+        note = item.unavailable_reason(app) if not available else item.description
+        note = _clamp_text(note, RENDER_WIDTH - 36, scale=1)
+        draw_text(img, x0 + 16, y0 + 16, note, SILVER_DIM if available else RED_DIM, scale=1)
+        y += row_h
+
+    # scroll indicators
+    if screen.scroll > 0:
+        draw_text(img, RENDER_WIDTH - 18, 52, "^", AMBER, scale=1)
+    if screen.scroll + app.VISIBLE_SETTINGS < len(items):
+        draw_text(img, RENDER_WIDTH - 18, 54 + app.VISIBLE_SETTINGS * row_h - 10, "v", AMBER, scale=1)
+
+
+def render(app: GuiApp) -> Image.Image:
+    """Render the current GUI state to a 320x240 RGB image."""
+    img = Image.new("RGB", (RENDER_WIDTH, RENDER_HEIGHT), CHARCOAL)
+    draw = ImageDraw.Draw(img)
+    _draw_header(draw, img, app)
+    if app.screen == Screen.HOME:
+        _draw_home(draw, img, app)
+    else:
+        _draw_tile_screen(draw, img, app)
+    _draw_footer(draw, img, app)
+    return img
+
+
+def render_png_bytes(app: GuiApp) -> bytes:
+    img = render(app)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
