@@ -1123,3 +1123,51 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## Offline FIR release pipeline (2026-12-01, master): host, release withheld
+
+Method and scope: `tools/fir_release.py`; stages, inputs and limits in `docs/FIR_RELEASE.md`.
+Release request `release/fir/v0.1.0-alpha/RELEASE.json`; loading evidence
+`release/fir/v0.1.0-alpha/LOADING_EVIDENCE.json`; verdict `release/fir/v0.1.0-alpha/GATE.json`.
+No camera access, no firmware change, no deployment; nothing was written to a card, the flash,
+NVRAM or the MPU. Every result below is offline.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The stock 1.0.6 container decrypts, re-encrypts and re-checksums byte-identically through the published fw2 key tables, and Canon's own FIR check accepts it while rejecting a corrupted copy | `stock_checks`: pinned SHA-256 for both files, ModelID, `~sum`, `fir_build.roundtrip_ok` (both flags), derived keystream equal to `k1[i%512]^k2[i%513]`, `cfw_fir.emulate_check` on the stock image (`r0&1 == 0`) and on a one-byte mutant (`r0&1 == 1`) | `[RE]` `[HOST]` |
+| The FIR load base is re-derived from the image, not assumed, and the payload's execution base follows from it | flasher cstart decoded at file 0x54: entry `mov r0,#2`, `SP=0x1900`, `ldr pc,[pc,#-4]` with literal `0x008000BC`; derived base `0x00800000`, payload run base `0x00800030` | `[RE]` |
+| The runtime identity gate matches the loaded firmware | 4/4 `payload/src/stubs_30d_106.h` fingerprint words equal in the `MAIN_FIRMWARE` item (`0xE3A00002`, `0xE92D40F0`, `0xE1A0C00D`, `0xE92D4070`), one-word mutant rejected; gate ModelID equals the header | `[RE]` `[HOST]` |
+| The built container carries the payload byte-exactly and violates no rule except `S` | decrypt again: ModelID, checksum, header fields, `data_offset == 0x30 + payload`, payload region, self-re-encryption, no image-absolute literal, size within the stock flasher region; `transition_audit` facts 10/10, fact controls 10/10, synthetic controls 10/10; emulated run: 0 flash writes, no boot entry | `[HOST]` `[EMU]` |
+| Container and ARM executable builds are reproducible | two clean payload+container builds byte-identical; the container equals the archived hardware-verified diagnostic `dfb5dc6f…9dbf`; `make -C runtime arm` twice identical (`libslruntime.a 647b5a6d…0270`, `runtime_demo.elf a3a88940…7b6c`); `armv5te`, soft-float, Version5 EABI; stack and libc gates passed | `[HOST]` |
+| The committed release records reproduce byte-for-byte | two full runs at the same commit produce identical `GATE.json`, `MANIFEST.json`, `BUILD_INFO.json`, `SHA256SUMS` | `[HOST]` |
+| No loading route is an evidenced normal-operation architecture, so the release is withheld | `evaluate_gate`: A fails the entry requirement and both prerequisites; B's seven prerequisites are all non-`EXEC` (three `UNKNOWN`, two `SIBLING`, one `BLOCKED`, one `RE`); C is rejected on structure; D is `FAILED`; the container also carries the reference diagnostic, not the alpha payload. 6/6 gate controls behave as required, including one where a synthetic route B with all prerequisites at `EXEC` **does** pass, and one where that route still does not publish the reference container | model over cited evidence; no tag above `[RE]` |
+| Each container control trips its own check | `tools/test_fir_release.py`: 12 mutants (wrong ModelID, changed checksum, version not greater, altered payload, wrong data offset, changed header size, image-absolute literal, oversized container, boot handover, flash store, altered stock, wrong key table) each rejected for the named reason; the unmodified container is accepted | `[HOST]` |
+
+Commands (WSL, repository root; toolchain Python 3.12.3, unicorn 2.1.4, capstone 5.0.7,
+arm-none-eabi-gcc 13.2.1 20231009, GNU Make 4.3):
+
+- `python3 tools/fir_release.py --official-fir artifacts/recovered_scratchpad/fw_dl/fir/30d00106.fir --official-dec artifacts/recovery/30d106.dec`
+  → exit **2**: every check passed, verdict `WITHHELD`. `GATE.json` sha256
+  `9a979348…7b6b`, `MANIFEST.json` `c0e891ca…40c9`, container `dfb5dc6f…9dbf`.
+- `python3 tools/test_fir_release.py` (same inputs) → 12/12 container mutants rejected for the
+  named reason, the unmodified container accepted, and 6/6 gate controls behaved as required;
+  the real record is `WITHHELD`.
+- Rerun of the pipeline at the same commit: records byte-identical (reproducibility).
+
+### Self-review: offline FIR release pipeline (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every constant used as a check (load base, cstart, fingerprint words, ModelID, version) is read from the operator's 1.0.6 files on each run, not hardcoded, and the values are cited in `HARDWARE_MAP.md`/`RESEARCH.md`. Sibling- and community-derived facts appear only as `LOADING_EVIDENCE.json` prerequisites, where they count as *missing*, never as support. |
+| 2 | Identities, addresses and register meanings traced | **Pass.** The load base is derived from the flasher's own literal; the fingerprint header is parsed and matched against `MAIN_FIRMWARE`; the container directory is parsed and cross-checked against its declared sizes. |
+| 3 | No carry-over from related models | **Pass.** No other body's value is used as a check. The ML/400plus bootflag facts stay `SIBLING` in the evidence record and cannot satisfy the gate. |
+| 4 | Performance estimates measured or labelled | n/a (no performance claim; emulation step counts are reported as emulation). |
+| 5 | Reversibility / brick safety | **Pass.** Nothing is deployed, flashed, written to NVRAM, written to a card or sent to the MPU. The pipeline's only outputs are host files. The one artifact it builds is the already-recorded volatile diagnostic, reproduced bit-for-bit. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon images, real payload build, real ARM cross-compilation, real container crypto and emulation of the payload and of Canon's own FIR check. The camera side is never exercised, so no tag above `[HOST]`/`[EMU]` is claimed. Controls: 12 container mutants + 1 acceptance check + 6 gate controls, each with a demonstrated failing case. |
+| 7 | Evidence tags | **Pass.** `[SRC]` for the pipeline, `[HOST]`/`[EMU]` for the results, `[RE]` for the derived addresses. No `[EXEC]`/`[FEAT]`/`[PHOTO]` is claimed or implied; the release is recorded as withheld. |
+
+Open: R-28 (the alpha is blocked by the loading architecture), R-24 (no loader context for the
+runtime: code space, RAM and stack), R-22 (no evidenced recovery for an unbootable image).
+`release/fir/v0.1.0-alpha/` contains no deployable artifact by design.

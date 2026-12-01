@@ -1,2 +1,9 @@
 # Shell scripts run under bash/WSL: keep LF on every checkout.
 *.sh text eol=lf
+
+# FIR release records are hashed byte-for-byte, so their bytes must not depend on the
+# checkout's line-ending conversion. Same for the pipeline and its test.
+release/fir/** text eol=lf
+tools/fir_release.py text eol=lf
+tools/test_fir_release.py text eol=lf
+docs/FIR_RELEASE.md text eol=lf

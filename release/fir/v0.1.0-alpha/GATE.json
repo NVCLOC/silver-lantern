@@ -1,0 +1,135 @@
+{
+  "artifact": {
+    "container_payload": "reference-diag",
+    "entry": "updater-menu",
+    "form": "fir-updater",
+    "loading_route": "A"
+  },
+  "artifacts": {
+    "container": "reference/30D00107.FIR",
+    "deployable": null,
+    "payload": "reference/sl_diag.bin"
+  },
+  "blocking_reasons": [
+    {
+      "entry": "updater-menu",
+      "form_matches_entry": true,
+      "kind": "loading-architecture",
+      "missing_evidence": [
+        "normal_boot_entry",
+        "resident_while_shooting"
+      ],
+      "missing_sources": [],
+      "reason": "route A is not an evidenced normal-operation architecture",
+      "route": "A"
+    },
+    {
+      "kind": "payload",
+      "reason": "the container carries 'reference-diag', not the alpha payload 'runtime-arm'; a diagnostic or menu-only FIR is not the alpha and is not a substitute for it"
+    }
+  ],
+  "controls": [
+    {
+      "control": "normal-boot route with all prerequisites EXEC is accepted",
+      "expected": true,
+      "result": "ok",
+      "route_supported": true
+    },
+    {
+      "control": "sibling-model recovery evidence is rejected",
+      "expected": false,
+      "result": "ok",
+      "route_supported": false
+    },
+    {
+      "control": "firmware-derived entry evidence is rejected",
+      "expected": false,
+      "result": "ok",
+      "route_supported": false
+    },
+    {
+      "control": "an uncited prerequisite is rejected",
+      "expected": false,
+      "result": "ok",
+      "route_supported": false
+    },
+    {
+      "control": "the updater menu relabelled as normal boot is rejected",
+      "expected": false,
+      "result": "ok",
+      "route_supported": false
+    },
+    {
+      "control": "the reference container is never published as the alpha",
+      "deployable": false,
+      "expected": false,
+      "result": "ok"
+    }
+  ],
+  "deployable": false,
+  "not_a_substitute": "A FIR launched from the Firmware-update menu, and any menu or diagnostic payload shown through it, is not normal operation and never becomes the alpha by being packaged.",
+  "payload_is_alpha": false,
+  "product": "silver-lantern",
+  "reference_container": {
+    "archived_reference_match": true,
+    "classification": "container-fidelity fixture, not the alpha, not deployable",
+    "fir_sha256": "dfb5dc6f2a1b38ecdda70c0124787491e1ec62dc2f9507464caa00ecf1029dbf",
+    "name": "reference-diag"
+  },
+  "release": "v0.1.0-alpha",
+  "required_architecture": "bootflag-autoload",
+  "route_supported": false,
+  "routes": [
+    {
+      "entry": "updater-menu",
+      "id": "A",
+      "missing_evidence": [
+        "normal_boot_entry",
+        "resident_while_shooting"
+      ],
+      "name": "menu-launched FIR as a guest of Canon's firmware-update session",
+      "starts_at_normal_boot": false,
+      "supported": false
+    },
+    {
+      "entry": "bootflag-autoload",
+      "id": "B",
+      "missing_evidence": [
+        "bootloader_marker_semantics",
+        "card_marker_check",
+        "mpu_ack_in_bootloader_update",
+        "recovery_card_removal_fallback",
+        "recovery_disable_bootdisk_observed",
+        "flash_backup_sector0",
+        "resident_while_shooting"
+      ],
+      "name": "bootflag, bootable card and AUTOEXEC.BIN",
+      "starts_at_normal_boot": true,
+      "supported": false
+    },
+    {
+      "entry": "modified-main-image",
+      "id": "C",
+      "missing_evidence": [
+        "modified_image_boot",
+        "modified_image_recovery"
+      ],
+      "name": "modified MAIN_FIRMWARE written by Canon's flasher",
+      "starts_at_normal_boot": true,
+      "supported": false
+    },
+    {
+      "entry": "warm-restart",
+      "id": "D",
+      "missing_evidence": [
+        "warm_restart_startup",
+        "resident_while_shooting"
+      ],
+      "name": "FIR then a warm restart into Canon firmware",
+      "starts_at_normal_boot": false,
+      "supported": false
+    }
+  ],
+  "schema": "silver-lantern.fir-release-gate.v1",
+  "verdict": "WITHHELD"
+}

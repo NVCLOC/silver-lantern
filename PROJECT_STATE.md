@@ -36,6 +36,21 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
 
+**2026-12-01, offline FIR release pipeline (v0.1.0-alpha) `[SRC]` `[HOST]`; release withheld.**
+`tools/fir_release.py` builds and verifies the alpha FIR release without a camera: the stock
+1.0.6 container round-trips byte-identically through the fw2 keys and passes Canon's own FIR
+check; the load base `0x00800000` and payload run base `0x00800030` are re-derived from the
+stock flasher's cstart; 4/4 runtime identity fingerprint points match `MAIN_FIRMWARE`; the
+container's payload region is byte-exact with only transition rule `S` tripped and no flash
+write or boot handover in emulation; the integrated ARM executable (armv5te, stack and libc
+gates) builds twice identically; the container rebuild equals the archived hardware-verified
+diagnostic `dfb5dc6f…9dbf`. The **loading gate withholds** publication: no evidenced
+normal-operation architecture exists, and the container carries the reference diagnostic, not
+the alpha payload. No deployable FIR, no updater-menu substitute, no hardware access.
+Release record `release/fir/v0.1.0-alpha/`; method `docs/FIR_RELEASE.md`; controls
+`tools/test_fir_release.py` (12 container mutants, 1 acceptance check, 6 gate controls). Risk
+R-28.
+
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
 - It keeps alpha's v0.2 contract table, platform arenas and cooperative step.
@@ -132,7 +147,7 @@ exposure, and low-light remain the primary objectives.
 
 | Phase | Goal | Status |
 |------|------|--------|
-| 0 | Platform feasibility & loader | `[RE]` firmware decrypted/mapped; **payload load address `0x00800000` found**; `[HOST]` FIR packer validated (round-trip on Canon's FIR byte-exact) + diagnostic FIR built & verified. Camera on 1.0.6. **`[EXEC]`: diagnostic payload ran on hardware (2026-11-30), scoped to diagnostic only.** |
+| 0 | Platform feasibility & loader | `[RE]` firmware decrypted/mapped; **payload load address `0x00800000` found**; `[HOST]` FIR packer validated (round-trip on Canon's FIR byte-exact) + diagnostic FIR built & verified. Camera on 1.0.6. **`[EXEC]`: diagnostic payload ran on hardware (2026-11-30), scoped to diagnostic only.** Offline release pipeline (`tools/fir_release.py`) verifies container, compatibility, integrity and reproducibility, and withholds the alpha (no evidenced normal-operation route). |
 | 1 | Live View feasibility | `[RE]`/`[DOC]` **answered on paper**: genuine sensor LV path exists in 30D ROM; Canon only ever shipped it as a 5x/10x cropped 30 s focus aid. Full-field preview unproven; no hardware measurement yet. |
 | 2 | Minimal extension runtime | `[SRC]`/`[EXEC]` design + diagnostic payload; boot method reused from ML 5Dc. **Warm restart exercised twice; did not complete startup** (menu frozen / black LCD; no shooting). Not functional. Physical testing paused. |
 | 3 | Film simulation engine | `[SRC]`/`[HOST]` host engine + 13 profiles + tests. The genuinely finished, verifiable part. |
@@ -182,6 +197,11 @@ exposure, and low-light remain the primary objectives.
 - [ ] Hardware, when testing resumes: end a hosted SL session with the power switch and record
       whether the camera powers off without a battery pull (`docs/VOLATILE_COEXISTENCE.md` §8).
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
+- [x] Offline FIR release pipeline built and verified; alpha **withheld** by the loading gate
+      (2026-12-01). Record: `release/fir/v0.1.0-alpha/GATE.json`.
+- [ ] Before any camera alpha release: close route B's required prerequisites at `[EXEC]`
+      (`release/fir/v0.1.0-alpha/LOADING_EVIDENCE.json`) and build the alpha payload in a
+      loader form that route accepts (needs a measured loader context, R-24).
 
 ## What is explicitly NOT done / NOT claimed
 
@@ -202,6 +222,9 @@ exposure, and low-light remain the primary objectives.
 - No CF autoload at normal startup without writing internal flash: the bootflag is the only
   trigger, and an official FIR does not clear it. SL runs by a menu launch each session
   (`docs/CF_STARTUP_LOADING.md`, R-18).
+- No deployable alpha FIR is published. `v0.1.0-alpha` is withheld: the container is a
+  reference diagnostic, not the alpha payload, and no loading route passes the gate
+  (`release/fir/v0.1.0-alpha/GATE.json`, R-28).
 - Genuine RAW fixture tests were not run in this consolidation: no `.CR2` fixture was present in
   the accessible artifacts/workspace paths; engine tests skip those cases when `SL_TEST_CR2` is unset.
 - Useful branch work not fully merged into this consolidation is tracked, not silently discarded:

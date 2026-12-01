@@ -1,0 +1,90 @@
+{
+  "capability_boundary": {
+    "camera": "No [EXEC]/[FEAT]/[PHOTO] claim is made or implied by this release.",
+    "deployable_artifact": "None. The loading gate withheld this release; see GATE.json.",
+    "verified_offline": "Stock container round-trip, compatibility, container integrity, transition audit and reproducibility all passed on host."
+  },
+  "components": [
+    {
+      "kind": "metadata",
+      "name": "metadata:BUILD_INFO.json",
+      "notes": "Build environment and reproducibility metadata.",
+      "path": "BUILD_INFO.json",
+      "sha256": "1048b48dbb2c049f8f1ee0b28b6a2496d28e7533df3c96985d34c2faba368711",
+      "size_bytes": 1698,
+      "status": "informational"
+    },
+    {
+      "kind": "metadata",
+      "name": "metadata:GATE.json",
+      "notes": "Loading-architecture gate verdict.",
+      "path": "GATE.json",
+      "sha256": "9a97934817027ec36aee6108d3c60a76b18804b396870c5a22239587b3177b6b",
+      "size_bytes": 3949,
+      "status": "authoritative"
+    },
+    {
+      "kind": "arm-artifact",
+      "name": "arm-artifact:libslruntime.a",
+      "notes": "Integrated portable runtime library for armv5te; no evidenced 30D loader.",
+      "path": "arm/libslruntime.a",
+      "sha256": "647b5a6db6cbb170fad79cb851f68b2f435f534abbf646e10015de718b200270",
+      "size_bytes": 197816,
+      "status": "verified-not-loadable"
+    },
+    {
+      "kind": "arm-artifact",
+      "name": "arm-artifact:runtime_demo.elf",
+      "notes": "ARM runtime demo executable; no evidenced 30D loader.",
+      "path": "arm/runtime_demo.elf",
+      "sha256": "a3a88940ca51de66c1740b4960e99e90af647160cc0cfd0358269e9b75047b6c",
+      "size_bytes": 617280,
+      "status": "verified-not-loadable"
+    },
+    {
+      "kind": "arm-artifact",
+      "name": "arm-artifact:sl_30d.o",
+      "notes": "EOS 30D platform adapter object; no evidenced 30D loader.",
+      "path": "arm/sl_30d.o",
+      "sha256": "90072beb071d6eb297404bb6454833721b1353d402b9ddeada41dd3f69638c38",
+      "size_bytes": 7064,
+      "status": "verified-not-loadable"
+    },
+    {
+      "kind": "fir-container",
+      "name": "fir-container:30D00107.FIR",
+      "notes": "Custom-code FIR container built from the stock 1.0.6 header; reference payload, not the alpha; not deployable.",
+      "path": "reference/30D00107.FIR",
+      "sha256": "dfb5dc6f2a1b38ecdda70c0124787491e1ec62dc2f9507464caa00ecf1029dbf",
+      "size_bytes": 480,
+      "status": "withheld-research"
+    },
+    {
+      "kind": "payload-binary",
+      "name": "payload-binary:sl_diag.bin",
+      "notes": "Reference diagnostic payload (payload/src): linked at 0x00800000, executed from the flasher slot at 0x00800030; position-independent, verified by emulation. Not the alpha payload.",
+      "path": "reference/sl_diag.bin",
+      "sha256": "7d228a38d62a7009f5c6b5a243f1d78ec2727c5fa9302c532758e45156169533",
+      "size_bytes": 432,
+      "status": "verified-not-loadable"
+    },
+    {
+      "kind": "payload-elf",
+      "name": "payload-elf:sl_diag.elf",
+      "notes": "Reference payload ELF.",
+      "path": "reference/sl_diag.elf",
+      "sha256": "2ef47185c1b20c1b0f6b0e3d516a41d8fa5e0c8429b179001dd54f36dd32bc35",
+      "size_bytes": 5176,
+      "status": "verified-not-loadable"
+    }
+  ],
+  "deployable": false,
+  "git_commit": "604b6055118263419277675812170290b59d1c11",
+  "platform": "linux-x86_64",
+  "product": "silver-lantern",
+  "release": "v0.1.0-alpha",
+  "release_channel": "alpha",
+  "schema": "silver-lantern.fir-release-manifest.v1",
+  "source_date_epoch": "1796146491",
+  "verdict": "WITHHELD"
+}
