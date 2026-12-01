@@ -1123,3 +1123,41 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
 RAM or stack context), R-17 (MENU code unknown).
+
+## CF startup compatibility, independent assessment (2026-12-01, `research/30d-cf-startup-assess-a91e`): offline
+
+Method and matrix: `docs/CF_STARTUP_ASSESSMENT.md`. No camera access, no deployment, no
+firmware change. Nothing was written to a card, the flash, NVRAM or the MPU. No new `[RE]` fact
+is claimed. The assessment reclassifies existing claims by evidence strength and adds one gap
+in the plan (G1, R-28).
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The only established CF startup route is the menu-launched FIR. No card autoload in the main firmware (scoped) | reruns of `cf_startup_check` and `cf_readonly_check`, plus the hardware record | `[EXEC]` / `[RE]` (existing) |
+| The Canon manual documents CF Type I/II and Microdrive. Canon's update notes require a full battery or ACK-E2 and warn that power loss during the write may disable the camera. No Canon document describes autoload | public sources, §5 of the doc (manual read through a search summary; the update notes through a mirror) | `[DOC]` |
+| The planned dump FIR has no output channel in the flasher | E7 (`cf_readonly_check` C1–C7) against the plan in `CF_STARTUP_LOADING.md` §7 | analysis over `[RE]` |
+
+### Self-review: CF startup assessment (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Sibling and community claims are kept apart, as I1–I6. |
+| 2 | Addresses traced | **Pass.** Each address cites its existing doc and checker. |
+| 3 | No carry-over from related models | **Pass.** The `AUTOEXEC`, card-marker and fallback claims stay "inferred". |
+| 4 | Performance estimates | Does not apply. U7 is recorded as unmeasured. |
+| 5 | Reversibility | **Pass.** Nothing is proposed for hardware. N8 (the flag write) stays behind M4. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The checkers run on Canon's real 1.0.6 images. `lifecycle_check` is a model and supports nothing above `[RE]`. |
+| 7 | Tags | **Pass.** No new `[EXEC]`, `[FEAT]` or `[RE]` claim. |
+
+Regression and controls were run in WSL with Python 3.12.3 and capstone 5.0.7. The inputs are
+read from the main checkout's git-ignored `artifacts/`:
+
+- `cf_startup_check`: PASS, 4/4 controls rejected.
+- `cf_readonly_check`: PASS, 6/6 controls rejected.
+- `recovery_check`: PASS, 13/13 controls rejected. Input sha256 is
+  `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`. The script fails under
+  `-I` (sibling import) and passes without it.
+- `coexist_check`: PASS, 8/8 facts, 12/12 controls rejected.
+- `lifecycle_check`: PASS, 5/5 controls behave as required.
+
+Every checker exited 0. Nothing is built, so there is no build hash.

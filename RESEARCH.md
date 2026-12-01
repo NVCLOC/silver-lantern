@@ -189,6 +189,21 @@ Lifecycle check: route A is the only candidate that recovers on `[EXEC]` edges, 
 normal-boot mode. The bootflag route passes only if recovery is assumed. A modified main image
 has a dead end at any evidence level. **No supported normal-boot architecture today.**
 
+## 4g. CF startup compatibility, independent assessment `[RE]` `[DOC]`
+
+Assessed 2026-12-01 (`docs/CF_STARTUP_ASSESSMENT.md`), from `604b605`, offline. The evidence
+matrix sorts the claims into three groups:
+
+- **14 established:** `[EXEC]`, checker-backed `[RE]`, or Canon `[DOC]`.
+- **6 inferred:** `[SIBLING]` or `[COMMUNITY]` only.
+- **9 unknown.**
+
+The only CF startup route that is established is the menu-launched FIR. No Canon document
+describes a card autoload. All five offline checkers reproduce.
+
+New gap (G1, R-28): the planned read-only bootloader dump "to the card" has no output channel,
+because the flasher has no CF driver or FAT (R-23). Prerequisites N1–N8 are in the doc's §6.
+
 ## 4f. Display surface and input for the 30D adapter `[RE]` `[EMU]`
 
 Traced 2026-12-01 for the Platform Contract v0.2 adapter (`runtime/sl_30d.c`). The adapter
