@@ -136,6 +136,17 @@ def main():
     controls = fr.gate_controls(request, evidence)
     for c in controls:
         print("ok   %-42s %s" % ("gate: " + c["control"], c["result"]))
+    # the request may not relabel what the pipeline builds
+    fr.check_request_matches_build(request)
+    relabelled = json.loads(json.dumps(request))
+    relabelled["fir"]["container_payload"] = request["alpha_payload"]
+    expect_rejected("request relabels the diagnostic as the alpha", "only builds",
+                    lambda: fr.check_request_matches_build(relabelled))
+    reform = json.loads(json.dumps(request))
+    reform["artifact"]["form"] = "autoload-binary"
+    expect_rejected("request claims a form the pipeline does not build", "only builds",
+                    lambda: fr.check_request_matches_build(reform))
+
     gate = fr.evaluate_gate(request, evidence)
     assert gate["deployable"] is False and gate["verdict"] == "WITHHELD"
     print("ok   %-42s %s (%s)" % ("real release record", gate["verdict"],

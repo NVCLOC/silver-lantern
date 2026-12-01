@@ -164,8 +164,13 @@ diagnostic `dfb5dc6f…9dbf`. The **loading gate withholds** publication: no evi
 normal-operation architecture exists, and the container carries the reference diagnostic, not
 the alpha payload. No deployable FIR, no updater-menu substitute, no hardware access.
 Release record `release/fir/v0.1.0-alpha/`; method `docs/FIR_RELEASE.md`; controls
-`tools/test_fir_release.py` (12 container mutants, 1 acceptance check, 6 gate controls). Risk
-R-40.
+`tools/test_fir_release.py` (12 container mutants, 1 acceptance check, 8 gate controls,
+2 relabel controls). Risk R-40.
+*Audit 2026-12-01, consolidated here (`audit/release-readiness-3f84941`):* three gate bypasses
+closed: criteria fixed in code, payload and form relabel rejected, and startup and shooting
+criteria added. The authoritative readiness record is `docs/RELEASE_READINESS_LEDGER.md`:
+tier I (container) is met, tiers II–IV (startup, normal operation, recovery) are not, and the
+release stays WITHHELD.
 
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.

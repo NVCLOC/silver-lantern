@@ -70,6 +70,22 @@ STOCK_ITEMS = ["BIND_RESOURCE", "MAIN_FIRMWARE", "ModelName", "ModelID", "Firmwa
                "ICUVersion", "FileSizeTable", "LensNameTbl", "AdjWbFix", "CrwParam",
                "FlavorLutParam", "ColorAdjustDefaultAngel"]
 
+# The only payload build_payload() can put in a container (payload/build.sh, payload/src).
+BUILT_CONTAINER_PAYLOAD = "reference-diag"
+BUILT_FORM = "fir-updater"
+
+# Minimum acceptance criteria for a camera alpha, per normal-operation entry
+# (docs/RELEASE_READINESS_LEDGER.md §3). Fixed here so the evidence file cannot drop a
+# criterion or mark it optional: each must be present and carry EXEC.
+ALPHA_CRITERIA = {
+    "bootflag-autoload": (
+        "bootloader_marker_semantics", "card_marker_check", "mpu_ack_in_bootloader_update",
+        "alpha_payload_startup", "resident_while_shooting", "stock_shooting_preserved",
+        "recovery_card_removal_fallback", "recovery_disable_bootdisk_observed",
+        "flash_backup_sector0",
+    ),
+}
+
 
 class CheckError(RuntimeError):
     """A release check failed. The message names the check and what was expected."""
@@ -408,6 +424,26 @@ def load_records(release_dir: Path) -> tuple:
     return request, evidence
 
 
+def route_requirements(route: dict) -> tuple:
+    """(required prerequisites, ids lacking EXEC). The entry's alpha criteria are always
+    required, and a criterion absent from the route counts as missing."""
+    floor = ALPHA_CRITERIA.get(route["entry"], ())
+    required = [p for p in route["prerequisites"] if p["required"] or p["id"] in floor]
+    listed = {p["id"] for p in route["prerequisites"]}
+    return required, ([p["id"] for p in required if p["evidence"] != "EXEC"]
+                      + [c for c in floor if c not in listed])
+
+
+def check_request_matches_build(request: dict) -> None:
+    """The request may not declare a payload or form this pipeline does not build."""
+    must(request["fir"]["container_payload"] == BUILT_CONTAINER_PAYLOAD,
+         "release request declares container payload %r, but this pipeline only builds %r"
+         % (request["fir"]["container_payload"], BUILT_CONTAINER_PAYLOAD))
+    must(request["artifact"]["form"] == BUILT_FORM,
+         "release request declares form %r, but this pipeline only builds %r"
+         % (request["artifact"]["form"], BUILT_FORM))
+
+
 def evaluate_gate(request: dict, evidence: dict) -> dict:
     """Strict, structural gate. Only a normal-operation entry with EXEC evidence can pass."""
     routes = {r["id"]: r for r in evidence["routes"]}
@@ -416,9 +452,8 @@ def evaluate_gate(request: dict, evidence: dict) -> dict:
     normal_entry = evidence["normal_operation_entry"]
     required_form = request["required_forms"].get(route["entry"])
 
-    missing = [p["id"] for p in route["prerequisites"] if p["required"] and p["evidence"] != "EXEC"]
-    unsourced = [p["id"] for p in route["prerequisites"]
-                 if p["required"] and not (REPO / p.get("source", "")).is_file()]
+    required, missing = route_requirements(route)
+    unsourced = [p["id"] for p in required if not (REPO / p.get("source", "")).is_file()]
     form_ok = required_form == route["form"]
     route_supported = (route["entry"] == normal_entry and route["starts_at_normal_boot"]
                        and not missing and not unsourced and form_ok)
@@ -459,8 +494,7 @@ def evaluate_gate(request: dict, evidence: dict) -> dict:
             "id": r["id"], "name": r["name"], "entry": r["entry"],
             "starts_at_normal_boot": r["starts_at_normal_boot"],
             "supported": r["id"] == route["id"] and route_supported,
-            "missing_evidence": [p["id"] for p in r["prerequisites"]
-                                 if p["required"] and p["evidence"] != "EXEC"],
+            "missing_evidence": route_requirements(r)[1],
         } for r in evidence["routes"]],
         "blocking_reasons": blockers,
         "not_a_substitute": "A FIR launched from the Firmware-update menu, and any menu or "
@@ -521,6 +555,20 @@ def gate_controls(request: dict, evidence: dict) -> list:
         route["form"] = "fir-updater"
     cases.append(("A", "the updater menu relabelled as normal boot is rejected",
                   _mutate(evidence, "A", menu_as_normal_boot), False))
+
+    def recovery_dropped(route):
+        all_exec(route)
+        route["prerequisites"] = [p for p in route["prerequisites"]
+                                  if p["id"] != "recovery_card_removal_fallback"]
+    cases.append(("B", "a dropped alpha criterion is rejected",
+                  _mutate(evidence, "B", recovery_dropped), False))
+
+    def startup_optional(route):
+        all_exec(route)
+        p = next(p for p in route["prerequisites"] if p["id"] == "alpha_payload_startup")
+        p["required"], p["evidence"] = False, "UNKNOWN"
+    cases.append(("B", "an alpha criterion marked not required is rejected",
+                  _mutate(evidence, "B", startup_optional), False))
 
     out = []
     for rid, name, ev, want in cases:
@@ -604,6 +652,7 @@ def main(argv=None) -> int:
     release_dir = Path(args.release_dir).resolve()
     request, evidence = load_records(release_dir)
 
+    check_request_matches_build(request)
     if args.gate_only:
         gate = evaluate_gate(request, evidence)
         gate["controls"] = gate_controls(request, evidence)
@@ -759,10 +808,13 @@ def main(argv=None) -> int:
         ]
 
     epoch = source_date_epoch(args.source_date_epoch)
+    tree_status = git_or_undetermined("status", "--porcelain")
     build_info = {
         "product": request["product"], "release": version,
         "git_commit": git_or_undetermined("rev-parse", "HEAD"),
         "git_branch": git_or_undetermined("rev-parse", "--abbrev-ref", "HEAD"),
+        # Records reproduce only from a clean tree at git_commit (ledger SL-035).
+        "git_tree_clean": tree_status if tree_status == "undetermined" else tree_status == "",
         "source_date_epoch": epoch,
         "build_time_utc": datetime.datetime.fromtimestamp(
             int(epoch), tz=datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
