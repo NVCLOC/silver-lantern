@@ -24,7 +24,7 @@ pipeline's ARM stage builds this executable.
 
 | Item | Value |
 |---|---|
-| Source commit | `0f7207e` (clean tree; `release/arm/v0.1.0-alpha/BUILD_INFO.json`) |
+| Source commit | the clean commit recorded in `release/arm/v0.1.0-alpha/BUILD_INFO.json`; the ELF hash below is identical from `0f7207e` onward |
 | Toolchain | `arm-none-eabi-gcc` 13.2.1 20231009 (newlib `rdimon`), host `gcc` 13.3.0, `qemu-arm` 8.2.2, Python 3.12.3, WSL Ubuntu 24.04 |
 | Flags | `-march=armv5te -marm -mfloat-abi=soft -O2 -std=c99 -ffunction-sections -fdata-sections`, `--gc-sections`, `--build-id=none`, `-frandom-seed` per object, `SOURCE_DATE_EPOCH` from git |
 | `sl_alpha.elf` | `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae`, two independent builds byte-identical |
