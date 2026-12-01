@@ -44,6 +44,15 @@ typedef struct sl_jpeg_encoder sl_jpeg_encoder_t;
 sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int quality,
                                  const sl_jpeg_meta_t *meta);
 
+/* Sink mode for bounded-memory platforms (contract v0.2 S5.4): the encoder lives in
+ * caller memory of sl_jpeg_footprint(width) bytes (pointer-aligned) and hands output to
+ * sink in chunks of at most 8 KB; a non-zero sink return fails the encode. No heap, no stdio.
+ * sl_jpeg_free() is a no-op for such an encoder; the caller releases the memory. */
+typedef int (*sl_jpeg_sink_fn)(void *user, const unsigned char *data, size_t len);
+size_t sl_jpeg_footprint(int width);   /* 0 for an invalid width */
+sl_jpeg_encoder_t *sl_jpeg_begin_sink(void *mem, size_t mem_size, sl_jpeg_sink_fn sink,
+                                      void *user, int width, int height, int quality);
+
 /* Feed RGB rows (stride bytes per row). rows<=0 or NULL inputs are ignored. */
 void sl_jpeg_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);
 

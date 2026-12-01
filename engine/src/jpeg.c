@@ -61,6 +61,8 @@ static const unsigned char ac_vals[2][162] = {
 
 struct sl_jpeg_encoder {
     FILE *f;
+    sl_jpeg_sink_fn sink;   /* sink mode: bytes go here, memory is the caller's */
+    void *sink_user;
     unsigned char *membuf;
     size_t memcap;
     size_t memlen;
@@ -96,7 +98,9 @@ static void jpeg_note_peak(struct sl_jpeg_encoder *j, size_t bytes) {
 
 static void jpeg_flush(struct sl_jpeg_encoder *j) {
     if (!j || j->outn <= 0) return;
-    if (j->f) {
+    if (j->sink) {
+        if (j->sink(j->sink_user, j->outbuf, (size_t)j->outn) != 0) j->ok = 0;
+    } else if (j->f) {
         size_t want = (size_t)j->outn;
         size_t got = fwrite(j->outbuf, 1, want, j->f);
         if (got != want || ferror(j->f)) j->ok = 0;
@@ -317,23 +321,12 @@ static int jpeg_write_headers(struct sl_jpeg_encoder *j) {
     return j->ok;
 }
 
-sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int quality,
-                                 const sl_jpeg_meta_t *meta) {
-    (void)meta;
-    if (width <= 0 || height <= 0) return NULL;
-    if ((size_t)width > SIZE_MAX / 3u) return NULL;
-    size_t row_bytes = (size_t)width * 3u;
-    if (row_bytes > SIZE_MAX / 16u) return NULL;
-
-    struct sl_jpeg_encoder *j = (struct sl_jpeg_encoder *)calloc(1, sizeof(*j));
-    if (!j) return NULL;
+static void jpeg_setup(struct sl_jpeg_encoder *j, int width, int height, int quality) {
     j->width = width;
     j->height = height;
     j->quality = quality < 1 ? 1 : (quality > 100 ? 100 : quality);
     j->ok = 1;
     j->band_rows = 0;
-    j->band = (unsigned char *)malloc(16u * row_bytes);
-    if (!j->band) { free(j); return NULL; }
 
     int scale = j->quality < 50 ? 5000 / j->quality : 200 - j->quality * 2;
     for (int t = 0; t < 2; t++) {
@@ -347,6 +340,21 @@ sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int qu
         huff_codes(dc_bits[t], dc_vals, j->dc_code[t], j->dc_len[t], 12);
         huff_codes(ac_bits[t], ac_vals[t], j->ac_code[t], j->ac_len[t], 256);
     }
+}
+
+sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int quality,
+                                 const sl_jpeg_meta_t *meta) {
+    (void)meta;
+    if (width <= 0 || height <= 0) return NULL;
+    if ((size_t)width > SIZE_MAX / 3u) return NULL;
+    size_t row_bytes = (size_t)width * 3u;
+    if (row_bytes > SIZE_MAX / 16u) return NULL;
+
+    struct sl_jpeg_encoder *j = (struct sl_jpeg_encoder *)calloc(1, sizeof(*j));
+    if (!j) return NULL;
+    j->band = (unsigned char *)malloc(16u * row_bytes);
+    if (!j->band) { free(j); return NULL; }
+    jpeg_setup(j, width, height, quality);
 
     if (path) {
         if (*path == '\0') { free(j->band); free(j); return NULL; }
@@ -369,6 +377,30 @@ sl_jpeg_encoder_t *sl_jpeg_begin(const char *path, int width, int height, int qu
         free(j);
         return NULL;
     }
+    return j;
+}
+
+/* Encoder struct rounded up so the band that follows it in caller memory stays aligned. */
+#define JPEG_HDR_BYTES ((sizeof(struct sl_jpeg_encoder) + 15u) & ~(size_t)15u)
+
+size_t sl_jpeg_footprint(int width) {
+    if (width <= 0 || (size_t)width > (SIZE_MAX - JPEG_HDR_BYTES) / 48u) return 0;
+    return JPEG_HDR_BYTES + 48u * (size_t)width;   /* 16 band rows x 3 bytes/pixel */
+}
+
+sl_jpeg_encoder_t *sl_jpeg_begin_sink(void *mem, size_t mem_size, sl_jpeg_sink_fn sink,
+                                      void *user, int width, int height, int quality) {
+    size_t need = sl_jpeg_footprint(width);
+    if (!mem || !sink || height <= 0 || need == 0 || mem_size < need) return NULL;
+    if (((uintptr_t)mem & (sizeof(void *) - 1u)) != 0) return NULL;
+    struct sl_jpeg_encoder *j = (struct sl_jpeg_encoder *)mem;
+    memset(j, 0, sizeof(*j));
+    j->band = (unsigned char *)mem + JPEG_HDR_BYTES;
+    j->sink = sink;
+    j->sink_user = user;
+    jpeg_setup(j, width, height, quality);
+    jpeg_note_peak(j, need);
+    if (!jpeg_write_headers(j) || !j->ok) return NULL;
     return j;
 }
 
@@ -453,7 +485,7 @@ const unsigned char *sl_jpeg_data(sl_jpeg_encoder_t *j, size_t *size) {
 }
 
 void sl_jpeg_free(sl_jpeg_encoder_t *j) {
-    if (!j) return;
+    if (!j || j->sink) return;   /* sink mode: the caller owns all memory */
     if (j->f) {
         fclose(j->f);
         j->f = NULL;
