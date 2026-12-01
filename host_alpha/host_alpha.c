@@ -1,4 +1,4 @@
-/* host_alpha.c - Silver Lantern host alpha integration application.
+﻿/* host_alpha.c - Silver Lantern host alpha integration application.
  *
  * Integrates native GUI (sl_gui), configuration backend (sl_config), and
  * photography engine into a single functional host application.
@@ -89,6 +89,8 @@ static char norm_char(char c) {
     if (c >= 'A' && c <= 'Z') return (char)(c - 'A' + 'a');
     return c;
 }
+
+static int clampi(int v, int lo, int hi) { if (v < lo) return lo; if (v > hi) return hi; return v; }
 
 static int ieq(const char *a, const char *b) {
     while (*a && *b) {
@@ -200,32 +202,6 @@ typedef struct {
 
 /* fx_clamp01 provided by fixed.h */
 
-static void apply_wb_preset(sl_profile_t *p, const char *wb) {
-    /* Approximate WB presets as linear gains. Daylight is neutral. */
-    if (ieq(wb, "Daylight")) { p->wb_r = FX_ONE; p->wb_g = FX_ONE; p->wb_b = FX_ONE; }
-    else if (ieq(wb, "Cloudy")) { p->wb_r = fx_from_num_den(110,100); p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(92,100); }
-    else if (ieq(wb, "Shade")) { p->wb_r = fx_from_num_den(120,100); p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(85,100); }
-    else if (ieq(wb, "Tungsten")) { p->wb_r = fx_from_num_den(85,100); p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(130,100); }
-    else if (ieq(wb, "Fluorescent")) { p->wb_r = fx_from_num_den(95,100); p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(115,100); }
-    else if (ieq(wb, "Custom")) { /* keep profile WB */ }
-}
-
-static void apply_tone_curve(sl_profile_t *p, const char *tc) {
-    if (ieq(tc, "Standard")) { /* keep */ }
-    else if (ieq(tc, "Soft")) {
-        p->contrast = fx_mul(p->contrast, fx_from_num_den(85,100));
-        p->highlight_soft = fx_clamp01(p->highlight_soft + fx_from_num_den(20,100));
-        p->shadow_lift = fx_clamp01(p->shadow_lift + fx_from_num_den(8,100));
-    } else if (ieq(tc, "Hard")) {
-        p->contrast = fx_mul(p->contrast, fx_from_num_den(120,100));
-        if (p->highlight_soft > fx_from_num_den(10,100)) p->highlight_soft -= fx_from_num_den(10,100);
-    } else if (ieq(tc, "Filmic")) {
-        p->contrast = fx_mul(p->contrast, fx_from_num_den(92,100));
-        p->highlight_soft = fx_clamp01(p->highlight_soft + fx_from_num_den(35,100));
-        p->shadow_lift = fx_clamp01(p->shadow_lift + fx_from_num_den(12,100));
-    }
-}
-
 static int parse_ev_milli(const char *s) {
     /* "-2.0","-1.0","-0.5","0.0","+0.5","+1.0","+2.0" */
     int sign = 1, whole = 0, frac = 0, seen_dot = 0, frac_div = 1;
@@ -247,8 +223,12 @@ static void ha_build_effective(ha_effective_t *eff, const sl_gui_app_t *gui, con
     const char *profile_name;
     const char *grain_s, *pp_s, *ev_s, *nr_s, *merge_s, *wb_s, *con_s, *sat_s, *tc_s;
     int pidx;
+    sl_config_t cfg;
+    const sl_profile_t *base;
 
     memset(eff, 0, sizeof(*eff));
+    sl_config_defaults(&cfg);
+
     profile_name = gui_choice_str(gui, "emulsion", "profile");
     grain_s = gui_choice_str(gui, "emulsion", "grain");
     pp_s = gui_choice_str(gui, "emulsion", "push_pull");
@@ -260,83 +240,82 @@ static void ha_build_effective(ha_effective_t *eff, const sl_gui_app_t *gui, con
     sat_s = gui_choice_str(gui, "develop", "saturation");
     tc_s = gui_choice_str(gui, "develop", "tone_curve");
 
-    eff->halation = gui_toggle(gui, "emulsion", "halation", 0);
-    eff->bloom = gui_toggle(gui, "emulsion", "bloom", 0);
-    eff->highlight_tone = gui_toggle(gui, "exposure", "highlight_tone", 0);
-    eff->show_zebras = gui_toggle(gui, "exposure", "zebra", 0);
-    eff->chroma_nr = gui_toggle(gui, "low_light", "chroma_nr", 1);
-    eff->hot_pixel = gui_toggle(gui, "low_light", "hot_pixel", 1);
-    eff->wb_name = wb_s;
-    eff->tone_curve = tc_s;
+    cfg.halation = gui_toggle(gui, "emulsion", "halation", 0);
+    cfg.bloom = gui_toggle(gui, "emulsion", "bloom", 0);
+    cfg.highlight_tone = gui_toggle(gui, "exposure", "highlight_tone", 0);
+    cfg.zebra = gui_toggle(gui, "exposure", "zebra", 0);
+    cfg.chroma_nr = gui_toggle(gui, "low_light", "chroma_nr", 1);
+    cfg.hot_pixel = gui_toggle(gui, "low_light", "hot_pixel", 1);
 
-    if (ieq(grain_s, "Off")) eff->grain_level = 0;
-    else if (ieq(grain_s, "Low")) eff->grain_level = 1;
-    else if (ieq(grain_s, "Medium")) eff->grain_level = 2;
-    else if (ieq(grain_s, "High")) eff->grain_level = 3;
-    else eff->grain_level = 2;
+    if (ieq(grain_s, "Off")) cfg.grain_level = 0;
+    else if (ieq(grain_s, "Low")) cfg.grain_level = 1;
+    else if (ieq(grain_s, "Medium")) cfg.grain_level = 2;
+    else if (ieq(grain_s, "High")) cfg.grain_level = 3;
+    else cfg.grain_level = 2;
 
-    eff->push_pull_ev = 0;
-    if (pp_s && *pp_s) { /* -2 EV .. +2 EV */
+    cfg.push_pull_ev = 0;
+    if (pp_s && *pp_s) {
         int sign = 1, val = 0; const char *q = pp_s;
         if (*q == '-') { sign = -1; q++; } else if (*q == '+') { q++; }
         while (*q >= '0' && *q <= '9') { val = val * 10 + (*q - '0'); q++; }
-        eff->push_pull_ev = sign * val;
+        cfg.push_pull_ev = sign * val;
     }
 
-    eff->ev_comp_milli = parse_ev_milli(ev_s);
-    eff->contrast_steps = atoi(con_s);
-    eff->saturation_steps = atoi(sat_s);
+    cfg.ev_comp_milli = parse_ev_milli(ev_s);
+    cfg.contrast_step = atoi(con_s);
+    cfg.saturation_step = atoi(sat_s);
 
-    if (ieq(nr_s, "Off")) eff->nr_strength_pct = 0;
-    else if (ieq(nr_s, "Low")) eff->nr_strength_pct = 25;
-    else if (ieq(nr_s, "Medium")) eff->nr_strength_pct = 50;
-    else if (ieq(nr_s, "High")) eff->nr_strength_pct = 80;
-    else eff->nr_strength_pct = 50;
+    if (ieq(nr_s, "Off")) cfg.nr_strength = 0;
+    else if (ieq(nr_s, "Low")) cfg.nr_strength = fx_from_num_den(25, 100);
+    else if (ieq(nr_s, "Medium")) cfg.nr_strength = fx_from_num_den(50, 100);
+    else if (ieq(nr_s, "High")) cfg.nr_strength = fx_from_num_den(80, 100);
+    else cfg.nr_strength = fx_from_num_den(50, 100);
 
     if (ieq(merge_s, "Off")) eff->multi_frame = 0;
     else eff->multi_frame = atoi(merge_s);
 
+    if (ieq(wb_s, "Daylight")) cfg.wb_preset = 0;
+    else if (ieq(wb_s, "Cloudy")) cfg.wb_preset = 1;
+    else if (ieq(wb_s, "Shade")) cfg.wb_preset = 2;
+    else if (ieq(wb_s, "Tungsten")) cfg.wb_preset = 3;
+    else if (ieq(wb_s, "Fluorescent")) cfg.wb_preset = 4;
+    else if (ieq(wb_s, "Custom")) cfg.wb_preset = 5;
+    else cfg.wb_preset = 0;
+
+    if (ieq(tc_s, "Standard")) cfg.tone_curve = 0;
+    else if (ieq(tc_s, "Soft")) cfg.tone_curve = 1;
+    else if (ieq(tc_s, "Hard")) cfg.tone_curve = 2;
+    else if (ieq(tc_s, "Filmic")) cfg.tone_curve = 3;
+    else cfg.tone_curve = 0;
+
+    sl_config_validate(&cfg);
+
     pidx = catalog_find_by_name(cat, profile_name);
     if (pidx < 0 && cat->count > 0) pidx = 0;
     eff->profile_idx = pidx;
-    if (pidx >= 0) eff->profile = cat->profiles[pidx];
-    else sl_profile_defaults(&eff->profile);
+    base = (pidx >= 0) ? &cat->profiles[pidx] : NULL;
 
-    /* Connect settings to processing behavior: modify effective profile. */
-    {
-        static const fx_t grain_vals[4] = { 0, 6554, 16384, 32768 }; /* 0,0.1,0.25,0.5 */
-        eff->profile.grain_intensity = grain_vals[eff->grain_level < 0 ? 0 : eff->grain_level > 3 ? 3 : eff->grain_level];
-    }
-    eff->profile.halation_intensity = eff->halation ? fx_from_num_den(35,100) : 0;
-    eff->profile.bloom = eff->bloom ? fx_from_num_den(25,100) : 0;
-    eff->profile.push_pull = fx_from_int(eff->push_pull_ev);
+    /* Reusable engine-level settings application. */
+    sl_config_build_effective_profile(&cfg, base, &eff->profile);
 
-    /* Contrast/saturation steps: -2..+2 => scale */
-    {
-        fx_t cscale = fx_from_num_den(100 + eff->contrast_steps * 12, 100);
-        fx_t sscale = fx_from_num_den(100 + eff->saturation_steps * 15, 100);
-        eff->profile.contrast = fx_mul(eff->profile.contrast, cscale);
-        eff->profile.saturation = fx_mul(eff->profile.saturation, sscale);
-    }
-
-    if (eff->highlight_tone) {
-        eff->profile.highlight_soft = fx_clamp01(eff->profile.highlight_soft + fx_from_num_den(20,100));
-    }
-    /* EV comp as exposure gain in push_pull (additive stops in linear light) */
-    if (eff->ev_comp_milli != 0) {
-        /* convert milli-EV to Q16 stops approx */
-        eff->profile.push_pull += fx_from_num_den(eff->ev_comp_milli, 1000);
-    }
-
-    /* Chroma NR / luma NR from low light settings */
-    eff->profile.chroma_nr = eff->chroma_nr ? fx_from_num_den(eff->nr_strength_pct, 100) : 0;
-    eff->profile.luma_nr = fx_from_num_den(eff->nr_strength_pct, 120); /* milder */
-
-    apply_wb_preset(&eff->profile, eff->wb_name);
-    apply_tone_curve(&eff->profile, eff->tone_curve);
+    eff->ev_comp_milli = cfg.ev_comp_milli;
+    eff->nr_strength_pct = (int)(((int64_t)cfg.nr_strength * 100 + FX_HALF) / FX_ONE);
+    eff->chroma_nr = cfg.chroma_nr;
+    eff->hot_pixel = cfg.hot_pixel;
+    eff->show_zebras = cfg.zebra;
+    eff->highlight_tone = cfg.highlight_tone;
+    eff->wb_name = wb_s;
+    eff->tone_curve = tc_s;
+    eff->contrast_steps = cfg.contrast_step;
+    eff->saturation_steps = cfg.saturation_step;
+    eff->push_pull_ev = cfg.push_pull_ev;
+    eff->grain_level = cfg.grain_level;
+    eff->halation = cfg.halation;
+    eff->bloom = cfg.bloom;
 
     sl_film_compile(&eff->film, &eff->profile);
 }
+
 /* ---- image processing ---- */
 
 static int apply_denoise(sl_image *img, const ha_effective_t *eff) {
@@ -420,11 +399,20 @@ static void print_capabilities(const sl_gui_app_t *app) {
 
 /* ---- config sync from GUI ---- */
 static void sync_config_from_gui(sl_config_t *cfg, const sl_gui_app_t *gui, const ha_catalog_t *cat) {
-    const char *pname;
+    const char *pname, *grain_s, *pp_s, *ev_s, *nr_s, *merge_s, *wb_s, *con_s, *sat_s, *tc_s;
     int pidx;
     if (!cfg || !gui) return;
     sl_config_defaults(cfg);
     pname = gui_choice_str(gui, "emulsion", "profile");
+    grain_s = gui_choice_str(gui, "emulsion", "grain");
+    pp_s = gui_choice_str(gui, "emulsion", "push_pull");
+    ev_s = gui_choice_str(gui, "exposure", "ev_comp");
+    nr_s = gui_choice_str(gui, "low_light", "nr_strength");
+    merge_s = gui_choice_str(gui, "low_light", "multi_frame");
+    wb_s = gui_choice_str(gui, "develop", "white_balance");
+    con_s = gui_choice_str(gui, "develop", "contrast");
+    sat_s = gui_choice_str(gui, "develop", "saturation");
+    tc_s = gui_choice_str(gui, "develop", "tone_curve");
     pidx = catalog_find_by_name(cat, pname);
     if (pidx >= 0) {
         cfg->profile_index = pidx;
@@ -432,10 +420,10 @@ static void sync_config_from_gui(sl_config_t *cfg, const sl_gui_app_t *gui, cons
     }
     cfg->me_mode = 1; /* avg default */
     cfg->me_frames = 1;
-    cfg->nr_strength = fx_from_num_den(
-        ieq(gui_choice_str(gui,"low_light","nr_strength"),"Off")?0:
-        ieq(gui_choice_str(gui,"low_light","nr_strength"),"Low")?25:
-        ieq(gui_choice_str(gui,"low_light","nr_strength"),"High")?80:50, 100);
+    if (ieq(nr_s, "Off")) cfg->nr_strength = 0;
+    else if (ieq(nr_s, "Low")) cfg->nr_strength = fx_from_num_den(25, 100);
+    else if (ieq(nr_s, "High")) cfg->nr_strength = fx_from_num_den(80, 100);
+    else cfg->nr_strength = fx_from_num_den(50, 100);
     cfg->raw_preserve = 1;
     cfg->output_quality = 2;
     cfg->show_histogram = 1;
@@ -443,6 +431,37 @@ static void sync_config_from_gui(sl_config_t *cfg, const sl_gui_app_t *gui, cons
     cfg->show_profile = 1;
     cfg->downscale_mode = 2;
     cfg->blend_intensity = FX_ONE;
+
+    if (ieq(grain_s, "Off")) cfg->grain_level = 0;
+    else if (ieq(grain_s, "Low")) cfg->grain_level = 1;
+    else if (ieq(grain_s, "High")) cfg->grain_level = 3;
+    else cfg->grain_level = 2;
+    cfg->halation = gui_toggle(gui, "emulsion", "halation", 0);
+    cfg->bloom = gui_toggle(gui, "emulsion", "bloom", 0);
+    if (pp_s && *pp_s) {
+        int sign = 1, val = 0; const char *q = pp_s;
+        if (*q == '-') { sign = -1; q++; } else if (*q == '+') { q++; }
+        while (*q >= '0' && *q <= '9') { val = val * 10 + (*q - '0'); q++; }
+        cfg->push_pull_ev = sign * val;
+    }
+    cfg->ev_comp_milli = parse_ev_milli(ev_s);
+    cfg->contrast_step = atoi(con_s);
+    cfg->saturation_step = atoi(sat_s);
+    if (ieq(wb_s, "Cloudy")) cfg->wb_preset = 1;
+    else if (ieq(wb_s, "Shade")) cfg->wb_preset = 2;
+    else if (ieq(wb_s, "Tungsten")) cfg->wb_preset = 3;
+    else if (ieq(wb_s, "Fluorescent")) cfg->wb_preset = 4;
+    else if (ieq(wb_s, "Custom")) cfg->wb_preset = 5;
+    else cfg->wb_preset = 0;
+    if (ieq(tc_s, "Soft")) cfg->tone_curve = 1;
+    else if (ieq(tc_s, "Hard")) cfg->tone_curve = 2;
+    else if (ieq(tc_s, "Filmic")) cfg->tone_curve = 3;
+    else cfg->tone_curve = 0;
+    cfg->highlight_tone = gui_toggle(gui, "exposure", "highlight_tone", 0);
+    cfg->zebra = gui_toggle(gui, "exposure", "zebra", 0);
+    cfg->chroma_nr = gui_toggle(gui, "low_light", "chroma_nr", 1);
+    cfg->hot_pixel = gui_toggle(gui, "low_light", "hot_pixel", 1);
+    if (!ieq(merge_s, "Off")) cfg->me_frames = atoi(merge_s);
 }
 /* ---- demo / commands ---- */
 
@@ -551,6 +570,125 @@ static int cmd_selftest(const char *out_dir) {
     if (eff.contrast_steps != 2) { printf("FAIL: contrast mapping\n"); ok = 0; }
     if (eff.nr_strength_pct != 80) { printf("FAIL: nr mapping\n"); ok = 0; }
     print_effective(&eff);
+
+    /* Per-setting verification: each supported setting independently changes
+     * intended photographic behavior and survives configuration reload. */
+    {
+        sl_profile_t base;
+        sl_config_t c0_base, c0, c1, loaded;
+        sl_profile_t p0, p1;
+        sl_image *img0 = NULL, *img1 = NULL;
+        sl_film_t f0, f1;
+        uint32_t h0, h1;
+        int i;
+        struct { const char *name; int field; int val; } cases[] = {
+            {"ev_comp_milli", 0, 1000},
+            {"grain_level", 1, 3},
+            {"halation", 2, 1},
+            {"bloom", 3, 1},
+            {"push_pull_ev", 4, 2},
+            {"wb_preset", 5, 3},
+            {"contrast_step", 6, 2},
+            {"saturation_step", 7, -2},
+            {"tone_curve", 8, 3},
+            {"highlight_tone", 9, 1},
+            {"zebra", 10, 1},
+            {"chroma_nr", 11, 0},
+            {"hot_pixel", 12, 0},
+        };
+        sl_profile_defaults(&base);
+        base.contrast = fx_from_num_den(110,100);
+        base.saturation = fx_from_num_den(105,100);
+        sl_config_defaults(&c0_base);
+        c0_base.nr_strength = fx_from_num_den(50,100);
+        sl_config_build_effective_profile(&c0_base, &base, &p0);
+
+        for (i = 0; i < (int)(sizeof(cases)/sizeof(cases[0])); i++) {
+            c0 = c0_base; c1 = c0_base;
+            /* hot_pixel only matters when NR is off in our denoise gate; test that case */
+            if (cases[i].field == 12) { c0.hot_pixel = 1; c1.hot_pixel = 0; c0.nr_strength = 0; c1.nr_strength = 0; }
+            else if (cases[i].field == 11) { c0.chroma_nr = 1; c1.chroma_nr = 0; c0.nr_strength = fx_from_num_den(80,100); c1.nr_strength = fx_from_num_den(80,100); }
+            switch (cases[i].field) {
+            case 0: c1.ev_comp_milli = cases[i].val; break;
+            case 1: c1.grain_level = cases[i].val; break;
+            case 2: c1.halation = cases[i].val; break;
+            case 3: c1.bloom = cases[i].val; break;
+            case 4: c1.push_pull_ev = cases[i].val; break;
+            case 5: c1.wb_preset = cases[i].val; break;
+            case 6: c1.contrast_step = cases[i].val; break;
+            case 7: c1.saturation_step = cases[i].val; break;
+            case 8: c1.tone_curve = cases[i].val; break;
+            case 9: c1.highlight_tone = cases[i].val; break;
+            case 10: c1.zebra = cases[i].val; break;
+            case 11: c1.chroma_nr = cases[i].val; break;
+            case 12: c1.hot_pixel = cases[i].val; break;
+            }
+            sl_config_build_effective_profile(&c0, &base, &p0);
+            sl_config_build_effective_profile(&c1, &base, &p1);
+
+            img0 = sl_image_new(64, 64);
+            img1 = sl_image_new(64, 64);
+            if (img0 && img1) {
+                int x,y,k; for (y=0;y<64;y++) for (x=0;x<64;x++) {
+                    int idxp=(y*64+x)*3;
+                    unsigned char v=(unsigned char)((x*255)/63);
+                    unsigned char v2=(unsigned char)((y*255)/63);
+                    img0->data[idxp]=v; img0->data[idxp+1]=v2; img0->data[idxp+2]=(unsigned char)((x+y)*2);
+                    img1->data[idxp]=img0->data[idxp]; img1->data[idxp+1]=img0->data[idxp+1]; img1->data[idxp+2]=img0->data[idxp+2];
+                }
+                /* inject hot pixels so hot_pixel setting has observable effect */
+                img0->data[(10*64+10)*3+0]=255; img0->data[(10*64+10)*3+1]=255; img0->data[(10*64+10)*3+2]=255;
+                img1->data[(10*64+10)*3+0]=255; img1->data[(10*64+10)*3+1]=255; img1->data[(10*64+10)*3+2]=255;
+                sl_film_compile(&f0, &p0);
+                sl_film_compile(&f1, &p1);
+                {
+                    sl_profile_t dn0=p0, dn1=p1;
+                    if (p0.luma_nr > 0 || p0.chroma_nr > 0 || c0.hot_pixel) sl_denoise_apply(img0, &dn0);
+                    if (p1.luma_nr > 0 || p1.chroma_nr > 0 || c1.hot_pixel) sl_denoise_apply(img1, &dn1);
+                }
+                sl_film_render_image(&f0, img0, 0x1234u);
+                sl_film_render_image(&f1, img1, 0x1234u);
+                if (c0.zebra) apply_zebras_overlay(img0);
+                if (c1.zebra) apply_zebras_overlay(img1);
+                h0 = 2166136261u; h1 = 2166136261u;
+                for (k=0;k<64*64*3;k++){ h0^=img0->data[k]; h0*=16777619u; h1^=img1->data[k]; h1*=16777619u; }
+                if (h0 == h1) { printf("FAIL: setting %s did not change output\n", cases[i].name); ok = 0; }
+            } else { printf("FAIL: alloc for setting %s\n", cases[i].name); ok = 0; }
+            sl_image_free(img0); img0=NULL;
+            sl_image_free(img1); img1=NULL;
+
+            if (out_dir) {
+                sl_config_report_t rep2;
+                sl_profile_t p_reload;
+                memset(&rep2,0,sizeof(rep2));
+                snprintf(path,sizeof(path),"%s/setting_%s.cfg", out_dir, cases[i].name);
+                if (sl_config_save_file(&c1, path, NULL) != SL_CFG_OK) { printf("FAIL: save %s\n", cases[i].name); ok=0; }
+                sl_config_defaults(&loaded);
+                if (sl_config_load_file(&loaded, path, NULL, &rep2) != SL_CFG_OK) { printf("FAIL: reload %s\n", cases[i].name); ok=0; }
+                sl_config_build_effective_profile(&loaded, &base, &p_reload);
+                if (memcmp(&p_reload, &p1, sizeof(p_reload)) != 0) {
+                    printf("FAIL: reload changed effective profile for %s\n", cases[i].name); ok=0;
+                }
+            }
+        }
+        /* NR strength independently affects output */
+        {
+            sl_config_defaults(&c0); c0.nr_strength = 0;
+            sl_config_defaults(&c1); c1.nr_strength = FX_ONE;
+            sl_config_build_effective_profile(&c0, &base, &p0);
+            sl_config_build_effective_profile(&c1, &base, &p1);
+            img0 = sl_image_new(64,64); img1 = sl_image_new(64,64);
+            if (img0 && img1) {
+                int x,y,k; for(y=0;y<64;y++) for(x=0;x<64;x++){ int idxp=(y*64+x)*3; unsigned char v=(unsigned char)((x*13+y*7)&255); img0->data[idxp]=v; img0->data[idxp+1]=(unsigned char)(255-v); img0->data[idxp+2]=(unsigned char)((x*5)&255); memcpy(img1->data+idxp,img0->data+idxp,3);} 
+                { sl_profile_t dn0=p0,dn1=p1; if(p0.luma_nr>0||p0.chroma_nr>0||c0.hot_pixel) sl_denoise_apply(img0,&dn0); if(p1.luma_nr>0||p1.chroma_nr>0||c1.hot_pixel) sl_denoise_apply(img1,&dn1); }
+                sl_film_compile(&f0,&p0); sl_film_compile(&f1,&p1);
+                sl_film_render_image(&f0,img0,0x9u); sl_film_render_image(&f1,img1,0x9u);
+                h0=2166136261u; h1=2166136261u; for(k=0;k<64*64*3;k++){h0^=img0->data[k];h0*=16777619u;h1^=img1->data[k];h1*=16777619u;}
+                if(h0==h1){ printf("FAIL: nr_strength did not change output\n"); ok=0; }
+            }
+            sl_image_free(img0); sl_image_free(img1);
+        }
+    }
 
     /* GUI dump */
     if (out_dir) {
@@ -689,6 +827,47 @@ static const char *arg_get(int argc, char **argv, const char *key) {
     return NULL;
 }
 
+static void apply_config_to_gui(sl_gui_app_t *gui, const sl_config_t *cfg, const ha_catalog_t *cat) {
+    sl_gui_item_t *it;
+    if (!gui || !cfg) return;
+    if (cfg->profile_name[0]) {
+        it = sl_gui_find_item_mut(gui, "emulsion", "profile");
+        if (it && it->kind == SL_GUI_ITEM_CHOICE) {
+            int i; for (i = 0; i < it->option_count; i++)
+                if (it->options[i] && ieq(it->options[i], cfg->profile_name)) { it->value_index = i; break; }
+        }
+    }
+    it = sl_gui_find_item_mut(gui, "emulsion", "grain");
+    if (it) it->value_index = clampi((int)cfg->grain_level, 0, it->option_count - 1);
+    it = sl_gui_find_item_mut(gui, "emulsion", "halation"); if (it) it->value_index = cfg->halation ? 1 : 0;
+    it = sl_gui_find_item_mut(gui, "emulsion", "bloom"); if (it) it->value_index = cfg->bloom ? 1 : 0;
+    it = sl_gui_find_item_mut(gui, "emulsion", "push_pull");
+    if (it) { int v = clampi((int)cfg->push_pull_ev, -2, 2); it->value_index = v + 2; }
+    it = sl_gui_find_item_mut(gui, "exposure", "ev_comp");
+    if (it) {
+        /* map milli-EV to closest option index */
+        static const int ev_opts[] = { -2000, -1000, -500, 0, 500, 1000, 2000 };
+        int best = 3, bd = 100000, i;
+        for (i = 0; i < 7; i++) { int d = abs(cfg->ev_comp_milli - ev_opts[i]); if (d < bd) { bd = d; best = i; } }
+        it->value_index = best;
+    }
+    it = sl_gui_find_item_mut(gui, "exposure", "highlight_tone"); if (it) it->value_index = cfg->highlight_tone ? 1 : 0;
+    it = sl_gui_find_item_mut(gui, "exposure", "zebra"); if (it) it->value_index = cfg->zebra ? 1 : 0;
+    it = sl_gui_find_item_mut(gui, "low_light", "nr_strength");
+    if (it) { int pct = (int)(((int64_t)cfg->nr_strength * 100 + FX_HALF) / FX_ONE); it->value_index = pct <= 0 ? 0 : pct <= 25 ? 1 : pct <= 60 ? 2 : 3; }
+    it = sl_gui_find_item_mut(gui, "low_light", "chroma_nr"); if (it) it->value_index = cfg->chroma_nr ? 1 : 0;
+    it = sl_gui_find_item_mut(gui, "low_light", "hot_pixel"); if (it) it->value_index = cfg->hot_pixel ? 1 : 0;
+    it = sl_gui_find_item_mut(gui, "develop", "white_balance");
+    if (it) it->value_index = clampi((int)cfg->wb_preset, 0, it->option_count - 1);
+    it = sl_gui_find_item_mut(gui, "develop", "contrast");
+    if (it) it->value_index = clampi((int)cfg->contrast_step + 2, 0, it->option_count - 1);
+    it = sl_gui_find_item_mut(gui, "develop", "saturation");
+    if (it) it->value_index = clampi((int)cfg->saturation_step + 2, 0, it->option_count - 1);
+    it = sl_gui_find_item_mut(gui, "develop", "tone_curve");
+    if (it) it->value_index = clampi((int)cfg->tone_curve, 0, it->option_count - 1);
+    (void)cat;
+}
+
 static int cmd_render(const char *cr2, const char *out_dir, const char *profiles_dir, const char *config_path) {
     sl_gui_app_t gui;
     ha_catalog_t cat;
@@ -708,22 +887,7 @@ static int cmd_render(const char *cr2, const char *out_dir, const char *profiles
         int rc = sl_config_load_file(&cfg, config_path, NULL, &rep);
         if (rc == SL_CFG_OK) printf("config loaded: %s\n", config_path);
         else printf("config load: %s (using defaults)\n", sl_config_strerror(rc));
-        /* apply config profile to GUI if possible */
-        if (cfg.profile_name[0]) {
-            sl_gui_item_t *it = sl_gui_find_item_mut(&gui, "emulsion", "profile");
-            if (it && it->kind == SL_GUI_ITEM_CHOICE) {
-                int i; for (i = 0; i < it->option_count; i++) {
-                    if (it->options[i] && ieq(it->options[i], cfg.profile_name)) { it->value_index = i; break; }
-                }
-            }
-        }
-    }
-
-    /* apply NR from config to GUI */
-    {
-        sl_gui_item_t *it = sl_gui_find_item_mut(&gui, "low_light", "nr_strength");
-        int pct = (int)(cfg.nr_strength * 100 / FX_ONE);
-        if (it) { if (pct <= 0) it->value_index = 0; else if (pct <= 25) it->value_index = 1; else if (pct <= 60) it->value_index = 2; else it->value_index = 3; }
+        apply_config_to_gui(&gui, &cfg, &cat);
     }
 
     print_capabilities(&gui);

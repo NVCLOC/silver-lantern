@@ -61,6 +61,19 @@ void sl_config_defaults(sl_config_t *c) {
     c->show_exposure = 1;
     c->show_profile = 1;
     c->downscale_mode = 2;
+    c->ev_comp_milli = 0;
+    c->grain_level = 2; /* Medium */
+    c->halation = 0;
+    c->bloom = 0;
+    c->push_pull_ev = 0;
+    c->wb_preset = 0; /* Daylight */
+    c->contrast_step = 0;
+    c->saturation_step = 0;
+    c->tone_curve = 0; /* Standard */
+    c->highlight_tone = 0;
+    c->zebra = 0;
+    c->chroma_nr = 1;
+    c->hot_pixel = 1;
 }
 
 static void sanitize_name(char *name, size_t n) {
@@ -143,6 +156,20 @@ int sl_config_validate(sl_config_t *c) {
     v = c->show_exposure ? 1 : 0; if (v != c->show_exposure) { c->show_exposure = v; clamped++; }
     v = c->show_profile ? 1 : 0; if (v != c->show_profile) { c->show_profile = v; clamped++; }
     v = clampi((int)c->downscale_mode, 0, 2); if (v != c->downscale_mode) { c->downscale_mode = v; clamped++; }
+
+    v = clampi((int)c->ev_comp_milli, -3000, 3000); if (v != c->ev_comp_milli) { c->ev_comp_milli = v; clamped++; }
+    v = clampi((int)c->grain_level, 0, 3); if (v != c->grain_level) { c->grain_level = v; clamped++; }
+    v = c->halation ? 1 : 0; if (v != c->halation) { c->halation = v; clamped++; }
+    v = c->bloom ? 1 : 0; if (v != c->bloom) { c->bloom = v; clamped++; }
+    v = clampi((int)c->push_pull_ev, -2, 2); if (v != c->push_pull_ev) { c->push_pull_ev = v; clamped++; }
+    v = clampi((int)c->wb_preset, 0, 5); if (v != c->wb_preset) { c->wb_preset = v; clamped++; }
+    v = clampi((int)c->contrast_step, -2, 2); if (v != c->contrast_step) { c->contrast_step = v; clamped++; }
+    v = clampi((int)c->saturation_step, -2, 2); if (v != c->saturation_step) { c->saturation_step = v; clamped++; }
+    v = clampi((int)c->tone_curve, 0, 3); if (v != c->tone_curve) { c->tone_curve = v; clamped++; }
+    v = c->highlight_tone ? 1 : 0; if (v != c->highlight_tone) { c->highlight_tone = v; clamped++; }
+    v = c->zebra ? 1 : 0; if (v != c->zebra) { c->zebra = v; clamped++; }
+    v = c->chroma_nr ? 1 : 0; if (v != c->chroma_nr) { c->chroma_nr = v; clamped++; }
+    v = c->hot_pixel ? 1 : 0; if (v != c->hot_pixel) { c->hot_pixel = v; clamped++; }
     return clamped;
 }
 
@@ -177,9 +204,14 @@ static size_t v1_payload_size(void) {
     return 32u /*profile_name*/ + 4u + 4u + recipe_payload_size() + (4u * 11u) + (4u * 8u);
 }
 
+static size_t v2_extra_size(void) {
+    return 13u * 4u; /* ev_comp_milli, grain_level, halation, bloom, push_pull_ev, wb_preset,
+                        contrast_step, saturation_step, tone_curve, highlight_tone, zebra, chroma_nr, hot_pixel */
+}
+
 size_t sl_config_serialized_size(const sl_config_t *c) {
     (void)c;
-    return SL_CONFIG_HEADER_BYTES + v1_payload_size();
+    return SL_CONFIG_HEADER_BYTES + v1_payload_size() + v2_extra_size();
 }
 
 static uint8_t *wr_bytes(uint8_t *p, const void *src, size_t n) { memcpy(p, src, n); return p + n; }
@@ -282,6 +314,20 @@ int sl_config_serialize(const sl_config_t *c, uint8_t *buf, size_t cap) {
     wr_i32(p, tmp.downscale_mode); p += 4;
     wr_u32(p, tmp.sequence); p += 4;
     for (i = 1; i < 8; i++) { wr_u32(p, 0u); p += 4; }
+    /* v2 extra settings */
+    wr_i32(p, tmp.ev_comp_milli); p += 4;
+    wr_i32(p, tmp.grain_level); p += 4;
+    wr_i32(p, tmp.halation); p += 4;
+    wr_i32(p, tmp.bloom); p += 4;
+    wr_i32(p, tmp.push_pull_ev); p += 4;
+    wr_i32(p, tmp.wb_preset); p += 4;
+    wr_i32(p, tmp.contrast_step); p += 4;
+    wr_i32(p, tmp.saturation_step); p += 4;
+    wr_i32(p, tmp.tone_curve); p += 4;
+    wr_i32(p, tmp.highlight_tone); p += 4;
+    wr_i32(p, tmp.zebra); p += 4;
+    wr_i32(p, tmp.chroma_nr); p += 4;
+    wr_i32(p, tmp.hot_pixel); p += 4;
 
     crc = sl_config_crc32(buf + SL_CONFIG_HEADER_BYTES, need - SL_CONFIG_HEADER_BYTES);
     wr_u32(buf + 12, crc);
@@ -394,6 +440,23 @@ int sl_config_parse(sl_config_t *c, const uint8_t *buf, size_t len, sl_config_re
     out.sequence = rd_u32(p); p += 4;
     p += 4 * 7;
 
+    /* v2 extra settings (backward compatible: absent in v1) */
+    if (version >= 2u && (size_t)(end - p) >= v2_extra_size()) {
+        out.ev_comp_milli = rd_i32(p); p += 4;
+        out.grain_level = rd_i32(p); p += 4;
+        out.halation = rd_i32(p); p += 4;
+        out.bloom = rd_i32(p); p += 4;
+        out.push_pull_ev = rd_i32(p); p += 4;
+        out.wb_preset = rd_i32(p); p += 4;
+        out.contrast_step = rd_i32(p); p += 4;
+        out.saturation_step = rd_i32(p); p += 4;
+        out.tone_curve = rd_i32(p); p += 4;
+        out.highlight_tone = rd_i32(p); p += 4;
+        out.zebra = rd_i32(p); p += 4;
+        out.chroma_nr = rd_i32(p); p += 4;
+        out.hot_pixel = rd_i32(p); p += 4;
+    }
+
     if (p < end) rep.unknown_fields = 1;
 
     rep.clamped_fields = sl_config_validate(&out);
@@ -402,6 +465,86 @@ int sl_config_parse(sl_config_t *c, const uint8_t *buf, size_t len, sl_config_re
     return SL_CFG_OK;
 }
 
+
+/* ---- develop settings application ---- */
+
+static void apply_wb_preset_profile(sl_profile_t *p, int preset) {
+    if (!p) return;
+    switch (preset) {
+    case 1: p->wb_r = fx_from_num_den(110,100); p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(92,100); break;
+    case 2: p->wb_r = fx_from_num_den(120,100); p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(85,100); break;
+    case 3: p->wb_r = fx_from_num_den(85,100);  p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(130,100); break;
+    case 4: p->wb_r = fx_from_num_den(95,100);  p->wb_g = FX_ONE; p->wb_b = fx_from_num_den(115,100); break;
+    case 5: /* Custom - keep profile WB */ break;
+    case 0: default: p->wb_r = FX_ONE; p->wb_g = FX_ONE; p->wb_b = FX_ONE; break;
+    }
+}
+
+static void apply_tone_curve_profile(sl_profile_t *p, int tc) {
+    if (!p) return;
+    switch (tc) {
+    case 1: /* Soft */
+        p->contrast = fx_mul(p->contrast, fx_from_num_den(85,100));
+        p->highlight_soft = fx_clamp01(p->highlight_soft + fx_from_num_den(20,100));
+        p->shadow_lift = fx_clamp01(p->shadow_lift + fx_from_num_den(8,100));
+        break;
+    case 2: /* Hard */
+        p->contrast = fx_mul(p->contrast, fx_from_num_den(120,100));
+        if (p->highlight_soft > fx_from_num_den(10,100)) p->highlight_soft -= fx_from_num_den(10,100);
+        else p->highlight_soft = 0;
+        break;
+    case 3: /* Filmic */
+        p->contrast = fx_mul(p->contrast, fx_from_num_den(92,100));
+        p->highlight_soft = fx_clamp01(p->highlight_soft + fx_from_num_den(35,100));
+        p->shadow_lift = fx_clamp01(p->shadow_lift + fx_from_num_den(12,100));
+        break;
+    case 0: default: /* Standard */ break;
+    }
+}
+
+void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t *base, sl_profile_t *out) {
+    static const fx_t grain_vals[4] = { 0, 6554, 16384, 32768 }; /* 0,0.1,0.25,0.5 */
+    sl_config_t dc;
+    const sl_config_t *cfg = c;
+    if (!out) return;
+    if (base) *out = *base;
+    else sl_profile_defaults(out);
+    if (!cfg) { sl_config_defaults(&dc); cfg = &dc; }
+
+    {
+        int gl = clampi((int)cfg->grain_level, 0, 3);
+        out->grain_intensity = grain_vals[gl];
+    }
+    out->halation_intensity = cfg->halation ? fx_from_num_den(35,100) : 0;
+    out->bloom = cfg->bloom ? fx_from_num_den(25,100) : 0;
+    out->push_pull = fx_from_int(clampi((int)cfg->push_pull_ev, -2, 2));
+
+    {
+        int cs = clampi((int)cfg->contrast_step, -2, 2);
+        int ss = clampi((int)cfg->saturation_step, -2, 2);
+        fx_t cscale = fx_from_num_den(100 + cs * 12, 100);
+        fx_t sscale = fx_from_num_den(100 + ss * 15, 100);
+        out->contrast = fx_mul(out->contrast, cscale);
+        out->saturation = fx_mul(out->saturation, sscale);
+    }
+
+    if (cfg->highlight_tone) {
+        out->highlight_soft = fx_clamp01(out->highlight_soft + fx_from_num_den(20,100));
+    }
+    if (cfg->ev_comp_milli != 0) {
+        out->push_pull += fx_from_num_den(clampi((int)cfg->ev_comp_milli, -3000, 3000), 1000);
+    }
+
+    /* NR: config nr_strength drives luma/chroma NR, chroma_nr toggles chroma */
+    out->chroma_nr = cfg->chroma_nr ? cfg->nr_strength : 0;
+    out->luma_nr = fx_mul(cfg->nr_strength, fx_from_num_den(100, 120)); /* slightly milder, matches host_alpha */
+    if (out->luma_nr < 0) out->luma_nr = 0;
+
+    apply_wb_preset_profile(out, clampi((int)cfg->wb_preset, 0, 5));
+    apply_tone_curve_profile(out, clampi((int)cfg->tone_curve, 0, 3));
+
+    validate_recipe(out);
+}
 
 /* ---- profile selection / recipe helpers ---- */
 

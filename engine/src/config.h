@@ -28,7 +28,7 @@
 #include "preview.h"
 
 #define SL_CONFIG_MAGIC        0x534C4346u /* 'SLCF' */
-#define SL_CONFIG_VERSION      1u
+#define SL_CONFIG_VERSION      2u
 #define SL_CONFIG_VERSION_MIN  1u
 /* Maximum serialized size accepted by parser (bounds memory/IO). */
 #define SL_CONFIG_MAX_BYTES    4096u
@@ -82,6 +82,21 @@ typedef struct {
     int32_t  show_exposure;           /* 0/1 */
     int32_t  show_profile;            /* 0/1 */
     int32_t  downscale_mode;          /* 0=nearest,1=bilinear,2=area */
+
+    /* v2 develop/processing settings. Persisted and applied to RAW/JPEG output. */
+    int32_t  ev_comp_milli;           /* EV compensation * 1000, e.g. -500 = -0.5 EV */
+    int32_t  grain_level;             /* 0=Off,1=Low,2=Medium,3=High */
+    int32_t  halation;                /* 0/1 */
+    int32_t  bloom;                   /* 0/1 */
+    int32_t  push_pull_ev;            /* -2..+2 stops */
+    int32_t  wb_preset;               /* 0=Daylight,1=Cloudy,2=Shade,3=Tungsten,4=Fluorescent,5=Custom */
+    int32_t  contrast_step;           /* -2..+2 */
+    int32_t  saturation_step;         /* -2..+2 */
+    int32_t  tone_curve;              /* 0=Standard,1=Soft,2=Hard,3=Filmic */
+    int32_t  highlight_tone;          /* 0/1 */
+    int32_t  zebra;                   /* 0/1 */
+    int32_t  chroma_nr;               /* 0/1 */
+    int32_t  hot_pixel;               /* 0/1 */
 } sl_config_t;
 
 /* Validation report for diagnostics/testing. */
@@ -138,6 +153,11 @@ void sl_config_select_profile(sl_config_t *c, int index, const sl_profile_t *pro
 
 /* Set a custom recipe and mark it active. Recipe is validated/clamped. */
 void sl_config_set_custom_recipe(sl_config_t *c, const sl_profile_t *recipe);
+
+/* Build an effective profile from a base profile and config develop settings.
+ * Applies grain/halation/bloom/push-pull/EV/WB/contrast/saturation/tone curve/
+ * highlight tone and NR fields. out must be non-NULL. base may be NULL (defaults). */
+void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t *base, sl_profile_t *out);
 
 /* ---- Apply to simulator / preview ---- */
 
