@@ -4,6 +4,11 @@
 executes on a real 30D and that the firmware signature matches, using **LED only** by
 default, and **writes nothing persistent** — no bootflag, no NVRAM, no flash.
 
+`startup/` is the normal-startup alpha bring-up: the cold-start replay plus the real
+coexistence policy, validated by executing Canon's 1.0.6 startup code offline. It is
+`[SRC]`/`[EMU]` only; nothing loads it at normal power-on. See `startup/README.md` and
+`docs/NORMAL_STARTUP_ALPHA.md`.
+
 ## Status
 `[SRC]` only. **Not built into a FIR, not run on hardware.** Addresses in
 `stubs_30d_106.h` are `[RE]` (firmware-derived) and **unverified on hardware**.

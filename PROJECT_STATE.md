@@ -25,6 +25,8 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 ## Current status (one line)
 
 **2026-12-01, normal-boot feasibility: no supported architecture today `[RE]`, offline.**
+The startup lifecycle itself is now `[EMU]`-validated against Canon's real code, conditional
+on a loader (new section below).
 - Flash geometry closed: sector 0 (8 KB) holds the marker and the bootflag; board adjustment is
   in sector 1.
 - Official type-4 items go to the ROM manager's `ProductParameter` store, never `UserSetting`.
@@ -35,6 +37,21 @@ higher one without the stated evidence (see `VERIFICATION.md`).
     sibling-only card-removal fallback are assumed;
   - a modified main image has a dead end at any evidence level.
 - P09 and P11 stay BLOCKED, as a recorded no-go. Details: `docs/NORMAL_BOOT_FEASIBILITY.md`.
+
+**2026-12-01, normal-startup alpha: lifecycle validated `[SRC]` `[EMU]`, loader still absent.**
+The normal-operation path is **not** supported by the current evidence: the only normal-boot
+candidate is the bootflag + bootloader route, and its loading step is not in any image the
+project holds (`docs/NORMAL_STARTUP_ALPHA.md` §2). The startup lifecycle is now checked by
+executing Canon's real 1.0.6 code under Unicorn, not by another scheduler model:
+`payload/startup/` replays Canon's cold start, Canon's own `usrRoot` creates
+`CreateTask("Startup", 25, 0x2000, 0xFF810F9C)`, the payload creates `SilverLantern` at
+priority 30, Canon's own `Startup` body still creates `ShootMain` and `MainCtrl` with the same
+trace before and after the payload, and the real coexistence policy's first step is
+`WAIT_CANON` with zero platform calls. 14 checks, 7/7 negative controls; the payload writes
+no ROM or flash. This is `[EMU]` only. Blockers: bootloader/card loading (B-R1/B2), the
+persistent flag write (M4, R-01/R-18), the cache-fake install path (R-21), the normal-context
+adapter (R-23/R-26), runtime size/RAM (R-24), readiness/key routing (R1/R2/R4), and recovery
+(R-22). Details: `docs/NORMAL_STARTUP_ALPHA.md`.
 
 **2026-12-01, one portable runtime `[SRC]` `[HOST]` `[EMU]`:** `runtime/` is now the only runtime.
 `alpha/` and the earlier lifecycle adapter are merged into it.
@@ -134,7 +151,7 @@ exposure, and low-light remain the primary objectives.
 |------|------|--------|
 | 0 | Platform feasibility & loader | `[RE]` firmware decrypted/mapped; **payload load address `0x00800000` found**; `[HOST]` FIR packer validated (round-trip on Canon's FIR byte-exact) + diagnostic FIR built & verified. Camera on 1.0.6. **`[EXEC]`: diagnostic payload ran on hardware (2026-11-30), scoped to diagnostic only.** |
 | 1 | Live View feasibility | `[RE]`/`[DOC]` **answered on paper**: genuine sensor LV path exists in 30D ROM; Canon only ever shipped it as a 5x/10x cropped 30 s focus aid. Full-field preview unproven; no hardware measurement yet. |
-| 2 | Minimal extension runtime | `[SRC]`/`[EXEC]` design + diagnostic payload; boot method reused from ML 5Dc. **Warm restart exercised twice; did not complete startup** (menu frozen / black LCD; no shooting). Not functional. Physical testing paused. |
+| 2 | Minimal extension runtime | `[SRC]`/`[EXEC]` design + diagnostic payload; boot method reused from ML 5Dc. **Warm restart exercised twice; did not complete startup** (menu frozen / black LCD; no shooting). `[SRC]`/`[EMU]` normal-startup payload (`payload/startup/`) now replays Canon's cold start and validates the task lifecycle in Canon's real code; no loader delivers it at normal power-on. Not functional. Physical testing paused. |
 | 3 | Film simulation engine | `[SRC]`/`[HOST]` host engine + 13 profiles + tests. The genuinely finished, verifiable part. |
 | 4 | Real-time preview engine | `[SRC]` fixed-point/LUT path shared with host engine; camera-side unbenchmarked. |
 | 5 | Multiple exposure | `[SRC]`/`[HOST]` linear-light compositor + tests. Camera integration pending `[EXEC]`. |
@@ -176,6 +193,13 @@ exposure, and low-light remain the primary objectives.
       `create_task_cmd_shell`) on a ROM dump; replace sibling-body constants in `bl_match`.
 - [ ] Make the emulator claim reproducible: commit `tools/emu_boot.py`, automate clone-vs-ROM
       check, add image-size guard to `build.sh` (done).
+- [x] Validate the normal-startup lifecycle in Canon's real 1.0.6 code (2026-12-01):
+      `payload/startup/` + `tools/startup_lifecycle_emu.py`; 14 checks, 7/7 controls. The
+      loader is still absent, so this is `[EMU]` only (`docs/NORMAL_STARTUP_ALPHA.md`).
+- [ ] Read-only dump FIR for the bootloader, sector 0/1 and the ROM-manager stores (M1 review
+      first); this is the next evidence step for route B.
+- [ ] Normal-context display/input/storage adapter and a measured RAM/code budget; the updater
+      adapter (`runtime/sl_30d.c`) does not fit normal operation.
 - [x] Cause of the frozen warm restarts identified (2026-11-30): the main firmware was started
       inside the MPU's open update session (`docs/VOLATILE_COEXISTENCE.md` §3). No warm restart
       or other handover is to be re-run: Canon defines no session resume (R-14, R-20).
@@ -185,6 +209,9 @@ exposure, and low-light remain the primary objectives.
 
 ## What is explicitly NOT done / NOT claimed
 
+- No normal-operation alpha: no loader delivers SL at normal power-on. `payload/startup/` is a
+  coexistence-policy bring-up with a labelled stub runtime, not the imaging runtime; its
+  startup lifecycle result is `[EMU]` and carries no camera claim (`docs/NORMAL_STARTUP_ALPHA.md`).
 - `[EXEC]` is established **only for the volatile diagnostic payload** (2026-11-30). The resident
   runtime is **not** functional: three warm-restart tests and the resident build failed to bring
   the camera to normal operation (menu frozen / black LCD / crash; no shooting, no capture files).

@@ -28,12 +28,21 @@ static void __attribute__((noreturn)) refuse(void) {
 
 typedef void (*root_fn)(uint32_t, uint32_t);
 
+/* The diagnostic build keeps the historical 0x19 / stack 0 values. The normal-startup
+ * build overrides both: priority 30 is below every shooting, GUI and watchdog task, and
+ * 0x1000 is the smallest stack the coexistence policy has been gated against. */
+#ifndef SL_TASK_PRIO
+#define SL_TASK_PRIO 0x19
+#endif
+#ifndef SL_TASK_STACK
+#define SL_TASK_STACK 0
+#endif
+
 void sl_root(uint32_t pool_start, uint32_t pool_size) {
     ((root_fn)ROM_USRROOT)(pool_start, pool_size);   /* Canon boot, unchanged */
     ((int (*)(int))ROM_msleep)(1000);
     int (*create)(const char *, int, int, void (*)(void *), void *) = (void *)ROM_CreateTask;
-    /* prio 0x19 / stack arg 0: same values Canon's own CFTestTask uses */
-    int rc = create("SilverLantern", 0x19, 0, sl_task, 0);
+    int rc = create("SilverLantern", SL_TASK_PRIO, SL_TASK_STACK, sl_task, 0);
     if (rc == 0) {
         lamp(1); msleep(200); lamp(0);              /* 1 blink = task created OK */
     } else {

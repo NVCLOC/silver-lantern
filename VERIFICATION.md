@@ -64,6 +64,44 @@ hardware, firmware, flash or persistent change; tags `[SRC]` `[HOST]` only. Deta
 
 > `[EMU]` only covers up to the hand-off to Canon's `usrInit`. Whether a warm restart brings the
 > camera up normally is confirmed only by test A on hardware.
+## Normal-startup lifecycle on Canon's real code `[SRC]` `[EMU]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| The normal-startup payload's cold-start replay executes and applies the 8 KB reserve | Unicorn runs the built ARM image from the FIR-observed layout `0x00800030`; real relocation to `0x0017E000`; Canon's real `.data` copy; cloned `usrInit` reaches `kernelInit` with `memPoolEnd = 0x0017E000`, root `sl_root`, pool `[0x2CE70,0x17E000)` | `payload/startup/`, `tools/startup_lifecycle_emu.py` |
+| Canon's own `usrRoot` creates its first task unchanged | Real path `0xFF810A10 -> 0xFF810B40 -> 0xFF8104B0 -> 0xFF8112E4`; Canon's instructions call `CreateTask("Startup", 25, 0x2000, 0xFF810F9C)`; the only stubs are the named driver/library init calls | same |
+| SL is created below the shooting/GUI/watchdog set | Payload's real `CreateTask("SilverLantern", 30, 0x1000, sl_task)` at priority 30; Canon's real `CreateTask` (`0xFFB171C0 -> 0xFFB21A10`) accepts it and rejects priority 0/33 and entry 0 | same |
+| Stock shooting task creation is preserved | Canon's real `Startup` body (`0xFF810F9C`) reaches its wrappers and its own instructions call `CreateTask("ShootMain", 21, ...)` and `CreateTask("MainCtrl", 21, 0x4000, ...)`; the trace is identical before and after the payload ran | same |
+| The first policy step is `WAIT_CANON` with no platform call | Real `sl_cx_init`/`sl_cx_iterate` from `runtime/sl_coexist.c`; state 0, `sl_start_pf_calls == 0`, delay 100 ms; a liveness probe moves the counter by one | same |
+| The payload writes no ROM or flash | Unicorn write hook over `0xF0000000+` and the ROM image: 0 writes | same |
+| Negative controls reject the failure modes | 7/7: SL priority 20, Startup priority 24, corrupted root literal (gate refuses), removed 8 KB reserve, wrong SL name, NOP'd Canon first-task call, branch-to-self payload entry | same |
+
+Results 2026-12-01: `RESULT: PASS (14 positive checks, 7/7 controls rejected)`. Payload
+footprint 4,636 B of the 8,192 B reserve; `sl_startup.bin` sha256
+`8f675f08...a22e7b`; input `item1_MAIN_FIRMWARE.bin` sha256 `0eb3bf7f...88488e3`;
+arm-none-eabi-gcc 13.2.1, Unicorn 2.1.4, Capstone 5.0.7. Existing suites rerun: `runtime`
+`make test` 224 + 188, `make controls` 23/23, `make arm` gates, `make coexist` host and ARM,
+`tools/coexist_check.py` 8/8 + 12/12, `tools/cf_startup_check.py`, `tools/recovery_check.py`,
+`tools/lifecycle_check.py`, `payload/runtime/build.sh`.
+
+> `[EMU]` only. The driver init, the VxWorks scheduler, the `CreateTask` tail and the imaging
+> runtime behind `sl_rt_*` are stubbed and named. Nothing here loads the payload at normal
+> power-on: the bootloader is not in any image the project holds, the bootflag write is behind
+> M4, and the normal-context adapter and runtime size/RAM remain open (R-23, R-24, R-26).
+**Self-review 2026-12-01 (AGENTS.md checklist, M1-prep):**
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | Pass, scoped: the executed hook/startup addresses are Canon 1.0.6; the loader is explicitly unknown, not assumed |
+| 2 | Addresses traced | Pass: every executed address is a Canon address or a payload symbol; input and payload hashes recorded |
+| 3 | Related-model carry-over labelled | Pass: the cache-fake mechanism is labelled sibling and is not the loader; the `0x800000`+`0x30` base is labelled the FIR layout, not the `AUTOEXEC.BIN` base |
+| 4 | Performance estimates measured or labelled | Pass, labelled: no timing claimed; scheduler and task costs are not modelled |
+| 5 | Reversibility / brick safety | Pass: offline only; no flash, NVRAM, bootflag, card or camera write; the payload writes no ROM/flash |
+| 6 | Real behaviour, not only mocks | Pass, scoped: real payload, `CreateTask`, `usrRoot`, `Startup` body and shooting wrappers; named stubs keep the result at `[EMU]` |
+| 7 | Evidence tags | Pass: `[SRC]` `[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
+Findings that remain open are `RISK_REGISTER.md` R-28 (and R-21/R-23/R-24/R-26).
+
 ## Camera execution `[EXEC]`
 
 | Claim | How verified | Artifact |
