@@ -57,6 +57,9 @@ class GenuineFrameTests(unittest.TestCase):
             self.assertEqual((meta.crop_width, meta.crop_height), (3504, 2336))
             decoded = decode_raw(path)
             self.assertEqual(decoded.samples.shape, (2360, 3596))
+            self.assertEqual(decoded.slices, [1, 1798, 1798])
+            if decoded.backend == "engine":
+                self.assertTrue(decoded.reconstructed_slices)
             self.assertGreater(int(decoded.samples.max()), 1000)
         self.assertEqual(models, {"Canon EOS 30D"})
         self.assertIn(100, isos)

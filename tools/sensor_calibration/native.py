@@ -289,14 +289,14 @@ def decode_raw(
     # dcraw -E already applies the slice layout; the engine decoder exposes the
     # slice-major stream and must be reconstructed here.
     if isinstance(backend, _EngineBackend):
-        before = samples.shape
-        samples = reconstruct_slices(
-            samples,
-            slices,
-            expected_height=expected_height,
-            expected_width=expected_width,
-        )
-        reconstructed = samples.shape != before
+        if slices and slices[0] != 0:
+            samples = reconstruct_slices(
+                samples,
+                slices,
+                expected_height=expected_height,
+                expected_width=expected_width,
+            )
+            reconstructed = True
     elif expected_height is not None and expected_width is not None:
         if samples.shape != (expected_height, expected_width):
             raise DecodeError(
