@@ -3704,3 +3704,111 @@ time is a host measurement, so no camera throughput claim is implied.
 | 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
 
 Not an M0-M4 milestone: no loader, firmware, flash or hardware step. Residuals: R-64, R-65.
+## Optional Vulkan SR backend (2026-12-02, `photo/sr-vulkan-5c81b25`): `[SRC]` `[HOST]`
+
+Branch `photo/sr-vulkan-5c81b25`, from `5c81b25`, isolated worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/sr-vulkan-5c81b25`. New
+`engine/experimental/superresolution/gpu/vulkan/` and a portable tile hook in
+`sr.[ch]`; the Makefile keeps the CPU-only default. The backend is outside the
+frozen photography surface and is not linked into the ARM alpha or any embedded
+build. Measured results and host description: `gpu/vulkan/RESULTS_GPU.md`;
+design/build/refusal notes: `gpu/vulkan/README.md`.
+
+**Scope.** Optional Vulkan compute for the expensive reconstruction stages of
+the experimental desktop SR engine: stage-A non-uniform splat, stage-B residual
+sampling, back-projection/update and the edge-preserving regulariser. Frame
+extraction, noise estimation, sRGB encoding and the streaming-reader/tile
+contract remain in `sr.c`. Device-specific code (instance, buffers, descriptors,
+pipelines, staging) is confined to `gpu/vulkan/`; no Vulkan type appears in the
+embedded engine. CPU is the default and the portable fallback.
+
+**Supported and refused.** Runtime capability checks require a compute queue,
+`maxStorageBufferRange >= 8 MiB` and sufficient compute workgroup limits. No
+loader, no ICD, no compute queue, a missing device index, a failed allocation or
+a failed pipeline refuses with a reason in `sl_sr_stats.backend_reason`; the CPU
+path completes the reconstruction. A failed GPU tile falls back to the CPU for
+that and the remaining tiles. `VK_EXT_*` features are not required.
+
+**Build and tests.** Linux/WSL2 Ubuntu 24.04, gcc 13.3.0; Windows tools cross-
+built with `x86_64-w64-mingw32-gcc` (GCC) 13-win32, `-O2 -std=c99`; shaders
+`glslangValidator` 15.1.0, `--target-env vulkan1.1`; Vulkan-Headers 1.3.275
+vendored (Apache-2.0).
+
+| Check | Result |
+|---|---|
+| CPU regression suite (`make test`) | **61 passed, 0 failed**, no warnings |
+| Vulkan built Linux suite (`make test-vk`, no ICD) | `sr_test_vk` **61/61**; `sr_vk_test` **17/17**, refused with a reason and the CPU image was byte-identical |
+| Vulkan built Linux suite, Mesa lavapipe | `sr_vk_test` **17/17**, max 1 sRGB code, 95.74 dB |
+| ASan/UBSan `sr_vk_test` on lavapipe | **17/17**, no diagnostic |
+| Native RTX 4060 (`sr_vk_test.exe --require-gpu --gpu 0`) | **17/17**, max 1 code, 90.96 dB; stage A max 0; masked max 1 |
+| Native Radeon iGPU (`--require-gpu --gpu 1`) | **17/17**, max 1 code, 89.71 dB; stage A max 1; masked max 1 |
+| Impossible device (`gpu_index = 9999`) | refused, reason recorded, CPU result byte-identical |
+| Frozen photography gate | `python3 tools/arm_alpha_build.py`: **37/37 frozen files match** |
+| Reproducible Linux build | two clean builds byte-identical (hashes below) |
+| Reproducible Windows build | two clean builds byte-identical with `-Wl,--no-insert-timestamp` (hashes below) |
+
+Reproducible artifacts (Linux, final source):
+
+```
+8083f1117cb8775ce787257fcd7200e1100b0505f800277493d949b718900a0f  sr_test
+c1eff0875f28199b405ea3b03733908400a6a374dde9bc0a83c7877d27b1e0b6  sr_test_vk
+bd225d78b779bad0b592c4559336493f32755016140e3dad120bd4d40a41aafd  sr_vk_test
+28e759350dde349af5d80246524467b1fc3e2c29077c060a3df37e30c6096717  gpu/vulkan/spirv/sr_bp_accum_spv.h
+f8d7304ba98a02653872b5022b72997c8ccfaf3113e0ed304ba7b359a0ad03c8  gpu/vulkan/spirv/sr_bp_residual_spv.h
+60394d3b666c5ad6cf92d96f88358751be79da259a865674376a76c465f59830  gpu/vulkan/spirv/sr_regularize_spv.h
+df39a26af9ff7ac54baf8372ecb053e05a727ea6568f82acc41946639b74d57c  gpu/vulkan/spirv/sr_stage_a_spv.h
+```
+
+Windows native tools (mingw 13-win32, final source):
+
+```
+1b98ed8efa12b2b35fd3df1d757164b9960de434a51a9908d9da14242a2cd5d0  sr_gpu_bench.exe
+8938b983786277cfda2c60c9c410ad94306987d387f8a577d064260250c8c470  sr_vk_test.exe
+d88a9a2095c2f4191dee74c1105fd0c139bb9142b4ffaa6ab0b79e3518abc6b1  sr_test_vk.exe
+```
+
+**Measured throughput.** Median of 5 complete `sl_sr_reconstruct()` calls on the
+recorded Windows host, with the CPU baseline compiled by the same mingw
+toolchain so CPU and GPU rows are like-for-like, same inputs and tile plan. No number is
+modelled or extrapolated. 480x360 reference, 8 frames (3x uses 18), 5
+iterations, engine 192x96 tile plan. Full table and VRAM/transfer/memory detail
+in `gpu/vulkan/RESULTS_GPU.md`.
+
+| scale | CPU s | RTX 4060 s | RTX speedup | Radeon iGPU s | Radeon speedup | max diff RTX/Radeon | agreement PSNR RTX/Radeon |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1x | 2.617 | 0.022 | 119.55x | 0.075 | 34.75x | 1 / 1 | 83.18 / 82.70 dB |
+| 1.5x | 1.477 | 0.017 | 87.87x | 0.063 | 23.59x | 2 / 2 | 83.46 / 83.32 dB |
+| 2x | 1.064 | 0.011 | 100.05x | 0.039 | 27.19x | 4 / 5 | 80.67 / 81.35 dB |
+| 3x* | 1.908 | 0.013 | 151.69x | 0.064 | 29.93x | 1 / 1 | 81.46 / 81.37 dB |
+
+For 2x, peak backend Vulkan allocation was 3.4 MiB, transfer 10.6 MiB (10.3% of
+wall on the RTX 4060, 3.0% on the Radeon iGPU), and both GPUs matched the CPU
+quality at the reported precision (PSNR 17.55 dB, detail 16.86 dB, SSIM 0.6937).
+Stage-A-only (`--iterations 0`) measured 5.26x on the RTX 4060 and 2.86x on the
+Radeon iGPU; the full run is 100.05x/27.19x, so the accelerated back-projection
+and regularisation, not the cheap extraction, carry the gain.
+
+**Tile-plan correction.** `sr_choose_tiles()` had applied
+`sl_tile_height_for_ram()` as a second cap although that helper already divides
+by row width, producing 192x5 tiles for the 480x360 2x case. The experimental
+planner now uses its own `sr_estimate_tile_bytes()`. Same CPU 2x run: 4.287 s
+before, 1.064 s after. The shared engine helper and the frozen surface were not
+changed.
+
+### Self-review: optional Vulkan SR backend
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions supported by evidence | **Pass, scoped to GPUs.** The two target GPUs were enumerated and exercised natively (RTX 4060, Radeon iGPU). Capability checks and refusal are runtime facts, not family resemblance. No DIGIC II/chip claim. |
+| 2 | Firmware identities/addresses traced | **Not applicable.** No firmware, register or address work. |
+| 3 | Related-model compatibility labelled | **Not applicable to cameras.** GPU results are from the actual named devices; no other GPU model is assumed. The CPU path is unchanged in its numerical contract. |
+| 4 | Performance backed by measurement | **Pass.** Wall times, VRAM, transfer bytes/time and agreement are measured on the recorded host and toolchains; only `[HOST]` is claimed. No camera extrapolation. |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing is installed on a camera or written to flash/card. The loader and ICDs are the host's existing Vulkan runtime. |
+| 6 | Real behaviour and negative controls | **Pass.** Real Vulkan devices and the real loader; CPU-vs-GPU images compared on identical inputs; confidence-masked case; no-ICD and impossible-device controls both refuse with the CPU result byte-identical; ASan/UBSan clean. Not a mock. |
+| 7 | Evidence tag matches evidence | **Pass.** `[SRC]` `[HOST]` only. No `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The optional Vulkan backend is implemented, host-verified on both
+target GPUs, refuses unsupported configurations without breaking the CPU path,
+and its measured speedups, VRAM, transfer cost and numerical agreement are
+recorded. R-67 records the residual host-only/driver-scope risk. No camera,
+release or deployment claim advances.

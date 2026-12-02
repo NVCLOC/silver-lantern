@@ -24,6 +24,25 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-02, optional Vulkan SR backend `[SRC]` `[HOST]`, offline; no camera or deployment claim.**
+- `photo/sr-vulkan-5c81b25` (from `5c81b25`, isolated worktree) adds
+  `engine/experimental/superresolution/gpu/vulkan/`: optional Vulkan compute for stage-A splat,
+  stage-B residual/back-projection and regularisation. The portable CPU path stays the default;
+  embedded builds never include a Vulkan type. Unsupported loader/ICD/device/limits are refused
+  with a reason and the CPU reconstruction completes byte-identically.
+- Measured medians on the recorded host (480x360 reference, 8 frames, 5 iterations, engine
+  192x96 tile): complete-call speedups **119.55x/34.75x** at 1x, **87.87x/23.59x** at 1.5x,
+  **100.05x/27.19x** at 2x, **151.69x/29.93x** at 3x (RTX 4060 / Radeon integrated GPU).
+  2x peak backend allocation 3.4 MiB, transfer 10.6 MiB (10.3% of wall RTX, 3.0% Radeon),
+  max CPU/GPU difference 4/5 sRGB codes at 80.67/81.35 dB. Tables:
+  `engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md`.
+- Tests: CPU suite **61/61**; Vulkan agreement/refusal suite **17/17** on the RTX 4060, the
+  Radeon iGPU, Mesa lavapipe, and with no ICD (CPU fallback). ASan/UBSan clean. Linux and
+  Windows builds reproduce byte-identically. Photography freeze **37/37**. Residual risk R-67.
+- The experimental tile planner now uses its own byte estimate instead of double-applying
+  `sl_tile_height_for_ram()`; the same 2x CPU run fell from 4.287 s to 1.064 s. `engine/src`
+  and the frozen surface are unchanged.
+
 **2026-12-02, experimental multi-frame super-resolution `[SRC]` `[HOST]`, offline; no camera claim.**
 - `photo/superresolution-04` (from `431e33a`) adds `engine/experimental/superresolution/`, a tiled
   linear-light reconstruction that consumes caller-supplied subpixel transforms and confidence

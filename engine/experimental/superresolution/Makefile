@@ -1,18 +1,34 @@
 # Experimental multi-frame super-resolution.  Host-only; not part of the
 # frozen alpha.  Run from this directory through WSL Bash:
 #
-#   make test     # regression suite + negative controls
-#   make bench    # simulated-reference benchmark, writes RESULTS.md
-#   make          # sr_test, sr_bench, sr_cli
+#   make                 # CPU-only: sr_test, sr_bench, sr_cli
+#   make test            # regression suite + negative controls
+#   make bench           # simulated-reference benchmark, writes RESULTS.md
+#   make vulkan          # Linux test binary with the optional Vulkan backend
+#   make test-vk         # run the suite (falls back to CPU with no ICD)
+#   make shaders         # regenerate the embedded SPIR-V headers
 #
 # GPLv2. Part of Silver Lantern.
 
 CC      ?= cc
 CFLAGS  ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
 LDLIBS  := -lm
+
+VULKAN  ?= 0
 ENGINE  := ../..
-BUILD   := build
 INC     := -I. -I$(ENGINE)/src
+
+ifeq ($(VULKAN),1)
+BUILD      := build/vk
+CFLAGS     += -DSL_SR_ENABLE_VULKAN
+INC        += -Igpu/vulkan -Igpu/vulkan/third_party/vulkan/include
+VK_SRC     := gpu/vulkan/sr_vk.c gpu/vulkan/vk_loader.c
+VK_OBJ     := $(addprefix $(BUILD)/,$(VK_SRC:.c=.o))
+LDLIBS     += -ldl
+else
+BUILD      := build
+VK_OBJ     :=
+endif
 
 COMMON_SRC := color.c image.c tile.c film.c grain.c expo.c
 COMMON_OBJ := $(addprefix $(BUILD)/,$(COMMON_SRC:.c=.o))
@@ -25,7 +41,7 @@ all: sr_test sr_bench sr_cli
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(BUILD)/sr.o: sr.c sr.h | $(BUILD)
+$(BUILD)/sr.o: sr.c sr.h $(if $(filter 1,$(VULKAN)),gpu/vulkan/sr_vk.h) | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -c $< -o $@
 
 $(BUILD)/sr_eval.o: sr_eval.c sr_eval.h sr.h | $(BUILD)
@@ -43,6 +59,34 @@ $(BUILD)/sr_cli.o: sr_cli.c sr.h | $(BUILD)
 $(BUILD)/%.o: $(ENGINE)/src/%.c | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -c $< -o $@
 
+ifeq ($(VULKAN),1)
+sr_test_vk: $(BUILD)/sr_test.o $(SR_OBJ) $(VK_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+sr_vk_test: $(BUILD)/gpu/vulkan/sr_vk_test.o $(SR_OBJ) $(VK_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+$(BUILD)/gpu/vulkan/sr_vk.o: gpu/vulkan/sr_vk.c gpu/vulkan/sr_vk.h $(wildcard gpu/vulkan/spirv/*.h) | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/gpu/vulkan/vk_loader.o: gpu/vulkan/vk_loader.c gpu/vulkan/vk_loader.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/gpu/vulkan/sr_vk_test.o: gpu/vulkan/sr_vk_test.c sr.h sr_eval.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+endif
+
+vulkan:
+	$(MAKE) VULKAN=1 sr_test_vk sr_vk_test
+
+test-vk:
+	$(MAKE) VULKAN=1 sr_test_vk sr_vk_test
+	./sr_test_vk
+	./sr_vk_test
+
 sr_test: $(BUILD)/sr_test.o $(SR_OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -58,7 +102,12 @@ test: sr_test
 bench: sr_bench
 	./sr_bench --report RESULTS.md
 
-clean:
-	rm -rf $(BUILD) sr_test sr_bench sr_cli
+shaders:
+	./gpu/vulkan/compile_shaders.sh
 
-.PHONY: all test bench clean
+clean:
+	rm -rf build build/vk build-win gpu/vulkan/build \
+	       sr_test sr_bench sr_cli sr_test_vk sr_vk_test \
+	       sr_gpu_bench.exe sr_vk_test.exe sr_test_vk.exe
+
+.PHONY: all test bench vulkan test-vk shaders clean

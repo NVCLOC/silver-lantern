@@ -2,15 +2,38 @@
  *
  * GPLv2. Part of Silver Lantern.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "sr.h"
 #include "color.h"
-#include "tile.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#if defined(SL_SR_ENABLE_VULKAN)
+#include "gpu/vulkan/sr_vk.h"
+#endif
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+static double sr_wall_now(void) {
+#if defined(_WIN32)
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / (double)f.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+#endif
+}
 
 #if defined(SL_ENGINE_NO_HOST_IO) && !defined(SL_SR_ENABLE_3X_EMBEDDED)
 #define SL_SR_HAVE_3X 0
@@ -51,6 +74,8 @@ typedef struct {
     unsigned char used[SL_SR_MAX_FRAMES];
     unsigned long long samples;
     int io_error;               /* a streaming reader failed */
+    int use_vk;                 /* this run is using the Vulkan backend */
+    char vk_reason[192];
     sr_mem mem;
 } sr_ctx;
 
@@ -544,21 +569,71 @@ static int sr_process_tile(sr_ctx *c, int tx, int ty, int tw, int th,
     hnpix = (size_t)pw * (size_t)ph;
     hbytes = hnpix * 3 * sizeof(float);
     wbytes = hnpix * sizeof(float);
-    xbuf = (float *)sr_alloc(&c->mem, hbytes);
-    bp = (float *)sr_alloc(&c->mem, hbytes);
-    bpw = (float *)sr_alloc(&c->mem, wbytes);
-    tmp = (float *)sr_alloc(&c->mem, hbytes);
     srcs = (sr_src *)sr_alloc(&c->mem, (size_t)c->nframes * sizeof(sr_src));
     if (srcs) memset(srcs, 0, (size_t)c->nframes * sizeof(sr_src));
-    if (!xbuf || !bp || !bpw || !tmp || !srcs) { ok = 0; goto done; }
+    if (!srcs) { ok = 0; goto done; }
 
-    /* Extract each frame's low-resolution support for this tile once. */
+    /* Extract each frame's low-resolution support for this tile once.  The
+     * Vulkan path consumes exactly these buffers, so extraction, confidence
+     * handling and the streaming-reader contract stay shared. */
     for (k = 0; k < c->nframes; k++) {
         memset(&srcs[k], 0, sizeof(sr_src));
         int er = sr_src_extract(c, &c->frames[k], &srcs[k], px0, py0, px1, py1);
         if (er == 0) c->used[k] = 1;
         else if (er == -2) { ok = 0; goto done; }
     }
+
+#if defined(SL_SR_ENABLE_VULKAN)
+    if (c->use_vk && srcs[0].active) {
+        sr_vk_job job;
+        sr_vk_result vr;
+        int jk;
+        memset(&job, 0, sizeof(job));
+        job.tx = tx; job.ty = ty; job.tw = tw; job.th = th;
+        job.px0 = px0; job.py0 = py0; job.pw = pw; job.ph = ph;
+        job.nframes = c->nframes;
+        job.iterations = o->iterations;
+        job.scale = c->scale;
+        job.kernel_sigma = c->kernel_sigma;
+        job.psf_sigma = o->psf_sigma;
+        job.lambda = o->lambda;
+        job.relax = (float)relax;
+        job.edge = c->mean_noise > 0.0f ? 2.0f * c->mean_noise : 0.01f;
+        if (job.edge < 1e-4f) job.edge = 1e-4f;
+        for (jk = 0; jk < c->nframes; jk++) {
+            sr_src *s = &srcs[jk];
+            sr_vk_frame_job *f = &job.frames[jk];
+            f->active = s->active;
+            f->x0 = s->x0; f->y0 = s->y0; f->bw = s->bw; f->bh = s->bh;
+            f->lin = s->lin;
+            f->conf = s->conf;
+            f->ia = s->ia; f->ib = s->ib; f->itx = s->itx;
+            f->ic = s->ic; f->id = s->id; f->ity = s->ity;
+            f->fa = c->frames[jk].to_ref.a;
+            f->fb = c->frames[jk].to_ref.b;
+            f->ftx = c->frames[jk].to_ref.tx;
+            f->fc = c->frames[jk].to_ref.c;
+            f->fd = c->frames[jk].to_ref.d;
+            f->fty = c->frames[jk].to_ref.ty;
+            f->noise_w = s->noise_w;
+        }
+        if (sr_vk_process_tile(&job, tilebuf, &vr) == 0) {
+            c->samples += vr.samples;
+            for (jk = 0; jk < c->nframes; jk++)
+                if (vr.used[jk]) c->used[jk] = 1;
+            goto done;
+        }
+        c->use_vk = 0;
+        snprintf(c->vk_reason, sizeof(c->vk_reason),
+                 "Vulkan tile failed; the CPU path completed this run");
+    }
+#endif
+
+    xbuf = (float *)sr_alloc(&c->mem, hbytes);
+    bp = (float *)sr_alloc(&c->mem, hbytes);
+    bpw = (float *)sr_alloc(&c->mem, wbytes);
+    tmp = (float *)sr_alloc(&c->mem, hbytes);
+    if (!xbuf || !bp || !bpw || !tmp) { ok = 0; goto done; }
 
     /* Stage A: genuine shift-and-add.  Each measured low-resolution sample is
      * placed at its true subpixel position on the high-resolution grid and
@@ -780,13 +855,12 @@ static void sr_choose_tiles(int out_w, int out_h, int nframes, double scale,
     if (budget == 0) budget = 16u * 1024u * 1024u;
     for (w = max_w; w >= 16; w -= 16) {
         for (h = 96; h >= 16; h -= 8) {
-            int cap;
             if (h > out_h) continue;
-            /* Bound the tile height with the engine's existing RAM-to-tile
-             * helper before the more detailed experimental estimate. */
-            cap = sl_tile_height_for_ram(w, budget / 2, 40);
-            if (h > cap) h = cap;
-            if (h < 1) continue;
+            /* sr_estimate_tile_bytes already accounts for the padded tile,
+             * every frame's low-resolution support and the residual buffers.
+             * sl_tile_height_for_ram() answers a different question (its
+             * returned height is already divided by the width), so using it
+             * as an extra cap here shrank the default tile to a few rows. */
             if (sr_estimate_tile_bytes(w, h, nframes, scale, psf) <= budget) {
                 *tw = w > out_w ? out_w : w;
                 *th = h > out_h ? out_h : h;
@@ -810,6 +884,8 @@ void sl_sr_defaults(sl_sr_opts *opts) {
     opts->kernel_sigma = 0.0f;
     opts->relaxation = 1.1f;
     opts->allow_3x = 0;
+    opts->backend = SL_SR_BACKEND_CPU;
+    opts->gpu_index = -1;
     opts->ram_budget = 16u * 1024u * 1024u;
     opts->out_y0 = 0;
     opts->out_y1 = 0;
@@ -853,6 +929,12 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     size_t tile_bytes;
     uint8_t *tilebuf = NULL;
     clock_t t0;
+    double wall0 = sr_wall_now();
+#if defined(SL_SR_ENABLE_VULKAN)
+    sr_vk_counters vk0, vk1;
+    memset(&vk0, 0, sizeof(vk0));
+    memset(&vk1, 0, sizeof(vk1));
+#endif
 
     if (!frames || nframes < 1 || nframes > SL_SR_MAX_FRAMES || !cb) return -1;
     if (sr_scale_ratio(scale, &num, &den) != 0) return -1;
@@ -919,6 +1001,25 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     }
     c.opt = o;
 
+    c.use_vk = 0;
+    c.vk_reason[0] = '\0';
+#if defined(SL_SR_ENABLE_VULKAN)
+    if (o.backend != SL_SR_BACKEND_CPU) {
+        char why[192];
+        why[0] = '\0';
+        if (sr_vk_init(o.gpu_index, why, sizeof(why))) c.use_vk = 1;
+        else snprintf(c.vk_reason, sizeof(c.vk_reason), "%s", why);
+    }
+#else
+    if (o.backend != SL_SR_BACKEND_CPU) {
+        snprintf(c.vk_reason, sizeof(c.vk_reason),
+                 "this build has no Vulkan backend (SL_SR_ENABLE_VULKAN is off)");
+    }
+#endif
+#if defined(SL_SR_ENABLE_VULKAN)
+    if (c.use_vk) sr_vk_get_counters(&vk0);
+#endif
+
     sl_color_init();
     c.frame_noise = (float *)sr_alloc(&c.mem, (size_t)nframes * sizeof(float));
     if (!c.frame_noise) return -1;
@@ -957,6 +1058,7 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     if (stats) {
         int used = 0;
         for (k = 0; k < nframes; k++) if (c.used[k]) used++;
+        memset(stats, 0, sizeof(*stats));
         stats->out_w = c.out_w;
         stats->out_h = c.out_h;
         stats->frames_used = used;
@@ -965,6 +1067,28 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
         stats->peak_working_bytes = c.mem.peak;
         stats->samples = c.samples;
         stats->seconds = (double)(clock() - t0) / (double)CLOCKS_PER_SEC;
+        stats->wall_seconds = sr_wall_now() - wall0;
+        snprintf(stats->backend, sizeof(stats->backend), "%s",
+                 c.use_vk ? "vulkan" : "cpu");
+        snprintf(stats->backend_reason, sizeof(stats->backend_reason), "%s",
+                 c.vk_reason);
+#if defined(SL_SR_ENABLE_VULKAN)
+        if (c.use_vk) {
+            sr_vk_get_counters(&vk1);
+            stats->device_peak_bytes = vk1.peak_device_bytes;
+            stats->device_heap_bytes = vk1.device_heap_bytes;
+            stats->transfer_bytes = vk1.transfer_bytes >= vk0.transfer_bytes
+                                        ? vk1.transfer_bytes - vk0.transfer_bytes
+                                        : vk1.transfer_bytes;
+            stats->transfer_seconds =
+                vk1.transfer_seconds >= vk0.transfer_seconds
+                    ? vk1.transfer_seconds - vk0.transfer_seconds
+                    : vk1.transfer_seconds;
+            if (vk1.device_name)
+                snprintf(stats->device, sizeof(stats->device), "%s",
+                         vk1.device_name);
+        }
+#endif
     }
 
     sr_free(&c.mem, tilebuf, tile_bytes);
