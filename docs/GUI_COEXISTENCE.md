@@ -33,10 +33,11 @@ state:
 |---|---|
 | `menu.open` | stock menu currently shown |
 | `menu.cursor` | selected stock item (never edited by a guest transition) |
-| `menu.item_count`, `menu.sl_entry_item` | fixed stock menu layout; one item launches Silver Lantern |
+| `menu.item_count` | fixed stock menu layout (no Silver Lantern item: entry is the JUMP key) |
 | `menu.input_count`, `menu.last_input` | proof of what the stock handler consumed |
 | `shutter` | `IDLE`, `EXPOSING` or `WRITING` |
 | `half_pressed`, `mode`, `shots` | shooting state |
+| `playback`, `jumps` | Canon's playback screen is up; JUMP presses its image jump acted on |
 
 `sl_gui_coexist_t` holds the portable Silver Lantern GUI application, transition
 counters and a status string. Display ownership is not stored in the model: it lives
@@ -57,11 +58,11 @@ remain logical events mapped from the Quick Control Dial, not buttons.
 |---|---|---|
 | Stock | `MENU` | toggles the stock menu (ignored while exposing/writing) |
 | Stock | `UP`/`DOWN` | moves the stock cursor while its menu is open |
-| Stock | `SET` on the Silver Lantern item | entry request; the event is consumed by stock first |
+| Stock | `JUMP` | Canon's JUMP (image jump in playback); entry is the runtime policy's decision (`sl_cx_jump`), applied with `sl_gui_coexist_enter` |
 | Stock | `BACK` | closes the stock menu |
 | Stock | shutter half/full | update half-press state; full press closes the menu and starts an exposure when idle |
 | Silver Lantern | `UP`/`DOWN`/`SET` | routed to the portable GUI model |
-| Silver Lantern | `BACK` at Home | orderly exit; the stock menu stays open at its old cursor |
+| Silver Lantern | `BACK` at Home, `JUMP` | orderly exit; the stock menu stays as it was |
 | Silver Lantern | `MENU`, shutter half/full | stock reclaims the display, then consumes the event exactly once |
 | either | unknown value | ignored; no state changes |
 
@@ -80,7 +81,7 @@ remain logical events mapped from the Quick Control Dial, not buttons.
 
 | Call | Preconditions | Success | Refusal |
 |---|---|---|---|
-| `sl_gui_coexist_enter` | stock menu open, shutter idle, guest not active | owner `SL`; guest starts at Home; `entries++` | `BUSY`, `NO_STOCK_MENU` or `ALREADY_ACTIVE`; nothing changes |
+| `sl_gui_coexist_enter` | not in playback, shutter idle, guest not active (the stock menu may be open: it is covered, not changed) | owner `SL`; guest starts at Home; `entries++` | `BUSY`, `PLAYBACK` or `ALREADY_ACTIVE`; nothing changes |
 | `sl_gui_coexist_exit` | owner `SL` | owner `STOCK`; guest navigation reset; stock menu remembered | `NOT_ACTIVE` |
 | `sl_gui_coexist_fail` | owner `SL` | owner `STOCK`; `forced_exits++`; display released; next entry allowed | `NOT_ACTIVE` |
 | `sl_gui_coexist_revoke` | owner `SL` | owner `STOCK`; `forced_exits++`; guest navigation reset; next entry allowed | `NOT_ACTIVE` |
@@ -94,9 +95,9 @@ discarding configuration.
 
 - **Shutter busy.** Entry is refused with `BUSY` while `EXPOSING` or `WRITING`.
   The stock menu, cursor, input counters and shooting state are unchanged, and a
-  stock `SET` on the Silver Lantern item does not bypass the guard.
-- **Wrong context.** Entry without the stock menu is refused with
-  `NO_STOCK_MENU`. Direct calls cannot invent a display transition.
+  JUMP passed to the stock side does not bypass the guard.
+- **Playback.** Entry during Canon's playback is refused with `PLAYBACK`; JUMP there
+  is Canon's image jump. Direct calls cannot invent a display transition.
 - **Double entry.** A second entry while active returns `ALREADY_ACTIVE` and
   preserves the guest screen and stock state.
 - **Guest fault.** `sl_gui_coexist_fail` returns the display to stock, releases

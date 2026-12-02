@@ -148,7 +148,7 @@ CORE_OBJECTS = ("sl_coexist.o", "sl_runtime.o", "sl_cr2src.o", "sl_denoise_strea
 # the PORTABLE objects with these as the only roots; its undefined symbols are the product's
 # real external dependencies on the target.
 PRODUCT_ROOTS = ("sl_cx_init_with_display", "sl_cx_init", "sl_cx_display", "sl_cx_notify",
-                 "sl_cx_filter_key", "sl_cx_power_off", "sl_cx_iterate",
+                 "sl_cx_filter_key", "sl_cx_jump", "sl_cx_power_off", "sl_cx_iterate",
                  "sl_30d_init", "sl_30d_platform", "sl_30d_shutdown", "sl_30d_capture_signal",
                  "sl_30d_classify_key", "sl_gui_display_init", "sl_gui_d30_init",
                  "sl_gui_d30_present", "sl_gui_d30_close")

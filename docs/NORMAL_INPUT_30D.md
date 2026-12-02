@@ -23,11 +23,12 @@ Short answer:
 | INFO | `0xA1` | Canon's own map requests **INFO mode** `[RE]` `[EMU]` |
 | PLAY | `0xA4` | Canon's own map requests **PLAY mode** `[RE]` `[EMU]` |
 | SET | `0xA6` | event 2; class hardware-tested in the updater `[RE]` `[EXEC]` |
+| JUMP | `0xA2` | event 8 -> command `0x810` -> Canon's playback opens its jump dialog (`StartPlJumpNApp`); one event per message `[RE]` `[EMU]` |
 | Rear Quick Control Dial | `0xAA` | CW `01` = next/DOWN, CCW `FF` = previous/UP; hardware `[EXEC]`, normal map `[RE]` `[EMU]` |
 | Second rotary dial | `0xA9` | same next/previous events; **the Main Dial by elimination**, not directly observed in normal operation `[RE]` |
 | 10-position selector | `0xA3` | parameter 0..9 -> events `0x30..0x39`; **physical control not established** (10 positions matches the mode dial) `[RE]` |
 | Two momentary buttons | `0xA7`, `0xA8` | press/release events `0x20/0x21` and `0x22/0x23`; **labels not established** `[RE]` |
-| Other GUI buttons | `0xA2`, `0xA5`, `0xB0`, `0xB5`, `0xB8` | guarded single events; **labels not established** `[RE]` |
+| Other GUI buttons | `0xA5`, `0xB0`, `0xB5`, `0xB8` | guarded single events; **labels not established** `[RE]` |
 | Hardware/status classes | `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` | handled by MainCtrl **before** the GUI map; likely shutter/AF/lens signals, **not proven** `[RE]` |
 | No GUI action | `0xAD`, `0xB1..0xB4`, `0xB9..0xBF` | default/dropped by Canon's map `[RE]` (negative) |
 
@@ -64,6 +65,7 @@ sit at step 4 (or later), never at the callback (R-16, R4.12 of
 | `0xA1` | `0x06` | `0x829` | request INFO mode (`4`) |
 | `0xA4` | `0x0A` | `0x10000000` | request PLAY mode (`1`) |
 | `0xA6` | `0x02` | `0x812` | confirm/SET in the current screen |
+| `0xA2` | `0x08` | `0x810` | in playback: open the jump dialog (`0xFF82D6A8` -> `0xFF854920`) |
 | `0xA9`/`0xAA` | `0x01` x N (CW) | `0x82B` | next item |
 | `0xA9`/`0xAA` | `0x00` x N (CCW) | `0x82C` | previous item |
 
@@ -81,7 +83,7 @@ command handler sets `2`, `4` and `1` respectively (emulated, §4).
 |---|---|---|---|---|
 | `0xA0` | `0xFF81B9AC` | `0x04` | NAV | MENU |
 | `0xA1` | `0xFF81B9B8` | `0x06` | CANON | INFO |
-| `0xA2` | `0xFF822FCC` | - | HARDWARE | sets a status bit, sends `0x72` |
+| `0xA2` | `0xFF822FCC` -> `0xFF81B9C4` | `0x08` | JUMP | MPU `0x72`, then event 8 (guard: word `0x1C64`) |
 | `0xA3` | `0xFF81BAFC` | `0x30 + param` (0..9) | CANON | 10-position selector |
 | `0xA4` | `0xFF81B9DC` | `0x0A` | CANON | PLAY |
 | `0xA5` | `0xFF81B9E8` | `0x0C` (guarded) | HARDWARE | also special-cased in MainCtrl |
@@ -102,39 +104,46 @@ command handler sets `2`, `4` and `1` respectively (emulated, §4).
 | `0xB9..0xBF` | default | - | UNKNOWN | no GUI action |
 
 `0xA2`, `0xA5`, `0xAC`, `0xAB`, `0xAE`, `0xAF`, `0xB6` and `0xB7` are intercepted by
-`0xFF822E84` before `0xFF81B8A4`; their generic-map entries (`0xA2`, `0xA5`, `0xAC`) are
-therefore not on this MainCtrl path. The tool checks both the jump table and the default.
+`0xFF822E84` before `0xFF81B8A4`. `0xA2` still reaches its generic-map handler: its entry
+`0xFF822FCC` sends MPU `0x72` and then calls `0xFF81B8A4` (`0xFF822FE8`), which posts event 8
+(E1, E5). The tool checks both the jump table and the default.
 
-### 3.1 MENU+SET visibility chord
+### 3.1 JUMP: Silver Lantern's open/close key
 
-A MENU+SET overlap is the gesture that opens or closes Silver Lantern: one toggle per
-overlap, whichever key goes down first. `sl_30d_chord_update()` owns only the recognition
-state; it never consumes or rewrites the ordinary MENU/SET event, so dials, SET, MENU and the
-shutter keep their existing routing.
+One JUMP press opens Silver Lantern and the next closes it. It replaces the MENU+SET chord,
+which needed a MENU/SET held state the evidenced key path does not carry (R-56) and passed
+both keys to Canon first (R-57).
 
-| Transition | Result |
-|---|---|
-| MENU down, then SET down (or SET down, then MENU down) | one `SL_30D_CHORD_TOGGLE` |
-| another MENU/SET press while both stay down (auto-repeat) | nothing |
-| release either key | nothing; the next overlap may toggle again |
-| re-press the second key while the first is still held | one toggle (a new overlap) |
-| MENU or SET alone, however many presses | nothing |
-| a dial, button, hardware/status or unknown class | ignored; an overlap in progress is unaffected |
+**Identification (2026-12-01).** In Canon's playback command switch (`0xFF82D6A8`), command
+`0x810` reaches `0xFF82D7FC`, which in single-image playback calls `0xFF854920(1)`; that
+function logs `[GUI] StartPlJumpNApp` (`0xFF854908`, via the literal at `0xFF854A64`) and
+starts the playback jump dialog (the strings `Jump 10 images`, `Jump 100 images`,
+`Jump shot date` are in the same image). Emulating Canon's event handler for every event
+`0x00..0x61` gives `0x810` only for event 8, and emulating the callback and MainCtrl for
+every class gives event 8 only for `0xA2` (params 0, 1 and `0xFF` alike). JUMP is therefore
+`0xA2`. Canon's handler `0xFF81B9C4` ignores the parameter and posts one event per message,
+so Silver Lantern counts JUMP exactly as Canon does: one toggle per `0xA2` message, no held
+state, no release tracking.
 
-**The gate.** The MPU path delivers a class per press and **no distinct release class** for
-MENU (`0xA0`) or SET (`0xA6`): Canon's map gives each one event, only `0xA7`/`0xA8` are
-evidenced press/release pairs, and the updater log did not record whether SET sends one or
-two messages per press (`docs/SL_INPUT.md` H5). Held state is therefore not available from
-the evidenced key path, and the detector refuses to guess it:
+**Behaviour** (`sl_cx_jump(cx, canon_playback)`, `runtime/sl_coexist.h`):
 
-- `SL_30D_KEY_STATE_UNAVAILABLE` (the 30D default) — recognition is off, updates report
-  nothing and touch no state. Ordinary MENU, SET, dial and shutter behaviour is unchanged.
-- `SL_30D_KEY_STATE_AVAILABLE` — only for a caller that has a proven press/release source;
-  it reports each MENU/SET transition with `sl_30d_chord_update()`. Any other value fails
-  closed to `UNAVAILABLE`.
+| State when JUMP arrives | Result | Canon sees JUMP |
+|---|---|---|
+| SL on screen (effective `FOREGROUND`) | SL closes, the display returns to Canon | no |
+| Canon's screen (shooting display, INFO, Canon's menu), Canon up, not shooting | SL opens; Canon's menu, if open, is covered and unchanged | no |
+| Canon in playback | nothing | yes: its image jump |
+| before `CANON_READY`, during a shot (`YIELD`), after power-off | nothing | yes |
+| after a silent revocation (raw `FOREGROUND`, authority `STOCK`) | SL opens on the first press (R-58) | no |
 
-The host test models that source directly. No normal-operation source has been evidenced on
-the 30D, so the live adapter must stay gated until one is (R-56).
+MENU, SET, the dials, INFO, PLAY and the shutter keep their existing routing; MENU+SET
+opens nothing. JUMP is not a navigation event inside SL's menu.
+
+**What the caller supplies.** MainCtrl's dispatch passes `0xA2` to `sl_cx_jump` instead of
+`sl_cx_filter_key`, and reports whether Canon is in playback; the policy has no playback
+source of its own. When SL takes JUMP, Canon's GUI never receives event 8. The hook must
+sit at the GUI-map call (`0xFF822FE8`) or later, so that MainCtrl's MPU `0x72` notification
+for `0xA2` in `0xFF822FCC` still runs; that notification's meaning is not established
+(R-59).
 
 ## 4. Validation
 
@@ -149,16 +158,22 @@ the 30D, so the live adapter must stay gated until one is (R-56).
 - **E2** the guarded `0xA5`/`0xB0` branches, tested on the handler with the state the
   guard reads;
 - **E3** 16 event -> command cases through `0xFF8252C8`;
-- **E4** 6 command -> mode cases through `0xFF8249E8`.
+- **E4** 6 command -> mode cases through `0xFF8249E8`;
+- **F5** JUMP's chain: `0xFF822FCC` (MPU `0x72`, then the GUI map), the `0xA2` handler and
+  its event 8, the playback switch's `0x810` case calling `0xFF854920(1)`, and the
+  `StartPlJumpNApp` string;
+- **E5** `0xA2` with params 0/1/`0xFF` posts exactly `[8]`; event 8 sends `0x810`; no other
+  event `0x00..0x61` sends `0x810`; no other class posts event 8.
 
-Seven one-word controls must make the corresponding check fail: MENU mapped to INFO's
+Nine one-word controls must make the corresponding check fail: MENU mapped to INFO's
 handler, SET mapped to event 3, the dial sign reversed, event 4 mapped to `0x80E`, the
-`0x80F` matcher changed to `0x80E`, PLAY mapped to MENU's handler, and `0xA3` position 0
-mapped to event `0x31`. Result (2026-12-01):
+`0x80F` matcher changed to `0x80E`, PLAY mapped to MENU's handler, `0xA3` position 0
+mapped to event `0x31`, JUMP's event 8 changed to 9, and the playback `0x810` matcher
+changed to `0x820`. Result (2026-12-01):
 
 ```
-F1..F4 ok; E1..E4 ok; 7/7 controls rejected
-RESULT: PASS
+F1..F5 ok; E1..E5 ok; 9/9 controls rejected
+RESULT: PASS (10 facts/emulation groups, 9/9 controls rejected)
 ```
 
 `runtime/test_input_30d.c` (`make normal-input`) drives the real coexist policy
@@ -174,19 +189,25 @@ RESULT: PASS
 - the GUI opens tile 2, moves to item 1, enters the detail page, and backs out to TILE then
   HOME using only decoded `0xAA`/`0xA6`/`0xA0` events; INFO, PLAY and the 10-position
   selector do not move it;
-- the chord checks cover both button orders, 64 repeat presses while held, both release
-  orderings, a re-press of the second key, lone-key and non-chord class sequences, the
-  closed gate, an unknown state source, and a real policy toggle in, out and after a shutter
-  interruption.
+- JUMP (raw `0xA2`, any parameter) is the only class of kind `JUMP`; it opens SL, the
+  dial/SET/MENU then navigate in order, the next JUMP closes SL and every key is Canon's
+  again, and 64 presses alternate exactly; MENU+SET in either order opens nothing;
+- in playback eight JUMPs all pass and SL stays closed; leaving playback, JUMP opens and INFO
+  closes;
+- shutter priority: a half press closes SL, JUMP reopens it; during a shot (`YIELD`) JUMP is
+  Canon's; after the shot JUMP opens again and a full press closes it; after power-off JUMP
+  is Canon's;
+- R-58: after a bare authority grant to Canon the first JUMP opens SL, the next closes it; in
+  playback a revoked SL is not reopened.
 
 Result: `PASS: 0 failing checks`. `make controls` rejects every mutant set
 (18 + 15 + 34 + 7 + 15); `make coexist` and `make coexist-arm-run` pass; `make arm`
 cross-compiles the new functions with 0-byte frames (stack budget unchanged).
 
-`runtime/controls_input_30d.sh` (`make normal-input-controls`) rejects seven chord mutants:
-the press-state gate ignored, the first key alone toggling, a held repeat toggling again, a
-release not re-arming, MENU-first-only, an unrelated class clearing the overlap, and an
-unknown state source opened instead of failing closed. Result: `7/7 mutants rejected`.
+`runtime/controls_input_30d.sh` (`make normal-input-controls`) rejects seven JUMP mutants:
+JUMP classified as a hardware class, JUMP read from another class, playback's JUMP taken by
+SL, the raw state deciding the direction (R-58), a used JUMP also passed to Canon, a close
+that keeps the screen, and an open that does not take it. Result: `7/7 mutants rejected`.
 
 The test also exposed a real defect in `sl_coexist.c`: the gated `poll_input_event`
 dereferenced its timestamp pointer unconditionally, unlike `sl_30d.c` and `sl_simpf.c`.
@@ -200,7 +221,9 @@ It now guards the pointer. That is the only behavioural change to existing code.
 | `0xA9` is a dial; that it is the Main Dial is inferred | A resident SL that takes `0xA9` as navigation in `FOREGROUND` mirrors Canon's own next/previous map, but the physical identity is not observed. |
 | `0xA3`'s ten positions are not identified | The 10 positions match the mode dial, but no string or hardware record names it. The repeat timer on events `0x32..0x39` is also consistent with a held navigation control. |
 | `0xA7`/`0xA8` and the guarded buttons are unlabelled | Their event numbers are evidenced; their names are not. |
-| No press/release state for MENU or SET | The chord needs a source the evidenced key path does not provide, so it is gated off by default (R-56). The host tests model the source; a camera source and overlap timing are unproven. |
+| JUMP on hardware | `0xA2` = JUMP rests on Canon's own code (event 8 -> `0x810` -> playback's jump dialog), not on a recorded press. One message per physical press is implied by Canon's own handler (it ignores the parameter and would jump twice otherwise) but not logged (R-59). |
+| Canon's playback state | `sl_cx_jump` needs the caller to report playback. No adapter supplies it yet; the word Canon's command handler reads as its current GUI mode (`0x1E90`, set to 1 by the PLAY request) is a candidate source, not a verified one (R-59). |
+| MPU `0x72` for `0xA2` | MainCtrl notifies the MPU before the GUI map; its purpose is unknown, so SL must not withhold it (hook at `0xFF822FE8` or later, R-59). |
 | `0xAE`/`0xAF` look like shutter/status signals but are not proven | The decoder leaves them `HARDWARE` and never maps them to `SL_INPUT_SHUTTER_*`; shutter handling in the host model is fed a logical event, as before. |
 | Emulation stubs Canon's kernel/GUI | Timing, semaphore and stack behaviour are not measured here (R-16, R-24). |
 | No loader for the concurrent context | This map is a required input to that work, not a runtime that can run on the camera (R-14, R-20). |
@@ -209,10 +232,10 @@ It now guards the pointer. That is the only behavioural change to existing code.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** All addresses are from the 30D 1.0.6 image; the Quick Control Dial and SET hardware results are the updater runs in `docs/SL_INPUT.md`; every normal-operation name is labelled `[RE]`. No family assumption is used. The chord's press/release source is not assumed: it is explicitly unavailable unless a proven source is supplied. |
+| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** All addresses are from the 30D 1.0.6 image; the Quick Control Dial and SET hardware results are the updater runs in `docs/SL_INPUT.md`; every normal-operation name is labelled `[RE]`. No family assumption is used. JUMP is identified from the 30D image's own playback jump path; no held state is assumed. |
 | 2 | Identities, addresses and register meanings traced | **Pass.** `tools/normal_input_check.py` re-derives each table, handler, event, command and mode string from the image on every run. |
 | 3 | Related-model carry-over labelled | **Pass.** No other body is used. |
-| 4 | Performance estimates measured or labelled | **Pass.** No performance claim; `make arm` shows 0-byte frames for the chord functions. |
+| 4 | Performance estimates measured or labelled | **Pass.** No performance claim; `sl_cx_jump` is O(1) with no platform call. |
 | 5 | Reversibility / brick safety | **Pass.** Host and Unicorn only; nothing is written to a camera, card, flash or NVRAM. |
 | 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon code under Unicorn, real policy and GUI model; the Canon side of the host test is the labelled model. No tag above `[HOST]`/`[EMU]`. |
 | 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[HOST]` only; no `[EXEC]`/`[FEAT]` for this context. |

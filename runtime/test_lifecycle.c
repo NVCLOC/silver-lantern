@@ -8,7 +8,7 @@
  * the policy boundary, event arrival inside sl_rt_init, resource ownership across repeated
  * sessions, and synchronous termination.
  *
- * The Canon side is a set of notifications from the test (CANON_READY, CANON_GUI, TOGGLE,
+ * The Canon side is a set of calls from the test (CANON_READY, CANON_GUI, sl_cx_jump,
  * SHOOT_BEGIN/END, POWER_OFF), which is the documented integration contract (K8, K10, R-32);
  * the platform below the policy is emulated, so this is [SRC][HOST], never camera evidence.
  *
@@ -101,12 +101,12 @@ static void world_down(void) {
 static void ready(void) { sl_cx_notify(&g_cx, SL_CX_EV_CANON_READY); }
 
 static int open_session(void) {
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&g_cx, 0);
     return sl_cx_iterate(&g_cx);
 }
 
 static int close_session(void) {
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&g_cx, 0);
     return sl_cx_iterate(&g_cx);
 }
 
@@ -271,7 +271,7 @@ static void gate_event_order(void) {
     CHECK(g_cx.state == SL_CX_YIELD && g_cx.shooting);
     sl_cx_notify(&g_cx, SL_CX_EV_SHOOT_END);
     CHECK(g_cx.state == SL_CX_WAIT_CANON && !g_cx.shooting);   /* not "Canon ready" */
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&g_cx, 0);
     CHECK(g_cx.state == SL_CX_WAIT_CANON);
     CHECK(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && g_calls == calls && !g_cx.rt.running);
     ready();
@@ -287,7 +287,7 @@ static void gate_event_order(void) {
     sl_cx_notify(&g_cx, SL_CX_EV_SHOOT_BEGIN);
     ready();
     CHECK(g_cx.state == SL_CX_YIELD && g_cx.shooting && g_cx.canon_ready);
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&g_cx, 0);
     CHECK(g_cx.state == SL_CX_YIELD);                           /* never open during a shot */
     calls = g_calls;
     CHECK(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && g_calls == calls);
@@ -450,7 +450,7 @@ static void gate_termination(void) {
     /* Nothing reaches Canon after STOPPED. */
     calls = g_calls;
     sl_cx_notify(&g_cx, SL_CX_EV_CANON_READY);
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&g_cx, 0);
     sl_cx_notify(&g_cx, SL_CX_EV_CANON_GUI);
     sl_cx_notify(&g_cx, SL_CX_EV_SHOOT_BEGIN);
     sl_cx_notify(&g_cx, SL_CX_EV_SHOOT_END);

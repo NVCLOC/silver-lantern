@@ -229,7 +229,13 @@ Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md`
   elimination, not directly observed here). `0xA3` param `0..9` → events `0x30..0x39`
   (10-position selector; physical control not established). `0xA7`/`0xA8` are press/release
   buttons (`0x20/21`, `0x22/23`); `0xB0`/`0xB5` guard event `0x3F`; `0xB8` event `0x3E`.
-- `0xA2`, `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are handled by MainCtrl
+- JUMP is `0xA2`: MainCtrl `0xFF822FCC` sends MPU `0x72`, then the GUI map handler
+  `0xFF81B9C4` posts event 8 (one per message, parameter ignored, guarded by the word at
+  `0x1C64`) → command `0x810` → Canon's playback command switch `0xFF82D6A8` opens its jump
+  dialog (`0xFF854920`, `[GUI] StartPlJumpNApp`). Only `0xA2` posts event 8 and only event
+  8 sends `0x810` (emulated, `tools/normal_input_check.py` F5/E5). It is Silver Lantern's
+  open/close key outside playback (`sl_cx_jump`).
+- `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are handled by MainCtrl
   before the GUI map (status bits / MPU sends); `0xAD`, `0xB1..0xB4`, `0xB9..0xBF` fall to
   the default and produce no GUI event. MENU is known here but still unknown in the updater
   (R-17): the two contexts are different. Details and validation: `docs/NORMAL_INPUT_30D.md`.

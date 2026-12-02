@@ -57,8 +57,8 @@ const char *__asan_default_options(void) { return "exitcode=97:detect_leaks=0"; 
 static int fails;
 #define CHECK(c) do { if (c) printf("ok   %s\n", #c); else { printf("FAIL %s  (line %d)\n", #c, __LINE__); fails++; } } while (0)
 
-enum { A_POWER, A_POWER_DIRECT, A_CANON_GUI, A_SHOOT, A_SHUTTER, A_CANON_KEY, A_TOGGLE,
-       A_TOGGLE2, A_GUI_REVOKE, A_KEYS, NA };
+enum { A_POWER, A_POWER_DIRECT, A_CANON_GUI, A_SHOOT, A_SHUTTER, A_CANON_KEY, A_JUMP,
+       A_JUMP2, A_GUI_REVOKE, A_KEYS, NA };
 static const char *const aname[NA] = {
     "power-off (notify+sync)", "power-off (direct)", "Canon GUI", "shoot begin", "shutter key",
     "Canon key", "toggle", "toggle twice", "GUI-model revoke", "key burst" };
@@ -112,12 +112,12 @@ static void canon_act(int a) {
     case A_SHOOT: sl_cx_notify(&W.cx, SL_CX_EV_SHOOT_BEGIN); redraw(); break;
     case A_SHUTTER: (void)sl_cx_filter_key(&W.cx, SL_INPUT_SHUTTER_FULL); redraw(); break;
     case A_CANON_KEY: if (!sl_cx_filter_key(&W.cx, SL_INPUT_INFO)) redraw(); break;
-    case A_TOGGLE: sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE); break;
-    case A_TOGGLE2: sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE); sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE); break;
+    case A_JUMP: (void)sl_cx_jump(&W.cx, 0); break;
+    case A_JUMP2: (void)sl_cx_jump(&W.cx, 0); (void)sl_cx_jump(&W.cx, 0); break;
     case A_GUI_REVOKE: (void)sl_gui_display_grant(sl_cx_display(&W.cx), SL_GUI_OWNER_STOCK); redraw(); break;
     case A_KEYS: for (int i = 0; i < SL_CX_KEYQ + 4; i++) (void)sl_cx_filter_key(&W.cx, SL_INPUT_DOWN); break;
     }
-    if (a == A_TOGGLE || a == A_TOGGLE2) { if (owner_sl()) W.canon_screen = 0; else redraw(); }
+    if (a == A_JUMP || a == A_JUMP2) { if (owner_sl()) W.canon_screen = 0; else redraw(); }
     W.want_sl = owner_sl();
 }
 
@@ -254,18 +254,18 @@ static unsigned run_once(int action, long at) {
     W.action = action;
     W.inject_at = at;
     W.armed = 1;
-    canon_act(A_TOGGLE);                      /* before CANON_READY: ignored */
+    canon_act(A_JUMP);                      /* before CANON_READY: ignored */
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
     W.want_sl = owner_sl();
-    canon_act(A_TOGGLE);                      /* SL opens */
+    canon_act(A_JUMP);                      /* SL opens */
     sl_task();                                /* session + first frame */
     (void)sl_cx_filter_key(&W.cx, SL_INPUT_DOWN);
     (void)sl_cx_filter_key(&W.cx, SL_INPUT_DOWN);
     sl_task();                                /* input, redraw */
     sl_task();                                /* idle step */
-    canon_act(A_TOGGLE);                      /* SL closes */
+    canon_act(A_JUMP);                      /* SL closes */
     sl_task();                                /* session released */
-    canon_act(A_TOGGLE);                      /* SL reopens */
+    canon_act(A_JUMP);                      /* SL reopens */
     sl_task();
     sl_task();
     W.armed = 0;
@@ -309,7 +309,7 @@ static void explore(void) {
     unsigned long runs = 0, bad = 0;
     unsigned v0;
     g_record = 1;
-    v0 = run_once(A_TOGGLE, -1);              /* uninjected: record every point */
+    v0 = run_once(A_JUMP, -1);              /* uninjected: record every point */
     total = W.ticks;
     CHECK(v0 == 0 && total > 0 && total < MAX_TICKS);
     if (total >= MAX_TICKS) return;
@@ -362,7 +362,7 @@ static unsigned direct_power_off(int unused, long unused2) {
     (void)unused; (void)unused2;
     setup();
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
-    sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&W.cx, 0);
     (void)sl_cx_iterate(&W.cx);
     if (!W.cx.rt.running || !owner_sl()) return 64;          /* setup failed */
     if (sl_cx_power_off(&W.cx) != 0) bad |= 1;
@@ -371,7 +371,7 @@ static unsigned direct_power_off(int unused, long unused2) {
     if (W.cx.pf.display_present_rect(W.cx.pf.ctx, &f, 0, 0, 1, 1) != SL_ERR_BUSY ||
         W.ad.present_calls != presents || W.emu.display_begin_calls != begins) bad |= 4;
     if (sl_cx_power_off(&W.cx) != -1) bad |= 8;               /* re-entry is a no-op */
-    sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&W.cx, 0);
     if (owner_sl() || sl_cx_filter_key(&W.cx, SL_INPUT_SET) != 0) bad |= 16;
     if (sl_cx_iterate(&W.cx) != -1 || W.ad.grants_live || W.inits != W.releases) bad |= 32;
     return bad;
@@ -383,8 +383,8 @@ static unsigned direct_power_off(int unused, long unused2) {
  * SL gives the display back for that fault. Canon's reopen must stand. */
 static int yield_phase;
 static void close_then_reopen(int point) {
-    if (yield_phase == 0 && point == SL_CX_SEAM_ROW) { yield_phase = 1; canon_act(A_TOGGLE); }
-    else if (yield_phase == 1 && point == SL_CX_SEAM_YIELD) { yield_phase = 2; canon_act(A_TOGGLE); }
+    if (yield_phase == 0 && point == SL_CX_SEAM_ROW) { yield_phase = 1; canon_act(A_JUMP); }
+    else if (yield_phase == 1 && point == SL_CX_SEAM_YIELD) { yield_phase = 2; canon_act(A_JUMP); }
 }
 
 static unsigned yield_after_regrant(int unused, long unused2) {
@@ -392,7 +392,7 @@ static unsigned yield_after_regrant(int unused, long unused2) {
     (void)unused; (void)unused2;
     setup();
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
-    canon_act(A_TOGGLE);
+    canon_act(A_JUMP);
     (void)sl_cx_iterate(&W.cx);                              /* session and first frame */
     (void)sl_cx_filter_key(&W.cx, SL_INPUT_DOWN);            /* the next step redraws */
     yield_phase = 0;
@@ -418,7 +418,7 @@ static int ring_ok(const SlInputEvent *want, int n) {
 static void ring_open(unsigned start) {
     setup();
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
-    sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&W.cx, 0);
     W.cx.keyq_head = W.cx.keyq_tail = start;               /* SL's task has not polled yet */
 }
 

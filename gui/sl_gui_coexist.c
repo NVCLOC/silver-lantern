@@ -19,6 +19,7 @@ static void set_status(sl_gui_coexist_t *co, const char *msg) {
 }
 
 static const char *stock_status(const sl_gui_platform_t *platform) {
+    if (platform && platform->playback) return "Playback";
     return (platform && platform->menu.open) ? "Stock menu" : "Shooting";
 }
 
@@ -38,21 +39,14 @@ void sl_gui_platform_init(sl_gui_platform_t *platform) {
     if (!platform) return;
     memset(platform, 0, sizeof(*platform));
     platform->menu.item_count = SL_GUI_STOCK_ITEMS;
-    platform->menu.sl_entry_item = SL_GUI_STOCK_SL_ITEM;
     platform->menu.last_input = -1;
     platform->shutter = SL_GUI_SHUTTER_IDLE;
 }
 
-typedef enum {
-    STOCK_ACTION_NONE = 0,
-    STOCK_ACTION_OPEN_SL = 1
-} stock_action_t;
-
 /* The stock side is the only writer of platform state. Silver Lantern
  * transitions never call this except to hand a stock control back to Canon. */
-static stock_action_t stock_apply(sl_gui_platform_t *platform,
-                                  sl_gui_coex_event_t ev) {
-    if (!platform) return STOCK_ACTION_NONE;
+static void stock_apply(sl_gui_platform_t *platform, sl_gui_coex_event_t ev) {
+    if (!platform) return;
     platform->menu.input_count++;
     platform->menu.last_input = (int)ev;
 
@@ -82,13 +76,8 @@ static stock_action_t stock_apply(sl_gui_platform_t *platform,
             platform->menu.cursor =
                 (platform->menu.cursor + 1) % platform->menu.item_count;
         break;
-    case SL_GUI_COEX_SET:
-        if (platform->menu.open &&
-            platform->menu.sl_entry_item >= 0 &&
-            platform->menu.sl_entry_item < platform->menu.item_count &&
-            platform->menu.cursor == platform->menu.sl_entry_item &&
-            platform->shutter == SL_GUI_SHUTTER_IDLE)
-            return STOCK_ACTION_OPEN_SL;
+    case SL_GUI_COEX_JUMP:
+        if (platform->playback) platform->jumps++;     /* Canon's image jump */
         break;
     case SL_GUI_COEX_BACK:
         if (platform->menu.open) platform->menu.open = 0;
@@ -96,7 +85,6 @@ static stock_action_t stock_apply(sl_gui_platform_t *platform,
     default:
         break;
     }
-    return STOCK_ACTION_NONE;
 }
 
 const char *sl_gui_coexist_init_with_display(sl_gui_coexist_t *co,
@@ -131,9 +119,9 @@ int sl_gui_coexist_enter(sl_gui_coexist_t *co, sl_gui_platform_t *platform) {
         set_status(co, "Busy: shooting in progress");
         return SL_GUI_COEX_BUSY;
     }
-    if (!platform || !platform->menu.open) {
-        set_status(co, "Stock menu is not open");
-        return SL_GUI_COEX_NO_STOCK_MENU;
+    if (platform && platform->playback) {
+        set_status(co, "Playback keeps JUMP");
+        return SL_GUI_COEX_PLAYBACK;
     }
 
     set_owner(co, SL_GUI_OWNER_SL);
@@ -185,7 +173,7 @@ static const char *stock_reclaim(sl_gui_coexist_t *co,
     set_owner(co, SL_GUI_OWNER_STOCK);
     if (was_guest) co->forced_exits++;
     sl_gui_reset_navigation(&co->app);
-    (void)stock_apply(platform, ev);
+    stock_apply(platform, ev);
     set_status(co, stock_status(platform));
     return co->status;
 }
@@ -203,6 +191,7 @@ const char *sl_gui_coexist_event(sl_gui_coexist_t *co,
     case SL_GUI_COEX_MENU:
     case SL_GUI_COEX_SHUTTER_HALF:
     case SL_GUI_COEX_SHUTTER_FULL:
+    case SL_GUI_COEX_JUMP:
         break;
     default:
         snprintf(co->status, sizeof(co->status), "Ignored: %d", (int)ev);
@@ -213,8 +202,8 @@ const char *sl_gui_coexist_event(sl_gui_coexist_t *co,
         if (ev == SL_GUI_COEX_MENU || ev == SL_GUI_COEX_SHUTTER_HALF ||
             ev == SL_GUI_COEX_SHUTTER_FULL)
             return stock_reclaim(co, platform, ev);
-        if (ev == SL_GUI_COEX_BACK &&
-            co->app.screen == SL_GUI_SCREEN_HOME) {
+        if (ev == SL_GUI_COEX_JUMP ||
+            (ev == SL_GUI_COEX_BACK && co->app.screen == SL_GUI_SCREEN_HOME)) {
             (void)sl_gui_coexist_exit(co, platform, NULL);
             return co->status;
         }
@@ -222,11 +211,8 @@ const char *sl_gui_coexist_event(sl_gui_coexist_t *co,
         return co->status;
     }
 
-    {
-        stock_action_t action = stock_apply(platform, ev);
-        set_status(co, stock_status(platform));
-        if (action == STOCK_ACTION_OPEN_SL) (void)sl_gui_coexist_enter(co, platform);
-    }
+    stock_apply(platform, ev);
+    set_status(co, stock_status(platform));
     return co->status;
 }
 

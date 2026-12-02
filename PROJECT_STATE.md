@@ -1,8 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (integration/normal-operation-5e21: the freestanding runtime plus
-the autoload, lifecycle, MENU+SET chord and callback-side GUI branches as one normal-operation
-runtime)._
+_Last updated: 2026-12-01 (input/jump-toggle-7a31: one JUMP press opens and closes Silver
+Lantern; the MENU+SET chord and the emulated stock-menu entry are removed)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -26,6 +25,16 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-01, JUMP toggles Silver Lantern `[RE]` `[EMU]` `[SRC]` `[HOST]`, offline; physically NOT READY.**
+- `input/jump-toggle-7a31` (from `80fb681`): JUMP is class `0xA2`, identified from the 30D
+  image (event 8 → command `0x810` → playback's `StartPlJumpNApp`; only `0xA2` reaches it).
+  `sl_cx_jump` opens SL with one press and closes it with the next; Canon never sees a JUMP
+  SL used, and Canon's playback keeps JUMP. The MENU+SET chord, `SL_CX_EV_TOGGLE` and the
+  emulated "Silver Lantern" stock-menu item are removed; every harness enters and exits with
+  JUMP. R-49, R-56, R-57 and R-58 are closed; R-59 records what the camera must still show (press
+  count, playback source, hook placement after MPU `0x72`). Details: `VERIFICATION.md`,
+  `docs/NORMAL_INPUT_30D.md` §3.1.
+
 **2026-12-01, one canonical normal-operation runtime `[SRC]` `[HOST]` `[EMU]`, offline; physically NOT READY.**
 - `integration/normal-operation-5e21` (from `a725b25`) carries the route-B autoload artifact
   (`19435b1`), the lifecycle readiness latch and post-init re-check (`1bf179b`), the MENU+SET
@@ -33,10 +42,9 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   single-lifetime-owner policy. Every host, interleave, coexist, alpha, acceptance and
   freestanding gate passes with its controls; alpha `2ff966a8…`, freestanding `0de3efba…`,
   both reproducible. Details and the per-conflict resolutions: `VERIFICATION.md`.
-- Verdict: not ready for a physical test. MENU+SET has no evidenced held-state source and is
-  gated off (R-56) and would pass MENU/SET to Canon first (R-57); the images still enter
-  through an emulated stock-menu item; no load path (R-55, FIR WITHHELD, R-54), no draw
-  context outside Canon's callback (R-26), no granted memory (R-28).
+- Verdict: not ready for a physical test. (Superseded for entry by `input/jump-toggle-7a31`
+  above: JUMP replaces MENU+SET and the stock-menu item.) No load path (R-55, FIR WITHHELD,
+  R-54), no draw context outside Canon's callback (R-26), no granted memory (R-28).
 
 **2026-12-01, one embedded application architecture and one integrated alpha executable `[SRC]` `[HOST]` `[EMU]`, offline.** The six accepted branches (`4b97028` platform, `9fed738` imaging, `b2f22cb` storage, `1dffbcf` startup, `e8c015d` ARM build, `3f84941` FIR) are integrated from `604b605` on `integration/alpha-architecture-d41c`.
 - One product: `sl_coexist` owns the lifecycle, the display authority, the key filter and shutdown; `sl_runtime` is the one session; `sl_30d` (+ `sl_fio`/`sl_store`) is the one platform. Emulator infrastructure and the harness are separate link groups, and every physical service is listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md`).
@@ -88,11 +96,9 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `runtime/sl_input_30d.c` encodes the map; `tools/normal_input_check.py` re-derives it and
   rejects 7/7 mutants; `runtime/test_input_30d.c` drives the real policy and GUI from raw
   classes. Details: `docs/NORMAL_INPUT_30D.md`.
-- The MENU+SET visibility gesture is recognised in `sl_input_30d.c`: one toggle per overlap,
-  either button order, no repeat while held, re-armed by a release. Held state is a gated
-  capability (`SL_30D_KEY_STATE_UNAVAILABLE` is the 30D default) because the evidenced key
-  path has no MENU/SET release, so the camera path stays unchanged (R-56). Host tests cover
-  orders, repeats, release ordering and accidental activation; 7/7 mutants rejected.
+- The visibility gesture is JUMP (`0xA2`, `sl_cx_jump`), one toggle per message as Canon
+  counts it; the earlier MENU+SET chord is removed (R-56/R-57 closed). Host tests cover
+  activation, navigation, exit, playback, shutter priority and R-58; 7/7 mutants rejected.
 
 **2026-12-01, normal-boot feasibility: no supported architecture today `[RE]`, offline.**
 The startup lifecycle itself is now `[EMU]`-validated against Canon's real code, conditional

@@ -376,7 +376,7 @@ Canon's own strings name four controls: `0xA0` → event 4 → command `0x80F` �
 `0x0A` → `0x10000000` → PLAY mode 1, and `0xA6` → event 2 (SET). `0xA9`/`0xAA` are dials
 (next/previous by detent count), `0xA3` is a 10-position selector (events `0x30..0x39`),
 `0xA7`/`0xA8` are press/release buttons (`0x20/21`, `0x22/23`), and `0xB0`/`0xB5`/`0xB8` are
-guarded single buttons. `0xA2`, `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are
+guarded single buttons. `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are
 intercepted as status/MPU signals before the GUI map; `0xAD`, `0xB1..0xB4`, `0xB9..0xBF`
 produce no GUI event. Physical labels beyond MENU/INFO/PLAY/SET and the dials are not
 established; `0xA9` is the Main Dial only by elimination.
@@ -388,6 +388,19 @@ drives the real coexist policy and GUI model from raw classes. Details:
 `docs/NORMAL_INPUT_30D.md`. No normal-operation hardware key log exists, so this stays
 `[RE]`/`[EMU]`; MENU is still unknown in the updater (R-17), and a resident context still
 needs its loader (R-14, R-20).
+
+**JUMP is `0xA2` (traced 2026-12-01, `input/jump-toggle-7a31`).** The image carries Canon's
+playback jump UI (`[GUI] StartPlJumpNApp` at `0xFF854908`, `Jump 10 images`/`Jump 100
+images`/`Jump shot date`). Its only starter with argument 1 in the playback command switch
+`0xFF82D6A8` is the `0x810` case (`0xFF82D6C0` `mov r1, #0x810` → `0xFF82D7FC` →
+`0xFF82D86C` `bl 0xFF854920`, in single-image playback). Emulating `0xFF8252C8` for events
+`0x00..0x61` gives `0x810` only for event 8; emulating the callback and MainCtrl for every
+class `0xA0..0xBF` (params 0 and 1) gives event 8 only for `0xA2`. `0xA2` takes MainCtrl's
+`0xFF822FCC` (MPU `0x72` send, then `bl 0xFF81B8A4` at `0xFF822FE8`) and the GUI-map handler
+`0xFF81B9C4`, which posts event 8 once per message whatever the parameter, guarded by the
+word at `0x1C64`. So the earlier "status/MPU signal" reading of `0xA2` was incomplete: it is
+both. `tools/normal_input_check.py` F5/E5 pin the chain with two controls (9/9). Not
+hardware-logged (R-59).
 
 ## 4l. Normal-startup loader mechanisms and blockers `[RE]`
 

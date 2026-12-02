@@ -12,21 +12,21 @@
  *             gui/, engine/          menus and the frozen photography pipeline
  *   emulator  runtime/sl_30d_emu.c   SIMULATED 30D services (LCD, keys, reserve, card slot)
  *             runtime/sl_cf_emu.c    SIMULATED CF volume behind the FIO service table
- *             gui/sl_gui_coexist.c   SIMULATED Canon side: stock menu and shutter state
+ *             gui/sl_gui_coexist.c   SIMULATED Canon side: stock menu, playback, shutter
  *   harness   this file              plays Canon's tasks (MainCtrl key dispatch, SCap capture
  *                                    notifications, the 0x5C power handler) through the
  *                                    product's own entry points, and checks each gate
  *
  * The harness calls only the entry points a loader and Canon's hooks would call:
- * sl_cx_init_with_display, sl_cx_notify, sl_cx_filter_key, sl_cx_power_off and
- * sl_cx_iterate. Canon-side preemption is modelled by firing a Canon event from the
+ * sl_cx_init_with_display, sl_cx_notify, sl_cx_filter_key, sl_cx_jump, sl_cx_power_off
+ * and sl_cx_iterate. Canon-side preemption is modelled by firing a Canon event from the
  * emulated display service between two presented rows. Nothing here runs on a camera and
  * nothing here is a firmware image; there is no camera service body (docs/ARM_ALPHA.md).
  *
  * Acceptance gates (one [ok]/[FAIL] line each; the run fails on any [FAIL]):
  *   A0 image       .data/.bss/.rodata set up, indirect calls, 32-bit contract ABI
  *   A1 init        adapter over the services, contract table, WAIT_CANON touches nothing
- *   A2 menus       Canon's stock menu keeps its keys and state; SL entry from its item
+ *   A2 menus       Canon's stock menu keeps its keys and state; playback keeps JUMP
  *   A3 SL menu     SL's own menu draws, navigates and matches the GUI frame on the LCD
  *   A4 photography Canon's capture always wins: mid-frame revocation, YIELD, no card call
  *   A5 resources   arenas, handles, locks and the display return to zero; fail-closed
@@ -248,11 +248,17 @@ static sl_gui_coex_event_t coex_of(SlInputEvent ev) {
 
 /* MainCtrl's key dispatch for one raw MPU message (docs/NORMAL_INPUT_30D.md): SL is asked
  * first through the product's own filter; whatever it passes goes to Canon's stock handler.
- * Opening the stock "Silver Lantern" item is the entry hook (SL_CX_EV_TOGGLE). Returns the
- * number of logical events SL took. */
+ * JUMP goes to sl_cx_jump, which opens and closes SL; a JUMP it passes (Canon's playback)
+ * is Canon's. Returns the number of logical events SL took. */
 static int mainctrl_key(int code, int param) {
     sl_30d_key_t k = sl_30d_classify_key(code, param);
     int taken = 0;
+    if (k.kind == SL_30D_KEY_JUMP) {
+        if (sl_cx_jump(&g_cx, g_stock.playback)) return 1;
+        W.canon_keys++;
+        (void)sl_gui_coexist_event(&g_co, &g_stock, SL_GUI_COEX_JUMP);
+        return 0;
+    }
     if (k.kind != SL_30D_KEY_NAV) {
         /* INFO/PLAY/selector/status classes: Canon handles them and redraws its own screen. */
         W.canon_keys++;
@@ -266,8 +272,6 @@ static int mainctrl_key(int code, int param) {
         if (sl_cx_filter_key(&g_cx, k.event)) { taken++; continue; }
         W.canon_keys++;
         (void)sl_gui_coexist_event(&g_co, &g_stock, coex_of(k.event));
-        if (sl_owns() && g_cx.state == SL_CX_BACKGROUND)
-            sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);         /* stock SL item opened */
     }
     return taken;
 }
@@ -291,19 +295,9 @@ static void shoot_end(void) {
     sl_cx_notify(&g_cx, SL_CX_EV_SHOOT_END);
 }
 
-/* Open Canon's menu, walk to its Silver Lantern item and press SET. */
-static void enter_sl(void) {
-    if (!g_stock.menu.open) (void)mainctrl_key(0xA0, 1);          /* MENU */
-    for (int i = 0; i < 2 * SL_GUI_STOCK_ITEMS && g_stock.menu.cursor != g_stock.menu.sl_entry_item; i++)
-        (void)mainctrl_key(0xAA, 1);                               /* QCD, one detent */
-    (void)mainctrl_key(0xA6, 0);                                   /* SET */
-}
-
-/* The user's SL gesture closes SL's menu: back to Canon's screen. */
-static void exit_sl(void) {
-    (void)sl_gui_coexist_exit(&g_co, &g_stock, "user");
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
-}
+/* One JUMP press opens SL; the next one closes it. */
+static void enter_sl(void) { (void)mainctrl_key(SL_30D_KEY_CLASS_JUMP, 1); }
+static void exit_sl(void) { (void)mainctrl_key(SL_30D_KEY_CLASS_JUMP, 1); }
 
 /* The adapter's documented blit: each RGB pixel to the nearest live palette entry
  * (sl_30d_pixel.c), packed 2 pixels per byte, even x in the low nibble. Re-derived
@@ -400,8 +394,8 @@ static void gate_init(void) {
               "WAIT_CANON step touches no display, memory or card");
         check(mainctrl_key(0xA0, 1) == 0 && mainctrl_key(0xA6, 0) == 0,
               "keys before Canon is up stay Canon's");
-        sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
-        check(g_cx.state == SL_CX_WAIT_CANON, "no SL entry before Canon is up");
+        check(mainctrl_key(SL_30D_KEY_CLASS_JUMP, 1) == 0 && g_cx.state == SL_CX_WAIT_CANON,
+              "no SL entry before Canon is up");
     }
     sl_cx_notify(&g_cx, SL_CX_EV_CANON_READY);
     check(g_cx.state == SL_CX_BACKGROUND && !sl_owns(),
@@ -427,14 +421,20 @@ static void gate_menus(void) {
                   mainctrl_key(0xA9, 1) == 0,
               "INFO, PLAY and the Main Dial stay Canon's");
     }
+    g_stock.playback = 1;
+    check(mainctrl_key(SL_30D_KEY_CLASS_JUMP, 1) == 0 && g_stock.jumps == 1 && !sl_owns() &&
+              g_cx.state == SL_CX_BACKGROUND,
+          "JUMP (0xA2) in playback is Canon's image jump; SL stays closed");
+    g_stock.playback = 0;
     check(g_ad.present_calls == 0 && g_emu.display_begin_calls == 0 && lcd_is_stock(),
           "SL draws nothing while Canon owns the screen");
 
     printf("A3 Silver Lantern menu\n");
-    enter_sl();
     before = g_stock.menu;
-    check(sl_owns() && g_cx.state == SL_CX_FOREGROUND,
-          "SET on Canon's Silver Lantern item hands SL the display");
+    enter_sl();
+    check(sl_owns() && g_cx.state == SL_CX_FOREGROUND && g_stock.menu.input_count ==
+              before.input_count,
+          "one JUMP (0xA2) hands SL the display; Canon sees no key");
     check(sl_cx_iterate(&g_cx) == SL_CX_FG_PERIOD_MS && g_cx.rt.running &&
               g_cx.sessions == 1 && g_ad.grants_live == 1,
           "session opened with one arena inside the reserve");
@@ -467,9 +467,9 @@ static void gate_menus(void) {
     enter_sl();
     (void)sl_cx_iterate(&g_cx);
     exit_sl();
-    check(!sl_owns() && g_cx.state == SL_CX_BACKGROUND, "SL's gesture returns the display");
+    check(!sl_owns() && g_cx.state == SL_CX_BACKGROUND, "a second JUMP returns the display");
     check(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && clean(),
-          "the gesture closes the session too");
+          "the JUMP close ends the session too");
     check(sl_30d_emu_stock_redraw(&g_emu) > 0 && lcd_is_stock(),
           "Canon's next redraw leaves no SL pixel on its screen");
     {
@@ -504,8 +504,8 @@ static void gate_photography(void) {
     check(g_ad.present_calls == presents && g_ad.grants_live == grants &&
               g_emu.lock_depth == 0,
           "while Canon shoots SL's task makes no platform call");
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
-    check(g_cx.state == SL_CX_YIELD, "SL cannot be opened while Canon shoots");
+    check(mainctrl_key(SL_30D_KEY_CLASS_JUMP, 1) == 0 && g_cx.state == SL_CX_YIELD,
+          "SL cannot be opened while Canon shoots");
     check(sl_rt_submit_develop(&g_cx.rt, ALPHA_CHART, "X.JPG") == SL_ERR_UNSUPPORTED &&
               card_calls() == calls,
           "develop refused; no SL call reached the card (storage withheld)");

@@ -23,8 +23,9 @@
  *   W6  repeated sessions leave no growth, and resource accounting returns to zero.
  *
  * Event routing mirrors the real integration: MainCtrl asks sl_cx_filter_key first; the
- * stock handler consumes the event if the policy passes it; opening the stock "Silver
- * Lantern" item notifies the policy (SL_CX_EV_TOGGLE), as a loader/entry hook would.
+ * stock handler consumes the event if the policy passes it. JUMP (class 0xA2) goes to
+ * sl_cx_jump, which opens and closes SL by itself; a JUMP it passes (Canon's playback) is
+ * the stock handler's. No stock menu item is involved in entry.
  * Back-navigation inside SL is delivered as SL_INPUT_MENU, the runtime's existing
  * MENU -> BACK mapping. The 30D adapter never emits MENU (R-17), so that mapping exercises
  * routing and cleanup here, not a physical 30D control.
@@ -372,21 +373,25 @@ static void stock_open_menu(void) {
     if (!W.stock.menu.open) stock_event(SL_GUI_COEX_MENU);
 }
 
+/* MainCtrl's JUMP: the policy decides; a JUMP it passes is Canon's own. */
+static int jump(void) {
+    if (sl_cx_jump(&W.cx, W.stock.playback)) return 1;
+    stock_event(SL_GUI_COEX_JUMP);
+    return 0;
+}
+
 static void enter_sl(void) {
-    stock_open_menu();
-    W.stock.menu.cursor = W.stock.menu.sl_entry_item;
-    CHECK(sl_cx_filter_key(&W.cx, SL_INPUT_SET) == 0);       /* policy passes SET */
-    stock_event(SL_GUI_COEX_SET);                            /* stock item opens SL */
-    CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_SL);
-    sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);                    /* loader/entry hook */
+    unsigned inputs = W.stock.menu.input_count;
+    CHECK(jump() == 1);                                      /* JUMP opens SL */
     CHECK(sl_cx_state(&W.cx) == SL_CX_FOREGROUND);
+    CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_SL);
+    CHECK(W.stock.menu.input_count == inputs);              /* Canon saw no key */
     W.may_draw = 1;
 }
 
 static void exit_sl(void) {
     W.may_draw = 0;
-    stock_event(SL_GUI_COEX_BACK);                           /* guest at Home */
-    sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);
+    CHECK(jump() == 1);                                      /* JUMP closes SL */
 }
 
 static void shutter(sl_gui_coex_event_t ev) {
@@ -759,7 +764,7 @@ static void test_power_off(void) {
     CHECK(clean());
     /* After STOPPED nothing changes. */
     sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
-    sl_cx_notify(&W.cx, SL_CX_EV_TOGGLE);
+    CHECK(jump() == 0);
     CHECK(sl_cx_state(&W.cx) == SL_CX_STOPPED && sl_cx_iterate(&W.cx) == -1);
     teardown();
 
@@ -832,6 +837,30 @@ static void test_power_off_preempts_step(void) {
     teardown();
 }
 
+/* ---- JUMP in Canon's playback is Canon's image jump; elsewhere it toggles SL ---- */
+
+static void test_playback_jump(void) {
+    unsigned long steps;
+    printf("playback keeps JUMP\n");
+    setup();
+    sl_cx_notify(&W.cx, SL_CX_EV_CANON_READY);
+    W.stock.playback = 1;
+    for (int i = 0; i < 4; i++) CHECK(jump() == 0);
+    CHECK(W.stock.jumps == 4);                       /* every press reached Canon */
+    CHECK(sl_cx_state(&W.cx) == SL_CX_BACKGROUND);
+    CHECK(sl_gui_coexist_owner(&W.co) == SL_GUI_OWNER_STOCK);
+    steps = W.cx.rt.steps;
+    CHECK(sl_cx_iterate(&W.cx) == SL_CX_IDLE_PERIOD_MS && W.cx.rt.steps == steps);
+    CHECK(W.ad.present_calls == 0 && clean());
+    W.stock.playback = 0;                            /* Canon leaves playback */
+    enter_sl();
+    CHECK(sl_cx_iterate(&W.cx) == SL_CX_FG_PERIOD_MS && W.cx.rt.running);
+    exit_sl();
+    CHECK(W.stock.jumps == 4);                       /* SL's JUMPs never reached Canon */
+    CHECK(sl_cx_iterate(&W.cx) == SL_CX_IDLE_PERIOD_MS && clean());
+    teardown();
+}
+
 /* ---- W6: repeated sessions ---- */
 
 static void test_repeated_sessions(void) {
@@ -856,7 +885,7 @@ static void test_repeated_sessions(void) {
         CHECK(W.cx.faults == 0);
     }
 
-    CHECK(W.co.entries == 64 && W.co.forced_exits == 0);
+    CHECK(W.cx.sessions == 64 && W.co.forced_exits == 0);
     /* Exactly one authority write per real transition: enter and exit, no duplicates. */
     CHECK(sl_gui_display_changes(sl_gui_coexist_display(&W.co)) == changes0 + 2u * 64u);
     CHECK(W.emu.cf_calls == 1);                      /* the card was probed once, at init */
@@ -909,6 +938,7 @@ int main(void) {
     test_power_off_direct();
     test_power_off_preempts_step();
     test_config_round_trip();
+    test_playback_jump();
     test_repeated_sessions();
     printf("test_integrated: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

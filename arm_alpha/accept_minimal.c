@@ -3,7 +3,7 @@
  * This is a second offline executable, built from the same integrated application as
  * sl_alpha.elf: the product (coexistence policy, runtime, 30D adapter with the file adapter
  * and storage arbiter, normal-operation key map, GUI and frozen engine) over the emulated
- * platform (30D services, CF volume, Canon stock menu). It adds no runtime and no platform
+ * platform (30D services, CF volume, Canon stock menu and playback). It adds no runtime and no platform
  * behaviour; it only plays Canon's tasks and judges what the product does.
  *
  * It is deliberately independent of arm_alpha/sl_alpha.c. It shares no helper, counter or
@@ -14,10 +14,11 @@
  * Scope (the minimal alpha, SL-024/SL-025):
  *   INIT      initialisation: adapter over the services, one card probe, contract table,
  *             WAIT_CANON touching nothing, Canon keeping the display after CANON_READY
- *   MENU      normal-context menu entry from Canon's own Silver Lantern item, LCD equals the
- *             GUI frame under the live palette (per-pixel nearest-entry property, not a
- *             copied byte comparison), navigation, MENU as BACK, and exit with the display
- *             and the arena returned. The normal map is distinguished from the updater map.
+ *   MENU      normal-context entry and exit with one JUMP press (0xA2) each, Canon's
+ *             playback keeping JUMP, LCD equals the GUI frame under the live palette
+ *             (per-pixel nearest-entry property, not a copied byte comparison), navigation,
+ *             MENU as BACK, and exit with the display and the arena returned. The normal map
+ *             is distinguished from the updater map.
  *   STOCK     stock control events are preserved: every class Canon owns reaches Canon
  *             exactly once, SL takes only navigation while it owns the screen, and a Canon
  *             key or a shutter press returns the screen without inventing a capture.
@@ -200,11 +201,18 @@ static sl_gui_coex_event_t stock_event_of(SlInputEvent ev) {
     }
 }
 
-/* One raw MPU key message. SL is asked first through the product's own filter; whatever it
- * passes goes to Canon's stock handler, which also owns the Silver Lantern entry item. */
+/* One raw MPU key message. SL is asked first through the product's own entry points
+ * (sl_cx_jump for JUMP, sl_cx_filter_key for navigation); whatever it passes goes to Canon's
+ * stock handler. */
 static int press(int code, int param) {
     sl_30d_key_t k = sl_30d_classify_key(code, param);
     int taken = 0;
+    if (k.kind == SL_30D_KEY_JUMP) {
+        if (sl_cx_jump(&g_cx, g_stock.playback)) return 1;
+        g_canon_events++;
+        (void)sl_gui_coexist_event(&g_co, &g_stock, SL_GUI_COEX_JUMP);
+        return 0;
+    }
     if (k.kind != SL_30D_KEY_NAV) {
         /* No logical SL event exists for this class: Canon handles the message itself. If SL
          * owns the screen, Canon's GUI task is about to draw, so the model revokes and the
@@ -223,11 +231,6 @@ static int press(int code, int param) {
         }
         g_canon_nav++;
         (void)sl_gui_coexist_event(&g_co, &g_stock, stock_event_of(k.event));
-        /* The stock "Silver Lantern" item is the entry hook: it notifies the policy. */
-        if (g_cx.state == SL_CX_BACKGROUND && g_stock.menu.open &&
-            g_stock.menu.cursor == g_stock.menu.sl_entry_item &&
-            g_stock.shutter == SL_GUI_SHUTTER_IDLE && k.event == SL_INPUT_SET)
-            sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
     }
     return taken;
 }
@@ -236,23 +239,13 @@ static void open_stock_menu(void) {
     if (!g_stock.menu.open) (void)press(0xA0, 1); /* MENU */
 }
 
-static void walk_to_sl_item(void) {
-    for (int i = 0; i < 2 * SL_GUI_STOCK_ITEMS &&
-                    g_stock.menu.cursor != g_stock.menu.sl_entry_item; i++)
-        (void)press(0xAA, 1); /* Quick Control Dial, one detent */
-}
-
+/* One JUMP press opens SL; the next one closes it. No stock item, no MENU+SET. */
 static void enter_sl(void) {
-    open_stock_menu();
-    walk_to_sl_item();
-    (void)press(0xA6, 0); /* SET on Canon's Silver Lantern item */
+    (void)press(SL_30D_KEY_CLASS_JUMP, 1);
 }
 
-/* The documented exit is the entry hook's user gesture, not a physical key (R-17): the stock
- * model releases the display and the loader's hook notifies the policy. */
 static void exit_sl_gesture(void) {
-    (void)sl_gui_coexist_exit(&g_co, &g_stock, "user");
-    sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+    (void)press(SL_30D_KEY_CLASS_JUMP, 1);
 }
 
 static void shoot_begin(void) {
@@ -399,9 +392,9 @@ static void accept_init(void) {
         unsigned long consumed = g_cx.consumed;
         expect(press(0xA0, 1) == 0 && press(0xA6, 0) == 0 && g_cx.consumed == consumed,
                "keys before Canon is up are not SL's");
-        sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
-        expect(g_cx.state == SL_CX_WAIT_CANON && !sl_owns(),
-               "the entry gesture before Canon is up is ignored");
+        expect(press(SL_30D_KEY_CLASS_JUMP, 1) == 0 && g_cx.state == SL_CX_WAIT_CANON &&
+                   !sl_owns(),
+               "JUMP before Canon is up is Canon's");
     }
     {
         unsigned changes = sl_gui_display_changes(sl_cx_display(&g_cx));
@@ -435,17 +428,23 @@ static void accept_menu(void) {
                    g_stock.menu.input_count == 2,
                "the Quick Control Dial moves Canon's cursor, SL takes nothing");
     }
-    walk_to_sl_item();
-    expect(g_stock.menu.cursor == g_stock.menu.sl_entry_item,
-           "the cursor reaches Canon's Silver Lantern item");
+    /* Canon's playback keeps JUMP: its image jump, never SL. */
+    g_stock.playback = 1;
+    expect(press(SL_30D_KEY_CLASS_JUMP, 1) == 0 && g_stock.jumps == 1 && !sl_owns() &&
+               g_cx.state == SL_CX_BACKGROUND,
+           "JUMP in playback is Canon's image jump; SL stays closed");
+    g_stock.playback = 0;
+    expect(press(0xA0, 1) == 0 && press(0xA6, 0) == 0 && !sl_owns(),
+           "MENU then SET is Canon's and opens nothing (no MENU+SET entry)");
+    (void)press(0xA0, 1); /* Canon's menu open again for the entry below */
 
-    /* Entry: the stock handler opens its item; the loader hook notifies the policy. */
+    /* Entry: one JUMP; Canon's handler sees no key and its menu is only covered. */
     count_before_entry = g_stock.menu.input_count;
-    expect(press(0xA6, 0) == 0, "SET on the stock item is Canon's key, not SL's");
+    expect(press(SL_30D_KEY_CLASS_JUMP, 1) == 1, "JUMP is SL's: it opens SL");
     expect(sl_owns() && g_cx.state == SL_CX_FOREGROUND,
-           "the entry hook hands SL the display and the foreground state");
-    expect(g_stock.menu.input_count == count_before_entry + 1,
-           "the stock handler consumed exactly the entry SET");
+           "one JUMP hands SL the display and the foreground state");
+    expect(g_stock.menu.input_count == count_before_entry && g_stock.menu.open,
+           "the stock handler saw no key for the entry; its menu is untouched");
     if (!sl_owns() || g_cx.state != SL_CX_FOREGROUND) {
         world_teardown(); /* no session: the section cannot proceed, and says so above */
         return;
@@ -521,7 +520,7 @@ static void accept_menu(void) {
         unsigned changes = sl_gui_display_changes(sl_cx_display(&g_cx));
         exit_sl_gesture();
         expect(!sl_owns() && g_cx.state == SL_CX_BACKGROUND,
-               "the entry hook's exit gesture returns the display");
+               "a second JUMP returns the display");
         expect(sl_gui_display_changes(sl_cx_display(&g_cx)) == changes + 1,
                "the exit is one real ownership transition");
         expect(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && nothing_held(),
@@ -557,7 +556,7 @@ static void accept_stock(void) {
         {0xA0, 1}, {0xA1, 0}, {0xA4, 0}, {0xA6, 0},          /* MENU INFO PLAY SET */
         {0xAA, 1}, {0xAA, 0xFF}, {0xA9, 1}, {0xA9, 0xFF},    /* dials, both directions */
         {0xA3, 1}, {0xA7, 1}, {0xA8, 1}, {0xB0, 1}, {0xB5, 1}, {0xB8, 1},
-        {0xA2, 1}, {0xA5, 1}, {0xAB, 1}, {0xAC, 1},
+        {0xA5, 1}, {0xAB, 1}, {0xAC, 1},
         {0xAE, 1}, {0xAF, 1}, {0xB6, 1}, {0xB7, 1},
         {0xAD, 1}, {0xB1, 1}, {0xB4, 1}, {0xB9, 1}, {0xBF, 1}, {0x55, 1},
     };
@@ -633,7 +632,7 @@ static void accept_stock(void) {
     }
     /* Canon-owned classes all pass while SL owns the screen, and each returns it. */
     {
-        static const int canon_classes[] = {0xA2, 0xB1, 0xBF};
+        static const int canon_classes[] = {0xA5, 0xB1, 0xBF};
         for (unsigned i = 0; i < sizeof(canon_classes) / sizeof(canon_classes[0]); i++) {
             enter_sl();
             (void)sl_cx_iterate(&g_cx);
@@ -945,8 +944,11 @@ static void accept_memory(void) {
         expect(sl_cx_iterate(&g_cx) == SL_CX_IDLE_PERIOD_MS && g_cx.faults == 2 &&
                    g_cx.last == SL_ERR_NOMEM && !sl_owns(),
                "the refusal is repeatable and does not poison the policy");
-        (void)press(0xA0, 1);
-        expect(!g_stock.menu.open, "Canon's MENU still works after the refusals");
+        {
+            int open = g_stock.menu.open;
+            expect(press(0xA0, 1) == 0 && g_stock.menu.open == !open,
+                   "Canon's MENU still works after the refusals");
+        }
         expect(nothing_held(), "nothing leaks across repeated refusals");
     }
     world_teardown();
@@ -999,7 +1001,7 @@ static void accept_shutdown(void) {
     }
     {
         sl_cx_notify(&g_cx, SL_CX_EV_CANON_READY);
-        sl_cx_notify(&g_cx, SL_CX_EV_TOGGLE);
+        (void)press(SL_30D_KEY_CLASS_JUMP, 1);
         sl_cx_notify(&g_cx, SL_CX_EV_SHOOT_BEGIN);
         expect(g_cx.state == SL_CX_STOPPED && !sl_owns(),
                "notifications after STOPPED change nothing");

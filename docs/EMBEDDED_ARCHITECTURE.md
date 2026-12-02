@@ -53,8 +53,9 @@ A loader task and Canon's hooks call only these (`runtime/sl_coexist.h`, `runtim
 | `sl_30d_init`, `sl_30d_platform` | SL task start | validate the service table; no grant, one card probe |
 | `sl_cx_init_with_display` | SL task start | touches no service; `WAIT_CANON` |
 | `sl_cx_iterate` | SL's own task, priority 30, loop | one bounded step, returns the sleep in ms; `-1` once stopped |
-| `sl_cx_notify(CANON_READY / CANON_GUI / SHOOT_BEGIN / SHOOT_END / TOGGLE)` | Canon task context | O(1), no platform call |
+| `sl_cx_notify(CANON_READY / CANON_GUI / SHOOT_BEGIN / SHOOT_END)` | Canon task context | O(1), no platform call |
 | `sl_cx_filter_key` | MainCtrl key dispatch | O(1); 1 = SL took the key, 0 = Canon's |
+| `sl_cx_jump` | MainCtrl key dispatch, JUMP (`0xA2`) | O(1); opens/closes SL, 1 = SL took it; playback keeps it |
 | `sl_cx_power_off` | the MPU `0x5C` handler (MainCtrl, 21) | display back to Canon before it returns; see 2.4 |
 | `sl_30d_capture_signal` | Canon's capture path | storage arbitration (only when storage is ever granted) |
 | `sl_30d_shutdown` | SL task exit | refuses while a grant, handle or buffered write is live |

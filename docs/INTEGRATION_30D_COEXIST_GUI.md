@@ -109,8 +109,8 @@ stock/shutter model  ->  sl_gui_coexist  ->  sl_gui_display_t  <--- policy share
   rendered.
 
 Event routing mirrors the real integration: MainCtrl asks `sl_cx_filter_key` first; the
-stock handler consumes the event if the policy passes it; opening the stock "Silver Lantern"
-item notifies the policy (`SL_CX_EV_TOGGLE`), as a loader/entry hook would.
+stock handler consumes the event if the policy passes it. JUMP (`0xA2`) goes to `sl_cx_jump`,
+which opens and closes SL itself; a JUMP it passes (Canon's playback) is the stock handler's.
 
 ## 4. Behaviour under test
 
@@ -164,7 +164,7 @@ after:
   dirty configuration is dropped without a card write (storage is withheld, R-29);
 - power-off while a `SHOOT_BEGIN` is active: the pending setting is dropped, the write count is
   unchanged, and memory is still released;
-- a second `POWER_OFF`/`TOGGLE` after `STOPPED` changes nothing.
+- a second `POWER_OFF` or a JUMP after `STOPPED` changes nothing.
 - in every path the policy's capability set carries no file flag, no file entry point reaches
   the grafted service, and `max_path_bytes == 0`.
 

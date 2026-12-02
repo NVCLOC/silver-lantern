@@ -48,8 +48,10 @@ mutant "session survives a revoked display" sl_coexist.c \
 
 mutant "GUI render ignores the authority" sl_gui_coexist.c \
     's/if (!co || !rgb || !guest_owns(co)) return 0;/if (!co || !rgb) return 0;/'
-mutant "GUI entry does not claim the display" sl_gui_coexist.c \
-    '/int sl_gui_coexist_enter/,/^}/ s/set_owner(co, SL_GUI_OWNER_SL);/;/'
+mutant "JUMP entry does not claim the display" sl_coexist.c \
+    '/^int sl_cx_jump/,/^}/ s/cx_set_owner(cx, 1);/;/'
+mutant "playback JUMP opens SL" sl_coexist.c \
+    's/ \&\& !canon_playback \&\& cx->canon_ready/ \&\& cx->canon_ready/'
 
 mutant "duplicate authority grant counted" sl_gui_display.c \
     's/if (d->owner == (int)owner) return 0;/if (0) return 0;/'

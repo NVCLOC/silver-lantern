@@ -341,11 +341,8 @@ static void test_coexist_lifecycle(void) {
     CHECK(sl_gui_display_owner(&auth) == SL_GUI_OWNER_STOCK);
     CHECK(sl_gui_d30_present(&d30, &co.app) == SL_GUI_D30_NOT_OWNER);
 
-    /* Canon's menu: MENU, five detents to the Silver Lantern item, SET. */
-    sl_gui_coexist_event(&co, &p, SL_GUI_COEX_MENU);
-    for (int i = 0; i < SL_GUI_STOCK_SL_ITEM; i++)
-        sl_gui_coexist_event(&co, &p, SL_GUI_COEX_DOWN);
-    sl_gui_coexist_event(&co, &p, SL_GUI_COEX_SET);
+    /* JUMP: the runtime policy's decision (sl_cx_jump) applied to the model. */
+    CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_OK);
     CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_SL);
 
     CHECK(sl_gui_d30_present(&d30, &co.app) == SL_GUI_D30_PRESENTED);

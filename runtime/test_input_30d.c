@@ -9,8 +9,9 @@
  *   3. MENU, INFO, PLAY, the Main Dial, hardware/status classes and unknown classes are
  *      left to Canon when Canon owns the screen, and the shutter always yields;
  *   4. the custom menu opens, moves, enters a detail page and backs out on those events;
- *   5. the MENU+SET visibility chord fires once per overlap in either order, not on
- *      repeats or releases, and never when its press/release source is gated off.
+ *   5. JUMP (0xA2) alone opens and closes SL, one toggle per message; Canon keeps it in
+ *      playback, before start-up and during a shot; the shutter always wins; the first
+ *      JUMP after a silent revocation opens SL (R-58); MENU+SET opens nothing.
  *
  * Host only: the "Canon side" here is the policy model, not a camera.  GPLv2.
  */
@@ -68,9 +69,14 @@ static void test_map(void) {
     expect(0xB5, 1, SL_30D_KEY_CANON, SL_INPUT_NONE, 0);
     expect(0xB8, 1, SL_30D_KEY_CANON, SL_INPUT_NONE, 0);
 
+    /* JUMP: one SL toggle per message whatever the parameter, as Canon counts it. */
+    expect(0xA2, 1, SL_30D_KEY_JUMP, SL_INPUT_NONE, 1);
+    expect(0xA2, 0, SL_30D_KEY_JUMP, SL_INPUT_NONE, 1);
+    expect(0xA2, 0xFF, SL_30D_KEY_JUMP, SL_INPUT_NONE, 1);
+
     /* Hardware/status classes never reach the GUI key map on this path. */
-    for (int c = 0xA2; c <= 0xAF; c++) {
-        if (c == 0xA3 || c == 0xA4 || c == 0xA6 || c == 0xA7 || c == 0xA8 ||
+    for (int c = 0xA5; c <= 0xAF; c++) {
+        if (c == 0xA6 || c == 0xA7 || c == 0xA8 ||
             c == 0xA9 || c == 0xAA || c == 0xAD) continue;
         expect(c, 1, SL_30D_KEY_HARDWARE, SL_INPUT_NONE, 0);
     }
@@ -84,11 +90,12 @@ static void test_map(void) {
     expect(0x9F, 1, SL_30D_KEY_UNKNOWN, SL_INPUT_NONE, 0);
     expect(0xC0, 1, SL_30D_KEY_UNKNOWN, SL_INPUT_NONE, 0);
 
-    /* Only the four navigation classes may ever be taken from Canon. */
+    /* Only the four navigation classes and JUMP may ever be taken from Canon. */
     for (int c = 0xA0; c <= 0xBF; c++) {
         sl_30d_key_t k = sl_30d_classify_key(c, 1);
         int nav = (c == 0xA0 || c == 0xA6 || c == 0xA9 || c == 0xAA);
         CHECK((k.kind == SL_30D_KEY_NAV) == nav);
+        CHECK((k.kind == SL_30D_KEY_JUMP) == (c == SL_30D_KEY_CLASS_JUMP));
         CHECK(k.count >= 0 && k.count <= 255);
     }
 }
@@ -134,7 +141,7 @@ static void test_routing(void) {
     CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND);
 
     /* SL owns the screen: QCD, SET and MENU are consumed. */
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    CHECK(sl_cx_jump(&cx, 0) == 1);
     CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     CHECK(feed(&cx, 0xAA, 3) == 3);
     CHECK(feed(&cx, 0xAA, 0xFE) == 2);               /* 256-0xFE = 2 CCW detents */
@@ -154,7 +161,7 @@ static void test_routing(void) {
 
     /* A shutter key always passes and returns the screen, but never fabricates a capture:
      * capture is a SHOOT_BEGIN notification from Canon's SCap path (K10). */
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    CHECK(sl_cx_jump(&cx, 0) == 1);
     CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_HALF) == 0);
     CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !cx.shooting);
@@ -219,235 +226,171 @@ static void test_menu(void) {
     CHECK(feed_gui(&app, 0xA0, 1) == 1);             /* MENU: BACK to home */
     CHECK(app.screen == SL_GUI_SCREEN_HOME);
 
-    /* Canon-only keys must not move the menu. */
+    /* Canon-only keys and JUMP (not navigation) must not move the menu. */
+    CHECK(feed_gui(&app, 0xA2, 1) == 0);
     CHECK(feed_gui(&app, 0xA1, 1) == 0);
     CHECK(feed_gui(&app, 0xA4, 1) == 0);
     CHECK(feed_gui(&app, 0xA3, 5) == 0);
     CHECK(app.screen == SL_GUI_SCREEN_HOME && app.home_focus == 2);
 }
 
-/* ---- 4. MENU+SET visibility chord ---- */
+/* ---- 4. JUMP: SL's open/close key ---- */
 
-static int chord(sl_30d_chord_t *c, int code, int pressed) {
-    return sl_30d_chord_update(c, code, pressed) == SL_30D_CHORD_TOGGLE;
-}
-
-/* One visibility toggle per overlap, whichever key went down first, and none on release. */
-static void test_chord_orders(void) {
-    sl_30d_chord_t c;
-
-    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
-    CHECK(sl_30d_chord_enabled(&c));
-
-    /* MENU first. */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));       /* repeat while both stay down */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));       /* second key released first */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(c.held == 0 && c.fired == 0);
-
-    /* SET first. */
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));      /* first key released first */
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(c.held == 0 && c.fired == 0);
-}
-
-/* Auto-repeat does not re-fire; releasing the overlap arms exactly one more toggle. */
-static void test_chord_repeats(void) {
-    sl_30d_chord_t c;
-    int i, n = 0;
-
-    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
-
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
-    for (i = 0; i < 64; i++)
-        n += chord(&c, SL_30D_CHORD_MENU, 1) + chord(&c, SL_30D_CHORD_SET, 1);
-    CHECK(n == 0);
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-
-    /* Both release orderings, each followed by a fresh overlap that must fire once. */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-
-    /* A deliberate second press of the second key, while the first is still held, is a
-     * new overlap and toggles again; a stray release is not a gesture. */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));      /* already up */
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));       /* already up */
-}
-
-/* A lone MENU or SET, a dial, a button or a hardware class is not a chord. */
-static void test_chord_accidents(void) {
-    sl_30d_chord_t c;
-    int i, n = 0;
-
-    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
-
-    for (i = 0; i < 32; i++) {
-        n += chord(&c, SL_30D_CHORD_MENU, 1);
-        n += chord(&c, SL_30D_CHORD_MENU, 0);
-        n += chord(&c, SL_30D_CHORD_SET, 1);
-        n += chord(&c, SL_30D_CHORD_SET, 0);
+/* MainCtrl's dispatch for one raw message, as the integration does it: JUMP goes to
+ * sl_cx_jump, navigation to sl_cx_filter_key; returns the presses SL took. */
+static int press(sl_cx_t *cx, int code, int param, int playback) {
+    sl_30d_key_t k = sl_30d_classify_key(code, param);
+    int taken = 0;
+    if (k.kind == SL_30D_KEY_JUMP) {
+        for (int i = 0; i < k.count; i++) taken += sl_cx_jump(cx, playback);
+        return taken;
     }
-    CHECK(n == 0);
-    CHECK(c.held == 0 && c.fired == 0);
-
-    /* Other classes neither toggle nor disturb an overlap in progress. */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    n = 0;
-    n += chord(&c, 0xA9, 1);                      /* Main Dial */
-    n += chord(&c, 0xAA, 1);                      /* Quick Control Dial */
-    n += chord(&c, 0xA7, 1);                      /* momentary button */
-    n += chord(&c, 0xA8, 1);
-    n += chord(&c, 0xAE, 1);                      /* hardware/status class */
-    n += chord(&c, 0xB1, 1);                      /* unmapped class */
-    n += chord(&c, 0x00, 1);
-    CHECK(n == 0);
-    CHECK(chord(&c, SL_30D_CHORD_SET, 1));        /* MENU was still held */
-    CHECK(!chord(&c, 0xAA, 0));                   /* non-chord release is inert */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-
-    /* A release without a press does not arm anything. */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));       /* SET was not down */
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(c.held == 0 && c.fired == 0);
+    return feed(cx, code, param);
 }
 
-/* The state source is a capability: closed means no recognition and no state change. */
-static void test_chord_gate(void) {
-    sl_30d_chord_t c;
-
-    sl_30d_chord_init(&c, SL_30D_KEY_STATE_UNAVAILABLE);
-    CHECK(!sl_30d_chord_enabled(&c));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));       /* both "held", still gated */
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 0));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 0));
-    CHECK(c.held == 0 && c.fired == 0);
-    CHECK(sl_30d_chord_update(NULL, SL_30D_CHORD_SET, 1) == SL_30D_CHORD_NONE);
-
-    sl_30d_chord_init(&c, (sl_30d_key_state_t)7);  /* no such source: fail closed */
-    CHECK(!sl_30d_chord_enabled(&c));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
-
-    memset(&c, 0, sizeof(c));                     /* an unprepared detector is gated too */
-    CHECK(!sl_30d_chord_enabled(&c));
-    CHECK(!chord(&c, SL_30D_CHORD_MENU, 1));
-    CHECK(!chord(&c, SL_30D_CHORD_SET, 1));
+static int owner_sl(sl_cx_t *cx) {
+    return sl_gui_display_owner(sl_cx_display(cx)) == SL_GUI_OWNER_SL;
 }
 
-/* The recogniser drives the real policy's existing visibility gesture. */
-static int chord_apply(sl_cx_t *cx, sl_30d_chord_t *c, int code, int pressed) {
-    if (sl_30d_chord_update(c, code, pressed) != SL_30D_CHORD_TOGGLE) return 0;
-    sl_cx_notify(cx, SL_CX_EV_TOGGLE);
-    return 1;
-}
-
-static void test_chord_visibility(void) {
+/* Activation, navigation and exit with JUMP alone; MENU+SET no longer opens anything. */
+static void test_jump_toggle(void) {
     sl_cx_t cx;
     sl_platform_t pf;
-    sl_30d_chord_t c;
-    int i, n = 0;
+    SlInputEvent got[16];
+    unsigned long consumed, passed;
+    int n;
 
     memset(&pf, 0, sizeof(pf));
     sl_cx_init(&cx, &pf);
-    sl_30d_chord_init(&c, SL_30D_KEY_STATE_AVAILABLE);
-    CHECK(cx.state == SL_CX_WAIT_CANON);
-
-    /* Recognised, but the policy ignores a gesture before Canon is ready. */
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
-    CHECK(cx.state == SL_CX_WAIT_CANON);
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
-
+    CHECK(press(&cx, 0xA2, 1, 0) == 0);               /* before Canon is up: Canon's */
+    CHECK(sl_cx_state(&cx) == SL_CX_WAIT_CANON && !owner_sl(&cx));
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
-    CHECK(cx.state == SL_CX_BACKGROUND);
 
-    /* MENU then SET opens; repeats and releases do nothing. */
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
-    CHECK(cx.state == SL_CX_FOREGROUND);
-    for (i = 0; i < 16; i++)
-        n += chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1) +
-             chord_apply(&cx, &c, SL_30D_CHORD_SET, 1);
-    CHECK(n == 0);
-    CHECK(cx.state == SL_CX_FOREGROUND);
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    /* The old chord is gone: MENU then SET (either order) stays Canon's. */
+    CHECK(press(&cx, 0xA0, 1, 0) == 0 && press(&cx, 0xA6, 0, 0) == 0);
+    CHECK(press(&cx, 0xA6, 0, 0) == 0 && press(&cx, 0xA0, 1, 0) == 0);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
 
-    /* Ordinary dial and SET still behave while not in a chord. */
-    CHECK(feed(&cx, 0xAA, 2) == 2);
-    CHECK(feed(&cx, 0xA6, 0) == 1);
+    /* One JUMP opens SL and is not passed to Canon; navigation counters are untouched. */
+    consumed = cx.consumed;
+    passed = cx.passed;
+    CHECK(press(&cx, 0xA2, 1, 0) == 1);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND && owner_sl(&cx));
+    CHECK(cx.consumed == consumed && cx.passed == passed);
 
-    /* SET then MENU closes exactly once. */
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
-    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
-    CHECK(cx.state == SL_CX_BACKGROUND);
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    /* Navigation is unchanged: QCD, SET and MENU are SL's, in order; JUMP is not one. */
+    CHECK(press(&cx, 0xAA, 2, 0) == 2);
+    CHECK(press(&cx, 0xA6, 0, 0) == 1);
+    CHECK(press(&cx, 0xA0, 1, 0) == 1);
+    n = drain(&cx, got, 16);
+    CHECK(n == 4 && got[0] == SL_INPUT_DOWN && got[1] == SL_INPUT_DOWN &&
+          got[2] == SL_INPUT_SET && got[3] == SL_INPUT_MENU);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
 
-    /* In BACKGROUND, ordinary MENU, SET and dials are Canon's. */
-    CHECK(feed(&cx, 0xA0, 1) == 0);
-    CHECK(feed(&cx, 0xA6, 0) == 0);
-    CHECK(feed(&cx, 0xAA, 2) == 0);
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    /* The next JUMP closes SL; nothing is queued for SL, nothing reaches Canon. */
+    CHECK(press(&cx, 0xA2, 0, 0) == 1);               /* parameter ignored, as Canon does */
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
+    CHECK(drain(&cx, got, 16) == 0);
 
-    /* A shutter press during an overlap takes the screen and is not undone on release. */
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
-    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    /* After the close every control is Canon's again. */
+    CHECK(press(&cx, 0xA0, 1, 0) == 0 && press(&cx, 0xA6, 0, 0) == 0);
+    CHECK(press(&cx, 0xAA, 1, 0) == 0 && press(&cx, 0xA9, 0xFF, 0) == 0);
+
+    /* Repeated toggles alternate exactly, one per message. */
+    for (int i = 0; i < 64; i++) {
+        CHECK(press(&cx, 0xA2, 1, 0) == 1);
+        CHECK((sl_cx_state(&cx) == SL_CX_FOREGROUND) == (i % 2 == 0));
+    }
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
+    CHECK(sl_cx_jump(NULL, 0) == 0);
+}
+
+/* Canon's playback keeps JUMP; Canon's keys still take the screen back. */
+static void test_jump_playback(void) {
+    sl_cx_t cx;
+    sl_platform_t pf;
+    unsigned long consumed, passed;
+
+    memset(&pf, 0, sizeof(pf));
+    sl_cx_init(&cx, &pf);
+    sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
+
+    consumed = cx.consumed;
+    passed = cx.passed;
+    for (int i = 0; i < 8; i++) CHECK(press(&cx, 0xA2, 1, 1) == 0);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
+    CHECK(cx.consumed == consumed && cx.passed == passed);
+    /* Playback's other controls stay Canon's too. */
+    CHECK(press(&cx, 0xAA, 1, 1) == 0 && press(&cx, 0xA6, 0, 1) == 0);
+    CHECK(sl_cx_filter_key(&cx, SL_INPUT_PLAY) == 0);
+
+    /* Leaving playback, JUMP opens again; INFO (a Canon key) closes SL and passes. */
+    CHECK(press(&cx, 0xA2, 1, 0) == 1 && owner_sl(&cx));
+    CHECK(sl_cx_filter_key(&cx, SL_INPUT_INFO) == 0);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
+}
+
+/* Photography first: the shutter always wins, and JUMP never opens during a shot. */
+static void test_jump_shutter(void) {
+    sl_cx_t cx;
+    sl_platform_t pf;
+
+    memset(&pf, 0, sizeof(pf));
+    sl_cx_init(&cx, &pf);
+    sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
+
+    CHECK(press(&cx, 0xA2, 1, 0) == 1 && owner_sl(&cx));
     CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_HALF) == 0);
-    CHECK(cx.state == SL_CX_BACKGROUND);
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
-    CHECK(cx.state == SL_CX_BACKGROUND);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx) && !cx.shooting);
+    CHECK(press(&cx, 0xA2, 1, 0) == 1 && owner_sl(&cx));     /* reopens after a half press */
 
-    /* A new overlap after the interruption toggles back on. */
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 1));
-    CHECK(chord_apply(&cx, &c, SL_30D_CHORD_MENU, 1));
-    CHECK(cx.state == SL_CX_FOREGROUND);
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_MENU, 0));
-    CHECK(!chord_apply(&cx, &c, SL_30D_CHORD_SET, 0));
-    CHECK(cx.state == SL_CX_FOREGROUND);
+    sl_cx_notify(&cx, SL_CX_EV_SHOOT_BEGIN);
+    CHECK(sl_cx_state(&cx) == SL_CX_YIELD && !owner_sl(&cx));
+    CHECK(press(&cx, 0xA2, 1, 0) == 0);                       /* Canon keeps JUMP mid-shot */
+    CHECK(sl_cx_state(&cx) == SL_CX_YIELD && !owner_sl(&cx));
+    CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_FULL) == 0);
+    sl_cx_notify(&cx, SL_CX_EV_SHOOT_END);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
+    CHECK(press(&cx, 0xA2, 1, 0) == 1 && owner_sl(&cx));
+    CHECK(sl_cx_filter_key(&cx, SL_INPUT_SHUTTER_FULL) == 0 && !owner_sl(&cx));
+
+    CHECK(sl_cx_power_off(&cx) == 0);
+    CHECK(press(&cx, 0xA2, 1, 0) == 0 && sl_cx_state(&cx) == SL_CX_STOPPED && !owner_sl(&cx));
+}
+
+/* R-58: after a silent revocation the first JUMP opens SL; it is not swallowed. */
+static void test_jump_after_revocation(void) {
+    sl_cx_t cx;
+    sl_platform_t pf;
+
+    memset(&pf, 0, sizeof(pf));
+    sl_cx_init(&cx, &pf);
+    sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
+    CHECK(press(&cx, 0xA2, 1, 0) == 1 && owner_sl(&cx));
+
+    /* A bare grant to Canon (SL's own fault yields this way): the raw state stays
+     * FOREGROUND, the effective state is BACKGROUND. */
+    CHECK(sl_gui_display_grant(sl_cx_display(&cx), SL_GUI_OWNER_STOCK) == 1);
+    CHECK(cx.state == SL_CX_FOREGROUND && sl_cx_state(&cx) == SL_CX_BACKGROUND);
+    CHECK(press(&cx, 0xA2, 1, 0) == 1);
+    CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND && owner_sl(&cx));
+    CHECK(press(&cx, 0xA2, 1, 0) == 1);
+    CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !owner_sl(&cx));
+
+    /* In playback the revoked SL is not reopened: playback keeps JUMP. */
+    CHECK(press(&cx, 0xA2, 1, 0) == 1);
+    CHECK(sl_gui_display_grant(sl_cx_display(&cx), SL_GUI_OWNER_STOCK) == 1);
+    CHECK(press(&cx, 0xA2, 1, 1) == 0 && !owner_sl(&cx));
 }
 
 int main(void) {
     test_map();
     test_routing();
     test_menu();
-    test_chord_orders();
-    test_chord_repeats();
-    test_chord_accidents();
-    test_chord_gate();
-    test_chord_visibility();
+    test_jump_toggle();
+    test_jump_playback();
+    test_jump_shutter();
+    test_jump_after_revocation();
     printf("%s: %d failing checks\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }

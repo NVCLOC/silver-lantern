@@ -7,8 +7,8 @@
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
 #   make coexist-arm-run  the same emulation built for ARM, under qemu-arm
 #   make normal-input  normal-operation 30D key map: routing, custom-menu navigation,
-#                      MENU+SET visibility chord
-#   make normal-input-controls  mutants the chord checks must reject
+#                      JUMP open/close key
+#   make normal-input-controls  mutants the JUMP checks must reject
 #   make interleave    Canon events injected at every SL preemption point (SL-015..018; ASan)
 #   make interleave-opt / interleave-controls / interleave-repro   the same at -O0/-O2/-O3/-Os /
 #                      its mutants / against the 4b97028 sources (must fail)

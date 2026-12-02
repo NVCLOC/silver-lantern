@@ -2984,3 +2984,83 @@ interleave). That is `[HOST]`/`[EMU]` evidence, not `[EXEC]`.
 | 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
 
 Open: R-26, R-28, R-49, R-50, R-54, R-55, R-56, R-57, R-58. No camera claim.
+
+## JUMP toggles Silver Lantern (2026-12-01, `input/jump-toggle-7a31`): `[RE]` `[EMU]` `[SRC]` `[HOST]`, offline
+
+**Scope.** Isolated worktree and branch from `80fb681`. MENU+SET activation is replaced by
+one JUMP press that opens Silver Lantern and the next that closes it; the emulated "Silver
+Lantern" stock-menu item and the directionless `SL_CX_EV_TOGGLE` are removed. Offline only:
+no camera, card, flash, bootflag, NVRAM or MPU access; no subagent; no deployment (the
+release records under `release/` are not regenerated).
+
+**JUMP identification `[RE]` `[EMU]`.** Investigated only JUMP's event mapping in the
+decrypted 1.0.6 `MAIN_FIRMWARE` (details: `RESEARCH.md` §4k, `docs/NORMAL_INPUT_30D.md` §3.1).
+Canon's playback command switch `0xFF82D6A8` starts its jump dialog (`0xFF854920(1)`,
+`[GUI] StartPlJumpNApp`) on command `0x810`; only event 8 sends `0x810` (all events
+`0x00..0x61` emulated) and only class `0xA2` posts event 8 (all classes `0xA0..0xBF`, params
+0/1, emulated). `0xA2`'s handler `0xFF81B9C4` ignores the parameter and posts one event per
+message, so no held state is needed.
+
+**Change.**
+
+| Layer | Change |
+|---|---|
+| `runtime/sl_input_30d.[ch]` | `0xA2` classifies as `SL_30D_KEY_JUMP` (count 1, any parameter); the chord recogniser, its gate and its types are deleted |
+| `runtime/sl_coexist.[ch]` | `sl_cx_jump(cx, canon_playback)`: closes SL when it is on screen, opens it from any Canon screen except playback when Canon is up, not shooting and not powering off; returns 1 when SL used the press (Canon never sees it). Decides from `sl_cx_state()` (R-58). `SL_CX_EV_TOGGLE` removed; `consumed`/`passed` stay navigation-key counters |
+| `gui/sl_gui_coexist.[ch]` | no stock SL item; `playback`/`jumps` Canon state; `SL_GUI_COEX_JUMP` (guest: exit; stock: Canon's JUMP); `enter` refuses `PLAYBACK` instead of requiring the stock menu |
+| harnesses | alpha, acceptance, freestanding and `test_integrated` route `0xA2` through `sl_cx_jump` and enter/exit with JUMP; a passed JUMP goes to the stock model |
+| gates | `sl_cx_jump` added to the product roots (`tools/arm_alpha_build.py`) and the freestanding stack roots; `tools/normal_input_check.py` gains F5/E5 and two controls |
+
+**Results (WSL Ubuntu 24.04; cc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2,
+Python 3.12.3, capstone 5.0.7, unicorn 2.1.4).** Baseline: the same commands on an export of
+`80fb681` all passed.
+
+| Run | Result |
+|---|---|
+| `python3 tools/normal_input_check.py <item1_MAIN_FIRMWARE.bin>` | F1..F5, E1..E5 ok; 9/9 controls rejected (was 7/7) |
+| `make -C runtime test` | runtime 452, 30d 502, cf 542, input 377 ok / 0 failing, integrated 1508, lifecycle 84, gui_d30 204; 0 failed |
+| `make -C runtime controls` | 18 + 15 + 34 + 7 + 13 + 6 + 12, all rejected |
+| `make -C runtime normal-input-controls` | 7/7 JUMP mutants rejected (classified as hardware, read from another class, playback JUMP taken, raw state decides, used JUMP passed to Canon, close keeps / open does not take the screen) |
+| `make -C runtime interleave` / `interleave-opt` / `interleave-controls` | PASS at -O1, -O0, -O2, -O3, -Os (ASan); all rejected |
+| `make -C runtime coexist` / `coexist-controls` / `coexist-arm-run` / `lifecycle-controls` | PASS / all rejected / PASS under qemu-arm / 6/6 |
+| `make -C runtime arm` | stack budget OK; `sl_cx_jump` 16 B static frame; `libslruntime.a` text 122,137 B |
+| `make -C gui test` / `controls` | 279 + 674 passed / 16/16 rejected (new: entry during playback, JUMP does not close, playback JUMP not Canon's) |
+| `make -C arm_alpha check` / `gate` / `controls` | 83 checks, 0 failures, ARM == host, `ALPHA_CHART.JPG` `bc7a4af2…`, `ALPHA_30D_LCD.PPM` `ae54b828…` (unchanged) / OK / 19/19 |
+| `make -C arm_alpha accept-check` / `accept-controls` | 173 checks, 0 failures, ARM == host / 13/13 (new: playback JUMP taken) |
+| `make -C arm_alpha/freestanding check`; `tools/freestanding_check.py --gate-only` / `--controls` | ARM == host / 50 checks, two builds byte-identical / 11/11 |
+
+`runtime/controls_integrated.sh`'s "GUI entry does not claim the display" mutated
+`sl_gui_coexist_enter`, which the integrated test no longer uses for entry; it was accepted,
+and is retargeted to the real entry path ("JUMP entry does not claim the display", on
+`sl_cx_jump`) plus "playback JUMP opens SL". Both are rejected.
+
+Reproducible builds (SHA-256): `arm_alpha/build/sl_alpha.elf`
+`dc128f4f993e4832505c22571a16f9067739fa9f2f22a1025b2d6098459350e9` (rebuilt in a separate
+directory: identical); `sl_rt_ft.elf`
+`40f1fb63062394e7a0f96949c778c04859f6d53854aac14d3eebf6874c5cf998` (two directories identical;
+text 128,652 B, bss 197,400 B).
+
+**Verified behaviour (host/emulator).** Activation: one `0xA2` opens SL from the shooting
+screen or over Canon's open menu, the stock handler sees no key and its menu state is
+unchanged; MENU+SET opens nothing. Navigation: QCD, SET and MENU-as-BACK reach SL in order
+while it is open. Exit: the next JUMP closes SL, the session and arena are released on SL's
+next step, and every key is Canon's again; 64 presses alternate exactly. Playback: JUMP
+always passes and Canon's model counts its image jump. Shutter priority: a half or full
+press closes SL and passes; during a shot JUMP is Canon's; SHOOT_BEGIN between rows stops
+SL (A4). R-58: after a bare authority grant the first JUMP opens SL.
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** `0xA2` = JUMP is derived from the 30D 1.0.6 image's own playback jump path, not from another body or from memory. It is not hardware-logged; press count, playback source and hook placement are R-59. |
+| 2 | Identities/addresses traced | **Pass.** Every new address is re-derived on each run by `tools/normal_input_check.py` F5/E5 and noted in `RESEARCH.md` §4k. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** `sl_cx_jump` is O(1), no platform call, 16 B frame (measured). |
+| 5 | Reversibility / brick safety | **Pass.** Host, Unicorn and qemu only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Canon's real code under Unicorn for the mapping; the real policy, runtime, adapter and GUI over labelled emulations; every positive test has a rejected mutant. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[EMU]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Closed: R-49 (physical exit), R-56, R-57, R-58. Open: R-59 (JUMP on the camera), and the
+physical-readiness blockers of the previous entry other than the entry gesture: R-26, R-28,
+R-50, R-54, R-55. No camera claim.

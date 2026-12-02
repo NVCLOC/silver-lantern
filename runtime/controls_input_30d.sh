@@ -1,22 +1,23 @@
 #!/bin/bash
 # controls_input_30d.sh -- negative controls for the normal-operation input layer.
-# Each mutant removes one MENU+SET chord guarantee from sl_input_30d.c; test_input_30d
-# must then FAIL. Run through WSL Bash: make normal-input-controls
+# Each mutant removes one JUMP-toggle guarantee from sl_input_30d.c (the class map) or
+# sl_coexist.c (sl_cx_jump); test_input_30d must then FAIL.
+# Run through WSL Bash: make normal-input-controls
 set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 CPP="-I. -I../engine/src -I../gui -I../payload/text"
-OBJS=$(ls build/host/*.o | grep -v -E '/(sl_input_30d|sl_30d)\.o$')
 n=0
 
-mutant() {   # name, sed expressions...
-    name=$1; shift
-    tr -d '\r' < sl_input_30d.c > "$T/orig.c"   # CRLF checkouts: match LF text
-    sed "$@" "$T/orig.c" > "$T/sl_input_30d.c"
-    if cmp -s "$T/orig.c" "$T/sl_input_30d.c"; then
+mutant() {   # name, source file, sed expressions...
+    name=$1; src=$2; shift 2
+    tr -d '\r' < "$src" > "$T/orig.c"   # CRLF checkouts: match LF text
+    sed "$@" "$T/orig.c" > "$T/$src"
+    if cmp -s "$T/orig.c" "$T/$src"; then
         echo "FAIL control '$name': sed did not apply"; exit 1
     fi
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_input_30d.c "$T/sl_input_30d.c" $OBJS -lm
+    objs=$(ls build/host/*.o | grep -v -E "/(sl_30d|$(basename "$src" .c))\.o$")
+    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_input_30d.c "$T/$src" $objs -lm
     if timeout 300 "$T/t" > "$T/log" 2>&1; then
         echo "FAIL control '$name': mutant accepted"; exit 1
     fi
@@ -24,32 +25,32 @@ mutant() {   # name, sed expressions...
     n=$((n + 1))
 }
 
-# A gated-off detector must not recognise anything or touch its state.
-mutant "press-state gate ignored" \
-    's/if (!sl_30d_chord_enabled(c)) return SL_30D_CHORD_NONE;/if (!c) return SL_30D_CHORD_NONE;/'
+# JUMP must be classified as SL's toggle key, not as a Canon status class.
+mutant "JUMP classified as hardware" sl_input_30d.c \
+    's/case SL_30D_KEY_CLASS_JUMP: return key(SL_30D_KEY_JUMP, SL_INPUT_NONE, 1);/case SL_30D_KEY_CLASS_JUMP: return key(SL_30D_KEY_HARDWARE, SL_INPUT_NONE, 0);/'
 
-# One key alone must not toggle.
-mutant "first key alone toggles" \
-    's/if (c->held == CHORD_BOTH \&\& !c->fired) {/if (c->held != 0 \&\& !c->fired) {/'
+# The toggle must come from 0xA2, the class Canon's own JUMP chain starts from.
+mutant "JUMP read from another class" sl_input_30d.c \
+    's/case SL_30D_KEY_CLASS_JUMP:/case 0xAD:/'
 
-# Auto-repeat while both keys stay down must not toggle again.
-mutant "held repeat toggles again" \
-    's/c->held == CHORD_BOTH \&\& !c->fired/c->held == CHORD_BOTH/'
+# Canon's playback keeps JUMP (its image jump).
+mutant "playback JUMP taken by SL" sl_coexist.c \
+    's/ \&\& !canon_playback \&\& cx->canon_ready/ \&\& cx->canon_ready/'
 
-# A release must arm exactly one new overlap.
-mutant "release does not re-arm" \
-    's/if ((c->held \& CHORD_BOTH) != CHORD_BOTH) c->fired = 0;/;/'
+# The decision must read the effective state, or a revoked SL swallows a press (R-58).
+mutant "raw state decides the direction" sl_coexist.c \
+    '/^int sl_cx_jump/,/^}/ s/s = sl_cx_state(cx);/s = cx->state;/'
 
-# The gesture must work whichever key went down first.
-mutant "MENU-first only" \
-    's/if (c->held == CHORD_BOTH \&\& !c->fired) {/if (c->held == CHORD_BOTH \&\& !c->fired \&\& bit == CHORD_SET_BIT) {/'
+# A JUMP SL used must not also reach Canon.
+mutant "used JUMP passed to Canon" sl_coexist.c \
+    '/^int sl_cx_jump/,/^}/ s/    return 1;/    return 0;/'
 
-# Dials, buttons and hardware/unknown classes must not disturb an overlap.
-mutant "unrelated class clears held state" \
-    's/else return SL_30D_CHORD_NONE;/else { c->held = 0; return SL_30D_CHORD_NONE; }/'
+# Closing must give the screen back.
+mutant "close keeps the screen" sl_coexist.c \
+    '/^int sl_cx_jump/,/^}/ s/cx_set_owner(cx, 0);/;/'
 
-# An unknown state source must fail closed.
-mutant "unknown state source opened" \
-    's/: SL_30D_KEY_STATE_UNAVAILABLE;/: SL_30D_KEY_STATE_AVAILABLE;/'
+# Opening must take the screen.
+mutant "open does not take the screen" sl_coexist.c \
+    '/^int sl_cx_jump/,/^}/ s/cx_set_owner(cx, 1);/;/'
 
 echo "controls_input_30d: $n/$n mutants rejected"

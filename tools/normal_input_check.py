@@ -9,6 +9,12 @@ Canon's normal firmware (1.0.6 MAIN_FIRMWARE) receives every MPU key as {class, 
   -> GUI queue *0x2A000 -> GuiMainTask -> 0xFF8252C8(event) -> 0xFF90F0F4(command)
   -> command handler 0xFF8249E8 -> mode request 0xFF825930.
 
+JUMP, Silver Lantern's open/close key, is class 0xA2: MainCtrl 0xFF822FCC sends MPU 0x72 and
+calls the GUI key map, whose handler 0xFF81B9C4 posts event 0x08 (one per message, parameter
+ignored); event 0x08 is command 0x810, and Canon's playback command switch 0xFF82D6A8 opens its
+jump dialog (0xFF854920, "[GUI] StartPlJumpNApp") on 0x810.  F5/E5 check that chain and that
+no other class or event reaches it.
+
 The tool checks the addresses and tables that carry that path, then runs Canon's real code
 under Unicorn: the callback + MainCtrl dispatch for every class and edge parameter, the
 event -> command table, and the command -> mode requests.  docs/NORMAL_INPUT_30D.md records
@@ -330,6 +336,54 @@ EVENT_COMMANDS = {0x00: 0x82C, 0x01: 0x82B, 0x02: 0x812, 0x04: 0x80F, 0x06: 0x82
 COMMAND_MODES = {(0x80F, 0): 2, (0x80F, 2): 0, (0x829, 0): 4, (0x10000000, 0): 1}
 
 
+def f5_jump(img):
+    """JUMP's chain, statically: 0xA2 -> event 8; 0x810 -> playback's jump dialog."""
+    bad = []
+    want = {
+        0xFF822FD4: "mov r0, #0x72",          # MainCtrl's MPU notification for 0xA2 ...
+        0xFF822FE8: "bl #0xff81b8a4",         # ... before the GUI key map
+        0xFF81B9C4: "bl #0xff81afcc",         # guard: the word at 0x1C64
+        0xFF81B9D0: "mov r0, #8",
+        0xFF81B9D4: "bl #0xff82a954",
+        0xFF82D6C0: "mov r1, #0x810",         # playback command switch 0xFF82D6A8
+        0xFF82D6D4: "cmp r0, r1",
+        0xFF82D6D8: "beq #0xff82d7fc",
+        0xFF82D868: "mov r0, #1",
+        0xFF82D86C: "bl #0xff854920",         # start the jump dialog
+        0xFF8549C4: "ldr r2, [pc, #0x98]",
+    }
+    for a, t in want.items():
+        if ins(img, a) != t:
+            bad.append("%08x: %s, want %s" % (a, ins(img, a), t))
+    if u32(img, 0xFF81B904 + 4 * 2) != 0xFF81B9C4:
+        bad.append("0xA2 GUI map entry")
+    if u32(img, 0xFF822EBC) != 0xFF822FCC:
+        bad.append("0xA2 MainCtrl class entry")
+    if u32(img, 0xFF854A64) != 0xFF854908 or cstr(img, 0xFF854908) != "[GUI] StartPlJumpNApp":
+        bad.append("StartPlJumpNApp string")
+    return bad, "JUMP 0xA2 -> event 8; command 0x810 -> playback StartPlJumpNApp (0xFF854920)"
+
+
+def e_jump(img):
+    """JUMP through Canon's real code, and its uniqueness."""
+    bad = []
+    for p in (0, 1, 0xFF):
+        got = class_events(img, 0xA2, p)
+        if got != [8]:
+            bad.append("class 0xA2/%02X: got %r want [8]" % (p, got))
+    if event_command(img, 8) != 0x810:
+        bad.append("event 8 is not command 0x810")
+    for ev in range(0x62):
+        if ev != 8 and event_command(img, ev) == 0x810:
+            bad.append("event 0x%02X also sends 0x810" % ev)
+    for c in range(0xA0, 0xC0):
+        for p in (0, 1):
+            if c != 0xA2 and 8 in (class_events(img, c, p) or []):
+                bad.append("class 0x%02X/%d also posts event 8" % (c, p))
+    return bad, "0xA2 posts one event 8 per message (params 0/1/FF); only event 8 sends 0x810, " \
+                "only 0xA2 posts event 8"
+
+
 def e_classes(img):
     bad = []
     for code, param in CASES:
@@ -402,6 +456,10 @@ CONTROLS = [
      lambda i: class_events(i, 0xA4, 1) != [0x0A]),
     ("0xA3 position 0 -> event 0x31", 0xFF81B87C, 0x31,
      lambda i: class_events(i, 0xA3, 0) != [0x30]),
+    ("JUMP 0xA2 event 8 -> 9", 0xFF81B9D0, 0xE3A00009,
+     lambda i: bool(e_jump(i)[0])),
+    ("playback JUMP matcher 0x810 -> 0x820", 0xFF82D6C0, 0xE3A01E82,
+     lambda i: bool(f5_jump(i)[0])),
 ]
 
 
@@ -417,7 +475,8 @@ def main():
         return 0
     img = open(path, "rb").read()
     fails = 0
-    for name, fn in (("F1", f1_path), ("F2", f2_keys), ("F3", f3_events), ("F4", f4_mode)):
+    for name, fn in (("F1", f1_path), ("F2", f2_keys), ("F3", f3_events), ("F4", f4_mode),
+                     ("F5", f5_jump)):
         bad, note = fn(img)
         print("%-3s %s  %s" % (name, "ok  " if not bad else "FAIL", note))
         for b in bad:
@@ -427,7 +486,7 @@ def main():
     # Emulation checks need the conditional gates read by class_events().
 
     for name, fn in (("E1", e_classes), ("E2", e_conditional), ("E3", e_events),
-                     ("E4", e_commands)):
+                     ("E4", e_commands), ("E5", e_jump)):
         bad, note = fn(img)
         print("%-3s %s  %s" % (name, "ok  " if not bad else "FAIL", note))
         for b in bad:
@@ -445,7 +504,7 @@ def main():
 
     ok = fails == 0 and rejected == len(CONTROLS)
     print("RESULT: %s (%d facts/emulation groups, %d/%d controls rejected)" %
-          ("PASS" if ok else "FAIL", 8, rejected, len(CONTROLS)))
+          ("PASS" if ok else "FAIL", 10, rejected, len(CONTROLS)))
     return 0 if ok else 1
 
 

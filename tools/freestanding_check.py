@@ -101,7 +101,7 @@ PRODUCT_SUPPORT = {
     "ft_math.o": {"pow"},
     "ft_console.o": {"sl_ft_console_write", "sl_ft_console_str", "sl_ft_exit"},
 }
-STACK_ROOTS = ["_start", "sl_cx_iterate", "sl_cx_notify", "sl_cx_filter_key",
+STACK_ROOTS = ["_start", "sl_cx_iterate", "sl_cx_notify", "sl_cx_filter_key", "sl_cx_jump",
                "sl_cx_power_off", "sl_30d_capture_signal", "sl_30d_init", "sl_30d_shutdown",
                "sl_rt_step", "sl_rt_submit_develop", "sl_rt_shutdown", "sl_gui_render"]
 PRODUCT_CONSOLE = {"sl_ft_console_write", "sl_ft_console_str", "sl_ft_exit"}

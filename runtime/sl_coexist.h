@@ -4,8 +4,9 @@
  * (sl_runtime.h). Canon keeps the camera; SL borrows the LCD and the rear controls only while
  * the user is in SL's menu, and gives both back the moment Canon needs them.
  *
- *   WAIT_CANON --CANON_READY--> BACKGROUND --TOGGLE--> FOREGROUND (SL session open, SL draws)
- *        FOREGROUND --TOGGLE / Canon key / CANON_GUI--> BACKGROUND (session closed when idle)
+ *   WAIT_CANON --CANON_READY--> BACKGROUND --JUMP--> FOREGROUND (SL session open, SL draws)
+ *        FOREGROUND --JUMP / Canon key / CANON_GUI--> BACKGROUND (session closed when idle)
+ *        JUMP during Canon's playback stays Canon's (its image jump); see sl_cx_jump.
  *        any --SHOOT_BEGIN (from Canon's capture task)--> YIELD --SHOOT_END--> BACKGROUND
  *        any --POWER_OFF--> STOPPED, synchronously: sl_cx_power_off is called from Canon's
  *                         0x5C handler, which runs to completion before power is cut (K8).
@@ -26,7 +27,8 @@
  * between the policy's row check and the base call is refused there (SL-017).
  *
  * Entry points, each for one Canon context:
- *   sl_cx_notify / sl_cx_filter_key   Canon task context (MainCtrl's key dispatch, or the
+ *   sl_cx_notify / sl_cx_filter_key / sl_cx_jump
+ *                                     Canon task context (MainCtrl's key dispatch, or the
  *                                     adapter's notification hook). O(1): no platform call, no
  *                                     lock, no wait. Never from an interrupt (R-16).
  *   sl_cx_power_off                   Canon task context, from the MPU 0x5C handler (MainCtrl,
@@ -98,7 +100,6 @@ typedef enum {
 typedef enum {
     SL_CX_EV_CANON_READY,   /* Canon's start-up finished (GUI and MainCtrl queues exist).
                              * Latched; the only event that can leave WAIT_CANON. */
-    SL_CX_EV_TOGGLE,        /* the user's SL gesture: open or close SL's menu */
     SL_CX_EV_CANON_GUI,     /* Canon is about to draw (dialog, playback, card door, ...) */
     SL_CX_EV_SHOOT_BEGIN,   /* Canon's capture task started a shot (K10; not a key event) */
     SL_CX_EV_SHOOT_END,     /* last image recorded; Canon idle (WAIT_CANON if not yet ready) */
@@ -161,6 +162,16 @@ int sl_cx_power_off(sl_cx_t *cx);
  * Shutter keys always pass and give the screen back; capture itself is a SHOOT_BEGIN
  * notification from Canon's capture path, never inferred from a key. */
 int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev);
+
+/* The JUMP key (class 0xA2, sl_input_30d.h), SL's one open/close gesture, from MainCtrl's
+ * key dispatch (task context, O(1)). Returns 1 when SL takes the press (Canon must not see
+ * it), 0 to pass it to Canon unchanged. SL takes it to close itself when it is on screen
+ * (sl_cx_state FOREGROUND), or to open when Canon is up, not shooting, not powering off and
+ * `canon_playback` is 0. While Canon is in playback (`canon_playback` nonzero) JUMP is
+ * Canon's image jump and SL never takes it; the caller reports playback from Canon's state.
+ * The decision reads the effective state, so after a silent revocation the next press opens
+ * SL (R-58). No held state is needed: Canon itself acts once per 0xA2 message. */
+int sl_cx_jump(sl_cx_t *cx, int canon_playback);
 
 /* One bounded step of SL's task. Returns the milliseconds to sleep before the next call
  * (always >= SL_CX_FG_PERIOD_MS), or -1 once STOPPED (the session is then released). */

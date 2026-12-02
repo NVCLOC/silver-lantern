@@ -27,8 +27,12 @@ mutant() {   # name, file, sed expression
 
 mutant "busy entry allowed" sl_gui_coexist.c \
     's/if (platform && platform->shutter != SL_GUI_SHUTTER_IDLE) {/if (0) {/'
-mutant "entry without stock menu" sl_gui_coexist.c \
-    's/if (!platform || !platform->menu.open) {/if (0) {/'
+mutant "entry during playback" sl_gui_coexist.c \
+    's/if (platform \&\& platform->playback) {/if (0) {/'
+mutant "JUMP does not close the guest" sl_gui_coexist.c \
+    's/if (ev == SL_GUI_COEX_JUMP ||/if (0 ||/'
+mutant "playback JUMP not Canon's" sl_gui_coexist.c \
+    's/if (platform->playback) platform->jumps++;/;/'
 mutant "guest renders for stock" sl_gui_coexist.c \
     's/if (!co || !rgb || !guest_owns(co)) return 0;/if (!co || !rgb) return 0;/'
 mutant "guest backend draws for stock" sl_gui_coexist.c \

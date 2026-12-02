@@ -45,20 +45,20 @@ enum { COST_MSG = 1, COST_GUI = 5, COST_SCAP = 40, COST_SDEV = 150, COST_SREC = 
 #define MAX_SHOTS 8
 
 enum { T_SCAP, T_MAIN, T_SDEV, T_GUI, T_SREC, T_WDT, T_SL, T_PWR, NT };
-enum { M_KEY, M_TOGGLE, M_POWER, M_READY, M_JOB };
+enum { M_KEY, M_JUMP, M_POWER, M_READY, M_JOB };
 typedef struct { int t, kind; SlInputEvent ev; } step_t;
 
 #define K(t, e) { t, M_KEY, SL_INPUT_##e }
 static const step_t scenario[] = {
     K(300, DOWN),                            /* before Canon is up: Canon's key */
-    { 500, M_TOGGLE, 0 },                    /* SL gesture before start-up: ignored */
+    { 500, M_JUMP, 0 },                    /* SL gesture before start-up: ignored */
     { 800, M_READY, 0 },                     /* Canon's Startup finished: SL task created */
-    { 1500, M_TOGGLE, 0 },                   /* SL on screen */
+    { 1500, M_JUMP, 0 },                   /* SL on screen */
     K(1550, SET), K(1600, SET), K(1650, DOWN), K(1700, MENU), K(1750, MENU),   /* profile 1 */
     K(2200, INFO),                           /* Canon's key: Canon's screen, SL closes */
-    { 2600, M_TOGGLE, 0 }, K(2700, DOWN),
+    { 2600, M_JUMP, 0 }, K(2700, DOWN),
     K(3000, SHUTTER_FULL), K(3150, DOWN), K(3200, SHUTTER_FULL), K(3300, SHUTTER_FULL),
-    { 4500, M_TOGGLE, 0 },
+    { 4500, M_JUMP, 0 },
     K(4550, SET), K(4600, SET), K(4650, DOWN), K(4700, MENU), K(4750, MENU),   /* unsaved change */
     { 4800, M_JOB, 0 },                      /* a develop job: storage is withheld (V9) */
     K(5000, SHUTTER_FULL),                   /* shoot straight from SL's screen */
@@ -126,9 +126,9 @@ static void capture_begin(void) {
 static void mainctrl(int m) {
     int kind = m >> 8;
     SlInputEvent ev = (SlInputEvent)(m & 0xFF);
-    if (kind == M_TOGGLE) {
+    if (kind == M_JUMP) {
         if (W.with_sl) {
-            sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+            (void)sl_cx_jump(&cx, 0);
             if (sl_cx_state(&cx) == SL_CX_FOREGROUND) W.sl_may_draw = 1;
         }
         return;
@@ -325,7 +325,7 @@ static void test_display_revocation(void) {
     revoke_pf.display_present_rect = r_present;
     sl_cx_init(&cx, &revoke_pf);
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&cx, 0);
     revoke_calls = 0; revoke_after = 2;
     CHECK(cx.pf.display_present_rect(cx.pf.ctx, &f, 0, 0, 1, 3) == SL_ERR_BUSY);
     CHECK(revoke_calls == 2 && sl_cx_state(&cx) == SL_CX_BACKGROUND);   /* row 2 refused, row 3 never sent */
@@ -340,12 +340,12 @@ static void test_policy_units(void) {
     sl_cx_init(&cx, &simpf);
     f = (SlFrame){ sim.fb, 1, 1, 3, SL_PIXEL_FMT_RGB888 };
     CHECK(sl_cx_state(&cx) == SL_CX_WAIT_CANON && sl_cx_filter_key(&cx, SL_INPUT_SET) == 0);
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&cx, 0);
     CHECK(sl_cx_state(&cx) == SL_CX_WAIT_CANON);                         /* no SL before Canon is up */
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
     CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND);
     CHECK(cx.pf.display_present_rect(cx.pf.ctx, &f, 0, 0, 1, 1) == SL_ERR_BUSY && sim.present_calls == 0);
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&cx, 0);
     CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     for (int i = 0; i < SL_CX_KEYQ + 4; i++) sl_cx_filter_key(&cx, SL_INPUT_DOWN);
     CHECK(cx.consumed == SL_CX_KEYQ + 4 && cx.dropped == 4);     /* full ring: SL's loss, not Canon's */
@@ -356,7 +356,7 @@ static void test_policy_units(void) {
     sl_cx_notify(&cx, SL_CX_EV_SHOOT_BEGIN);
     CHECK(sl_cx_state(&cx) == SL_CX_YIELD && cx.shooting);
     CHECK(cx.pf.display_present_rect(cx.pf.ctx, &f, 0, 0, 1, 1) == SL_ERR_BUSY);
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&cx, 0);
     CHECK(sl_cx_state(&cx) == SL_CX_YIELD);                              /* no SL screen while shooting */
     sl_cx_notify(&cx, SL_CX_EV_SHOOT_END);
     CHECK(sl_cx_state(&cx) == SL_CX_BACKGROUND && !cx.shooting);
@@ -367,14 +367,14 @@ static void test_policy_units(void) {
         CHECK(cx.storage_refused == 1 && sim.file_calls == before);
     }
     /* Power-off is synchronous; a second call is a no-op. */
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&cx, 0);
     CHECK(sl_cx_state(&cx) == SL_CX_FOREGROUND);
     sl_cx_notify(&cx, SL_CX_EV_POWER_OFF);
     CHECK(sl_cx_state(&cx) != SL_CX_STOPPED);                            /* the notification alone is not enough */
     CHECK(sl_cx_power_off(&cx) == 0 && sl_cx_state(&cx) == SL_CX_STOPPED);
     CHECK(sl_cx_power_off(&cx) == -1 && sl_cx_iterate(&cx) == -1);
     sl_cx_notify(&cx, SL_CX_EV_CANON_READY);
-    sl_cx_notify(&cx, SL_CX_EV_TOGGLE);
+    (void)sl_cx_jump(&cx, 0);
     CHECK(sl_cx_state(&cx) == SL_CX_STOPPED && sl_cx_iterate(&cx) == -1);
 }
 

@@ -101,9 +101,13 @@ control "deferred release never runs" SHUTDOWN ../runtime/sl_coexist.c sed \
 control "failed session is not a fault" MEMORY ../runtime/sl_coexist.c sed \
     '/if ((st = sl_rt_init/,/^            }$/ s/return SL_CX_IDLE_PERIOD_MS;/return SL_CX_FG_PERIOD_MS;/'
 
-# The entry hook is the only way in from Canon's stock item.
+# JUMP is the only way in.
 control "entry gesture ignored" MENU ../runtime/sl_coexist.c sed \
-    's/if (s == SL_CX_BACKGROUND \&\& cx->canon_ready \&\& !cx->shooting \&\& !cx->power_off) {/if (0) {/'
+    's/} else if (s == SL_CX_BACKGROUND \&\& !canon_playback \&\& cx->canon_ready \&\&/} else if (0 \&\&/'
+
+# Canon's playback keeps JUMP.
+control "playback JUMP taken" MENU ../runtime/sl_coexist.c sed \
+    's/ \&\& !canon_playback \&\& cx->canon_ready/ \&\& cx->canon_ready/'
 
 # MENU is SL's BACK inside SL's menu in the normal-operation context.
 control "MENU is not BACK" MENU ../runtime/sl_runtime.c sed \

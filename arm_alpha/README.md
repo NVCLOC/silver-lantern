@@ -73,7 +73,7 @@ make -C arm_alpha accept-controls   # 12 behavioural mutants; each must be rejec
 | Area | What it accepts (SL-024, SL-025) |
 |---|---|
 | INIT | adapter over the services, one card probe, contract 0.2, no claimed Live View/timing, `WAIT_CANON` touching no display/memory/card, Canon owning the screen after `CANON_READY` |
-| MENU | normal-context entry from Canon's own Silver Lantern item, a per-pixel LCD palette property after every draw, dial/SET/MENU-as-BACK navigation, exit returning the display and the arena, Canon's menu state unchanged, and the normal key map distinguished from the updater map (MENU is silent in the latter) |
+| MENU | normal-context entry and exit with one JUMP press each (`0xA2`, `sl_cx_jump`), playback keeping JUMP, a per-pixel LCD palette property after every draw, dial/SET/MENU-as-BACK navigation, exit returning the display and the arena, Canon's menu state unchanged, and the normal key map distinguished from the updater map (MENU is silent in the latter) |
 | STOCK | every class Canon owns is consumed exactly once by Canon, SL takes only navigation while it owns the screen, a Canon key or a Canon dialog or a shutter press returns the screen without inventing a capture, and no card write occurs |
 | CAPS | one capability view per layer, every file entry refused without a card call, the develop job refused before the card, Live View/Fusion disabled with an explicit reason and no platform operation, and no invented physical control (no LEFT/RIGHT, UP/DOWN only from the dials) |
 | MEMORY | the exact session size accepted, one byte short and no reserve refused as `SL_ERR_NOMEM` faults that return the display, leak nothing and leave Canon usable |

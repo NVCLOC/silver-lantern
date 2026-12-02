@@ -198,15 +198,6 @@ void sl_cx_notify(sl_cx_t *cx, sl_cx_event_t ev) {
             cx_set_owner(cx, 0);
         }
         break;
-    case SL_CX_EV_TOGGLE:
-        if (s == SL_CX_BACKGROUND && cx->canon_ready && !cx->shooting && !cx->power_off) {
-            cx->state = SL_CX_FOREGROUND;
-            cx_set_owner(cx, 1);
-        } else if (s == SL_CX_FOREGROUND) {
-            cx->state = SL_CX_BACKGROUND;
-            cx_set_owner(cx, 0);
-        }
-        break;
     case SL_CX_EV_CANON_GUI:
         if (s == SL_CX_FOREGROUND) {
             cx->state = SL_CX_BACKGROUND;
@@ -294,6 +285,28 @@ int sl_cx_filter_key(sl_cx_t *cx, SlInputEvent ev) {
     }
     cx->passed++;
     return 0;
+}
+
+/* Canon context. The JUMP key: SL's one open/close gesture (sl_coexist.h). */
+int sl_cx_jump(sl_cx_t *cx, int canon_playback) {
+    sl_cx_state_t s;
+    if (!cx) return 0;
+    /* The effective state: after a silent revocation (SL's own fault, a bare authority
+     * grant) SL is not on screen, so this press opens it rather than closing it (R-58). */
+    s = sl_cx_state(cx);
+    if (s == SL_CX_FOREGROUND) {
+        cx->revoke_epoch++;
+        cx->state = SL_CX_BACKGROUND;
+        cx_set_owner(cx, 0);                       /* close: Canon's screen again */
+    } else if (s == SL_CX_BACKGROUND && !canon_playback && cx->canon_ready &&
+               !cx->shooting && !cx->power_off) {
+        cx->revoke_epoch++;
+        cx->state = SL_CX_FOREGROUND;
+        cx_set_owner(cx, 1);                       /* open */
+    } else {
+        return 0;                                  /* playback, start-up, shooting, stopped */
+    }
+    return 1;                                      /* Canon never sees a JUMP SL used */
 }
 
 /* SL task: give the LCD back after SL's own fault. A Canon event since the step began has

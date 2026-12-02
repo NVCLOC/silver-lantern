@@ -16,6 +16,10 @@
  *   4. A refused transition leaves the previous owner and both states intact.
  *   5. Stock controls (MENU, shutter) and Canon-side revocation always win over a
  *      guest UI.
+ *   6. Entry is not a stock menu item. The runtime policy decides it from the JUMP key
+ *      (runtime/sl_coexist.h, sl_cx_jump); sl_gui_coexist_enter applies that decision to
+ *      this model. The stock handler sees only the JUMPs the policy passes, and Canon's
+ *      playback keeps JUMP (its image jump).
  *
  * Part of Silver Lantern.
  */
@@ -26,7 +30,6 @@
 #include "sl_gui_display.h"
 
 #define SL_GUI_STOCK_ITEMS 8
-#define SL_GUI_STOCK_SL_ITEM 5
 
 /* ---- Shutter phase, owned by the stock firmware ---- */
 typedef enum {
@@ -40,7 +43,6 @@ typedef struct {
     int open;               /* stock menu currently shown */
     int cursor;             /* selected stock item */
     int item_count;
-    int sl_entry_item;      /* stock item that launches Silver Lantern */
     unsigned input_count;   /* input events consumed by the stock handler */
     int last_input;         /* last event consumed by the stock handler */
 } sl_gui_stock_menu_t;
@@ -52,11 +54,14 @@ typedef struct {
     int half_pressed;
     int mode;               /* 0 single, 1 continuous */
     int shots;              /* completed captures */
+    int playback;           /* Canon's playback screen is up: JUMP is Canon's image jump */
+    int jumps;              /* JUMP presses Canon's playback acted on */
 } sl_gui_platform_t;
 
 /* ---- Coexistence input events ----
  * The first four match the portable GUI model. MENU and shutter controls are
- * stock-only physical controls, not logical GUI navigation. */
+ * stock-only physical controls, not logical GUI navigation. JUMP is SL's open/close
+ * key: it closes the guest; with stock owning the display it is Canon's JUMP. */
 typedef enum {
     SL_GUI_COEX_UP = SL_GUI_UP,
     SL_GUI_COEX_DOWN = SL_GUI_DOWN,
@@ -64,14 +69,15 @@ typedef enum {
     SL_GUI_COEX_BACK = SL_GUI_BACK,
     SL_GUI_COEX_MENU = 10,
     SL_GUI_COEX_SHUTTER_HALF = 11,
-    SL_GUI_COEX_SHUTTER_FULL = 12
+    SL_GUI_COEX_SHUTTER_FULL = 12,
+    SL_GUI_COEX_JUMP = 13
 } sl_gui_coex_event_t;
 
 /* ---- Transition results ---- */
 typedef enum {
     SL_GUI_COEX_OK = 0,
     SL_GUI_COEX_BUSY = -1,          /* shutter exposing or writing */
-    SL_GUI_COEX_NO_STOCK_MENU = -2, /* entry requires the stock menu */
+    SL_GUI_COEX_PLAYBACK = -2,      /* Canon's playback keeps JUMP */
     SL_GUI_COEX_ALREADY_ACTIVE = -3,
     SL_GUI_COEX_NOT_ACTIVE = -4
 } sl_gui_coex_result_t;
@@ -103,7 +109,8 @@ const char *sl_gui_coexist_init_with_display(sl_gui_coexist_t *co,
 /* The authority this model reads and writes. NULL before init / for NULL. */
 sl_gui_display_t *sl_gui_coexist_display(sl_gui_coexist_t *co);
 
-/* Explicit transitions. Entry requires the stock menu open and an idle shutter.
+/* Explicit transitions. Entry needs an idle shutter and Canon out of playback; the
+ * stock menu may be open (it is covered, not changed).
  * Returns SL_GUI_COEX_OK or a negative result; a refused call changes nothing.
  * exit/fail return SL_GUI_COEX_NOT_ACTIVE when Silver Lantern is not active. */
 int sl_gui_coexist_enter(sl_gui_coexist_t *co, sl_gui_platform_t *platform);
@@ -121,9 +128,9 @@ int sl_gui_coexist_fail(sl_gui_coexist_t *co, sl_gui_platform_t *platform,
 int sl_gui_coexist_revoke(sl_gui_coexist_t *co, sl_gui_platform_t *platform,
                           const char *reason);
 
-/* Route one event. Stock-owned: the stock handler consumes it and may request a
- * Silver Lantern entry. Silver-Lantern-owned: navigation goes to the guest,
- * BACK at Home exits, and stock controls reclaim the display first.
+/* Route one event. Stock-owned: the stock handler consumes it (JUMP included).
+ * Silver-Lantern-owned: navigation goes to the guest, BACK at Home and JUMP exit, and
+ * stock controls reclaim the display first.
  * Returns the current status string. Unknown events change nothing. */
 const char *sl_gui_coexist_event(sl_gui_coexist_t *co, sl_gui_platform_t *platform,
                                  sl_gui_coex_event_t ev);
