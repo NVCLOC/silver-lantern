@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (physical bootloader fact probe)_
+_Last updated: 2026-12-02 (M1 bootloader video capture handoff)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -32,6 +32,26 @@ card marker offsets, autoload behaviour and forced recovery still need a complet
 image. `tools/bootrom_verify.py` checks a captured image against this body's probe fingerprint.
 The next step is to qualify a read-only dump path for offline analysis and per-camera backup.
 The FIR and autoload release gates remain withheld. See `VERIFICATION.md` for the run record.
+
+**M1 bootloader video capture: rebuild reproduced, physical run awaits operator authorization**
+(`[SRC]` `[HOST]` `[EMU]` `[RE]`; no `[EXEC]` for the capture). The candidate and its
+[M1 review and handoff](https://github.com/NVCLOC/silver-lantern/blob/431e33a63ad686fdd5fec760fc0e907f7c025f5d/docs/BOOTLOADER_CAPTURE_30D.md#6-m1-hand-off-prepared-not-executed)
+are pinned at `431e33a` on `platform/bootrom-video-capture-8e3d` (R-61 review; `7369929`'s FIR
+`e8267475…` is NO-GO). On 2026-12-02, three fresh builds of `431e33a` reproduced blob
+`5502a172541c0677d9e65c86bf040441e47ecefb11d97c076811f77911971803` (2,228 B). Two fresh FIR
+builds reproduced `30D00107.FIR` SHA-256
+`85eb1a4e34dec9c08bf418201571ae8937fc084a45dbc63cd450898879a2b2b8` (1,069,748 B).
+- Toolchain: arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7.
+- `bootcap_fir.py` passed with 19/19 controls rejected. `bootcap_m1_review.py` A–D passed with
+  6/6 mutants rejected.
+- `transition_audit.py` passed (`fails=-`). `test_bootcap_decode` (18) and `test_bootrom_verify`
+  (7) passed, including the two-pass H.264 test.
+- The host decoder runs on WSL Python 3.12.3, numpy 1.26.4 and Pillow 10.2.0, with Windows
+  ffmpeg/ffprobe 9.1.
+- Every ROM and every video frame was synthetic.
+
+The operator procedure is §6 of that document. The decoder must print `PASS` with CRC-32
+`F2139226`. This run writes nothing to the camera. Release gates are unchanged.
 
 The probe source is `b32e147` and its
 [M1 review and handoff](https://github.com/NVCLOC/silver-lantern/blob/3be0c17f84fabd4c18389cb4a7b2ec04ed201615/docs/BOOTLOADER_PROBE_30D.md#7-m1-hand-off-prepared-not-executed)
