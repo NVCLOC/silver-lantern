@@ -3410,3 +3410,65 @@ ran on the camera.
 **Final M1 verdict: GO** for the §6 physical run of FIR `85eb1a4e…a2b2b8`, once the operator
 authorizes it. `7369929`'s FIR `e8267475…` is **NO-GO**: its bursts can hold the power switch
 for many bursts and let the queue overflow into Canon's assert. Release gates unchanged.
+
+## Experimental subpixel registration (2026-12-02) `[SRC]` `[HOST]`
+
+Branch `photo/subpixel-registration-02`, worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/subpixel-registration-02`, from `431e33a`.
+New module `engine/experimental/registration/` (`sl_register.[ch]`, `test_register.c`,
+`Makefile`, `README.md`). It does not modify `engine/src/align.c`, any other engine source or
+the frozen photography surface. Design and API: `docs/SUBPIXEL_REGISTRATION.md`; results:
+`engine/experimental/registration/README.md`.
+
+**Pipeline.** Bounded integer power-of-two downsample to `max_dim` (default 640), 2x2 luma
+pyramid, exposure-normalised SAD, exhaustive coarse search then per-level refinement,
+three-point parabolic subpixel, level-0 motion tiles with a centroid-centred robust
+rotation+translation fit, per-tile post-warp residual for local motion, and confidence/frame
+acceptance. No floating point, no malloc, no file or stdio dependency in the estimator.
+
+**Commands (WSL, `engine/experimental/registration/`).**
+
+- `make test`: **87 passed, 0 failed**; with
+  `SL_TEST_CR2_PAIR=IMG_8676.CR2,IMG_9013.CR2`: **92 passed, 0 failed**.
+- `make bench`: 320x240 mean 5.6-6.2 ms, 640x480 mean 15.4-16.0 ms, 3504x2336 (scale 8)
+  mean 14.8-18.9 ms.
+- `make cross`: armv5te soft-float compile OK; worst stack frame 944 B
+  (`sl_reg_estimate`), all others <= 448 B; 1 KiB gate passes.
+- Freeze check: all **37** files in `docs/PHOTOGRAPHY_FREEZE.sha256` match (SHA-256,
+  newline-normalised). New paths are `engine/experimental/` and
+  `docs/SUBPIXEL_REGISTRATION.md`; no frozen file changed.
+
+| Check | Result |
+|---|---|
+| Known translations (6, integer + subpixel) | max error **0.188 px**; rotation stays <= 0.001° |
+| Known rotations 1.0°, -1.5°, 2.0° | max rotation error **0.021°**, centre translation **0.108 px**, all accepted |
+| Exposure 1.4/+18, 0.65/-10, 1.8/0 | max error **0.219 px**, all accepted; strongest case confidence 605 |
+| Noise sigma 4/8/14 | max error **0.137 px**; accepted through sigma 8; confidence falls with noise |
+| Small moving subject (120x90, +24/+15) | global error **0.001 px**, 2/63 tiles moving, accepted |
+| Large moving subject (320x260, +30/-18) | motion **317/1000**, rejected |
+| Flat / clipped / unrelated | confidence **0**, all rejected (negative controls) |
+| 3504x2336, shift (40,-32) | scale 8, error **0.000 px**, arena **332,032 B** |
+| Bounded `max_dim=320` on 640x480 | scale 2, error **0.001 px**, arena **204,288 B** |
+| Undersized arena / NULL plane / short stride | all refused with -1 |
+| Peak working memory 320x240 / 640x480 | **204,288 B** / **818,688 B** (arena only) |
+| Real 30D RAW pair, `IMG_8676` / `IMG_9013` (3522x2348) | decoded through the host path; confidence 0, residual **856/1000**, motion **1000/1000**, decisively rejected |
+
+The four available 30D fixtures are not a handheld sequence (different scenes/orientations;
+`IMG_9955` is a flat white frame), so no positive real-pair alignment is claimed. The real
+decode path and its rejection path were exercised with the pair above. No `[PHOTO]` or
+`[EXEC]` claim is made.
+
+### Self-review: subpixel registration (experimental, M0-adjacent)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware assumption: the input is a caller-provided 8-bit luma plane. The camera-side acquisition is explicitly out of scope. |
+| 2 | Firmware identities/addresses traced | **Pass.** None used; no Canon address, register or service. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance measured or labelled | **Pass on host; deferred on target.** Host times and arena are measured. DIGIC II wall time, cache behaviour and preview integration are unmeasured (R-62). The ARM result is a compile/stack check only. |
+| 5 | Reversibility/flash safety | **Pass.** Read-only, allocation-free estimator; no flash, bootflag, NVRAM or card access. |
+| 6 | Tests exercise real behaviour | **Pass.** Real estimator on generated images with known ground truth, plus negative controls (flat, clipped, unrelated, large motion, short arena). The real-RAW path is skipped for lack of a fixture and is recorded as such; synthetic generation is test scaffolding, not a mock of the estimator. |
+| 7 | Evidence tag scope | **Pass.** `[SRC]` `[HOST]` only. No camera or deployment claim. |
+
+**Verdict:** experimental host milestone accepted: working code, tests and measurements.
+The module remains outside the alpha; no release gate, frozen file or camera state changes.

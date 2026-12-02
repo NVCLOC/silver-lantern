@@ -585,3 +585,8 @@ exposure, and low-light remain the primary objectives.
   `audit/lj92-fixtures-939efc8` contain audit/fixture notes; `photo/film-row-adapter` and
   `photography/streaming-spatial-film` were selectively integrated for film_jpeg/spatial film,
   with remaining branch-specific doc/test deltas to reconcile during follow-up.
+- `photo/subpixel-registration-02` (from `431e33a`) adds an experimental, freeze-external
+  registration module (`engine/experimental/registration/`): bounded coarse-to-fine subpixel
+  translation + rotation, confidence, local-motion tiles and frame rejection. Host tests are
+  87/87 `[HOST]` and ARM cross-sanity passes; there is no camera evidence. Design and measured
+  results are in `docs/SUBPIXEL_REGISTRATION.md`; residual is R-62.
