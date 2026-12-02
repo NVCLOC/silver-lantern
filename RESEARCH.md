@@ -655,11 +655,79 @@ brackets). The assessment is `docs/BOOTLOADER_ASSESSMENT_30D.md`.
 - **Not in this image.** The constant `0x00810000` (F9). Canon's FAT reader drives the CF
   controller's DMA (`0xC0500000`, `0xC0608000`), which is not emulated.
 
+## 4r. D-FLAGS review, R-62 tears, and the runtime's entry state `[RE]` `[EMU]` (2026-12-02)
+
+Review: `docs/DFLAGS_REVIEW_30D.md`. Checks named in brackets: `tools/dflags_check.py` (DF),
+`tools/loader_contract_check.py` (LC). Bootloader addresses are on this body's image; main-firmware
+addresses on 1.0.6 `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`). VxWorks names are inferred from
+behaviour.
+
+- **Flag write, bootloader [DF1, DF2].**
+  - Mode 5 runs `0x1000E0` `FLAG_READ(0)`, then `0x1000EC` `str -1 → +0xC`, then `0x1000F8`
+    `FLAG_WRITE(0)`. The return value is unused at `0x1000FC`.
+  - `FLAG_WRITE`: the count is set at `0x103A70` (`moveq r8, #8`, for `r0 = 0`). The erase is
+    called at `0x103A7C` and its status is not read. The verify length at `0x103ACC` is
+    `mov r2, r8` (8 bytes).
+  - Commands: unlock `0x555`/`0x2AA`, then `0x80`/`0x30` sector erase, `0x20` bypass, `0xA0`
+    program, `0x90`/`0x00` bypass reset.
+- **Stage-1 order that makes the RAM-exec tear unrecoverable [DF3].** The card check runs, then
+  the RAM-flag re-test `beq` at `0xFFFF0230`, then the RAM jump `0xFFFF0234`/`0x238`, and only
+  after those the marker test `0xFFFF020C`. Update mode copies word 2 (a launch from
+  `[+8] = 0` keeps 0).
+- **Loader callers [DF6].** `0x101FD8` is called from `0x1001D8` (mode 5 ID check), `0x100214`
+  (mode 5 load), `0x10029C` (mode 6, `"AUTOEXEC.BIN"` via `add r1, pc` at `0x100294`) and
+  `0x10105C` (a mode stage 1 never passes).
+- **Main-firmware cold path [LC2].** `0xFF810000` `mov r0, #2` → `0xFF810054` (`r0 = 0xC0400000`,
+  `[+8] = 0x430005`), then `0xFF810060` (`r0 = 0xC0000000`, `[+0x10] = 0xD9C50000`), then
+  `sp = 0x1900`, `fp = 0`, then `0xFF81008C` (`r4 = r0`; DMA copy `0xFF8100BC(0xFFB58FD0,
+  0x1900, 0x357C)`), then `usrInit 0xFF810B6C(r4 = 0xC0000000)`.
+  - The DMA routine's only CP15 operation is `0xFF810138` `mcr p15, 0, r0, c15, c8, 2`
+    (wait for interrupt).
+  - `usrInit` stores the start type at `0x2AB20` (`0xFF810B94`; also `0xFF810EA8`). Its only
+    reader is `0xFF8105A8` (`tst #2`; empty or `0xFF` bootline at `0x1000` → `0xFF8105E4`).
+- **The block `entry.S` transcribes.** `0xFF81017C`–`0xFF810254` has no branch or literal
+  reference [LC2]. `sysToMonitor` `0xFF810408`:
+  - calls `[vmLibInfo 0xEA40 + 0x14]` with `r0 = 0` (`0xFF810430` → `0xFF810468`);
+  - jumps to `0xFF810004` (formed at `0xFF810448`–`0xFF810450` when `[0xFF810000] = 0xE3A00002`
+    and `[0xFF810008] = "Copy"`), otherwise `0xFF810000`.
+- **mmuLib / cacheLib [LC3].**
+  - `c1` writers (7): `0xFF810180` (`0x78`); `0xFFB2D244` (RMW `0xFFB2D228`, installed at
+    `[0xE298]` by `0xFFB57024`); `0xFFB2D274` (`0xFFB2D250`, unreferenced); `0xFFB2FE84`
+    (`bic 4`); `0xFFB2FF58` (`bic 0x1000`); `0xFFB30178` (`0xFFB3016C`: `orr #1`, the only PU
+    setter); `0xFFB3018C` (`0xFFB30180`: `bic 5`, `bic 0x1000`).
+  - `[0xE294] = 0xFFB2D214`, which is `mrc p15, 0, r0, c1, c0, 0; mov pc, lr` (the .data
+    initial value, re-stored by `0xFFB57040`).
+  - `mmuLibInit` `0xFFB56F5C`: runs once (`[0xEED0]`) and needs page size `0x1000`. It copies
+    the mmu table `0xEDA0` → `0x26C00`, then `0xFFB56FD8` calls `[0xE294]` and stores `c1 & 1`
+    in `0x25334` (.bss).
+  - Restore `0xFFB56BB0`–`0xFFB56BC8`: if `[0x25334]` → `0xFFB3016C([0xEEBC])`. The disable
+    side is at `0xFFB569E0`–`0xFFB56A10`.
+  - `vmArchEnable` `0xFFB56E28` (`.data 0xEDAC` → `0x26C0C`): TRUE → `0xFFB56E78` `[0xE298]`
+    and `0xFFB56E90` `0xFFB3016C`; FALSE → `0xFFB56EC0` `0xFFB30180`. It stores the argument in
+    `0x25334` (`0xFFB56EE8`).
+  - `vmEnable` `0xFFB3E858` tail-calls `[0x26C0C]`. It is installed at `vmLibInfo+0x14` by
+    `0xFFB3EC74` (literal `0xFFB3ECBC`). The only reader is `0xFF810458`.
+  - `cacheEnable` `0xFFB58060` (literal `0xFFB582F8`): sets the shadow `0xEEBC` (`|0xC` data,
+    `|0x1000` instruction). Then `0xFFB580BC` calls the PU test `0xFFB57B94` (`[0xE294]() & 1`);
+    if it is zero, it skips to `0xFFB580EC`. Otherwise it sets `cacheDataEnabled 0xECCC = 1`,
+    calls `0xFFB4AAE4`, and writes c1 through `[0xE298]` at `0xFFB580E8`.
+- **Runtime at its `usrInit` clone [LC4].** `c1 = 0x78`, c9 regions `0x40000006`/`6`. The MMIO
+  writes are the ROM's two, plus `0xC020000C`–`0xC020010C` (17 × `-1`), plus `0xC0400004 |= 2`.
+  `r0 = 2`, `sp = 0x18F8`. The clone is at `0x17F040`: 16 branches retargeted, changes at
+  `0xFF810C0C` and `0xFF810C60`.
+- **DTCM-window literals in the main image.** There are 23 (19 × `0x40000000`, plus
+  `0x40000BF0` at `0xFF8DBD9C`, `0x40000B00` at `0xFF8DBDC0`, `0x40000F0F` at `0xFF8EF94C` and
+  `0x400000E0` at `0xFF90A1F4`). Their users were not traced.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
-  (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision.
+  (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02
+  (§4r):* the zero-write D-FLAGS-0 comes first. D-FLAGS crosses R-62.
+- The runtime's entry state (R-63). Do Canon's DTCM-window literals address the DTCM? What do
+  `0xC0400004` bit 1 and the `0xC0200000` masks do? And how much does an uncached session cost
+  against a stock boot?
 - The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):
   the bootloader sends nothing to the MPU, so this needs MPU-side evidence.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style

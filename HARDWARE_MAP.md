@@ -208,9 +208,10 @@ Read from this body (`docs/BOOTLOADER_CAPTURE_30D.md` §10) and assessed in
 | Decision inputs | `0xC0410008` bit 0 (WDT reset) → update mode; `0xC0220080` bit 0 (factory strap); `0xF8000004` (bootflag), `0xF8000008` (RAM flag), `0xF8000000` (marker), each "set" only at `0xFFFFFFFF` |
 | Card boot | FAT12/16 VBR `EOS_DEVELOP` `0x2B`, `BOOTDISK` `0x40`; FAT32 `0x47`/`0x5C`; `AUTOEXEC.BIN` written via `0x10800000`, entered at `0x00800000`; no ID or checksum |
 | FIR load | ModelID `0x80000234` vs board ID `[0xF8002014]` (erased = `0x234`); checksum; decrypted at `0x10800000`, entered at `0x10800030`; highest name first |
-| Flag writer | `0x103A50`: `(0)` erases `0xF8000000` and programs 8 halfwords; `(1)` erases `0xF8002000` (board adjustment) and programs 64. Only `(0)` is reached automatically, from update mode |
+| Flag writer | `0x103A50`: `(0)` erases `0xF8000000` and programs 8 halfwords; `(1)` erases `0xF8002000` (board adjustment) and programs 64. Only `(0)` is reached automatically, from update mode. *2026-12-02 (`tools/dflags_check.py`):* AMD/JEDEC command set (unlock `0x555`/`0x2AA`, `0x80`/`0x30` erase, `0x20` bypass, `0xA0` program, `0x90`/`0x00` bypass reset). The erase status is not read. The verify compares only the first 8 bytes (`0x103ACC`). Mode 5 ignores the result |
 | PU at reset (`0xFFFF1E04`) | regions 0 `0`/4 GB, 1 `0`/1 GB, 2 `0xF8000000`/128 MB, 3 `0xC0000000`/512 MB, 4 `0xFF800000`/8 MB, 5 `0`/128 MB; only regions 4 and 5 cached; all full access; I+D caches on; ITCM 4 KB at 0 (vectors), DTCM 4 KB at `0x40000000` |
 | Handoff to a loaded image | `r0 = 0`, `lr = 0x10BBE4` (return → UART menu), SVC, IRQ/FIQ off, vectors at 0, I/D caches invalidated, RAM `0x1000`–`0xFFFFF` zeroed |
+| Handoff c1 | `0xC005107D` (PU, I/D caches, DTCM, ITCM; V = 0), composed from stage 1's c1 writes. The main firmware receives it unchanged on a stock boot; its cold path does no CP15 operation, and it never sets up the PU itself (`tools/loader_contract_check.py` LC1–LC3, R-63) |
 | MPU | no SIO3 (`0xC0820300`) access; SIO channels 0/1 only (LCD panel) |
 The bootloader fact probe read `0xF87F0000`–`0xF87FFFFF` on the physical 30D `[EXEC]`.
 The reset vector points to `0xFFFF0044` at the linked address `[RE]` from the displayed words.
@@ -320,6 +321,10 @@ allocator semantics and consequences: `docs/MEMORY_ARCHITECTURE.md`.
 - Warm-reset block `0xFF81017C–0xFF810244` (caches/MPU off, INTC `0xC0200000` all-masked,
   clocks) → cold-boot `.data` copy `0xFF8100BC(0xFFB58FD0→0x1900, 0xD5F0 B)` →
   `usrInit 0xFF810B6C(2)` → `kernelInit(usrRoot 0xFF810A10, 0x4000, 0x2CE70, sysMemTop())`.
+  *Corrected 2026-12-02 (`[EMU]`, `tools/loader_contract_check.py` LC2):* Canon's own cold path
+  passes `0xC0000000` to `usrInit`. The `mov r0, #2` at `0xFF810000` is overwritten at
+  `0xFF810054`/`0xFF810060`. Only the unreferenced block `0xFF81017C` passes 2. The value's only
+  reader (`0xFF8105A8`, bit 1) behaves the same on route B, because mode 6 zeroes `0x1000`.
 - `sysMemTop()` = `0x180000` (`.data 0x1994`=0 → 128 MB default − `0x7E80000`). Canon heap
   `[0x200000,0x800000)` (`0xFF8112E4`). `0x800000+` was recorded as image buffers with an
   uncached alias at `0x10800000`; that was **not** re-derived by the 2026-12-01 memory work and

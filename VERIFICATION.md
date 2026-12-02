@@ -3484,3 +3484,50 @@ Findings, each `[RE]` `[EMU]`:
 
 Release gates unchanged (WITHHELD). Risk changes: R-62 added; R-14, R-18, R-22, R-36, R-50,
 R-55 and R-60 updated.
+
+## D-FLAGS review, R-62 tears and loader-contract reconciliation (2026-12-02) `[RE]` `[EMU]` `[SRC]` `[HOST]`
+
+This is an offline, independent review of `543d1a1`. There was no camera execution, no card,
+flash, NVRAM, bootflag or MPU access, no persistent configuration change and no deployment. No
+gate code was edited. The record is `docs/DFLAGS_REVIEW_30D.md`, the traces are in
+`RESEARCH.md` §4r, and the risks are R-62 (revised) and R-63 (new).
+
+| Item | Evidence |
+|---|---|
+| Inputs (outside git) | bootloader window `8b0ec62d…1080e`; `30d00106.fir` `1108426e…`; `30d106.dec` `2f6c14d6…`; `item1_MAIN_FIRMWARE.bin` `0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3` |
+| Tools (SHA-256 of the committed files, LF) | `tools/dflags_check.py` `5f1377a7…dcd9701` (new); `tools/loader_contract_check.py` `509c05cc…a99be30` (new); `tools/lifecycle_check.py` `b73a03d2…cfceeeb` (updated); `tools/bootloader_check.py` `a1a49b5e…f15f1f5` (unchanged) |
+| Build | `OUT=<dir> bash payload/autoload/build.sh`, arm-none-eabi-gcc 13.2.1 (13.2.rel1-2) → `sl_autoload.bin` 4,156 B, SHA-256 `15d6b55f251e8dee5f592fc0cb7eb88a5a47bc5e51eac2ea0943f8cdee65edf6`, footprint 5,936 B; identical in two separate builds. Not recorded before this entry |
+| `dflags_check` | DF1–DF6 PASS: launch rewrite (11 flash ops before any screen, CF power or FIR access); write checking (erase status unread, 8-of-16-byte verify, result ignored); tears (erase phase → also RAM_EXEC; update mode copies the word); criteria (AC5/AC6 true for 32/32 pre-states; AC3/AC4 for 8/8 stock-booting states; AC7 set = FIR acceptance); zero-write check (4 power-on runs, 0 flash and 0 card writes); no write-free FIR |
+| `dflags_check` controls | `no-erase` → DF1, DF2, DF3, DF4 (all rest on the erase; declared); `verify-16-bytes` → DF2; `no-ram-exec` → DF3, DF4; `no-plus-c` → DF4; `marker-offset` → DF5; `autoexec-fir` → DF5, DF6. 6/6 as declared, `RESULT: PASS`, about 6 s |
+| `lifecycle_check` | tears now go to SECTOR0_TORN, SECTOR0_RAMEXEC, FLAGGED_OFF or STOCK. `positive: PASS`; 9/9 controls, including two new ones: the erased-only (543d1a1) tear model never reaches SECTOR0_RAMEXEC; without the repair-image edge, SECTOR0_RAMEXEC has "no path at any evidence level". Exit 0 |
+| `loader_contract_check` | LC1 handoff `c1 = 0xC005107D` and mode 6 entering the built image; LC2 cold path (no CP15 operation, 2 MMIO writes, `sp = 0x1900`, `r0 = 0xC0000000`, block `0xFF81017C` unreferenced); LC3 PU never set up (static: 7 c1 writers, gates, `vmEnable` route; emulated `mmuLibInit` + `cacheEnable` at c1 = `0x78` / `0xC005107D` / `0x79`); LC4 reconciliation equal to the documented set (DIVERGES: start type, c1, MMIO; BY DESIGN: `usrInit` clone; MATCH: the rest). All PASS |
+| `loader_contract_check` controls | `entry-keeps-c1` → LC4; `vmenable-true` → LC3; `cold-path-cp15` → LC2; `cache-gate-removed` → LC3; `bootline-zero-kept` → LC4; `stage1-pu-map` → LC1. 6/6, `RESULT: PASS`, about 17 s |
+| Gates rerun, unchanged | `bootloader_check`: 12/12 controls, `RESULT: PASS`. `payload/autoload/check.sh`: self-test 14/14, gate controls 7/7, **gate: WITHHELD**, `RESULT: PASS (artifact deployable: False)`. `tools/test_fir_release.py`: exit 0, 25 controls behaved, "all FIR release controls behaved as required" |
+| Environment | WSL Ubuntu, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7 |
+
+Findings:
+
+- R-62 is confirmed `[RE]` `[EMU]`. Its recovery claim is corrected: an erase-phase tear can set
+  the RAM-exec state, which bypasses update mode and has no Canon way back. Severity is raised.
+  The erase behaviour itself is `[DOC]`.
+- No write-free FIR route exists. The zero-write D-FLAGS-0 is designed, not built.
+- The D-FLAGS acceptance criteria are revised (`docs/DFLAGS_REVIEW_30D.md` §5).
+- The route-B runtime diverges from Canon's cold path at `usrInit` (R-63): c1 = `0x78` leaves
+  Canon's session with no PU, cache or TCM; there are 18 extra MMIO writes; the start type
+  differs (emulated as having no effect on route B).
+- Corrected record: Canon's cold path passes `0xC0000000`, not 2, to `usrInit`.
+
+### Self-review: D-FLAGS review and loader-contract reconciliation (offline)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Code facts come from this body's bootloader and the 1.0.6 main image. NOR erase behaviour and the ARM946E-S c1/c9/c15 meanings are `[DOC]` and labelled |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4r; each address is re-derived by a named check |
+| 3 | Related-model assumptions | **Pass.** None. The flasher's matching PU pattern (R-60 (1)) is cited as a parallel, not as evidence |
+| 4 | Timing and performance | **Pass.** No timing claim; the R-62 window and the uncached-session cost are unmeasured |
+| 5 | Reversibility | **Pass, with a correction.** Nothing ran on the camera. "No state is a brick" is withdrawn for R-62. D-FLAGS-0 writes nothing; D-FLAGS and any route-A launch are now explicit R-62-accepting decisions. M4 steps are unchanged and not authorized |
+| 6 | Real behaviour and controls | **Pass, scoped.** Canon's real code runs in emulation against stated models (NOR command model, register-level CP15, DMA stub, plain MMIO), so this is `[EMU]`. Every positive check has a control that trips it |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[SRC]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-62 revised (severity 🟥), R-63 added; R-14,
+R-18 and R-22 updated.

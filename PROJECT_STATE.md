@@ -25,6 +25,22 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-02, D-FLAGS and R-62 reviewed; route-B runtime reconciled with the loader contract (offline `[RE]` `[EMU]`).**
+- R-62 is confirmed, and its severity is raised to 🟥. A power loss during the launch's erase
+  can leave the RAM-exec flag set. Every later power-on then jumps to RAM ahead of update mode,
+  and Canon has no way back (`tools/dflags_check.py` DF1–DF6, 6/6 controls). "No state is a
+  brick" is withdrawn.
+- No write-free FIR route exists (DF6). The zero-write check **D-FLAGS-0** (a marked card
+  without `AUTOEXEC.BIN`) decides whether route B's trigger is already set, and it comes first.
+  D-FLAGS's AC5/AC6 confirm the rewrite, not the body. The revised criteria and the new AC0 are
+  in `docs/DFLAGS_REVIEW_30D.md` §5.
+- The runtime's entry state diverges from Canon's cold path (`tools/loader_contract_check.py`
+  LC1–LC4, 6/6 controls). `entry.S`'s `c1 = 0x78` leaves Canon's OS with no PU, cache or TCM
+  for the session, because Canon never sets them up itself (new R-63). There are also 18 extra
+  MMIO writes. The start type is 2 against the ROM's `0xC0000000`, with no effect on route B.
+- Gates unchanged and rerun: autoload gate and FIR release gate WITHHELD.
+
+Previous:
 **2026-12-02, bootloader image assessed offline `[RE]` `[EMU]`: route B's loader is the 30D's own code; route B is still not supported.**
 - `tools/bootloader_check.py` re-derives the bootloader's behaviour from the image the capture
   read from this body. Canon's code runs under emulation for the power-on decision, the card
@@ -559,7 +575,13 @@ exposure, and low-light remain the primary objectives.
 - [ ] D-FLAGS: a read-only route-A readout of `0xF8000000`–`0xF8001FFF` and `[0xF8002014]`
       (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), M1 review first. It is the next evidence step
       for route B and closes B-R3 for sector 0. Sector 1 and the ROM-manager stores still need
-      a backup channel.
+      a backup channel. *Reviewed 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md`):* its launch crosses
+      R-62, so it is an explicit R-62-accepting decision with the revised criteria (§5).
+- [ ] D-FLAGS-0: a marked card without `AUTOEXEC.BIN` at power-on. It writes nothing to flash or
+      card (`[EMU]` DF5) and decides whether the bootflag is already `-1`. Design only; needs its
+      M1 review. Comes before D-FLAGS.
+- [ ] R-63: decide the runtime's entry state before the first route-B `[EXEC]`. Either reconcile
+      it with Canon's cold path, or measure the uncached session.
 - [x] Normal-context display adapter for the canonical GUI (`runtime/sl_gui_d30.c`) — host and
       ARM build only, no camera caller (2026-12-01); input/storage adapters and a measured
       RAM/code budget remain; the updater adapter (`runtime/sl_30d.c`) does not fit normal

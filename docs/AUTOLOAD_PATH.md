@@ -63,6 +63,14 @@ stock 1.0.6 power-on
   -> SL's first policy step is WAIT_CANON: no display/input/file/arena call
 ```
 
+*Reconciled 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §6, `tools/loader_contract_check.py`, R-63).*
+The "Canon warm-reset state" step writes `c1 = 0x78`, which no Canon boot path does. On a stock
+boot, the bootloader hands `0xFF810000` the PU, both caches and both TCMs switched on, and
+Canon's cold path keeps them. Canon never turns the PU on itself, so after this step its whole
+session runs uncached, with no PU or TCM. The step also adds 18 MMIO writes, and `boot.c`
+passes start type 2 where the ROM passes `0xC0000000` (no effect on this path). Everything else
+up to `usrInit` matches. The payload is unchanged; decide R-63 before the first `[EXEC]`.
+
 The FIR is **not** in the runtime path. In the target design it is used once as an enabler
 that writes the bootflag; after that the camera boots from the card. That enabler is not
 implemented, packaged or run here: the flag write is a whole-sector erase/program of

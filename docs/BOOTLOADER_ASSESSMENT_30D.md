@@ -57,10 +57,15 @@ vocabulary, Canon code executed in emulation is `PREDICTED`.
    So every route-A run, like every official update, crosses a short window in which a power
    loss leaves sector 0 erased. Route A is write-free for SL's own code, not for Canon's launch
    path (new risk R-62).
+   *Reviewed 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §2):* a power loss during the erase can
+   also leave the RAM-exec flag set. That state skips update mode and has no Canon way back.
 5. **Alpha verdict.** The runtime can progress toward a minimal normal-operation alpha on route
    B. Route B is evidenced and reversible at the loader, but it is **not yet supported**. The
    smallest next step that writes nothing new is the read-only flag readout **D-FLAGS** (§7.2).
    The steps after it are M4 decisions, and the normal-context services remain open (§7.3).
+   *Reviewed 2026-12-02:* D-FLAGS writes through Canon's launch rewrite. The zero-write check
+   **D-FLAGS-0** comes first, and the runtime's entry state diverges from Canon's cold path
+   (R-63). See `docs/DFLAGS_REVIEW_30D.md`.
 
 ## 2. Identity and layout `[RE]`
 
@@ -241,7 +246,7 @@ glue's alternative RAM entry (`LOADER_MECHANISMS_30D.md` §3.3) has another writ
 | Same, with no valid FIR on the card | screen 1, then the UART menu; power off, insert a FIR card, retry | `[RE]` `[EMU]` | — |
 | Same, with an SL FIR on the card | update mode loads the SL FIR (`30D00107` > `30D00106`); the marker stays armed | `[RE]` `[EMU]` | Operator rule: keep only Canon's FIR on a recovery card |
 | Same, but the first ID-matching FIR has a bad checksum | screen 2; no other FIR is tried | `[RE]` `[EMU]` | Rule: one FIR per recovery card |
-| Sector 0 torn (power lost in any sector-0 rewrite) | all four words read `-1`: the card check runs first, then update mode (marker) | `[RE]` `[EMU]` | B-R2. After a re-flash the bootflag stays `-1`, because every rewrite copies it |
+| Sector 0 torn (power lost in any sector-0 rewrite) | ~~all four words read `-1`: the card check runs first, then update mode (marker)~~ *Corrected 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §2, DF3):* erased → update mode; program-phase tear → update mode, stock, or stock with the flag `-1`; **an erase-phase tear can leave `[0xF8000008] ≠ -1` → RAM execution at `0x00800000` on every power-on, ahead of update mode** | `[RE]` `[EMU]` (DF3); `[DOC]` NOR erase behaviour | B-R2 for the update-mode rows. The RAM-exec state has no Canon path, only an unbuilt card-boot repair image. After a re-flash the bootflag stays `-1`, because every rewrite copies it |
 | Main image installed cleanly but does not boot | the jump to `0xFF810000` is unconditional; no image check, no key trigger | `[RE]` `[EMU]` (BL3) | **No way back** (B-R5); route C stays rejected |
 | Bootflag `-1`, card removed | card check fails, then `0xFF810000` (stock boot) | `[RE]` `[EMU]` (BL3) | `[EXEC]` only after a flag write |
 | Bootflag `-1`, marked card with no or bad `AUTOEXEC.BIN` | UART menu with a blank LCD; remove the card and power-cycle | `[RE]` `[EMU]` (BL11) | as above |
@@ -264,7 +269,9 @@ now models it:
 - every route-A state outside that window still returns to stock by battery pull (`[EXEC]`);
 - the torn state needs Canon's FIR on the card (`PREDICTED`) and the MPU acknowledgement
   (B-R2, `UNKNOWN`);
-- no state is a brick.
+- ~~no state is a brick.~~ *Corrected 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §2):* the
+  RAM-exec tear (SECTOR0_RAMEXEC) has no Canon exit. Its only edge out is an SL repair image,
+  `UNKNOWN` and not built; without that edge it has no path at any evidence level.
 
 ## 7. Toward a minimal normal-operation alpha
 
@@ -299,6 +306,13 @@ P1–P4 session trace), not `[EXEC]`.
 - B is still not supported. Its fallback and its goal lack `[EXEC]`.
 
 ### 7.2 Smallest non-destructive diagnostic: D-FLAGS
+
+> **Reviewed 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md`).** D-FLAGS is not write-free: its launch
+> crosses R-62, including the RAM-exec tear. AC5 and AC6 hold for every pre-launch state, so
+> they confirm the rewrite rather than the body; AC3, AC4 and AC7 are implied by facts already
+> observed; AC2's second launch is dropped. The revised criteria, with a new AC0, are in that
+> document's §5. A zero-write check, D-FLAGS-0 (§4 there), comes first. The text below is
+> kept as proposed at `543d1a1`.
 
 **Objective.** Read and show, on this body, the state the route-B decision depends on:
 
@@ -341,6 +355,10 @@ write is made.
 
 ### 7.3 After D-FLAGS (not authorized; each step is a separate decision)
 
+*Reviewed 2026-12-02:* the order is now D-FLAGS-0 (zero writes), and then, depending on its
+result, a write-free `AUTOEXEC.BIN` readout or D-FLAGS/M4 (`docs/DFLAGS_REVIEW_30D.md` §7). R-63
+(the runtime's entry state) must be decided before the first route-B `[EXEC]`.
+
 1. **M4, the enabler.** Only if AC8 shows the flag clear: a route-A FIR that calls the flasher's
    own block RMW `0x8022A8` on `0xF8000004`. That is the code Canon runs twice per update. Its
    disabler is the same FIR with `0`. Requirements: AC adapter, written recovery plan, explicit
@@ -365,7 +383,7 @@ write is made.
 | Raw binary at `0x00800000`, entry at offset 0, no header or checksum | `[SIBLING]` | **confirmed** `[RE]` `[EMU]` (BL5, BL11). The image also tolerates `0x30`/`0x40` entries, which are not needed |
 | FAT16 `EOS_DEVELOP` at `0x2B`, `BOOTDISK` at `0x40` | `[SIBLING]` | **confirmed** for FAT12/16 (BL4, on the project's own card image). FAT32 uses `0x47`/`0x5C`; `autoload_card.py` builds FAT16 only |
 | Flag consumer `0xF8000004`, enabled = `0xFFFFFFFF` | consumer unknown | **confirmed** (BL3, BL9) |
-| Entry state "Canon warm reset" | assumed | the entry needs only a privileged mode. It receives SVC, IRQ/FIQ off, PU and caches on (just invalidated), TCMs on (§5.3). `entry.S` first writes `c1 = 0x78` and replays Canon's warm-reset block, which is safe because the image was written uncached and both caches were invalidated before the jump |
+| Entry state "Canon warm reset" | assumed | the entry needs only a privileged mode. It receives SVC, IRQ/FIQ off, PU and caches on (just invalidated), TCMs on (§5.3). `entry.S` first writes `c1 = 0x78` and replays Canon's warm-reset block, which is safe because the image was written uncached and both caches were invalidated before the jump. *Reconciled 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §6, `tools/loader_contract_check.py`):* safe for the image's own start, but it **diverges** from Canon's cold path. Canon never sets up the PU itself, so its OS then runs with the PU, both caches and both TCMs off for the session. The runtime also adds 18 MMIO writes and passes start type 2, where the ROM passes `0xC0000000` (no effect on route B). See R-63 |
 | RAM before the jump | unknown | `0x1000`–`0xFFFFF` zeroed; stage 2 at `0x100000`–`0x141BB0`; the image's link range `[0x17E000, 0x180000)` and its load at `0x800000` overlap neither |
 | Card-removal fallback | `[SIBLING]` | Canon code `[EMU]` (BL3) |
 
@@ -392,7 +410,7 @@ Results on 2026-12-02 (WSL Ubuntu, Python 3.12.3, unicorn 2.1.4). Inputs, outsid
 |---|---|
 | `bootloader_check` | `positive: PASS`, 12/12 checks |
 | `bootloader_check` controls | 12/12, each tripping its target alone: `identity`, `stage-2-size`, `flag-polarity`, `marker-offset`, `board-id-ignored`, `fir-retry`, `erase-in-mode-1`, `sio3`, `enable-writes-0`, `pu-reset-in-mode-1`, `autoexec-name`, `flash-cacheable`. `RESULT: PASS`, about 35 s |
-| `lifecycle_check` | `positive: PASS` (9 assertions), 7/7 controls, exit 0 |
+| `lifecycle_check` | `positive: PASS` (9 assertions), 7/7 controls, exit 0. *Updated 2026-12-02 with the DF3 tear outcomes: 9/9 controls (`docs/DFLAGS_REVIEW_30D.md` §8)* |
 
 Three controls were changed:
 

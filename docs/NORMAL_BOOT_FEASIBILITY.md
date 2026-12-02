@@ -16,6 +16,9 @@ firmware images and public documentation settle offline, and what stays open?
 
 - B's card-removal fallback is Canon code (`PREDICTED`).
 - A torn sector 0 leads to update mode, not to an unknown state; no state in A or B is a brick.
+  *Corrected 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §2):* only for a tear after the erase. A
+  tear inside the erase can leave the RAM-exec flag set. That state bypasses update mode and has
+  no Canon exit, only an unbuilt repair image.
 - Route A gains the launch window of R-62.
 
 Verdicts are unchanged: no route is supported; B lacks `[EXEC]` and B-R2.

@@ -24,15 +24,33 @@ BRICK = {"DEAD", "MOD_DEAD"}                # no exit at any evidence level
 
 
 def S(edges, cold=None, writes=False, torn=None):
+    """torn: the state a power loss during this state's flash write leaves, or a list of them
+    when the write can tear into several states (each one is a possible outcome)."""
     return {"edges": edges, "cold": cold, "writes": writes, "torn": torn}
 
 
 # Sector 0 (0xF8000000-0xF8001FFF, 8 KB, recovery_check R9) holds the update marker, the
 # bootflag, the RAM-exec flag 0xF8000008 and word 0xF800000C (bootloader_check BL6). Every
-# rewrite is erase -> program (R2; the bootloader's own 0x103A50); torn, it reads erased: marker
-# armed, bootflag -1, RAM flag -1 (inactive). Board adjustment (0xF8002000) is in sector 1.
-# PREDICTED edges below are Canon's bootloader code executed under emulation
-# (tools/bootloader_check.py BL3-BL12, image read from this body), not seen on the camera.
+# rewrite is erase -> program (R2; the bootloader's own 0x103A50). Board adjustment
+# (0xF8002000) is in sector 1. PREDICTED edges below are Canon's bootloader code executed under
+# emulation (tools/bootloader_check.py BL3-BL12, image read from this body), not seen on the camera.
+#
+# Torn, sector 0 does not only read erased (corrected 2026-12-02, tools/dflags_check.py DF3).
+# A loss after the erase and during programming leaves the marker armed (SECTOR0_TORN) or a
+# decision-equivalent stock/flagged body. A loss inside the erase leaves the words indeterminate
+# (NOR erase: preprogram, then erase pulses; the part is unknown); with [0xF8000008] != -1 every
+# power-on is sent to RAM execution ahead of update mode, and update mode copies that word.
+SECTOR0_TEARS = ["SECTOR0_TORN", "SECTOR0_RAMEXEC", "FLAGGED_OFF", "STOCK"]
+SECTOR0_RAMEXEC = S([
+    ("power on with an SL repair card: RAM-exec flag != -1 opens the card check, mode 6 runs "
+     "AUTOEXEC.BIN (BL3, BL11, DF3)", "RAMEXEC_REPAIR", "PREDICTED"),
+    ("power on without one: stage 1 jumps to 0x800000, undefined RAM (BL3, DF3)", "SECTOR0_RAMEXEC",
+     "PREDICTED")], cold="SECTOR0_RAMEXEC")
+RAMEXEC_REPAIR = S([
+    ("repair image rewrites sector 0 with [0xF8000008] = -1 through the bootloader's own FLAG_WRITE "
+     "0x103A50: not built, never run", "STOCK", "UNKNOWN")], writes=True, torn=SECTOR0_TEARS)
+
+
 def sector0_torn(autoexec):
     edges = [
         ("power on, card holds only Canon's 1.0.6 FIR: marker armed -> update mode loads it (BL3, BL6)",
@@ -48,7 +66,7 @@ def sector0_torn(autoexec):
 # Entering update mode rewrites sector 0 first, unconditionally (BL6).
 BL_UPDATE = S([
     ("MPU acks {0x61,2}; 1.0.6 re-flash completes, flag copied (R1, R2)", "FLAGGED_STOCK", "UNKNOWN"),
-    ("MPU never acks; untimed wait (R6)", "HUNG_UPDATE", "RE")], writes=True, torn="SECTOR0_TORN")
+    ("MPU never acks; untimed wait (R6)", "HUNG_UPDATE", "RE")], writes=True, torn=SECTOR0_TEARS)
 BL_NOFIR = S([], cold="SECTOR0_TORN")
 FLAGGED_OFF_EDGES = [("power on, no marked card: card check fails, 0xFF810000 (BL3)",
                       "FLAGGED_STOCK", "PREDICTED")]
@@ -56,7 +74,8 @@ FLAGGED_STOCK = S([
     ("menu: launch disabler FIR (route A)", "DISABLING", "EXEC"),
     ("menu: re-flash Canon 1.0.6 (flag copied, R2)", "FLAGGED_STOCK", "EXEC")], cold="FLAGGED_OFF")
 DISABLING = S([("flasher RMW sets 0xF8000004 := 0 (R2)", "STOCK", "RE")],
-              writes=True, torn="SECTOR0_TORN")
+              writes=True, torn=SECTOR0_TEARS)
+TEAR_STATES = {"SECTOR0_RAMEXEC": SECTOR0_RAMEXEC, "RAMEXEC_REPAIR": RAMEXEC_REPAIR}
 
 # Route A as recorded before the bootloader image: no write on the launch path. Kept as the
 # baseline that the battery-pull and flag-write controls act on.
@@ -78,18 +97,18 @@ CANDIDATES = {
         "STOCK": S([("menu: launch SL FIR: WDT reset -> bootloader update mode", "BL_ENTRY", "EXEC")],
                    cold="STOCK"),
         "BL_ENTRY": S([("update mode loads the SL FIR", "SL_SESSION", "EXEC")],
-                      writes=True, torn="SECTOR0_TORN"),
+                      writes=True, torn=SECTOR0_TEARS),
         **{k: v for k, v in A_BASE["states"].items() if k != "STOCK"},
         "SECTOR0_TORN": sector0_torn(False), "BL_UPDATE": BL_UPDATE, "BL_NOFIR": BL_NOFIR,
         "HUNG_UPDATE": S([], cold="SECTOR0_TORN"),
         "FLAGGED_OFF": S(FLAGGED_OFF_EDGES, cold="FLAGGED_OFF"),
-        "FLAGGED_STOCK": FLAGGED_STOCK, "DISABLING": DISABLING,
+        "FLAGGED_STOCK": FLAGGED_STOCK, "DISABLING": DISABLING, **TEAR_STATES,
     }},
     # Route B: bootflag + bootable card + AUTOEXEC.BIN, on the 30D's own bootloader (BL3, BL4, BL11).
     "B_bootflag_autoexec": {"normal_boot": True, "states": {
         "STOCK": S([("menu: launch enabler FIR (route A)", "ENABLING", "EXEC")], cold="STOCK"),
         "ENABLING": S([("flasher RMW 0x8022A8 sets 0xF8000004 := -1 (R2)", "FLAGGED_OFF", "RE")],
-                      writes=True, torn="SECTOR0_TORN"),
+                      writes=True, torn=SECTOR0_TEARS),
         "FLAGGED_OFF": S([
             ("power on with SL card: card check -> mode 6 runs AUTOEXEC.BIN (BL3, BL4, BL11)",
              "SL_BOOT", "PREDICTED")] + FLAGGED_OFF_EDGES, cold="FLAGGED_OFF"),
@@ -107,6 +126,7 @@ CANDIDATES = {
         # armed; any later power-on without the card enters update mode, never 0xFF810000.
         "SL_BOOT_TORN": S([("SL hangs or AUTOEXEC.BIN returns (BL11)", "SECTOR0_TORN", "PREDICTED")],
                           cold="SECTOR0_TORN"),
+        **TEAR_STATES,
     }},
     # Route C: a modified MAIN_FIRMWARE written by Canon's flasher (persistent hook in the image).
     "C_modified_main": {"normal_boot": True, "states": {
@@ -153,9 +173,11 @@ def graph(states):
     for name, st in states.items():
         out = list(st["edges"])
         if st["writes"]:
-            if st["torn"] not in states:
+            torn = st["torn"] if isinstance(st["torn"], list) else [st["torn"]]
+            if not torn or any(t not in states for t in torn):
                 raise ValueError(f"{name} writes flash but declares no torn state")
-            out.append(("power lost during the write", st["torn"], "RE"))
+            out += [("power lost during the write" + (f" -> {t}" if len(torn) > 1 else ""), t, "RE")
+                    for t in torn]
         elif st["cold"] in states:
             out.append(("power lost / battery pull", st["cold"], "EXEC"))
         for _, t, ev in out:
@@ -250,10 +272,21 @@ def main():
     ga, base = graph(CANDIDATES["A_menu_session"]["states"]), verdict(A_BASE)
     need(base["recoverable"] and not base["goal_possible"],
          "A outside the launch window: recoverable on EXEC, not a resident mode")
-    need(not a["recoverable"] and "SECTOR0_TORN" in a["stuck_shoot"]
-         and set(a["stuck_shoot"]) <= reach(ga, "SECTOR0_TORN") and not set(a["reachable"]) & BRICK,
+    torn_reach = reach(ga, "SECTOR0_TORN") | reach(ga, "SECTOR0_RAMEXEC")
+    need(not a["recoverable"] and {"SECTOR0_TORN", "SECTOR0_RAMEXEC"} <= set(a["stuck_shoot"])
+         and set(a["stuck_shoot"]) <= torn_reach and not set(a["reachable"]) & BRICK,
          "A: only the bootloader's launch rewrite of sector 0 leaves EXEC recovery, and it is no brick")
-    need(not b["recoverable"] and "SECTOR0_TORN" in b["stuck_shoot"], "B: torn sector 0 has no EXEC exit")
+    ram = a["needed"].get("SECTOR0_RAMEXEC")
+    repair = CANDIDATES["A_menu_session"]["states"]["RAMEXEC_REPAIR"]["edges"]
+    need(isinstance(ram, list) and any(t == "RAMEXEC_REPAIR" for t in (
+            u for _, u, _ in ga["SECTOR0_RAMEXEC"]))
+         and {u for _, u, _ in ga["SECTOR0_RAMEXEC"]} <= {"SECTOR0_RAMEXEC", "RAMEXEC_REPAIR"}
+         and repair and all(ev == "UNKNOWN" for _, _, ev in repair)
+         and any(s == "SECTOR0_RAMEXEC" and "repair card" in lab for s, lab, _ in ram),
+         "A: a tear inside the erase can leave the RAM-exec flag set; Canon's update mode is never "
+         "reached from it, and its only exit is an SL repair image (UNKNOWN, not built)")
+    need(not b["recoverable"] and {"SECTOR0_TORN", "SECTOR0_RAMEXEC"} <= set(b["stuck_shoot"]),
+         "B: torn sector 0 has no EXEC exit")
     need(not set(b["reachable"]) & BRICK, "B: no brick state once the bootloader is known (BL3)")
     need(isinstance(b["needed"].get("FLAGGED_OFF"), list) and b["needed"]["FLAGGED_OFF"]
          and all(ev == "PREDICTED" for _, _, ev in b["needed"]["FLAGGED_OFF"]),
@@ -276,7 +309,7 @@ def main():
     with_flag["states"]["ENABLING"] = S([("flasher RMW sets the flag", "SL_SESSION", "RE")],
                                         writes=True, torn="SECTOR0_TORN")
     for k in ("SECTOR0_TORN", "BL_UPDATE", "BL_NOFIR", "HUNG_UPDATE", "SL_BOOT", "SL_BOOT_TORN", "FLAGGED_STOCK",
-              "FLAGGED_OFF", "DISABLING", GOAL):
+              "FLAGGED_OFF", "DISABLING", GOAL, "SECTOR0_RAMEXEC", "RAMEXEC_REPAIR"):
         with_flag["states"][k] = copy.deepcopy(CANDIDATES["B_bootflag_autoexec"]["states"][k])
     with_flag["states"]["SL_SESSION"]["cold"] = "FLAGGED_OFF"
     graph(with_flag["states"])          # must be well formed, so its rejection is a verdict
@@ -299,6 +332,13 @@ def main():
     no_launch_write = copy.deepcopy(CANDIDATES["A_menu_session"])
     no_launch_write["states"]["BL_ENTRY"]["writes"] = False
     no_launch_write["states"]["BL_ENTRY"]["cold"] = "STOCK"
+    erased_only = copy.deepcopy(CANDIDATES["A_menu_session"])     # the 543d1a1 tear model
+    for st in erased_only["states"].values():
+        if st["writes"]:
+            st["torn"] = "SECTOR0_TORN" if st["torn"] == SECTOR0_TEARS else st["torn"]
+    no_repair = copy.deepcopy(CANDIDATES["A_menu_session"])
+    no_repair["states"]["SECTOR0_RAMEXEC"]["edges"] = [
+        e for e in no_repair["states"]["SECTOR0_RAMEXEC"]["edges"] if e[1] != "RAMEXEC_REPAIR"]
 
     controls = {  # each must flip the verdict it targets
         "A without battery pull is rejected": rejected_A(no_pull),
@@ -311,6 +351,10 @@ def main():
             assume(CANDIDATES["B_bootflag_autoexec"]), verdict(assume(CANDIDATES["B_bootflag_autoexec"]))),
         "C's dead end is found as a path once a second trigger is declared": isinstance(
             verdict(second_trigger)["needed"]["MOD_DEAD"], list),
+        "the erased-only tear model (543d1a1) never reaches the RAM-exec state": "SECTOR0_RAMEXEC" not in
+            verdict(erased_only)["reachable"],
+        "without the card-path repair the RAM-exec tear is a dead end": verdict(no_repair)["needed"].get(
+            "SECTOR0_RAMEXEC") == "no path at any evidence level",
     }
     bad = 0
     for k, ok in controls.items():
