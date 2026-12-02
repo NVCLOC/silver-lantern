@@ -2,11 +2,11 @@
   "schema": "silver-lantern.arm-freestanding-build-info.v1",
   "product": "silver-lantern",
   "version": "0.1.0-alpha",
-  "git_commit": "f01ddb7ca383f238874750700a9b8d57009e8e31",
-  "git_branch": "platform/freestanding-arm-runtime-7d2c",
+  "git_commit": "461e479a138fe95ccb848734dd339c62dbfe667d",
+  "git_branch": "integration/normal-operation-5e21",
   "git_tree_clean": true,
-  "source_date_epoch": 1796168950,
-  "build_time_utc": "2026-12-01T23:49:10Z",
+  "source_date_epoch": 1796179236,
+  "build_time_utc": "2026-12-02T02:40:36Z",
   "target": "armv5te-soft-float",
   "link": "freestanding: -nostdlib -nostartfiles, no crt0/libc/libm/rdimon/semihosting",
   "toolchain": {
@@ -41,12 +41,12 @@
     ],
     "cppflags": [
       "-DSL_ENGINE_NO_HOST_IO",
-      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/arm_alpha/freestanding",
-      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/runtime",
-      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/gui",
-      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/engine/src",
-      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/engine",
-      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/freestanding-arm-7d2c/payload/text"
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/normal-operation-5e21/arm_alpha/freestanding",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/normal-operation-5e21/runtime",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/normal-operation-5e21/gui",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/normal-operation-5e21/engine/src",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/normal-operation-5e21/engine",
+      "-I/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/normal-operation-5e21/payload/text"
     ]
   },
   "deployable_firmware": false,

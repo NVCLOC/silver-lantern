@@ -1,9 +1,9 @@
 {
   "schema": "silver-lantern.arm-freestanding-manifest.v1",
   "image": "sl_rt_ft.elf",
-  "elf_sha256": "927bfaa6fb90f71bf0294e3494b12c155b0ff8b325fbdba903024edf79e7848c",
-  "elf_bytes": 162580,
-  "text_bytes": 128568,
+  "elf_sha256": "0de3efba08f424c02169e720e2fa858007ec8c93684f2a2d5c6a8b1b8091d6e8",
+  "elf_bytes": 162864,
+  "text_bytes": 128672,
   "data_bytes": 4,
   "bss_bytes": 197400,
   "stack_bytes": 8192,
