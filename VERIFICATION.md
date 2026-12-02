@@ -3410,3 +3410,37 @@ ran on the camera.
 **Final M1 verdict: GO** for the §6 physical run of FIR `85eb1a4e…a2b2b8`, once the operator
 authorizes it. `7369929`'s FIR `e8267475…` is **NO-GO**: its bursts can hold the power switch
 for many bursts and let the queue overflow into Canon's assert. Release gates unchanged.
+
+## Bootloader video capture: physical run and hand-held decode (2026-12-02) `[EXEC]` `[FEAT]` `[HOST]`
+
+Branch `platform/bootrom-video-capture-8e3d`. Details: `docs/BOOTLOADER_CAPTURE_30D.md` §10.
+Read-only run of the M1-reviewed FIR; nothing was written to the camera. The video, the decoded
+image, the frame logs and the by-eye readings are Canon data and stay outside git.
+
+| Item | Evidence |
+|---|---|
+| Card | PioneerPad `/dev/sdb` (ICSI IC1210 **CF** slot, `usb-ICSI_IC1210_CF_0000001-0:0`, 1.9 GB, one vfat partition `EOS_DIGITAL`; the other slots empty). The previous `30D00107.FIR` (probe, `cb04b836…fbc6`, 1,072,100 B) was backed up and hash-checked. FIR `85eb1a4e34dec9c08bf418201571ae8937fc084a45dbc63cd450898879a2b2b8` (1,069,748 B) copied, synced, and read back from a read-only remount after cache drop: hash equal. Only that file changed (inventory diff); no format, partition or boot-marker change |
+| Run `[EXEC]` | The FIR ran under *MENU → Firmware update* on the 30D (1.0.6). Video `IMG_6046.mov` (hand-held phone, 1280×720 H.264, ~55 fps, 342.3 s, SHA-256 `f3bd1b48c3466178c88a4e5e98b10371ce440c20b042a8bd9b7487329e738916`). One full pass at `MODE 5`, 19 bursts |
+| Camera checksum `[EXEC]` | Control page `CRC F2139226 USED 0E496` in 5,254 of 5,264 control frames (the rest are OCR misreads of the same digits): the camera's own CRC-32 over the window equals the 2026-12-01 probe |
+| Burst presentation `[EXEC]` | Pages advance throughout every burst (R-61 (1)); median **0.091 s** per page at MODE 5 (p10 0.055, p90 0.109; 1,905 transitions, ±0.018 s) |
+| Full window `[FEAT]` | 2,428/2,428 pages; image CRC-32 `F2139226`, USED `0E496` (= camera control page, = `--expect-crc`); probe fingerprint match in `bootcap_decode.finish` and in `tools/bootrom_verify.py` (PASS). Image SHA-256 `8b0ec62dd00315d2e4050389e5e2700b884872fd77d9513c125f6e4c62b1080e` (65,536 B) |
+| Page sources | 2,166 direct CRC-16-valid readings (5,903 frames, no two disagreeing); 250 pages from CRC-guided repairs (unique valid candidate; used only for pages with no direct reading); 7 from targeted re-reads; 5 (`001B 0056 018B 04B6 04CF`) by eye, each the unique CRC-16-valid combination of the uncertain digits (30–6,912 combinations) |
+| Decoder finding `[EXEC]` | The 30D LCD shows each flasher glyph row twice; `bootcap_decode.py` (20-row templates) reads 0 valid pages from this video. Its luma input also loses the text (white vs pale yellow ≈ 10 levels). Recorded in `HARDWARE_MAP.md` |
+| New tools `[SRC]` | `tools/bootcap_track.py` (`a06f99d8…`), `tools/bootcap_recover.py` (`2294129e…`), `tools/bootcap_transcribe.py` (`1a058fe0…`). All readings go through `bootcap_decode.Assembler` and `finish` unchanged, except that the control-page comparison uses the ≥ 99 % majority reading (control pages have no check digits) |
+| Tests `[HOST]` | `test_bootcap_track` **13/13**: doubled-glyph LCD frames read byte-exact at pages 0, 0x123, 0x97B; box detection; `GLYPH_H` restored. Controls: no box → none; 20-row templates → `Reject`; repair without the true digit as a candidate → none; transcription typo → 0 valid; over-limit search refused; unresolved block not written; control page without the majority rule → `finish` fails; 90 %/10 % split kept and fails. With `test_bootcap_decode` 18/18 and `test_bootrom_verify` 7/7 in the same process: **38/38** |
+| Reproduction | Re-run with the committed tools into a fresh directory: frame log, repair log, transcriptions and image byte-identical; image SHA-256 `8b0ec62d…1080e`. Python 3.12.3, numpy 1.26.4, Pillow 10.2.0, ffmpeg 9.1 (Windows, from WSL) |
+| Not recorded | Power-switch time during a burst; the boot back into 1.0.6 after the run |
+
+### Self-review: physical run of the capture (M2/M3 evidence)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass.** Every claim is from this camera: the filmed run, its control page and the decoded window. The glyph doubling is measured on this LCD; its cause is not traced (labelled) |
+| 2 | Address provenance | **Pass.** No new Canon address. The window, FIR and container are the M1-reviewed ones |
+| 3 | Related model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Pass, scoped.** Page time measured for MODE 5 from video timestamps; other MODEs and the power-switch latency remain unmeasured (R-61) |
+| 5 | Reversibility | **Pass.** Read-only FIR; the card change was one file, backed up, verified; no bootflag, flash, NVRAM or partition change |
+| 6 | Real behaviour and controls | **Pass.** Real camera, real footage; the new tools are tested on LCD-shaped synthetic frames with 9 negative controls; the image is cross-checked against the camera's own CRC-32 and the independent probe fingerprint. The 5 by-eye pages and the control-page majority rule are human/heuristic steps; a wrong byte would break the CRC-32 match with the camera |
+| 7 | Evidence tags | **Pass.** `[EXEC]` (FIR ran, control page, burst presentation, glyph doubling), `[FEAT]` (full window read), `[HOST]` (tools) |
+
+Release gates unchanged (WITHHELD). R-61 updated in `RISK_REGISTER.md`.

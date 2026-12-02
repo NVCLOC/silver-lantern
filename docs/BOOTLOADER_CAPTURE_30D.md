@@ -36,6 +36,11 @@ Status: **built and verified offline; M1 self-review below says GO for a physica
 still needs the operator's explicit authorization.** No `[EXEC]` claim is made for the capture.
 Every ROM used here is synthetic.
 
+**Update 2026-12-02 (§10): run on the 30D `[EXEC]` `[FEAT]`.** The capture ran from the card and
+a hand-held video of one pass decodes to the full window: 2,428/2,428 pages, CRC-32 `F2139226`,
+probe fingerprint match, SHA-256 `8b0ec62d…1080e`. The camera's LCD shows each glyph row twice,
+which `bootcap_decode.py` does not model; `tools/bootcap_track.py` does.
+
 ## 2. What is reused, unchanged
 
 | Item | Source | Evidence |
@@ -226,8 +231,11 @@ cases.
 
 ## 7. What remains
 
-- The physical run (§6), then RE of the full image for B-R1, B2, F4 (marker offsets) and F7
-  (flag consumer).
+- ~~The physical run (§6)~~ done (§10). Next: RE of the full image for B-R1, B2, F4 (marker
+  offsets) and F7 (flag consumer).
+- Not recorded in the run: the power-switch time during a burst, and the boot back into 1.0.6.
+- `bootcap_decode.py` still assumes 20-row glyphs; fold the doubled-glyph model (§10) into it
+  and re-run its synthetic tests with LCD-shaped frames.
 - B-R3, the per-camera parameter backup, lies outside this window. This capture does not
   provide it.
 - The FIR release gate and `release/autoload/v0.1.0-alpha/GATE.json` stay WITHHELD. Nothing here
@@ -283,3 +291,80 @@ queue read is new Canon-structure use, confirmed against Canon's code in emulati
 the camera. If it failed safe on the camera, bursts would show nothing and STEP would remain.
 Any message the MPU sent unprompted would also end a burst early; that costs only a SET,
 because NEXT keeps its position. The key log (12 actions, 12 messages) saw none.
+
+## 10. Physical run and hand-held decode (2026-12-02) `[EXEC]` `[FEAT]`
+
+**Run.** FIR `85eb1a4e…a2b2b8` (1,069,748 B, read back from the card by SHA-256) ran from the CF
+card on the 30D (1.0.6) under *MENU → Firmware update*. The operator filmed the LCD hand-held
+with a phone: `IMG_6046.mov`, 1280×720 H.264, about 55 fps, 342.3 s, 102,168,124 B, SHA-256
+`f3bd1b48c3466178c88a4e5e98b10371ce440c20b042a8bd9b7487329e738916`. One full pass ran at the
+default `MODE 5` in 19 bursts. The video and the image are kept outside git (Canon code).
+
+**What the run showed** (from the video):
+
+- The control page read `CRC F2139226 USED 0E496` in 5,254 frames: the camera computed the
+  probe's fingerprint itself.
+- Pages advanced throughout every burst, so the panel shows each flush made while the message
+  task is busy (R-61 (1), presentation).
+- Page time at `MODE 5` (`2^21` pace iterations + one load + one flush): median **0.091 s**
+  (p10 0.055 s, p90 0.109 s; 1,905 page transitions, ±1 video frame ≈ 0.018 s). This is the
+  first measurement of R-61 (4).
+- No reset or freeze was seen in 342 s. The power-switch time during a burst and the boot back
+  into 1.0.6 afterwards were not recorded for this run.
+
+**Why `bootcap_decode.py` read nothing from it** (each measured on this video):
+
+| Cause | Measurement | Handling in `tools/bootcap_track.py` |
+|---|---|---|
+| Hand-held camera | the dialog moves by tens of pixels within a second | the yellow box is found in every frame (chroma mask, robust edge-line fits); the text grid sits 1.1–1.7 box units inside it (`fit_corners` on CRC-valid chunks, std ≤ 0.6 u) |
+| Text vs box contrast | white text vs pale-yellow box: ~10 grey levels in luma, ~65 in blue | the blue channel is read |
+| **Glyph height** | the font record is 20 rows (16 inked); on the LCD the ink spans ~36 box units while line pitch (50) and column pitch (22) match the model | **each glyph row is shown twice**: templates are the font rows doubled (40 rows) with a 1 px Gaussian blur, read at scale 1.0. `bootcap_decode.py` (`GLYPH_H` 20) was validated only on frames rendered with the same 20-row assumption |
+| Blur | misreads are mostly `6`/`B`/`3`/`9` → `8` | a frame failing CRC-16 is repaired by swapping the runner-up glyph in its 4 least certain cells (singles, and pairs of runner-ups) only if exactly one candidate parses; repairs count only for pages with no direct reading. On a 10 s clip all 57 repairs of directly read pages agreed with them |
+
+Every reading still passes through `bootcap_decode.Assembler` and `finish` (layout, page range,
+offset, CRC-16, votes, completeness, overlap, camera CRC-32/USED, expected CRC, probe
+fingerprint).
+
+**Decode.**
+
+| Step | Tool | Pages |
+|---|---|---|
+| Direct CRC-16-valid readings (5,903 frames) | `bootcap_track.py` | 2,166 |
+| CRC-guided repairs, pages with no direct reading | `bootcap_track.py` | +250 |
+| Targeted re-read of the frames between the neighbouring pages (repairs over 6–8 cells, means of 2–4 frames) | `bootcap_recover.py` | +7 |
+| By-eye transcription with uncertain digits as sets; exactly one valid combination each (30 to 6,912 combinations) | `bootcap_transcribe.py`, then `bootcap_recover.py --text` | +5 (`001B 0056 018B 04B6 04CF`) |
+
+Result: 2,428/2,428 pages; image CRC-32 `F2139226`, `USED 0E496`, equal to the camera's control
+page and to `--expect-crc`; probe fingerprint match (`bootcap_decode.finish` and
+`tools/bootrom_verify.py`). Image SHA-256
+`8b0ec62dd00315d2e4050389e5e2700b884872fd77d9513c125f6e4c62b1080e` (65,536 B).
+
+Control pages carry no check digits, so 10 of 5,264 control frames were misread in the same
+digit confusions (`0E486`, `0E498`, `F2139228`, …), and `finish` requires every control reading
+to equal the image. `bootcap_recover.py` compares with the reading of ≥ 99 % of control frames
+and lists the rest; below 99 % it keeps all readings and `finish` fails.
+
+Two broad searches were rejected and are not used. Templates learned from CRC-valid cells blurred
+every digit toward `8` (45 valid frames on the clip against 204). A wide OCR-informed search for
+`04B6` (78,732 combinations) found three CRC-16-valid pages, two of them chance collisions that
+contradict the visible digits. Hence the limit in `bootcap_transcribe.py` (20,000).
+
+**Reproduce** (from the worktree, WSL; `F` = the WinGet ffmpeg links, `DEC` = 30D 1.0.6 decrypted):
+
+```
+python3 -I tools/bootcap_track.py $DEC IMG_6046.mov out/bootloader.bin --ffmpeg $F/ffmpeg.exe \
+    --ffprobe $F/ffprobe.exe --expect-crc F2139226            # 2416/2428, writes .missing
+cp out/bootloader.bin.missing out/bootloader.bin.missing.pass1
+python3 -I tools/bootcap_transcribe.py readings.txt out/transcribed.txt     # 5 x "1 valid"
+python3 -I tools/bootcap_recover.py $DEC IMG_6046.mov out/bootloader.bin \
+    --missing out/bootloader.bin.missing.pass1 --text out/transcribed.txt \
+    --ffmpeg $F/ffmpeg.exe --ffprobe $F/ffprobe.exe --expect-crc F2139226  # PASS
+python3 -I tools/bootrom_verify.py out/bootloader.bin                       # PASS
+```
+
+`readings.txt` holds the by-eye readings of the five pages (Canon data, outside git, next to the
+video).
+
+**For the next capture.** A tripod (as §6 asks) removes most of this. `bootcap_track.py` still
+needs the doubled-glyph templates; the blue channel suits this panel's colours. `MODE 5` gave
+about 5 video frames per page at 55 fps, enough for 2,166 pages read directly.

@@ -145,6 +145,11 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
 **LCD / display (Phase 7)**
 - `SetLcdBright/Pos/Con/Sdac`, `TransferNormalScreen @0xFF930B24` (+ UpsideDown/Mirror/Rotate
   variants). YUV422 LV/HD buffer pointers follow the 5Dc layout family. `[RE]`
+- Flasher update dialog as shown on the 30D LCD `[EXEC]` (bootcap run, 2026-12-02, filmed): text
+  drawn with the flasher's 20-row HCanonGothic records appears with **each glyph row shown twice**
+  (ink ~36 box units tall for 16 inked rows), while the line pitch (50) and column pitch (22) of
+  the 560×200 box are as drawn. White text on a pale-yellow box (about RGB 222,222,211 on
+  227,216,147). Measured from video; the cause (scan-out vs. draw path) is not traced.
 
 **System services (Phase 2)**
 - `RegisterEventProcedure @0xFFB1195C` (the hub all of the above hang off),

@@ -1,7 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: R-61 review of the bootloader
-video capture; power-switch latency fixed, offline)._
+_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: bootloader video capture ran on
+the 30D; the full 64 KB window decoded from a hand-held video, CRC-32 `F2139226`)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,6 +24,20 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-02, bootloader video capture on the 30D `[EXEC]` `[FEAT]`: full 64 KB window decoded, CRC-32 `F2139226`, probe fingerprint match.**
+- FIR `85eb1a4e…a2b2b8` ran from the card (copied and read back by SHA-256; the previous probe
+  FIR backed up). One pass at MODE 5 was filmed hand-held (`IMG_6046.mov`, kept outside git).
+  The camera's control page showed `CRC F2139226 USED 0E496`. Pages advanced through every
+  burst (R-61 (1) resolved), at a median 0.091 s per page.
+- `bootcap_decode.py` read nothing from the video: the LCD shows each glyph row twice, the text
+  barely differs from the box in luma, and the camera moved. New `tools/bootcap_track.py`,
+  `bootcap_recover.py` and `bootcap_transcribe.py` keep every `bootcap_decode` check and
+  decoded 2,428/2,428 pages (2,166 direct, 250 CRC-guided repairs, 7 targeted, 5 by-eye with a
+  unique CRC-16-valid reading). Image SHA-256 `8b0ec62d…1080e`, not in git (Canon code).
+  `test_bootcap_track` 13/13 with controls; decoder and verifier suites unchanged (38/38).
+- Not recorded: power-switch time during a burst, boot back into 1.0.6. Next: RE of the image
+  for B-R1, B2, F4, F7. Gates unchanged. Details: `docs/BOOTLOADER_CAPTURE_30D.md` §10.
 
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
