@@ -3335,3 +3335,36 @@ and truncated windows, matching-CRC windows with wrong sector counts or recorded
 and two differing ROM1 windows with the same fingerprint. CLI checks rejected the archived
 rescue FIR and Canon's decrypted FIR and main firmware as unsupported capture sizes. No full
 camera dump has been acquired, and the result adds no hardware claim or release gate change.
+
+## Bootloader video capture, offline (2026-12-02) `[SRC]` `[HOST]` `[EMU]`
+
+Branch `platform/bootrom-video-capture-8e3d` (from `3be0c17`, with `8b6480e`'s probe record and
+`tools/bootrom_verify.py`). `payload/text/bootcap.c` shows the whole 64 KB window
+`0xF87F0000`–`0xF87FFFFF` as 2,428 CRC-16-checked pages that run in bursts for filming, in the
+probe's container and through its `[EXEC]` text/input paths. `tools/bootcap_decode.py` rebuilds
+the image from video. Details and the full result table: `docs/BOOTLOADER_CAPTURE_30D.md` §5.
+
+| Check | Result |
+|---|---|
+| `bootcap_fir.py` | 6 synthetic ROMs: every page through Canon's real dispatcher/case 7 equals the model, the drawn frames decode byte-exact; ROM F passes `bootrom_verify`; zero ROM reads before the first key and in draws; STEP mode; **13/13 controls rejected** |
+| `bootcap_m1_review.py` | one window load (`rom8`, bounded by construction), 41/41 stores resolved, six `[EXEC]` externals only, 5/5 mutants rejected; flasher PU trace as for the probe; SL stack share 184 B (+48 B over the probe's camera path) |
+| `transition_audit.py` | hosted, 2 flasher words, `fails=-`, `RESULT: PASS` |
+| `test_bootcap_decode` 18/18, `test_bootrom_verify` 7/7 | incl. every single-digit error detected, torn/smeared frames rejected, missing pages listed, full-window OCR byte-exact, two-pass x264 video byte-exact |
+| Reproducible build | blob `bf06d118bad816cf0e66a042e849fb2b7eae4361d44c661a8a82a1eba6e12f00` from three fresh builds; FIR `e82674754a6663fae07e5d52d83051a4af4ee484f5f5f03acfb1fc62321bdb49` (1,069,648 B) twice; arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7, numpy 1.26.4, Pillow 10.2.0, ffmpeg 9.1 |
+
+All ROMs and footage are synthetic: no camera evidence. The physical run is prepared (§6 of the
+document) and not executed.
+
+### Self-review: bootloader video capture (M1 design)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** All paths are the probe's `[EXEC]` ones; LCD presentation and watchdog service during a burst are unevidenced (R-61) |
+| 2 | Address provenance | **Pass.** No new Canon address |
+| 3 | Related model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Deferred** (R-61): emulated read counts only; wall time per MODE unmeasured |
+| 5 | Reversibility | **Pass.** Read-only, write-free error path, statically bounded window read; every worst case is recovered by power switch or battery pull |
+| 6 | Regression and negative controls | **Pass.** 13 build controls, 5 binary controls, decoder negatives; reproducible hashes above |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` `[EMU]` only |
+
+M1 verdict: **GO** for the physical run once the operator authorizes it. Release gates unchanged.

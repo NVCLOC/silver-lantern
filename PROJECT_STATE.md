@@ -1,7 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (platform/normal-load-prereq-4d1a: the R-50 output channel for the
-read-only bootloader evidence, built offline as a route-A on-screen probe)._
+_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: read-only bootloader video
+capture and decoder, offline)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,6 +24,17 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-02, bootloader video capture `[SRC]` `[HOST]` `[EMU]`, offline; M1 self-review GO; physical run NOT yet authorized.**
+- `platform/bootrom-video-capture-8e3d` (from `3be0c17` + `8b6480e`'s probe record and verifier):
+  `payload/text/bootcap.c` extends the probe that ran on the 30D into a read-only full-window
+  capture. 2,428 CRC-16-checked pages of 27 bytes play in automatic bursts (QCD sets the pace,
+  STEP fallback) for filming the LCD. `tools/bootcap_decode.py` OCRs the video with the
+  flasher's own font, fits the box corners, votes across frames and passes, and writes the
+  64 KB image only when it is complete, matches the camera's on-screen CRC-32 and passes
+  `tools/bootrom_verify.py`. FIR `e8267475…1bdb49` (reproducible), 6 synthetic ROMs byte-exact
+  end to end, 13/13 + 5/5 controls, two-pass x264 video byte-exact. R-50 note added; new R-61.
+  FIR and autoload gates unchanged (WITHHELD). Details: `docs/BOOTLOADER_CAPTURE_30D.md`.
 
 **2026-12-01, bootloader fact probe `[SRC]` `[HOST]` `[EMU]`, offline; M1 review GO; physical run NOT yet authorized.**
 - M1 review of `b32e147` (same branch, `tools/bootprobe_m1_review.py`): **GO** for the §7

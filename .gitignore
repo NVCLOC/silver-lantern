@@ -48,3 +48,5 @@ arm_alpha/freestanding/build*/
 *.su
 *.map
 build/bootprobe/
+build/bootcap*/
+build/tmp/
