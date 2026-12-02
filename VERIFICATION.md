@@ -2569,8 +2569,8 @@ SL-036 (14-bit untested). SL-037 (no tracked eol rule for C sources).
 offline resources, SL-024/SL-025 acceptance, the CF-startup assessment and the release-
 readiness corrections), then one freestanding ARM runtime that links the canonical Silver
 Lantern GUI with unsupported features disabled. Offline only; no camera, card, flash, NVRAM
-or MPU access; no subagent, no deployment. The accepted alpha image and the FIR records are
-unchanged.
+or MPU access; no subagent, no deployment. The accepted alpha artifacts and the FIR records
+are unchanged; the alpha record was regenerated for the harness reconciliation.
 
 **What was built.** `arm_alpha/freestanding/` builds `sl_rt_ft.elf` with `-nostdlib`: no
 crt0, libc, libm, `rdimon`, semihosting or dynamic linking. The image is the portable

@@ -24,11 +24,11 @@ pipeline's ARM stage builds this executable.
 
 | Item | Value |
 |---|---|
-| Source commit | the clean commit recorded in `release/arm/v0.1.0-alpha/BUILD_INFO.json`; the ELF hash below is identical from `0f7207e` onward |
+| Source commit | the clean commit recorded in `release/arm/v0.1.0-alpha/BUILD_INFO.json`; records regenerated at `ec27e45` after the harness reconciliation (original record at `6728c57`) |
 | Toolchain | `arm-none-eabi-gcc` 13.2.1 20231009 (newlib `rdimon`), host `gcc` 13.3.0, `qemu-arm` 8.2.2, Python 3.12.3, WSL Ubuntu 24.04 |
 | Flags | `-march=armv5te -marm -mfloat-abi=soft -O2 -std=c99 -ffunction-sections -fdata-sections`, `--gc-sections`, `--build-id=none`, `-frandom-seed` per object, `SOURCE_DATE_EPOCH` from git |
-| `sl_alpha.elf` | `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae`, two independent builds byte-identical |
-| Image | text 194,292 B, data 2,024 B, bss 206,148 B (ceilings 196,608 / 4,096 / 360,448) |
+| `sl_alpha.elf` | `5d6a5c8e90c279a859c531bd5a7121108d83f56d1ec7372eaa57eddf5e3ef89f`, two independent builds byte-identical |
+| Image | text 195,844 B, data 2,024 B, bss 206,292 B (ceilings 196,608 / 4,096 / 360,448) |
 | Stack | worst linked frame 920 B (`draw_detail_screen`), limit 1,024 B; not a task-stack bound |
 | Artifacts | `ALPHA_CHART.JPG` `bc7a4af2…35b51ba8`, `ALPHA_30D_LCD.PPM` `ae54b828…7fae3c71` (full hashes in `SHA256SUMS`); ARM == host byte for byte |
 
@@ -56,9 +56,9 @@ longer existed. No product source and no freestanding source changed.
 | `make -C arm_alpha accept-check` | 172 checks, 0 failures, ARM == host |
 | `make -C arm_alpha accept-controls` | 12/12 rejected |
 
-The alpha ELF hash recorded in `docs/ARM_ALPHA.md` §2 is the `6728c57` build; rebuilding from
-this branch's harness source gives a different ELF hash because the harness object is part of
-the image, while the generated photographic and LCD artifacts remain the recorded hashes.
+The alpha record was regenerated from a clean tree at `ec27e45`; the ELF hash changes because
+the harness object is part of the image, while the generated photographic and LCD artifacts
+remain the recorded hashes.
 
 Reproduce from a clean checkout (WSL/Linux):
 

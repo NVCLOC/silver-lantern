@@ -1,6 +1,6 @@
 {
   "camera_image_reserve_bytes": 8192,
-  "camera_reserve_multiple": 49.13,
+  "camera_reserve_multiple": 49.34,
   "deployable_firmware": false,
   "limits": {
     "bss_bytes": 360448,
@@ -13,10 +13,10 @@
     "undefined_symbols": 0
   },
   "measured": {
-    "bss_bytes": 206148,
+    "bss_bytes": 206292,
     "data_bytes": 2024,
-    "static_total_bytes": 402464,
-    "text_bytes": 194292
+    "static_total_bytes": 404160,
+    "text_bytes": 195844
   },
   "measured_from": "bin/sl_alpha.elf (loadable sections), its symbol table and the .su stack records",
   "memory": {
@@ -25,7 +25,7 @@
       "camera_image_reserve_bytes": 8192,
       "emulated_platform_memory_bytes": 148384,
       "note": "Emulated platform memory (the SIMULATED LCD, reserve and storage bodies) is simulator state and never ships; it must not be read as a runtime requirement. Neither figure is a camera fit claim.",
-      "portable_runtime_memory_bytes": 12640
+      "portable_runtime_memory_bytes": 12740
     },
     "device_state": {
       "symbols": {
@@ -38,41 +38,41 @@
     },
     "groups": {
       "application-harness": {
-        "bss_bytes": 44140,
+        "bss_bytes": 44188,
         "data_bytes": 4,
-        "memory_bytes": 44144,
-        "text_bytes": 9737
+        "memory_bytes": 44192,
+        "text_bytes": 9741
       },
       "c-library": {
         "bss_bytes": 952,
         "data_bytes": 1720,
         "memory_bytes": 2672,
-        "text_bytes": 66193
+        "text_bytes": 66153
       },
       "emulated-platform": {
         "bss_bytes": 148384,
         "data_bytes": 0,
         "memory_bytes": 148384,
-        "text_bytes": 8100
+        "text_bytes": 8556
       },
       "portable-runtime": {
-        "bss_bytes": 12640,
+        "bss_bytes": 12740,
         "data_bytes": 0,
-        "memory_bytes": 12640,
-        "text_bytes": 93174
+        "memory_bytes": 12740,
+        "text_bytes": 94266
       }
     },
     "method": "linked ELF symbol sizes in loadable sections, charged to the group of the defining object; unattributed bytes are linker output no symbol covers",
     "schema": "silver-lantern.arm-alpha-memory-report.v1",
     "totals": {
-      "bss_bytes": 206148,
+      "bss_bytes": 206292,
       "data_bytes": 2024,
-      "text_bytes": 194292
+      "text_bytes": 195844
     },
     "unattributed": {
-      "bss_bytes": 32,
+      "bss_bytes": 28,
       "data_bytes": 300,
-      "text_bytes": 17088
+      "text_bytes": 17128
     },
     "unattributed_symbols": []
   },
