@@ -3531,3 +3531,56 @@ Findings:
 
 Release gates unchanged (WITHHELD). Risk changes: R-62 revised (severity 🟥), R-63 added; R-14,
 R-18 and R-22 updated.
+
+## CF boot configuration reassessment (2026-12-02) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Branch `research/cf-boot-config-reassess`, base `cf7a033`.
+
+**Scope.**
+- The revised requirement: the bootflag enable is acceptable in principle as the sole persistent
+  change, and SL stays RAM-resident.
+- Offline only. No camera execution; no card, flash, NVRAM, bootflag or MPU access; no persistent
+  write; no deployment. No gate was relaxed.
+- The record is `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`. The traces are in `RESEARCH.md` §4s.
+- Risks: R-62 (reassessed), R-63 (reconciled, 🟨) and R-76 (new).
+
+| Item | Evidence |
+|---|---|
+| Inputs (outside git) | The same as the previous entry: bootloader window `8b0ec62d…`, `30d00106.fir`, `30d106.dec`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3` |
+| Payload change | `payload/autoload/entry.S`: keeps c1 and c9; only the cold path's two MMIO writes; D-clean by line over the relocated image, drain, I-invalidate; `sp = 0x1900`. `payload/runtime/boot.c` under `SL_NATIVE_ENTRY` (set only by `payload/autoload/build.sh`): cleans the clone the same way and passes `ROM_START_TYPE` (`payload/runtime/rom30d.h`, `0xC0000000`) |
+| Build | `OUT=<dir> bash payload/autoload/build.sh`, arm-none-eabi-gcc 13.2.1 (13.2.rel1-2) → `sl_autoload.bin` 4,044 B, SHA-256 `ce81516a37b9c066668977d58abf4091dab7efb4fa4110b1b43ffb0f33683c2e`, footprint 5,824 B; identical in two separate builds |
+| Unchanged builds | `payload/runtime` `sl_rt.bin` `cf3c9c4d6333aa5074d1dac1ada42e1e12d00a4fec5529ea8b399433f065ed55` and `payload/startup` `sl_startup.bin` `d8d0f7c9cbcc55f0bf3371fd3f2451c559eece0469a04464a7dc73006dee0d05`, each twice, equal to `cf7a033` |
+| Tool | `tools/loader_contract_check.py` `32a6d9b5e7b9dc40c725497c122dc83c0585caed92aea4d4b619e6fb5ff5dea5` (LF). New checks: LC5 (write-back coherence rules) and LC6 (flag-set fallback). LC1 now checks stage 2's jump routine. LC4's documented set is all MATCH except `usrInit` BY DESIGN |
+| `loader_contract_check`, new image | LC1–LC6 PASS. LC4: entry, mode, start type, stack, `.data` copy, c1, TCM regions, IO before `usrInit` (2 writes, in order), memory MATCH; `usrInit` BY DESIGN (clone at `0x17EFE0`, 16 branches, 2 changed words). LC5: 135 lines cleaned, 2 I-invalidates, 11 linked lines executed, the DMA target `[0x1900, 0xEEF0)` holds no line. LC6: flag set + no card → modes (1) → `0xFF810000` with c1 `0xC005107D`; mode 1 writes only `0xC02200A0` ×2, `0xC0220084`, `0xC0220088` |
+| Controls | 15/15 rejected as declared: `entry-pu-off`, `start-type-2` and `extra-io` → LC4; `no-image-clean`, `no-icache-invalidate`, `no-drain` and `no-clone-clean` → LC5; `stack-in-data` → LC4 + LC5; `vmenable-true` and `cache-gate-removed` → LC3; `cold-path-cp15` → LC2; `bootline-zero-kept` → LC4; `stage1-pu-map` and `jump-keeps-v` → LC1; `mode1-io` → LC6. `RESULT: PASS` |
+| Negative (old image) | `cf7a033`'s `sl_autoload.bin` rebuilt (`15d6b55f…edf6`): `FAIL LC4` (start type, c1 and IO before `usrInit` DIVERGE), `FAIL LC5` (instruction fetches from uncleaned, un-invalidated lines in the clone), `RESULT: FAIL` |
+| Gates rerun, unchanged | `bootloader_check`: positive PASS, 12/12 controls. `dflags_check`: PASS, 6/6. `lifecycle_check`: PASS, 9/9. `payload/autoload/check.sh` on the new image: exit 0, self-test 14/14, gate controls 7/7, **gate: WITHHELD** (`alpha_payload_startup` UNKNOWN), `RESULT: PASS (artifact deployable: False)`. `payload/startup/check.sh`: 14 positive checks, 7/7 controls. `tools/test_fir_release.py` (with `--keys` pointing at the out-of-git key directory): exit 0, "all FIR release controls behaved as required", real release record WITHHELD |
+| Re-derived citations | A read-only scan of both images confirms the cited routines. Stage 2's `c7` operations exist only at `0x10BA54`–`0x10BAF4`. The main image's are in `0xFFB2FE60`–`0xFFB2FF60`, at `0xFFB299C0`, and at `0xFF810188`–`0xFF810190`. Stage 2's MMIO literals are `0xC0201000`, `0xC0203000` and `0xC022F000`. `0xC0203054` sits at `0xFFB63BFC` in the main image |
+| Environment | WSL Ubuntu 24.04, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7 |
+
+**Findings.**
+- R-63 is reconciled offline. The runtime enters `usrInit` in Canon's cold-path state. Only the
+  two clone words and the 8 KB reserve differ.
+- The flag-set fallback is Canon's code with no write and no CP15 change.
+- R-62's exposure is confined to the configuration transition: two erase windows to enable, none
+  if the flag is already set, none in daily use.
+- The RAM-exec repair image and the erase-free clear are designs only.
+- `release/autoload/v0.1.0-alpha/GATE.json` measures an older payload (`11b78a43…`). It is a
+  record, left unchanged. Its verdict is structural and still holds.
+- An earlier scripted `test_fir_release` run in this session failed on argument parsing and
+  proved nothing. The rerun above is the evidence.
+
+### Self-review: CF boot configuration reassessment (offline)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Code facts come from this body's bootloader and the 1.0.6 main image. ARM946E-S cache semantics and NOR program and erase behaviour are `[DOC]` and labelled |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4s; LC1/LC6 and a read-only scan re-derive each one |
+| 3 | Related-model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Pass.** No timing claim. The cost of the card check, the runtime's boot time and the R-62 window are unmeasured |
+| 5 | Reversibility | **Pass.** Nothing ran on the camera and nothing was written. The flag write, the repair image and the clear are M4 steps, ordered and not performed (`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §7) |
+| 6 | Real behaviour and controls | **Pass, scoped.** The built image and Canon's real code run in emulation. LC5 is a rule model (unicorn has no cache), and CF/FAT/DMA are stubbed, so this is `[EMU]`. Every new check has a control that trips it, and the old image fails as a negative |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-62 reassessed, R-63 reconciled (🟨, open
+until route-B `[EXEC]`), R-76 added.

@@ -53,7 +53,8 @@ stock 1.0.6 power-on
   -> bootloader reads the bootflag at 0xF8000004 (consumer not in any held image)
   -> bootable card: FAT16 partition with EOS_DEVELOP at 0x2B, BOOTDISK at 0x40
   -> AUTOEXEC.BIN loaded at 0x00800000, execution at offset 0
-  -> entry.S: Canon warm-reset state, copy image to 0x0017E000
+  -> entry.S: keep stage 1's CP15 state, the cold path's two MMIO writes,
+             copy image to 0x0017E000, D-clean + drain + I-invalidate
   -> boot.c: Canon .data copy, RAM clone of usrInit
              memPoolEnd = 0x0017E000 (8 KB reserve)
              root routine = sl_root
@@ -70,6 +71,11 @@ Canon's cold path keeps them. Canon never turns the PU on itself, so after this 
 session runs uncached, with no PU or TCM. The step also adds 18 MMIO writes, and `boot.c`
 passes start type 2 where the ROM passes `0xC0000000` (no effect on this path). Everything else
 up to `usrInit` matches. The payload is unchanged; decide R-63 before the first `[EXEC]`.
+
+*Superseded 2026-12-02 (`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §4).* The entry is reconciled.
+It keeps stage 1's c1 and c9, makes only the cold path's two MMIO writes, and cleans the image
+and the `usrInit` clone out of the D-cache before running them. It passes start type
+`0xC0000000`. The new image is `ce81516a…3c2e` (`[SRC]` `[EMU]`; LC4 MATCH, LC5, LC6).
 
 The FIR is **not** in the runtime path. In the target design it is used once as an enabler
 that writes the bootflag; after that the camera boots from the card. That enabler is not

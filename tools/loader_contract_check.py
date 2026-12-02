@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconcile the route-B runtime with the EOS 30D bootloader's native loader contract (LC1-LC4).
+"""Reconcile the route-B runtime with the EOS 30D bootloader's native loader contract (LC1-LC6).
 
 The contract is what this body's bootloader hands over (docs/BOOTLOADER_ASSESSMENT_30D.md §5.3,
 bootloader_check BL10-BL12): to the main firmware at 0xFF810000 on a stock boot, and to
@@ -8,7 +8,9 @@ payload/runtime/boot.c: it replays a ROM block, copies .data, and enters a RAM c
 usrInit. This tool runs both paths up to usrInit and compares the state each one leaves.
 
   LC1 stage-1 handoff   stage 1 leaves c1 = PU, I/D caches, ITCM and DTCM on (BL10, BL12); mode 6
-                        enters the *built* AUTOEXEC.BIN at 0x00800000 with that state
+                        enters the *built* AUTOEXEC.BIN at 0x00800000 with that state. Its jump
+                        routine 0x10BBAC copies the vectors to 0, clears c1.V, invalidates the I- and
+                        D-cache (no clean) and enters; V is set again only after a returning image
   LC2 Canon cold entry  0xFF810000 -> usrInit runs no protection-unit, cache or TCM operation, writes
                         exactly 0xC0400008 and 0xC0000010, sets sp = 0x1900, r0 = 2, and copies .data
                         with the DMA routine; the ROM block entry.S replays (0xFF81017C) has no caller,
@@ -18,12 +20,23 @@ usrInit. This tool runs both paths up to usrInit and compares the state each one
                         sysToMonitor with FALSE; cacheEnable writes c1 only while the PU is on.
                         Emulated: c1 = 0x78 at mmuLibInit leaves the PU and both caches off
   LC4 runtime vs ROM    the built image, run from LC1's entry state to its usrInit clone, against
-                        LC2's state at ROM usrInit: every item MATCH except the documented ones
+                        LC2's state at ROM usrInit: every item MATCH; usrInit BY DESIGN (R-63
+                        reconciled 2026-12-02: c1, start type and MMIO now match the ROM)
+  LC5 cache coherence   the same run under a write-back cache rule model (RAM is cacheable and
+                        bufferable, BL12): no instruction is fetched from a line written since its
+                        last clean + write-buffer drain + I-cache invalidate, no dirty line is
+                        invalidated, and the .data DMA target holds no D-cache line at the copy
+  LC6 flag-set fallback with the bootflag set and no startup card, stage 1 runs mode 1 and then
+                        jumps to 0xFF810000 (BL3): mode 1 makes no CP15 write, so the main firmware
+                        gets the flag-clear boot's c1; its MMIO writes stay in the GPIO block
+                        0xC0220000, and mode 6 adds none outside it
 
 Static scans cover direct branches, literal pools and literal-based loads and stores; a pointer
 formed any other way would be missed (stated in RESEARCH.md §4r). The emulation models CP15 as
 registers only (no protection faults, caches or TCM), stubs the .data DMA routine (it waits on a DMA
-interrupt) and maps MMIO as plain memory. Nothing here touches a camera, card, flash or NVRAM.
+interrupt) and maps MMIO as plain memory. LC5 is a rule model of the ARM946E-S c7 operations ([DOC]),
+not a cache simulator; LC6 stubs the CF and FAT routines as bootloader_check does, so their own MMIO
+is not seen. Nothing here touches a camera, card, flash or NVRAM.
 
 Usage (WSL):
     OUT=/tmp/sl_autoload bash payload/autoload/build.sh
@@ -41,7 +54,7 @@ sys.path.insert(0, TOOLS)
 
 import bootloader_check as blc  # noqa: E402
 from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE,  # noqa: E402
-                     UC_HOOK_MEM_WRITE)
+                     UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE)
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_FP, UC_ARM_REG_LR,  # noqa: E402
                                UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
                                UC_ARM_REG_SP, UC_CPU_ARM_946)
@@ -55,7 +68,7 @@ RET = 0x00F00000
 PU, DCACHE, ICACHE, VHIGH, DTCM_EN, ITCM_EN = 1, 1 << 2, 1 << 12, 1 << 13, 1 << 16, 1 << 18
 C1_RESET = 0x78                                  # bits 3-6 read as one
 HANDOFF_C1 = 0xC005107D                          # PU, D, I, DTCM, ITCM, bits 30-31; V = 0
-ENTRY_C1 = 0x78                                  # what entry.S writes
+OLD_ENTRY_C1 = 0x78                              # what entry.S wrote before the R-63 reconciliation
 
 # Canon's cold path, main firmware 1.0.6
 COLD, DMA_COPY, DMA_END, USRINIT, USRINIT_END = 0xFF810000, 0xFF8100BC, 0xFF810164, 0xFF810B6C, 0xFF810C64
@@ -84,9 +97,22 @@ C1_WRITERS = {0xFF810180: "clears", 0xFFB2D244: "operand", 0xFFB2D274: "operand"
 STAGE2 = (blc.S2_RAM, blc.S2_BSS)
 SYSMEMTOP, RESERVE = 0x180000, 0x2000
 USRINIT_CHANGES = {0xFF810C0C: (0xE1A03000, 0xE2403A02), 0xFF810C60: (0xFF810A10, "sl_root")}
-EXPECTED = {"entry": "MATCH", "mode": "MATCH", "startType": "DIVERGES", "stack": "MATCH", ".data copy": "MATCH",
-            "c1": "DIVERGES", "TCM regions": "MATCH", "IO before usrInit": "DIVERGES", "usrInit": "BY DESIGN",
+EXPECTED = {"entry": "MATCH", "mode": "MATCH", "startType": "MATCH", "stack": "MATCH", ".data copy": "MATCH",
+            "c1": "MATCH", "TCM regions": "MATCH", "IO before usrInit": "MATCH", "usrInit": "BY DESIGN",
             "memory": "MATCH"}
+
+# Stage 2's jump routine (enters a FIR or AUTOEXEC.BIN) and its cache/c1 helpers, 30D bootloader
+JUMP, JUMP_CALLER, VEC_LIT = 0x10BBAC, 0x10135C, 0x10BC04
+V_CLEAR, V_SET, I_INV, D_INV, CLEAN0, ENTER = 0x10BB78, 0x10BB90, 0x10BA4C, 0x10BA6C, 0x10BAD8, 0x10BBF8
+JUMP_CALLS = {0x10BBCC: V_CLEAR, 0x10BBD0: I_INV, 0x10BBD4: D_INV, 0x10BBD8: CLEAN0, 0x10BBE0: ENTER,
+              0x10BBE8: V_SET}
+JUMP_WORDS = {0x10BB80: 0xE3C44A02, 0x10BB84: 0xEE014F10, 0x10BB98: 0xE3844A02, 0x10BB9C: 0xEE014F10,
+              0x10BA54: 0xEE074F15, 0x10BA74: 0xEE074F16, 0x10BAE0: 0xEE074F3A, 0x10BBFC: 0xE1A0F001}
+CF_GPIO_OFF = 0x101CA8                           # mode 1 ends here: [0xC0220084] = 0, [0xC0220088] = 0x40
+GPIO_BLOCK = (0xC0220000, 0xC0221000)
+
+# LC5: RAM region 5 is cacheable and bufferable (write-back), the ITCM at [0, 0x1000) is not (BL12)
+LINE, CACHED_RAM = 32, (0x1000, 0x8000000)
 
 
 def u32(b, o):
@@ -229,10 +255,86 @@ def cp15_ops(m, lo, hi):
 
 
 # ---------------------------------------------------------------------------------------
+# LC5: write-back cache bookkeeping (ARM946E-S c7 semantics, [DOC]; Canon's bootloader uses the same
+# operations, 0x10BA4C-0x10BAE8). The loader's jump routine invalidates both caches, so it starts empty.
+class Coherence:
+    def __init__(self):
+        self.present, self.dirty, self.undrained, self.istale = set(), set(), set(), set()
+        self.violations, self.fetched, self.cleaned, self.iinv, self.dma_checked = [], set(), 0, 0, []
+
+    @staticmethod
+    def line(a):
+        return a & ~(LINE - 1)
+
+    @staticmethod
+    def cached(a):
+        return CACHED_RAM[0] <= a < CACHED_RAM[1]
+
+    def bad(self, what):
+        if len(self.violations) < 8:
+            self.violations.append(what)
+
+    def access(self, a, n, write):
+        for x in range(self.line(a), a + n, LINE):
+            if self.cached(x):
+                self.present.add(x)
+                if write:
+                    self.dirty.add(x)
+                    self.istale.add(x)
+
+    def fetch(self, a):
+        x = self.line(a)
+        if not self.cached(x):
+            return
+        self.fetched.add(x)
+        if x in self.dirty:
+            self.bad("fetch 0x%X: line written, not cleaned to memory" % a)
+        elif x in self.undrained:
+            self.bad("fetch 0x%X: line cleaned, write buffer not drained" % a)
+        if x in self.istale:
+            self.bad("fetch 0x%X: line written since the last I-cache invalidate" % a)
+
+    def c7(self, crm, op2, v):
+        x = self.line(v)
+        if (crm, op2) in ((10, 1), (14, 1)):                         # clean (and invalidate) D line
+            if x in self.dirty:
+                self.dirty.discard(x)
+                self.undrained.add(x)
+                self.cleaned += 1
+            if crm == 14:
+                self.present.discard(x)
+        elif (crm, op2) == (6, 1):                                   # invalidate D line
+            if x in self.dirty:
+                self.bad("D line 0x%X invalidated while dirty" % x)
+            self.present.discard(x)
+            self.dirty.discard(x)
+        elif (crm, op2) == (6, 0):                                   # invalidate D-cache
+            if self.dirty:
+                self.bad("D-cache invalidated with %d dirty lines" % len(self.dirty))
+            self.present.clear()
+            self.dirty.clear()
+        elif (crm, op2) == (10, 4):                                  # drain write buffer
+            self.undrained.clear()
+        elif (crm, op2) == (5, 0):                                   # invalidate I-cache
+            self.istale.clear()
+            self.iinv += 1
+        elif (crm, op2) == (5, 1):
+            self.istale.discard(x)
+        else:
+            self.bad("c7 op c%d,%d not modelled" % (crm, op2))
+
+    def dma(self, dst, n):
+        held = sorted(x for x in self.present if dst <= x + LINE - 1 and x < dst + n)
+        self.dma_checked.append((dst, n, len(held)))
+        if held:
+            self.bad("DMA target [0x%X, 0x%X) has %d D-cache lines (first 0x%X)" % (dst, dst + n, len(held), held[0]))
+
+
+# ---------------------------------------------------------------------------------------
 # Emulation: the main firmware with a register-level CP15 model
 class Machine:
-    def __init__(self, m, c1, payload=None):
-        self.m, self.ops, self.io, self.dma, self.stop = m, [], [], [], None
+    def __init__(self, m, c1, payload=None, coh=None):
+        self.m, self.ops, self.io, self.dma, self.stop, self.coh = m, [], [], [], None, coh
         self.cp = {(1, 0, 0): c1, (9, 1, 0): 0x40000006, (9, 1, 1): 0x00000006}   # stage 1's TCM regions
         self.stubs, self.stops = {DMA_COPY: self.dma_copy}, {}
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -244,10 +346,15 @@ class Machine:
             u.mem_write(blc.RAM_EXEC, bytes(payload))
         u.hook_add(UC_HOOK_CODE, self.on_code)
         u.hook_add(UC_HOOK_MEM_WRITE, self.on_io, begin=0xC0000000, end=0xC0FFFFFF)
+        if coh is not None:
+            u.hook_add(UC_HOOK_MEM_READ, lambda uc, acc, a, n, v, _: coh.access(a, n, False), begin=0, end=0xFFFFFF)
+            u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a, n, v, _: coh.access(a, n, True), begin=0, end=0xFFFFFF)
 
     def dma_copy(self, u):
         src, dst, words = (u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
         self.dma.append((src, dst, words))
+        if self.coh is not None:
+            self.coh.dma(dst, 4 * words)
         if MAIN <= src and src + 4 * words <= MAIN + len(self.m) and dst + 4 * words <= 0x1000000:
             u.mem_write(dst, bytes(self.m[src - MAIN:src - MAIN + 4 * words]))
 
@@ -255,6 +362,8 @@ class Machine:
         self.io.append((addr, value & 0xFFFFFFFF))
 
     def on_code(self, uc, addr, size, _):
+        if self.coh is not None:
+            self.coh.fetch(addr)
         if addr in self.stops:
             self.stop = self.stops[addr]
             uc.emu_stop()
@@ -276,6 +385,8 @@ class Machine:
                 v = uc.reg_read(reg) if reg is not None else 0
                 if crn in (1, 2, 3, 5, 6, 9):
                     self.cp[(crn, crm, op2)] = v
+                if crn == 7 and self.coh is not None:
+                    self.coh.c7(crm, op2, v)
                 self.ops.append((addr, "mcr", crn, crm, op2, v))
             uc.reg_write(UC_ARM_REG_PC, addr + 4)
 
@@ -366,9 +477,9 @@ def load_syms(text):
     return out
 
 
-def runtime_path(m, payload, syms, entry):
+def runtime_path(m, payload, syms, entry, coh=None):
     """The built image from the bootloader's AUTOEXEC.BIN entry state to its usrInit clone."""
-    mc = Machine(m, HANDOFF_C1, payload)
+    mc = Machine(m, HANDOFF_C1, payload, coh)
     clone = syms["usrinit_clone"]
     mc.stops.update({clone: "CLONE", syms["refuse"]: "REFUSE"})
     regs = {UC_ARM_REG_R0: entry["r0"], UC_ARM_REG_R1: entry["r1"], UC_ARM_REG_LR: entry["lr"],
@@ -408,15 +519,47 @@ def lc1_handoff(d, ctx):
                 and st["file"][:len(p)] == p)
     if entry_ok:
         ctx["entry"] = {k2: st[k2] for k2 in ("r0", "r1", "lr", "sp", "cpsr")}
-    ok = ok10 and ok12 and c1 == HANDOFF_C1 and entry_ok
+    jr = jump_routine(d)
+    ok = ok10 and ok12 and c1 == HANDOFF_C1 and entry_ok and not jr
     return ok, ("c1 at the handoff 0x%08X (PU %d, D %d, I %d, DTCM %d, ITCM %d, V %d); BL10 %s, BL12 %s; mode 6 "
-                "enters the built image (%d B) at 0x%X with r0=%d r1=0x%X lr=0x%X sp=0x%X cpsr=0x%X" % (
+                "enters the built image (%d B) at 0x%X with r0=%d r1=0x%X lr=0x%X sp=0x%X cpsr=0x%X; jump routine "
+                "0x%X (only caller 0x%X): vectors 0xFFFF0000 -> 0, V clear 0x%X, I-inv 0x%X, D-inv 0x%X (no clean), "
+                "enter; V set 0x%X only after a return" % (
                     c1, c1 & PU, bool(c1 & DCACHE), bool(c1 & ICACHE), bool(c1 & DTCM_EN), bool(c1 & ITCM_EN),
                     bool(c1 & VHIGH), "pass" if ok10 else "FAIL", "pass" if ok12 else "FAIL", len(p),
-                    blc.RAM_EXEC, st["r0"], st["r1"], st["lr"], st["sp"], st["cpsr"])
-                if ok else "c1 0x%X bl10 %s bl12 %s stop %s screens %s st %r" % (
-                    c1, det10 if not ok10 else "ok", det12 if not ok12 else "ok", stop, screens,
+                    blc.RAM_EXEC, st["r0"], st["r1"], st["lr"], st["sp"], st["cpsr"], JUMP, JUMP_CALLER,
+                    V_CLEAR, I_INV, D_INV, V_SET)
+                if ok else "c1 0x%X bl10 %s bl12 %s stop %s screens %s jump routine %s st %r" % (
+                    c1, det10 if not ok10 else "ok", det12 if not ok12 else "ok", stop, screens, jr or "ok",
                     {k2: v for k2, v in st.items() if k2 != "file"}))
+
+
+def s2_callers(d, target):
+    """Direct branches in stage-2 text to target."""
+    out = []
+    for a in range(blc.S2_RAM, blc.S2_TEXT_END, 4):
+        w = blc.word(d, a)
+        if is_branch(w) and btarget(a, w) == target:
+            out.append(a)
+    return out
+
+
+def jump_routine(d):
+    """[] if stage 2's jump routine is as traced: what any loaded image is entered with."""
+    bad = []
+    for site, fn in JUMP_CALLS.items():
+        w = blc.word(d, site)
+        if w >> 24 != 0xEB or btarget(site, w) != fn:
+            bad.append("call 0x%X" % site)
+    for a, w in JUMP_WORDS.items():
+        if blc.word(d, a) != w:
+            bad.append("word 0x%X" % a)
+    if blc.word(d, VEC_LIT) != blc.BASE or blc.word(d, JUMP + 8) != 0xE3A08000:
+        bad.append("vector copy")
+    for fn, callers in ((V_CLEAR, [0x10BBCC]), (V_SET, [0x10BBE8]), (JUMP, [JUMP_CALLER])):
+        if s2_callers(d, fn) != callers:
+            bad.append("callers of 0x%X %s" % (fn, [hex(a) for a in s2_callers(d, fn)]))
+    return bad
 
 
 def lc2_cold_entry(d, ctx):
@@ -500,10 +643,10 @@ def lc3_pu(d, ctx):
     if not all(vm):
         bad.append(("vmEnable route", vm))
     # emulated: what mmuLibInit and cacheEnable do with each c1
-    runs = {c: pu_session(m, c) for c in (ENTRY_C1, HANDOFF_C1, ENTRY_C1 | PU)}
-    e, h, p = runs[ENTRY_C1], runs[HANDOFF_C1], runs[ENTRY_C1 | PU]
+    runs = {c: pu_session(m, c) for c in (OLD_ENTRY_C1, HANDOFF_C1, OLD_ENTRY_C1 | PU)}
+    e, h, p = runs[OLD_ENTRY_C1], runs[HANDOFF_C1], runs[OLD_ENTRY_C1 | PU]
     emu_ok = (all(r["stops"] == ("RET",) * 3 and r["ret"] == (0, 0, 0) for r in runs.values())
-              and e["flag"] == 0 and not e["c1_writes"] and e["c1"] == ENTRY_C1 and e["data_on"] == 0
+              and e["flag"] == 0 and not e["c1_writes"] and e["c1"] == OLD_ENTRY_C1 and e["data_on"] == 0
               and e["shadow"] & (DCACHE | ICACHE) == DCACHE | ICACHE
               and h["flag"] == 1 and h["c1_writes"] and h["c1"] & (PU | DCACHE | ICACHE) == PU | DCACHE | ICACHE
               and p["flag"] == 1 and p["c1"] & (DCACHE | ICACHE) == DCACHE | ICACHE and p["data_on"] == 1)
@@ -560,8 +703,9 @@ def lc4_runtime(d, ctx):
     put("TCM regions", all(r["cp"].get(k) == rom["cp"].get(k) for k in ((9, 1, 0), (9, 1, 1))),
         "c9 DTCM 0x%X ITCM 0x%X / 0x%X 0x%X" % (rom["cp"][(9, 1, 0)], rom["cp"][(9, 1, 1)],
                                                 r["cp"][(9, 1, 0)], r["cp"][(9, 1, 1)]))
-    put("IO before usrInit", r["io"] == rom["io"], "ROM %d writes; runtime %d: the ROM's plus %s" % (
-        len(rom["io"]), len(r["io"]), io_summary(extra)))
+    put("IO before usrInit", r["io"] == rom["io"], "ROM %d writes; runtime %d: %s" % (
+        len(rom["io"]), len(r["io"]), "the same, in order" if r["io"] == rom["io"] else
+        "the ROM's plus %s" % io_summary(extra) if extra else "%s" % ["0x%X=0x%X" % x for x in r["io"]]))
     v["usrInit"] = "BY DESIGN" if changes == want_changes else "DIVERGES"
     why["usrInit"] = "RAM clone at 0x%X: %d branches retargeted to the same ROM targets; changes %s" % (
         r["clone_at"], retargeted, ", ".join("0x%X: 0x%08X -> 0x%08X" % (a, w, c) for a, (w, c) in
@@ -574,11 +718,89 @@ def lc4_runtime(d, ctx):
     ok = v == EXPECTED and same
     table = "; ".join("%s %s" % (k, v[k]) for k in EXPECTED)
     return ok, (table if ok else "verdicts differ from the documented set: " + ", ".join(
-        "%s %s (expected %s: %s)" % (k, v.get(k), EXPECTED[k], why.get(k)) for k in EXPECTED if v.get(k) != EXPECTED[k]))
+        "%s %s (expected %s: %s)" % (k, v.get(k), EXPECTED[k], why.get(k)) for k in EXPECTED if v.get(k) != EXPECTED[k])
+        + ("" if same else "; start-type reader analysis failed"))
+
+
+def lc5_coherence(d, ctx):
+    m, p, s = ctx["main"], ctx["payload"], ctx["syms"]
+    entry = ctx.get("entry") or {"r0": 0, "r1": blc.RAM_EXEC, "lr": blc.JUMP_RET, "sp": 0x40000F00, "cpsr": 0xD3}
+    coh = Coherence()
+    r = runtime_path(m, p, s, entry, coh)
+    linked = {x for x in coh.fetched if s["_start"] <= x < s["_bss_end"]}
+    clone = coh.line(r["clone_at"])
+    ok = (r["stop"] == "CLONE" and not coh.violations and clone in coh.fetched and linked
+          and coh.dma_checked == [(DATA_DST, DATA_LEN, 0)])
+    return ok, ("runtime path to the usrInit clone under the write-back rules: %d lines cleaned, %d I-cache "
+                "invalidates, %d linked lines executed (clone 0x%X included), .data DMA target [0x%X, 0x%X) "
+                "held no D-cache line; no violation" % (
+                    coh.cleaned, coh.iinv, len(linked), r["clone_at"], DATA_DST, DATA_DST + DATA_LEN)
+                if ok else "stop %s violations %s dma %s clone fetched %s" % (
+                    r["stop"], coh.violations, coh.dma_checked, clone in coh.fetched))
+
+
+def stage2_mode(d, mode, disk, files):
+    """Stage 2 in mode 1 or 6 (CF and FAT routines stubbed as in bootloader_check): stop, MMIO and CP15 writes."""
+    io, cp = [], []
+
+    def setup(u):
+        u.mem_write(0x1000, b"\xA5" * (0x100000 - 0x1000))
+        u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a, n, v, _: io.append((a, v & 0xFFFFFFFF)),
+                   begin=0xC0000000, end=0xC0FFFFFF)
+
+        def code(uc, a, n, _):
+            w = u32(uc.mem_read(a, 4), 0)
+            if (w >> 28) == 0xE and (w & 0x0F100F10) == 0x0E000F10:
+                cp.append((a, (w >> 16) & 15, w & 15, (w >> 5) & 7))
+        u.hook_add(UC_HOOK_CODE, code, begin=blc.S2_RAM, end=blc.S2_END)
+    log = []
+    hooks = dict(blc.text_hooks(log))
+    hooks.update(blc.file_hooks(files, log))
+    hooks.update(blc.cf_hooks(disk, log))
+
+    def ret(v):
+        return lambda uc: uc.reg_write(UC_ARM_REG_R0, v)
+    hooks.update({blc.FAT_INIT: ret(0), blc.CF_POWER: ret(0), blc.SCREEN: ret(0),
+                  blc.FLAG_WRITE: lambda uc: "FLAG_WRITE", blc.CF_WRITE: lambda uc: "CF_WRITE",
+                  blc.S2_MENU: lambda uc: "MENU", blc.RAM_EXEC: lambda uc: "JUMP"})
+    hooks.update({a: (lambda uc: "FLASH") for a in blc.FLASH_PRIMS})
+    u, stop = blc.call(d, blc.S2_RAM, (mode,), hooks, setup)
+    return stop, u.reg_read(UC_ARM_REG_R0), io, cp
+
+
+def lc6_fallback(d, ctx):
+    marked = blc.sector_disk({0: blc.mbr([(0, 6, 63)]), 63: blc.vbr(blc.FAT16_MARKS)})
+    plain = blc.sector_disk({0: blc.mbr([(0, 6, 63)]), 63: blc.vbr(())})
+    bad = []
+    flagged = {k: blc.stage1(d, 0, 0, 0, blc.ON, blc.ON, disk) for k, disk in (("no card", 1), ("startup disk", 0))}
+    clear = blc.stage1(d, 0, 0, 0, 0, blc.ON, 1)
+    if flagged["no card"] != ((1,), "MAIN") or flagged["startup disk"] != ((1, 6), "MENU") or clear != ((), "MAIN"):
+        bad.append(("stage 1", flagged, clear))
+    runs = {"mode 1, unmarked card": stage2_mode(d, 1, plain, {}), "mode 1, marked card": stage2_mode(d, 1, marked, {}),
+            "mode 6, AUTOEXEC.BIN": stage2_mode(d, 6, marked, {"AUTOEXEC.BIN": ctx["payload"]})}
+    io = {k: {a for a, _ in r[2]} for k, r in runs.items()}
+    for k, (stop, r0, w, cp) in runs.items():
+        if k.startswith("mode 1") and (stop != "RET" or cp):
+            bad.append((k, stop, cp))
+        if any(not GPIO_BLOCK[0] <= a < GPIO_BLOCK[1] for a in io[k]):
+            bad.append((k, "MMIO outside the GPIO block", sorted(hex(a) for a in io[k])))
+    if not io["mode 6, AUTOEXEC.BIN"] <= io["mode 1, unmarked card"]:
+        bad.append(("mode 6 adds MMIO", sorted(hex(a) for a in io["mode 6, AUTOEXEC.BIN"])))
+    if s2_callers(d, CF_GPIO_OFF)[:1] != [0x100050]:
+        bad.append(("mode 1 exit", [hex(a) for a in s2_callers(d, CF_GPIO_OFF)]))
+    one = runs["mode 1, unmarked card"][2]
+    return not bad, ("bootflag set: no card -> modes (1,) -> 0xFF810000, startup disk -> (1, 6); flag clear -> "
+                     "0xFF810000 directly. Mode 1 makes no CP15 write (c1 at the main-firmware jump = 0x%08X, as on "
+                     "a flag-clear boot) and writes only %s (the last two via 0x%X); mode 6 writes only %s before "
+                     "the jump (CF/FAT routines stubbed)" % (
+                         HANDOFF_C1, ", ".join("[0x%X]=0x%X" % x for x in one), CF_GPIO_OFF,
+                         ", ".join(sorted("0x%X" % a for a in io["mode 6, AUTOEXEC.BIN"])))
+                     if not bad else "%r" % (bad[0],))
 
 
 CHECKS = (("LC1 stage-1 handoff", lc1_handoff), ("LC2 Canon cold entry", lc2_cold_entry),
-          ("LC3 PU never set up", lc3_pu), ("LC4 runtime vs ROM", lc4_runtime))
+          ("LC3 PU never set up", lc3_pu), ("LC4 runtime vs ROM", lc4_runtime),
+          ("LC5 cache coherence", lc5_coherence), ("LC6 flag-set fallback", lc6_fallback))
 
 
 def run_all(d, ctx):
@@ -598,11 +820,60 @@ def put_word(buf, off, w):
     buf[off:off + 4] = struct.pack("<I", w)
 
 
-def c_entry_keeps_c1(d, ctx):
-    p = bytearray(ctx["payload"])
-    o = bytes(p).find(struct.pack("<I", 0xEE011F10))          # entry.S: mcr p15, 0, r1, c1, c0, 0
-    put_word(p, o, NOP)
-    return d, dict(ctx, payload=bytes(p))
+def payload_patch(ctx, lo_sym, span, mask, want, new, nth=0):
+    """Replace the nth word w with (w & mask) == want in [lo_sym, lo_sym + span) of the payload by new
+    (a function of w). Raises if absent, so a control can never pass by finding nothing."""
+    p, s = bytearray(ctx["payload"]), ctx["syms"]
+    lo = s[lo_sym] - s["_start"]
+    hits = [o for o in range(lo, min(lo + span, len(p)) - 3, 4) if u32(p, o) & mask == want]
+    put_word(p, hits[nth], new(u32(p, hits[nth])))
+    return dict(ctx, payload=bytes(p))
+
+
+def c_entry_pu_off(d, ctx):                                   # msr cpsr_c -> mcr p15,0,r0,c1,c0,0 (r0 = 0)
+    return d, payload_patch(ctx, "sl_entry", 4, 0xFFFFFFFF, 0xE321F0D3, lambda w: 0xEE010F10)
+
+
+def c_start_type_2(d, ctx):                                   # sl_boot_c: mov r0, #0xC0000000 -> #2
+    return d, payload_patch(ctx, "sl_boot_c", 0x200, 0xFFFFFFFF, 0xE3A00103, lambda w: 0xE3A00002)
+
+
+def c_extra_io(d, ctx):                                       # [0xC0000010] -> [0xC0000014]
+    return d, payload_patch(ctx, "sl_entry", 0x40, 0xFFFFFFFF, 0xE5801010, lambda w: 0xE5801014)
+
+
+def c_no_image_clean(d, ctx):                                 # entry: drop the D-line clean
+    return d, payload_patch(ctx, "sl_entry", 0xB0, 0xFFFF0FFF, 0xEE070F3A, lambda w: NOP)
+
+
+def c_no_icache_inv(d, ctx):                                  # entry: drop the I-cache invalidate
+    return d, payload_patch(ctx, "sl_entry", 0xB0, 0xFFFF0FFF, 0xEE070F15, lambda w: NOP)
+
+
+def c_no_drain(d, ctx):                                       # entry: drop the write-buffer drain
+    return d, payload_patch(ctx, "sl_entry", 0xB0, 0xFFFF0FFF, 0xEE070F9A, lambda w: NOP)
+
+
+def c_no_clone_clean(d, ctx):                                 # sl_boot_c: drop the clone's D-line clean
+    return d, payload_patch(ctx, "sl_boot_c", 0x200, 0xFFFF0FFF, 0xEE070F3A, lambda w: NOP)
+
+
+def c_stack_in_data(d, ctx):                                  # entry: sp = 0x1A00, inside the .data DMA target
+    return d, payload_patch(ctx, "sl_entry", 0xB0, 0xFFFFFFFF, 0xE3A0DC19, lambda w: 0xE3A0DC1A)
+
+
+def c_jump_keeps_v(d, ctx):                                   # jump routine sets V instead of clearing it
+    buf = bytearray(d)
+    blc.patch(buf, 0x10BBCC, blc.enc_bl(0x10BBCC, V_SET))
+    return buf, ctx
+
+
+def c_mode1_io(d, ctx):                                       # mode 1's GPIO writes land in 0xC0200000
+    buf = bytearray(d)
+    if blc.word(buf, CF_GPIO_OFF) != 0xE3A00822:              # mov r0, #0x220000
+        raise ValueError("0x%X is not mov r0, #0x220000" % CF_GPIO_OFF)
+    blc.patch(buf, CF_GPIO_OFF, 0xE3A00602)                   # mov r0, #0x200000
+    return buf, ctx
 
 
 def c_vmenable_true(d, ctx):
@@ -636,12 +907,21 @@ def c_stage1_no_pu(d, ctx):
 
 
 # Each control must trip exactly its declared set.
-CONTROLS = (("entry-keeps-c1", c_entry_keeps_c1, {"LC4 runtime vs ROM"}),
+CONTROLS = (("entry-pu-off", c_entry_pu_off, {"LC4 runtime vs ROM"}),
+            ("start-type-2", c_start_type_2, {"LC4 runtime vs ROM"}),
+            ("extra-io", c_extra_io, {"LC4 runtime vs ROM"}),
+            ("no-image-clean", c_no_image_clean, {"LC5 cache coherence"}),
+            ("no-icache-invalidate", c_no_icache_inv, {"LC5 cache coherence"}),
+            ("no-drain", c_no_drain, {"LC5 cache coherence"}),
+            ("no-clone-clean", c_no_clone_clean, {"LC5 cache coherence"}),
+            ("stack-in-data", c_stack_in_data, {"LC4 runtime vs ROM", "LC5 cache coherence"}),
             ("vmenable-true", c_vmenable_true, {"LC3 PU never set up"}),
             ("cold-path-cp15", c_cold_path_cp15, {"LC2 Canon cold entry"}),
             ("cache-gate-removed", c_cache_gate, {"LC3 PU never set up"}),
             ("bootline-zero-kept", c_bootline_zero, {"LC4 runtime vs ROM"}),
-            ("stage1-pu-map", c_stage1_no_pu, {"LC1 stage-1 handoff"}))
+            ("stage1-pu-map", c_stage1_no_pu, {"LC1 stage-1 handoff"}),
+            ("jump-keeps-v", c_jump_keeps_v, {"LC1 stage-1 handoff"}),
+            ("mode1-io", c_mode1_io, {"LC6 flag-set fallback"}))
 
 
 def main():

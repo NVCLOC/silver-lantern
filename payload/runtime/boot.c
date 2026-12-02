@@ -1,6 +1,6 @@
 /* boot.c — restart Canon's firmware with the Silver Lantern task attached.
  *
- * No ROM is patched and no cache tricks are used. We replay the 30D's own boot:
+ * No ROM is patched. We replay the 30D's own boot:
  *   cold-boot .data copy (ROM routine) -> a RAM clone of usrInit with exactly two
  *   changes: (1) kernelInit's memPoolEnd = sysMemTop() - 8 KB, which reserves our
  *   image's RAM [0x17E000,0x180000) so VxWorks never allocates it; (2) kernelInit's
@@ -8,6 +8,9 @@
  *   returns (Canon app started), creates our task.
  * Every ROM word we rely on is checked first; on any mismatch we never start the
  * firmware and just signal on the CF lamp (still volatile: power-cycle = stock).
+ * SL_NATIVE_ENTRY (route B, payload/autoload) runs with the loader's caches on: the clone is
+ * cleaned to memory before it is executed and usrInit gets the ROM's start type (R-63).
+ * Without it (the historical payload/runtime and payload/startup builds) nothing changes.
  * GPLv2. Part of Silver Lantern. */
 #include "rom30d.h"
 
@@ -86,7 +89,17 @@ void __attribute__((noreturn)) sl_boot_c(void) {
     usrinit_clone[(USRINIT_MOVR3R0_AT - ROM_USRINIT) / 4] = USRINIT_SUBR3_RESV;
     usrinit_clone[(USRINIT_ROOTLIT_AT - ROM_USRINIT) / 4] = (uint32_t)sl_root;
 
+#ifdef SL_NATIVE_ENTRY
+    /* Route B keeps the loader's write-back caches (payload/autoload/entry.S, R-63): the clone
+     * was written through the D-cache, so clean its lines to memory, drain the write buffer and
+     * invalidate the I-cache before running it (ARM946E-S c7, as the 30D bootloader does). */
+    for (i = dst & ~31u; i < dst + sizeof usrinit_clone; i += 32)
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(i) : "memory");
+    __asm__ volatile("mcr p15, 0, %0, c7, c10, 4\n\tmcr p15, 0, %0, c7, c5, 0" : : "r"(0) : "memory");
+    ((void (*)(uint32_t))dst)(ROM_START_TYPE);       /* what the ROM passes at 0xFF81008C */
+#else
     /* caches are off (warm-reset block), so the clone is executable as written */
-    ((void (*)(int))dst)(2);                         /* bootType 2, as ROM 0xFF810000 */
+    ((void (*)(int))dst)(2);                         /* historical value; the ROM passes ROM_START_TYPE */
+#endif
     refuse();                                        /* unreachable */
 }

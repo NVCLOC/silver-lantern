@@ -11,6 +11,8 @@
 #define ROM_DATA_DST        0x00001900u /* .data in RAM                                */
 #define ROM_DATA_LEN        0x0000D5F0u /* bytes                                       */
 #define ROM_USRINIT         0xFF810B6Cu /* usrInit(bootType)                           */
+#define ROM_START_TYPE      0xC0000000u /* r0 at usrInit on the cold path: the IO base set
+                                           at 0xFF810054/60 overwrites the 2 (LC2)      */
 #define ROM_USRINIT_END     0xFF810C64u /* end of usrInit incl. literal pool           */
 #define ROM_USRROOT         0xFF810A10u /* usrRoot(memPoolStart, memPoolSize); returns */
 #define ROM_SYSMEMTOP       0x00180000u /* sysMemTop() result (.data 0x1994 = 0)       */

@@ -307,6 +307,11 @@ Matching the stock state at `usrInit` means:
 That is a payload change, a new build hash and a new M1 review. It is logged as R-63 and not made
 here. The payload, its hash `15d6b55f…edf6` and every gate are unchanged.
 
+*Done 2026-12-02 (`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §4).* Items 1–5 are implemented, with
+start type `0xC0000000`. The new image is `ce81516a…3c2e`. `loader_contract_check` LC4 now expects
+MATCH everywhere except `usrInit`, and the new LC5/LC6 checks pass, with 15/15 controls. The M1
+review is still open.
+
 ## 7. Recommended order (none of it authorized here)
 
 1. **D-FLAGS-0** (zero writes; M1 review first). It decides whether the route-B trigger is armed.
@@ -315,7 +320,9 @@ here. The payload, its hash `15d6b55f…edf6` and every gate are unchanged.
 3. If not armed: D-FLAGS with the revised criteria (§5), as an explicit R-62-accepting decision,
    or go straight to the M4 enabler with its own recovery plan. Both cross the same window.
 4. Before any route-B `[EXEC]`: decide R-63. Either reconcile the entry state (§6.4) or measure
-   the uncached session and accept it.
+   the uncached session and accept it. *2026-12-02:* reconciled offline. The full ordered
+   prerequisites, including the repair image before any enabler, are in
+   `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §7.
 
 ## 8. Reproduce (WSL) and results
 

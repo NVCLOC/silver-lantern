@@ -1,10 +1,12 @@
 #!/bin/bash
 # Build the Silver Lantern autoload image (route B: AUTOEXEC.BIN at normal power-on).
 #
-# The image is linked in the 8 KB reserve at 0x0017E000 and is loaded by the bootloader at
-# the sibling AUTOEXEC base (0x00800000); entry.S relocates it with memmove semantics, so
-# the load base is not baked in. The task body is the real coexistence policy
-# (../../runtime/sl_coexist.c), exactly as in payload/startup.
+# The image is linked in the 8 KB reserve at 0x0017E000 and is loaded by the 30D bootloader's
+# mode 6 at 0x00800000 (BL11); entry.S relocates it with memmove semantics, so the load base
+# is not baked in. SL_NATIVE_ENTRY selects boot.c's reconciled path: the loader's PU and
+# write-back caches are kept, the usrInit clone is cleaned to memory before it runs, and the
+# ROM's start type is passed (R-63, tools/loader_contract_check.py LC4/LC5). The task body is
+# the real coexistence policy (../../runtime/sl_coexist.c), exactly as in payload/startup.
 #
 # Env: OUT (default /tmp/sl_autoload), CROSS (default arm-none-eabi-).
 set -e
@@ -13,7 +15,7 @@ CROSS=${CROSS:-arm-none-eabi-}
 OUT=${OUT:-/tmp/sl_autoload}; mkdir -p "$OUT"
 CFLAGS="-march=armv5te -marm -mfloat-abi=soft -std=c99 -Os -ffreestanding -nostdlib \
 -Wall -Wextra -fno-builtin -fno-stack-protector -fno-common \
--DSL_TASK_PRIO=30 -DSL_TASK_STACK=0x1000"
+-DSL_TASK_PRIO=30 -DSL_TASK_STACK=0x1000 -DSL_NATIVE_ENTRY"
 INC="-I../runtime -I../../runtime -I../../gui -I../../engine/src -I../text"
 
 ${CROSS}gcc $CFLAGS $INC -c entry.S                 -o "$OUT/entry.o"

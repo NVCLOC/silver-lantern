@@ -65,7 +65,10 @@ vocabulary, Canon code executed in emulation is `PREDICTED`.
    The steps after it are M4 decisions, and the normal-context services remain open (§7.3).
    *Reviewed 2026-12-02:* D-FLAGS writes through Canon's launch rewrite. The zero-write check
    **D-FLAGS-0** comes first, and the runtime's entry state diverges from Canon's cold path
-   (R-63). See `docs/DFLAGS_REVIEW_30D.md`.
+   (R-63). See `docs/DFLAGS_REVIEW_30D.md`. *Reassessed 2026-12-02 (bootflag enable acceptable
+   in principle):* R-63 is reconciled offline. Route B is the normal-operation architecture. Its
+   only persistent change is the flag, and R-62 is confined to enabling it. See
+   `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`.
 
 ## 2. Identity and layout `[RE]`
 
@@ -357,7 +360,10 @@ write is made.
 
 *Reviewed 2026-12-02:* the order is now D-FLAGS-0 (zero writes), and then, depending on its
 result, a write-free `AUTOEXEC.BIN` readout or D-FLAGS/M4 (`docs/DFLAGS_REVIEW_30D.md` §7). R-63
-(the runtime's entry state) must be decided before the first route-B `[EXEC]`.
+(the runtime's entry state) must be decided before the first route-B `[EXEC]`. *2026-12-02:*
+R-63 is reconciled offline. The ordered prerequisites, which put the repair image before any
+enabler and a passthrough image before the runtime, are in
+`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §7.
 
 1. **M4, the enabler.** Only if AC8 shows the flag clear: a route-A FIR that calls the flasher's
    own block RMW `0x8022A8` on `0xF8000004`. That is the code Canon runs twice per update. Its
@@ -383,7 +389,7 @@ result, a write-free `AUTOEXEC.BIN` readout or D-FLAGS/M4 (`docs/DFLAGS_REVIEW_3
 | Raw binary at `0x00800000`, entry at offset 0, no header or checksum | `[SIBLING]` | **confirmed** `[RE]` `[EMU]` (BL5, BL11). The image also tolerates `0x30`/`0x40` entries, which are not needed |
 | FAT16 `EOS_DEVELOP` at `0x2B`, `BOOTDISK` at `0x40` | `[SIBLING]` | **confirmed** for FAT12/16 (BL4, on the project's own card image). FAT32 uses `0x47`/`0x5C`; `autoload_card.py` builds FAT16 only |
 | Flag consumer `0xF8000004`, enabled = `0xFFFFFFFF` | consumer unknown | **confirmed** (BL3, BL9) |
-| Entry state "Canon warm reset" | assumed | the entry needs only a privileged mode. It receives SVC, IRQ/FIQ off, PU and caches on (just invalidated), TCMs on (§5.3). `entry.S` first writes `c1 = 0x78` and replays Canon's warm-reset block, which is safe because the image was written uncached and both caches were invalidated before the jump. *Reconciled 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §6, `tools/loader_contract_check.py`):* safe for the image's own start, but it **diverges** from Canon's cold path. Canon never sets up the PU itself, so its OS then runs with the PU, both caches and both TCMs off for the session. The runtime also adds 18 MMIO writes and passes start type 2, where the ROM passes `0xC0000000` (no effect on route B). See R-63 |
+| Entry state "Canon warm reset" | assumed | the entry needs only a privileged mode. It receives SVC, IRQ/FIQ off, PU and caches on (just invalidated), TCMs on (§5.3). `entry.S` first writes `c1 = 0x78` and replays Canon's warm-reset block, which is safe because the image was written uncached and both caches were invalidated before the jump. *Reconciled 2026-12-02 (`docs/DFLAGS_REVIEW_30D.md` §6, `tools/loader_contract_check.py`):* safe for the image's own start, but it **diverges** from Canon's cold path. Canon never sets up the PU itself, so its OS then runs with the PU, both caches and both TCMs off for the session. The runtime also adds 18 MMIO writes and passes start type 2, where the ROM passes `0xC0000000` (no effect on route B). See R-63. *Reconciled 2026-12-02 (`ce81516a…`, `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §4):* the entry keeps c1, makes only the cold path's two writes, cleans and invalidates over the copies, and passes `0xC0000000` (LC4 MATCH, LC5 `[EMU]`) |
 | RAM before the jump | unknown | `0x1000`–`0xFFFFF` zeroed; stage 2 at `0x100000`–`0x141BB0`; the image's link range `[0x17E000, 0x180000)` and its load at `0x800000` overlap neither |
 | Card-removal fallback | `[SIBLING]` | Canon code `[EMU]` (BL3) |
 

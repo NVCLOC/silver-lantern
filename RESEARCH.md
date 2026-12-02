@@ -719,15 +719,82 @@ behaviour.
   `0x40000BF0` at `0xFF8DBD9C`, `0x40000B00` at `0xFF8DBDC0`, `0x40000F0F` at `0xFF8EF94C` and
   `0x400000E0` at `0xFF90A1F4`). Their users were not traced.
 
+## 4s. CF boot configuration reassessment: reconciled entry, fallback, R-62 exposure `[RE]` `[EMU]` (2026-12-02)
+
+Branch `research/cf-boot-config-reassess`, from `cf7a033`. Full write-up in
+`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`. Everything here is offline.
+
+**Stage 2's jump routine.** `0x10BBAC`, whose only caller is `0x10135C`. LC1 checks every
+call and word.
+- It copies 16 vector words from `[0x10BC04]` = `0xFFFF0000` to address 0.
+- It then calls:
+  - `0x10BB78`: clear V (`c1 &= ~0x2000`);
+  - `0x10BA4C`: invalidate the I-cache (`c7, c5, 0`);
+  - `0x10BA6C`: invalidate the D-cache with no clean (`c7, c6, 0`);
+  - `0x10BAD8`: `c7, c10, 1` on address 0.
+- It enters through `0x10BBF8` (`mov pc, r1`).
+- On a return, `0x10BBE8` calls `0x10BB90`, which sets V. Nothing else calls it.
+
+**Stage 2's cache library.** `c7` operations exist only here.
+
+| Routine | Operation |
+|---|---|
+| `0x10BA60` | I line invalidate (`c7, c5, 1`) |
+| `0x10BA80` | D line invalidate (`c7, c6, 1`) |
+| `0x10BA8C` | D line clean (`c7, c10, 1`) |
+| `0x10BA98` | clean and invalidate by index (`c7, c14, 2`): segment in bits 31:30, index `0`–`0xFE0` in steps of `0x20` |
+| `0x10BACC` | line clean and invalidate (`c7, c14, 1`) |
+| `0x10BAEC` | WFI (`c7, c0, 4`) |
+
+Each address form does `bic #0x1F`, so lines are 32 bytes.
+
+**The main image's c7 operations.** A scan over every `mcr p15, 0, Rd, c7, …`:
+- the library at `0xFFB2FE60`–`0xFFB2FF60`, with line clean `0xFFB2FE90`, drain `0xFFB2FE78`,
+  and I-invalidate `0xFFB2FEE0`/`0xFFB2FF60`;
+- `0xFFB299C0`;
+- the unreferenced block's drain, I- and D-invalidate at `0xFF810188`–`0xFF810190`.
+
+**Mode 1's end.** `0x101CA8` forms `0xC0220000` arithmetically and writes `[+0x84] = 0` and
+`[+0x88] = 0x40`. Its callers are `0x100050`, `0x100224`, `0x100260` and `0x101098`.
+
+**Stage 2's MMIO literals.**
+- In `0xC020xxxx`/`0xC022xxxx`:
+  - `0xC0201000` at `0x103C10`: the IRQ dispatcher `0x103BC8` reads the IRQ number there.
+  - `0xC0203000` and `0xC022F000` at `0x107474`–`0x107478`: the CF driver's pool. `0x1073E4`
+    writes `[0xC0203054] = 4`.
+- The main image holds `0xC0203054` at `0xFFB63BFC`.
+- Emulated modes 1 and 6, with CF and FAT stubbed, write only `0xC02200A0` (lamp `0x46`/`0x44`),
+  `0xC0220084` and `0xC0220088` (LC6).
+
+**Flash primitives that stay resident while an `AUTOEXEC.BIN` runs.**
+- `0x1017CC` unlock-bypass on: `0xF8000AAA = 0xAA`, `0xF8000554 = 0x55`, `0xF8000AAA = 0x20`.
+- `0x1017BC` bypass program: `[r0] = 0xA0`, then `[r0] = r1`, then the poll at `0x10162C`.
+- `0x1017F4` bypass reset: `0x90`, `0`.
+- Their use by an erase-free flag clear is a design only. The calling context, timing and the
+  poll's exit are not traced.
+
+**The reconciled runtime at its `usrInit` clone (LC4).**
+- `c1 = 0xC005107D`, c9 `0x40000006`/`6`.
+- MMIO: the ROM's two writes, in order. `r0 = 0xC0000000`, `sp = 0x18F8`.
+- The clone is at `0x17EFE0`: 16 branches retargeted, with changes at `0xFF810C0C` and
+  `0xFF810C60`.
+- LC5: 135 lines cleaned, 2 I-invalidates, and the DMA target `[0x1900, 0xEEF0)` free of lines.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02
   (§4r):* the zero-write D-FLAGS-0 comes first. D-FLAGS crosses R-62.
-- The runtime's entry state (R-63). Do Canon's DTCM-window literals address the DTCM? What do
+- ~~The runtime's entry state (R-63). Do Canon's DTCM-window literals address the DTCM? What do
   `0xC0400004` bit 1 and the `0xC0200000` masks do? And how much does an uncached session cost
-  against a stock boot?
+  against a stock boot?~~ The entry was reconciled offline (§4s), so the DTCM question and the
+  uncached cost no longer apply. Still open:
+  - the meaning of the dropped `0xC0400004` bit 1 and the `0xC0200000` masks;
+  - the CF interface state that stage 2 leaves;
+  - boot time with the flag set, with and without a card (R-76).
+- The erase-free flag clear (R-62, R-76): trace the calling context of the bypass primitives,
+  and the exit and timeout of the poll at `0x10162C`.
 - The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):
   the bootloader sends nothing to the MPU, so this needs MPU-side evidence.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style

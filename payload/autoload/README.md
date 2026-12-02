@@ -6,6 +6,14 @@ normal-boot candidate the project has: the bootloader loads `AUTOEXEC.BIN`, the 
 relocates itself, replays Canon's cold start, and creates the Silver Lantern task alongside
 Canon's shooting tasks.
 
+The entry is reconciled with Canon's cold path (R-63, `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`
+§4). It keeps the bootloader's CP15 state (PU, write-back caches, TCMs) and makes only the cold
+path's two MMIO writes. It cleans the relocated image and the `usrInit` clone by D-cache line,
+drains the write buffer and invalidates the I-cache before running them, and passes start type
+`0xC0000000`. `boot.c` takes this path only under `-DSL_NATIVE_ENTRY`, which `build.sh` passes,
+so `payload/runtime` and `payload/startup` build as before.
+`tools/loader_contract_check.py` LC4–LC6 checks it.
+
 ## What it is
 
 1. `entry.S` is linked at `0x0017E000` (the 8 KB reserve at the top of the VxWorks pool) but
@@ -13,7 +21,7 @@ Canon's shooting tasks.
    harmless entry points (`0x00`, `0x30`, `0x40`) and copies itself with memmove semantics,
    so the load base is not baked in.
 2. `../runtime/boot.c` copies Canon's `.data`, clones `usrInit` with exactly two changes
-   (`memPoolEnd = 0x0017E000`, root routine = `sl_root`) and calls `kernelInit`.
+   (`memPoolEnd = 0x0017E000`, root routine = `sl_root`) and calls it with `0xC0000000`.
 3. `sl_root` calls Canon's `usrRoot` unchanged, then creates `SilverLantern` at priority 30
    with a 4 KB stack.
 4. `../startup/task.c` runs the real coexistence policy (`../../runtime/sl_coexist.c`). Its

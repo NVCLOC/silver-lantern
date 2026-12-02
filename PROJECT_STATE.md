@@ -25,6 +25,31 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-02, CF boot configuration reassessed under the revised requirement; R-63 reconciled (offline `[SRC]` `[RE]` `[EMU]`).**
+- Revised requirement: enabling Canon's native CF boot configuration (bootflag `-1`) is
+  acceptable in principle as the sole intentional persistent change. SL stays RAM-resident.
+  Main-firmware replacement, bootloader modification and calibration changes stay prohibited.
+  Nothing was written or deployed. See `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`.
+- Route B is the normal-operation architecture. Daily operation writes no flash (BL7, DF5).
+  Removing the card gives a stock boot: mode 1 changes no CP15 state and makes only GPIO writes
+  (new LC6).
+- R-63 is reconciled. The autoload entry keeps stage 1's c1 and c9 and makes only the cold
+  path's two MMIO writes. It cleans the image and the `usrInit` clone by D-cache line, drains,
+  invalidates the I-cache, and passes `0xC0000000`.
+  - New image `ce81516a…3c2e`, 4,044 B, reproducible. LC4 is all MATCH except `usrInit`; new
+    LC5 cache-coherence rules pass; 15/15 controls. The `cf7a033` image fails LC4/LC5.
+  - Runtime and startup builds are unchanged.
+- R-62 is reassessed. It is confined to the configuration transition: two erase windows to
+  enable, none if D-FLAGS-0 finds the flag set, none in daily use. There is an erase-free design
+  for clearing. New R-76 covers the configuration's own residuals.
+- Prerequisites, in order:
+  1. M1 review of `ce81516a…`.
+  2. D-FLAGS-0.
+  3. The repair image built and `[EMU]`-verified before any enabler (M4).
+  4. A passthrough route-B `[EXEC]`, then the runtime.
+- Gates rerun and unchanged: the autoload gate and the FIR release gate stay WITHHELD.
+
+Previous:
 **2026-12-02, D-FLAGS and R-62 reviewed; route-B runtime reconciled with the loader contract (offline `[RE]` `[EMU]`).**
 - R-62 is confirmed, and its severity is raised to 🟥. A power loss during the launch's erase
   can leave the RAM-exec flag set. Every later power-on then jumps to RAM ahead of update mode,
@@ -580,8 +605,14 @@ exposure, and low-light remain the primary objectives.
 - [ ] D-FLAGS-0: a marked card without `AUTOEXEC.BIN` at power-on. It writes nothing to flash or
       card (`[EMU]` DF5) and decides whether the bootflag is already `-1`. Design only; needs its
       M1 review. Comes before D-FLAGS.
-- [ ] R-63: decide the runtime's entry state before the first route-B `[EXEC]`. Either reconcile
-      it with Canon's cold path, or measure the uncached session.
+- [x] R-63: decide the runtime's entry state before the first route-B `[EXEC]`. Either reconcile
+      it with Canon's cold path, or measure the uncached session. *Reconciled 2026-12-02
+      (`ce81516a…`, `[SRC]` `[EMU]`, `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §4).* The M1
+      review and route-B `[EXEC]` are still needed.
+- [ ] Repair image for the RAM-exec tear: a card-boot `AUTOEXEC.BIN` that calls `FLAG_WRITE(0)`.
+      Build it and emulate every tear class before any enabler (R-62).
+- [ ] Erase-free bootflag clear (program-only, through stage 2's bypass primitives): design in
+      `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §5.2; not built (R-76).
 - [x] Normal-context display adapter for the canonical GUI (`runtime/sl_gui_d30.c`) — host and
       ARM build only, no camera caller (2026-12-01); input/storage adapters and a measured
       RAM/code budget remain; the updater adapter (`runtime/sl_30d.c`) does not fit normal
