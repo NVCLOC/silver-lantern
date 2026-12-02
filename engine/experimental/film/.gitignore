@@ -1,0 +1,5 @@
+test_fx
+test_fx_asan
+slfx
+bench_fx
+*.o
