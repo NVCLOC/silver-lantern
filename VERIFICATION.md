@@ -3638,3 +3638,37 @@ Branch `review/native-startup-stock-env-6a2f`, base `f7e872d`.
 | 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
 
 Release gates unchanged (WITHHELD). Risk changes: R-14 and R-63 annotated, R-77 and R-78 added.
+
+## 2026-12-02 R-78 normal-operation read-only panel [SRC][RE][EMU]
+
+The EOS 30D 1.0.6 command observer, native owned window, capture guard and
+storage-free shutdown policy are implemented in the offline fixture based on
+`4c8408f`. Canon's post-MPU command routing remains in control. The panel
+requires the shooting screen and an already-on stock LCD.
+See `docs/R78_COEXISTENCE_30D.md` and `RESEARCH.md` §4u.
+
+| Offline check | Result |
+|---|---|
+| `tools/r78_check.py` | 7 scenario groups passed and 8 controls rejected. The groups cover JUMP and clipped repaint, stock playback including command hold, native capture transitions, capture during a draw, stock shutdown, foreign ownership and late takeover. |
+| Reproducible ARM fixture | Two identical builds with arm-none-eabi-gcc 13.2.1 (15:13.2.rel1-2). 3,175 file bytes and 3,212 bytes including zeroed state. SHA-256 `85abcb9eae3e78b038cf59af1e28ec96c3dad2913e0b8e2fbbbde59015328e73`. |
+| Firmware regressions | Native GUI 19/19 with 11/11 controls. Normal input 10 groups with 9/9 controls. Coexistence ROM checks 11/11 with 19/19 controls. Startup lifecycle 18/18 with 9/9 controls. |
+| Host regressions | `make -C gui test controls` passed 953 checks and rejected 16/16 controls. `make -C runtime test controls` passed with its default fixtures. With a genuine 30D RAW, the runtime and CF positive suites passed (483 and 567 checks) and the runtime controls passed 22/22. The extended RAW CF control run reached its timeout. |
+| Autoload regressions | The 4,008-byte image passed at all six load bases with eight startup controls rejected at each base. The branch-to-self control used a shorter instruction cap. The in-memory 16 MiB card exercise passed 32 checks with 14/14 controls rejected. |
+| Preservation | Photography freeze checksums passed. No change to `engine/`, `payload/` or `release/`. The rebuilt autoload and startup image hashes match the base. The autoload gate remained WITHHELD with 7/7 gate controls. The FIR test exercised the actual gate record and returned WITHHELD. |
+
+### Self-review
+
+1. **Camera assumptions:** Pass for 1.0.6 static evidence and the offline boundary.
+   The eligibility guards use stock software states.
+2. **Identities and addresses:** Pass. The command, event flag, LCD state and
+   compositor paths are traced against the pinned image in §4u and its companion.
+3. **Model transfer:** Pass. All four mechanisms use the 30D 1.0.6 main image.
+4. **Performance:** Deferred under R-26/R-78. The draw checks each of at most 48
+   dirty rows. The measured artifact sizes carry no camera timing claim.
+5. **Install and flash:** The fixture runs in Unicorn only. Loading and camera
+   installation retain the existing qualification gates. M1 and M4 stay withheld.
+6. **Real behavior and boundaries:** Pass at [EMU]. ARM fixture code and selected
+   Canon routines execute. Scheduling, kernel service boundaries and device I/O
+   use the harness. Each scenario group rejects a paired negative control.
+7. **Evidence:** Pass for [SRC], [RE], [HOST] regressions and [EMU]. R-78 stays open
+   for the live attach, LCD and palette, memory pressure, capture and shutdown tests.

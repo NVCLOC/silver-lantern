@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Exercise the offline R-78 panel against EOS 30D 1.0.6 MAIN_FIRMWARE.
+
+Usage (WSL): python3 tools/r78_check.py /path/to/item1_MAIN_FIRMWARE.bin
+The temporary ARM image is a Unicorn fixture. GPLv2. Part of Silver Lantern.
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from unicorn import UC_HOOK_MEM_WRITE, UC_PROT_EXEC, UC_PROT_READ, UcError
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+from unicorn.arm_const import UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R8, UC_ARM_REG_SP
+
+import normal_input_check as keys
+import verify_native_gui as gui
+
+ROOT = Path(__file__).resolve().parent.parent
+ROM_HASH = "0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3"
+LOAD = 0x140000
+WINDOW = 0x120000
+CAPTURE = 0x110000
+DISPLAY_POWER = 0x110040
+SCRATCH = 0x130000
+CTRL_SLOT, CTRL_DEFAULT = 0x13C4C, 0xFF90FE94
+BACKGROUND_DRAW = 0xFF825D18
+CREATE, SHOW = 0xFF92FD38, 0xFF930130
+WINDOW_HEAD, WINDOW_TAIL = 0x5C48, 0x5C4C
+GUI_MODE, MAIN_STATE = 0x1E90, 0x27160
+PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 64, 84, 192, 48
+COLS = gui.LCD_STRIDE // 2
+FB_BYTES = COLS * gui.LCD_H
+BG = b"\x77" * FB_BYTES
+JUMP = 0x810
+
+
+def build(out, mutant=None):
+    cross = os.getenv("CROSS", "arm-none-eabi-")
+    source = ROOT / "runtime/sl_r78_30d.c"
+    if mutant is not None:
+        before, after = mutant
+        code = source.read_text()
+        assert code.count(before) == 1
+        source = out / source.name
+        source.write_text(code.replace(before, after))
+    elf, binary = out / "r78.elf", out / "r78.bin"
+    link = out / "fixture.ld"
+    link.write_text(f"""ENTRY(sl_r78_30d_step)
+SECTIONS {{
+    . = {LOAD:#x};
+    .text : {{ *(.text.sl_r78_30d_step) *(.text*) *(.rodata*) }}
+    .data : {{ *(.data*) }}
+    .bss (NOLOAD) : {{ *(.bss*) }}
+    _end = .;
+}}
+""")
+    subprocess.run([
+        cross + "gcc", "-march=armv5te", "-marm", "-mfloat-abi=soft", "-std=c99", "-Os",
+        "-ffreestanding", "-fno-builtin", "-ffunction-sections", "-fdata-sections",
+        "-fno-common", "-fno-stack-protector", "-Wall", "-Wextra", "-Werror",
+        "-Igui", "-Iruntime", "-Iengine/src", "-nostdlib", "-Wl,--gc-sections",
+        "-Wl,-n", "-T", str(link),
+        str(source), "gui/sl_gui_render.c", "-o", str(elf),
+    ], cwd=ROOT, check=True, timeout=30)
+    subprocess.run([cross + "objcopy", "-O", "binary", elf, binary], check=True, timeout=10)
+    output = subprocess.check_output([cross + "nm", "-n", elf], text=True, timeout=10)
+    symbols = {name: int(addr, 16) for addr, _, name in
+               (line.split() for line in output.splitlines() if len(line.split()) == 3)}
+    return binary.read_bytes(), symbols
+
+
+class Fixture:
+    """Run Canon window/dispatch/flag code; stand in for kernel and display device I/O."""
+
+    def __init__(self, rom, built):
+        code, self.symbols = built
+        m = self.m = gui.base_machine(rom)
+        m.u.mem_protect(gui.ROM, 0x400000, UC_PROT_READ | UC_PROT_EXEC)
+        m.u.mem_write(LOAD, code)
+        for i in range(16):
+            m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((0, 16 * i, 128, 128)))
+        m.u.mem_write(gui.FB, BG)
+        self.next_alloc = WINDOW
+        self.freed = []
+        self.stock = []
+        self.jumps = []
+        self.held = set()
+        self.on_alloc = lambda: None
+        self.reject_window_lock = False
+
+        for addr in (0xFFB219E8, 0xFFB219F4, 0xFFB21A10, 0xFFB21CD8, 0xFFB21D08,
+                     0xFFB15C88, 0xFFB16408, 0xFFB1F4C0, 0xFFB162E0, 0xFF8120DC):
+            m.stubs[addr] = lambda _: 0
+        m.stubs[0xFFB1E6B0] = self.allocate
+        m.stubs[0xFFB17F38] = lambda _: self.freed.append(self.reg(UC_ARM_REG_R0))
+        m.stubs[gui.LOCK_ACQUIRE] = self.acquire
+        m.stubs[gui.LOCK_RELEASE] = self.release
+        m.stubs[gui.LOW_BOX_FILL] = self.repaint
+        m.stubs[0xFFB1604C] = lambda _: self.wr(self.reg(UC_ARM_REG_R1), 0)
+        m.stubs[0xFF928770] = lambda _: 0
+        m.stubs[0xFF854920] = lambda _: self.jumps.append(self.reg(UC_ARM_REG_R0))
+        m.stubs[0xFF90F5B4] = self.end_dispatch
+        m.wr(0x5950, 0x110100)  # CtrlSrv controller-list semaphore
+        m.wr(0x5978, 0x110104)  # CtrlSrv command semaphore
+        m.wr(0x5958, SCRATCH + 0x30)
+        m.wr(SCRATCH + 0x30, 0xFF8249E8)   # Canon IDLE handler
+        m.wr(gui.CTX + 0x14, 0x110200)
+        m.wr(gui.GUI_WIN, 7)
+        m.wr(gui.GUI_TASK, 7)
+        m.wr(0x5C54, 0x110204)
+        m.wr(0x5C50, 0x1234)
+        m.wr(0x5C64, 0xFF928770)
+        m.wr(CTRL_SLOT, CTRL_DEFAULT)
+        m.wr(0x8D68, 1)
+        m.wr(0x1175C, DISPLAY_POWER)
+        m.wr(DISPLAY_POWER, 5)
+        m.wr(DISPLAY_POWER + 0x10, DISPLAY_POWER + 0xC)
+        m.call(0xFF8496F4)                 # stock display power request
+        assert m.rd(0x8E78) == 1 and m.rd(DISPLAY_POWER + 8) == 2
+        m.wr(0x286E0, CAPTURE)
+        m.wr(CAPTURE, 5)
+        m.wr(CAPTURE + 8, 0x10C)
+        m.wr(CAPTURE + 0x10, CAPTURE + 0xC)
+        m.call(0xFF81168C)                 # stock capture reset calls 0xFF816B70
+        assert m.rd(CAPTURE + 8) == 0x10D
+        self.bg_window = m.call(CREATE, (0, 0, 320, 240), (BACKGROUND_DRAW, 0))
+        assert self.bg_window == WINDOW
+        m.wr(0x1EA0, self.bg_window)
+        assert m.call(SHOW, (self.bg_window,)) == 0
+        self.stock.clear()
+
+    def wr(self, addr, value):
+        self.m.wr(addr, value)
+
+    def reg(self, register):
+        return self.m.u.reg_read(register)
+
+    def allocate(self, _):
+        assert self.reg(UC_ARM_REG_R0) == 0x30
+        self.on_alloc()
+        result = self.next_alloc
+        self.next_alloc += 0x40
+        return result
+
+    def acquire(self, _):
+        lock = self.reg(UC_ARM_REG_R0)
+        if lock == 0x110204 and self.reject_window_lock:
+            return 1
+        assert lock not in self.held
+        self.held.add(lock)
+        return 0
+
+    def release(self, _):
+        lock = self.reg(UC_ARM_REG_R0)
+        if lock in (0x110104, 0x110200, 0x110204):
+            self.held.remove(lock)
+        return 0
+
+    def repaint(self, m):
+        assert self.reg(UC_ARM_REG_R0) == gui.CTX
+        x, y, w = (self.reg(reg) for reg in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        h = m.rd(self.reg(UC_ARM_REG_SP))
+        assert not (x & 1 or w & 1) and x + w <= 320 and y + h <= 240
+        self.stock.append((x, y, w, h))
+        for j in range(y, y + h):
+            m.u.mem_write(gui.FB + j * COLS + x // 2, b"\x77" * (w // 2))
+        return 0
+
+    def end_dispatch(self, _):
+        # The following block handles the next queued message. Return this slice.
+        self.m.u.reg_write(UC_ARM_REG_LR, gui.RET)
+        return 0
+
+    def step(self):
+        ret = self.m.call(self.symbols["sl_r78_30d_step"], count=600_000)
+        assert self.reg(UC_ARM_REG_PC) == gui.RET, "private task step did not return"
+        assert not self.held, "window or context lock leaked"
+        return ret
+
+    def send(self, command):
+        m = self.m
+        m.wr(SCRATCH, command)
+        m.wr(SCRATCH + 8, 0x8877)
+        m.u.reg_write(UC_ARM_REG_R4, 0)
+        m.u.reg_write(UC_ARM_REG_R8, SCRATCH + 0x80)
+        try:
+            m.call(0xFF90F424, stack=(SCRATCH, 0, 0, 0))
+        except UcError as err:
+            raise RuntimeError(f"CtrlSrv failed at {self.reg(UC_ARM_REG_PC):#010x}") from err
+        assert self.reg(UC_ARM_REG_PC) == gui.RET, "CtrlSrv dispatch did not return"
+        assert not self.held
+
+    def install(self):
+        assert self.step() == 0
+        assert self.m.rd(CTRL_SLOT) == self.symbols["observe_command"], "observer missing"
+        assert self.m.rd(WINDOW_HEAD) == self.bg_window and self.frame() == BG
+
+    def open(self):
+        self.send(JUMP)
+        self.step()
+        assert self.m.rd(WINDOW_HEAD) != self.bg_window, "no guest window"
+        return self.m.rd(WINDOW_HEAD)
+
+    def frame(self):
+        return bytes(self.m.u.mem_read(gui.FB, FB_BYTES))
+
+    def redraw(self, window, x=PANEL_X, y=PANEL_Y, w=PANEL_W, h=PANEL_H):
+        self.m.call(gui.GUI_REDRAW, (window, x, y, w), (h,), count=600_000)
+        assert not self.held
+        assert self.m.rd(gui.GUI_TASK) == self.m.rd(gui.GUI_WIN) == 7
+
+
+def jump_and_restore(rom, built):
+    bad, _ = keys.f5_jump(rom)
+    assert not bad, bad
+    event, = keys.class_events(rom, 0xA2, 1)
+    command = keys.event_command(rom, event)
+    assert command == JUMP
+    f = Fixture(rom, built)
+    f.install()
+    f.send(command)
+    assert 0xFF8249E8 in f.m.executed, "Canon IDLE handler did not receive JUMP"
+    f.step()
+    guest = f.m.rd(WINDOW_HEAD)
+    assert guest != f.bg_window, "no guest window"
+    assert f.m.rd(guest + 0x2C) == f.bg_window and f.m.rd(WINDOW_TAIL) == f.bg_window
+    frame = f.frame()
+    assert any(value == 0xFF for value in frame[PANEL_Y * COLS:(PANEL_Y + 1) * COLS])
+    assert any(value == 0 for value in frame[(PANEL_Y + 8) * COLS:(PANEL_Y + 9) * COLS])
+    for i, (actual, original) in enumerate(zip(frame, BG)):
+        y, x = divmod(i, COLS)
+        if not (PANEL_Y <= y < PANEL_Y + PANEL_H and PANEL_X // 2 <= x < (PANEL_X + PANEL_W) // 2):
+            assert actual == original, "paint escaped its window"
+
+    # Odd left and right edges: the two adjacent nibbles retain the stock value.
+    f.m.u.mem_write(gui.FB, BG)
+    f.redraw(guest, PANEL_X + 1, PANEL_Y, 2, 1)
+    offset = PANEL_Y * COLS + PANEL_X // 2
+    assert f.frame()[offset:offset + 3] == b"\xf7\x7f\x77"
+    f.send(command)
+    f.step()
+    assert f.freed == [guest]
+    assert f.m.rd(WINDOW_HEAD) == f.m.rd(WINDOW_TAIL) == f.bg_window
+    assert f.frame() == BG, "stock compositor failed to restore the underlying LCD"
+
+
+def playback(rom, built):
+    f = Fixture(rom, built)
+    f.install()
+    f.wr(GUI_MODE, 1)
+    # Trim to Canon's single-image command handler. A shim supplies the controller
+    # object's command argument in r0, as the stock wrappers do.
+    f.m.wr(SCRATCH + 0x30, SCRATCH + 0x40)
+    f.m.wr(SCRATCH + 0x40, 0xE1A00001)  # mov r0, r1
+    f.m.wr(SCRATCH + 0x44, 0xE59FF000)  # ldr pc, [pc]
+    f.m.wr(SCRATCH + 0x4C, 0xFF82D6A8)
+    f.send(JUMP)
+    f.step()
+    assert f.jumps == [1] and f.m.rd(WINDOW_HEAD) == f.bg_window, "stock PLAY JUMP changed"
+
+    # Factory return 1 preserves CtrlSrv's command hold check. Zero skips it and
+    # sends JUMP to Canon even while the hold is set.
+    f.wr(0x597C, 1)
+    f.send(JUMP)
+    assert f.jumps == [1], "observer bypassed Canon's playback command hold"
+    f.m.wr(CTRL_SLOT, SCRATCH + 0x60)
+    f.m.wr(SCRATCH + 0x60, 0xE3A00000)  # mov r0, #0
+    f.m.wr(SCRATCH + 0x64, 0xE12FFF1E)  # bx lr
+    f.send(JUMP)
+    assert f.jumps == [1, 1]
+
+
+def capture(rom, built):
+    f = Fixture(rom, built)
+    f.install()
+    guest = f.open()
+    f.m.call(0xFF816B98)                 # Canon clears bit 1 and sets bit 2
+    assert f.m.rd(CAPTURE + 8) == 0x10E
+    f.m.u.mem_write(gui.FB, BG)
+    f.redraw(guest)
+    assert f.frame() == BG, "draw while capture flag was active"
+    f.step()
+    assert not f.freed and f.m.rd(CAPTURE + 8) == 0x10E, "capture object changed"
+    f.m.call(0xFF816B70)
+    f.step()
+    assert f.freed == [guest], "window did not retire after capture"
+    f.step()
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window, "capture end reopened the menu"
+    f.open()
+
+
+def draw_preemption(rom, built):
+    f = Fixture(rom, built)
+    f.install()
+    guest = f.open()
+    f.m.u.mem_write(gui.FB, BG)
+    row_end = gui.FB + PANEL_Y * COLS + (PANEL_X + PANEL_W) // 2 - 1
+
+    def start_capture(_uc, _access, _addr, _size, _value, _data):
+        # Interrupt the draw at the end of its first row. The stock flag transition
+        # itself is executed in capture(); here this is a scheduler seam.
+        f.wr(CAPTURE + 8, 0x10E)
+
+    hook = f.m.u.hook_add(UC_HOOK_MEM_WRITE, start_capture, begin=row_end, end=row_end)
+    f.redraw(guest)
+    f.m.u.hook_del(hook)
+    assert f.frame()[row_end - gui.FB] == 0xFF
+    assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], "later rows drew after capture"
+    f.m.call(0xFF816B70)
+    f.step()
+    assert f.freed == [guest], "a capture observed only during draw did not dismiss the panel"
+    assert f.frame() == BG
+
+
+def shutdown(rom, built):
+    f = Fixture(rom, built)
+    f.install()
+    guest = f.open()
+    # Execute MainCtrl's direct 0x5C body while stubbing its unrelated service calls.
+    for addr in (0xFF81CDD0, 0xFF823128, 0xFF81F17C, 0xFF811630, 0xFF811780,
+                 0xFF82103C, 0xFF81B5E4):
+        f.m.stubs[addr] = lambda _: 0
+    f.m.call(0xFF824340)
+    assert f.m.rd(MAIN_STATE) == 0x40
+    f.m.call(0xFF8243E0)
+    assert f.m.rd(MAIN_STATE) == 0x4000
+    f.m.u.mem_write(gui.FB, BG)
+    f.redraw(guest)
+    assert f.frame() == BG, "draw during stock shutdown"
+    assert f.step() == 0xFFFFFFFF and not f.freed, "shutdown called guest cleanup"
+    f.wr(MAIN_STATE, 0)
+    assert f.step() == 0xFFFFFFFF, "power-off retirement was reversed"
+
+
+def guards_and_ownership(rom, built):
+    f = Fixture(rom, built)
+    f.wr(CTRL_SLOT, 0xFF8249E8)
+    assert f.step() == 0 and f.m.rd(CTRL_SLOT) == 0xFF8249E8, "foreign prefilter overwritten"
+    f.wr(CTRL_SLOT, CTRL_DEFAULT)
+    f.install()
+    for addr, value in ((0x8D68, 0), (0x8E78, 0), (0x5C74, 1), (0x5C2C, 1), (0x597C, 1),
+                        (0x286E0, 7), (GUI_MODE, 2)):
+        canon = f.m.rd(addr)
+        f.wr(addr, value)
+        f.send(JUMP)
+        f.step()
+        assert f.next_alloc == WINDOW + 0x40, f"opened with guard {addr:#x} false"
+        f.wr(addr, canon)
+    guest = f.open()
+    f.wr(CTRL_SLOT, CTRL_DEFAULT)
+    assert f.step() == 0xFFFFFFFF, "lost prefilter did not retire the task"
+    f.m.u.mem_write(gui.FB, BG)
+    f.redraw(guest)
+    assert f.frame() == BG and not f.freed, "retired guest did not stay quiet"
+
+
+def interleaving(rom, built):
+    f = Fixture(rom, built)
+    f.install()
+    f.send(JUMP)
+    f.send(JUMP)
+    f.step()
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window, "two pending JUMPs opened the menu"
+    f.send(JUMP)
+    f.on_alloc = lambda: f.wr(GUI_MODE, 2)
+    f.step()
+    assert f.frame() == BG, "late Canon takeover still drew"
+    assert f.m.rd(WINDOW + 0x44) == 0, "late Canon takeover still showed the guest window"
+    f.reject_window_lock = True
+    f.step()
+    assert not f.freed, "busy window lock lost handle"
+    f.reject_window_lock = False
+    f.step()
+    assert f.freed == [WINDOW + 0x40], "busy window lock did not retry delete"
+    f.wr(GUI_MODE, 0)
+    f.on_alloc = lambda: None
+    guest = f.open()
+    f.send(0x812)                       # stock SET dismisses the panel and is forwarded
+    f.step()
+    assert f.freed == [WINDOW + 0x40, guest]
+
+
+def require_rejection(case, name, rom, built):
+    try:
+        case(rom, built)
+    except AssertionError as failure:
+        if not str(failure):
+            raise  # A broken fixture is not a successful control.
+        print(f"REJECTED {name}: {failure}")
+    else:
+        raise AssertionError(f"accepted control for {name}")
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("run without Python optimization so assertions are active")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("main_firmware", type=Path)
+    args = parser.parse_args()
+    rom = args.main_firmware.read_bytes()
+    assert hashlib.sha256(rom).hexdigest() == ROM_HASH, "requires the pinned Canon 30D 1.0.6 image"
+
+    with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
+        directory = Path(tmp)
+        dirs = [directory / f"build{i}" for i in range(8)]
+        for path in dirs:
+            path.mkdir()
+        built = build(dirs[0])
+        assert built == build(dirs[1]), "ARM fixture build did not reproduce"
+        for case in (jump_and_restore, playback, capture, draw_preemption, shutdown,
+                     guards_and_ownership, interleaving):
+            case(rom, built)
+            print(f"PASS {case.__name__}")
+
+        # Mutate only the mapped copies. The source firmware file stays read-only.
+        require_rejection(jump_and_restore, "dispatch bypasses the observer",
+                          keys.patch(rom, 0xFF90F438, 0xE3A00001), built)
+        require_rejection(jump_and_restore, "window deletion skips stock repaint",
+                          keys.patch(rom, 0xFF92F14C, 0xE1A00000), built)
+        controls = [
+            (playback, ("return 1;\n}", "return 0;\n}")),
+            (capture, ("(bits & 0x0Fu) == 0x0Du", "(bits & 0x0Fu) != 0")),
+            (draw_preemption, ("if (!may_draw(pending, owned)) {", "if (0) {")),
+            (shutdown, ("0x4040u", "0u")),
+            (guards_and_ownership, ("!= CTRL_PASS) return 0;", "== 0) return 0;")),
+            (interleaving, ("pending == request && stock_allows_panel() && capture_idle() &&",
+                            "pending == request &&")),
+        ]
+        for path, (case, mutation) in zip(dirs[2:], controls, strict=True):
+            require_rejection(case, case.__name__, rom, build(path, mutation))
+        code, symbols = built
+        version = subprocess.check_output([os.getenv("CROSS", "arm-none-eabi-") + "gcc",
+                                           "--version"], text=True, timeout=10).splitlines()[0]
+        print(f"{version}")
+        print(f"reproduced {len(code)} B, load + BSS {symbols['_end'] - LOAD} B")
+        print(f"SHA-256 {hashlib.sha256(code).hexdigest()}")
+        print("PASS 7 scenario groups, 8 controls rejected")
+
+
+if __name__ == "__main__":
+    main()

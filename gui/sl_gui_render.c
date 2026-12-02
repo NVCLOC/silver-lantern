@@ -278,6 +278,40 @@ static const uint8_t *glyph_for(char ch) {
     return FONT_5X7[c - 32];
 }
 
+void sl_gui_render_r78_panel_row(int y, uint8_t row[SL_GUI_R78_PANEL_WIDTH],
+                                 uint8_t background, uint8_t foreground) {
+    const char *text;
+    int font_row, scale = 1, x = 8;
+    for (int i = 0; i < SL_GUI_R78_PANEL_WIDTH; ++i) row[i] = background;
+
+    if (y == 0 || y == SL_GUI_R78_PANEL_HEIGHT - 1) {
+        for (int i = 0; i < SL_GUI_R78_PANEL_WIDTH; ++i) row[i] = foreground;
+        return;
+    }
+    row[0] = row[SL_GUI_R78_PANEL_WIDTH - 1] = foreground;
+    if (y >= 5 && y < 19) {
+        text = "Silver Lantern";
+        font_row = (y - 5) / 2;
+        scale = 2;
+    } else if (y >= 23 && y < 30) {
+        text = "Stock photography";
+        font_row = y - 23;
+    } else if (y >= 35 && y < 42) {
+        text = "JUMP   Close";
+        font_row = y - 35;
+    } else {
+        return;
+    }
+    for (; *text; ++text, x += 6 * scale) {
+        unsigned bits = glyph_for(*text)[font_row];
+        for (int col = 0; col < 5; ++col) {
+            if (bits & (16u >> col)) {
+                for (int i = 0; i < scale; ++i) row[x + col * scale + i] = foreground;
+            }
+        }
+    }
+}
+
 static int text_width_px(const char *text, int scale, int spacing) {
     int n = 0;
     if (!text) return 0;

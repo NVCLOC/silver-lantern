@@ -1,7 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: bootloader video capture ran on
-the 30D; the full 64 KB window decoded from a hand-held video, CRC-32 `F2139226`)._
+_Last updated 2026-12-02 for the offline R-78 coexistence prototype._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,6 +23,16 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-02, R-78 is the architectural priority ([SRC] [RE] [EMU]).**
+`docs/R78_COEXISTENCE_30D.md` records the read-only JUMP panel with Canon's task-context
+command observer, native window lifecycle and read-only capture state. The first
+profile requires Canon's shooting screen and an already-on LCD. It preserves Canon
+command handling, has no CF session, and needs no synchronous shutdown callback.
+Seven scenario groups and eight paired controls passed. The separate offline ARM
+fixture has no camera loader. P09/P10/U05 and the autoload and FIR gates stay withheld.
+
+Previous:
 
 **2026-12-02, native startup runtime reviewed against Canon's stock environment; five compatibility defects fixed (offline `[SRC]` `[RE]` `[EMU]`).**
 - Record: `docs/NATIVE_STARTUP_REVIEW_30D.md`; traces in `RESEARCH.md` §4t. Nothing ran on a
@@ -639,8 +648,10 @@ exposure, and low-light remain the primary objectives.
       (2026-12-02, `docs/NATIVE_STARTUP_REVIEW_30D.md`): D1–D5 fixed, image `345a66ff…5a56`.
 - [ ] Passthrough `AUTOEXEC.BIN` for Q3 (mode 1's exit writes, then `0xFF810000`), checked like
       LC4/LC7; then the Q0 M1 package (`docs/NATIVE_STARTUP_REVIEW_30D.md` §8).
-- [ ] R-78: trace RAM indirections on the key, power-off and capture-start paths, or choose
-      RAM clones or a hook-free policy, before any route-B coexistence claim.
+- [x] R-78 offline: verify the stock CtrlSrv command observer, native owned-window
+      lifecycle, read-only capture sampling, and storage-free shutdown policy.
+- [ ] R-78 camera qualification: prove the attach and teardown context, display/capture
+      behaviour and scheduling budget before a route-B coexistence claim.
 - [x] Normal-context display adapter for the canonical GUI (`runtime/sl_gui_d30.c`) — host and
       ARM build only, no camera caller (2026-12-01); input/storage adapters and a measured
       RAM/code budget remain; the updater adapter (`runtime/sl_30d.c`) does not fit normal

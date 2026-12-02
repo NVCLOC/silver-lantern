@@ -214,6 +214,11 @@ Ways forward, none taken here. Each needs its own trace and M1 review:
   - no SL state that must be cleaned up at power-off;
   - SL yields to capture by priority, together with R-29's interlock.
 
+Follow-up for R-78: `R78_COEXISTENCE_30D.md` traces and exercises the CtrlSrv
+observer, window lifecycle and capture flag getter offline. The first panel
+removes the synchronous power-off and capture-start interception requirements.
+Q5 retains its camera prerequisites.
+
 ## 8. Supervised hardware qualification: prerequisites and acceptance criteria
 
 **Nothing here is authorized.** Each stage is a separate operator decision, with its own M1

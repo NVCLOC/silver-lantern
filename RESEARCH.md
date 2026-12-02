@@ -824,6 +824,18 @@ paths hold `[0x84] = 0`, `[0x88] = 0x40`, `[0xA0] = 0x44`, `[0xA4] = 0x44` and
 - Heap: `0xFFB17F1C` (returns `NULL` on failure).
 These are the reachability classes of `docs/NATIVE_STARTUP_REVIEW_30D.md` §7 (R-78).
 
+### 4u. R-78 normal-context coexistence on 30D 1.0.6 [RE][SRC][EMU]
+
+The task-level CtrlSrv dispatch at `0xFF90F424` reads callback slot `0x13C4C`.
+The stock installer at `0xFF90FB80` writes that slot. The observer preserves the
+factory result (1), including Canon's command hold check, after the stock MPU
+acknowledgement and JUMP event-to-command conversion. The IDLE path supplies
+native create/show/delete and a background-window identity. The kernel event-flag
+getter `0xFFB151B8` samples Canon's capture bits without a second waiter. The
+storage-free panel polls the shutdown state and does not call into MainCtrl's
+shutdown handler. The full ABI and ROM traces are in
+`docs/R78_COEXISTENCE_30D.md`.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
@@ -838,9 +850,9 @@ These are the reachability classes of `docs/NATIVE_STARTUP_REVIEW_30D.md` §7 (R
   - ~~the CF interface state that stage 2 leaves~~ matched to the flag-set fallback at the GPIO
     level (§4t, LC7); the CF controller block `0xC0203000` is still not compared;
   - boot time with the flag set, with and without a card (R-76).
-- Route-B hook reachability (R-78, §4t): RAM indirections on MainCtrl's key path after the MPU
-  `0x72` send, on the `0x5C` power-off path and on SCap's capture-start path. Without one, the
-  coexistence policy needs RAM clones of those routines or a hook-free redesign.
+- R-78 (§4u): verify on-camera task and window lifetime, LCD and palette state, and capture
+  and shutdown timing before route-B use. The offline read-only profile uses CtrlSrv
+  observation, and retains no storage state that would require a synchronous hook.
 - Which Canon callers hold the CF lamp (pass 1 to `0xFFAD121C`/`0xFFAD1228`), and whether the
   routines run with interrupts masked.
 - The erase-free flag clear (R-62, R-76): trace the calling context of the bypass primitives,

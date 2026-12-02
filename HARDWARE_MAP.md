@@ -357,3 +357,15 @@ allocator semantics and consequences: `docs/MEMORY_ARCHITECTURE.md`.
   The 4-bit pixel indexes a 16-entry YUV palette at RAM `0x1B908`, programmed by
   `SetYUVPaletteToDisplayDevice 0xFFA1173C` / `SetRGBPaletteToDisplayDevice 0xFFA119B0`
   (`docs/handover/NATIVE_GUI_NORMAL.md`).
+
+### R-78 task-context interfaces (30D 1.0.6) [RE][EMU]
+
+- CtrlSrv prefilter `*0x13C4C`, setter `0xFF90FB80`, factory callback
+  `0xFF90FE94`; command hold byte `0x597C`.
+- IDLE mode `*0x1E90`, background window `*0x1EA0`; create `0xFF92FD38`,
+  show `0xFF930130`, delete `0xFF92F0DC`. LCD request and logical on words
+  `0x8E78` and `0x8D68`.
+- Capture flag handle `0x286E0` and read-only bits getter `0xFFB151B8`.
+  MainCtrl shutdown phase bits `0x4040` at `0x27160`; ShootMain shutdown
+  request `0x2CA20`. See `docs/R78_COEXISTENCE_30D.md` for origins,
+  caller contexts and residual limits.
