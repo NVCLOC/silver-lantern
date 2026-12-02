@@ -15,9 +15,18 @@ evidence of on-camera behaviour.
   Windows and Linux.
 - **Inspect exposures**: capture time, shutter, aperture, ISO, focal length, camera
   model, RAW dimensions and developed dimensions, plus a generated thumbnail.
+  **Inspect frame** renders that one proxy with the current film settings.
 - **Reject / restore** individual exposures. Rejection is a sidecar flag; it never
   edits or deletes the original file. Rejected frames are excluded from sequence
   preview and development.
+- **Registered recipe preview**: the preview runs on the reduced-resolution proxy
+  caches and follows the selected fusion. Registered modes estimate subpixel
+  translation and rotation once, cache the transforms by proxy content, and reuse
+  them while film sliders change. Local-motion tiles are masked so a moving
+  subject falls back to the reference instead of ghosting.
+- **Before / after comparison**: each preview job writes the neutral composite and
+  the film-rendered result. Drag the vertical split or turn the comparison off;
+  the canvas re-renders at the new size.
 - **Non-destructive film settings**: choose one of the engine's existing `.film`
   profiles and adjust push/pull, grain, halation, saturation, contrast and bloom.
   Overrides are sent to the engine for each render; the CR2 is never modified.
@@ -81,8 +90,11 @@ does.
    desktop. Split larger sequences into containers of at most 64.
 3. Choose **blend** for the linear-light compositor, **denoise** for registered
    noise reduction or **superres** for registered SLN reconstruction. The
-   recipe preview uses the unaligned blend. The final preview shows the
-   developed output.
+   recipe preview follows that choice on the proxy caches; the final preview
+   shows the developed output pixels. A new preview request cancels a
+   superseded preview job, so dragging a slider does not build a backlog.
+   Super-resolution preview shows the registered source at proxy resolution;
+   the reconstruction itself runs on export.
 4. Export JPEG, 8-bit TIFF, 16-bit TIFF or linear DNG, or save the selected CR2
    sequence as an SLN. The two 16-bit formats use the experimental linear path
    (no film render and no registered fusion). When registered export is
@@ -112,12 +124,14 @@ desktop/
     model.py           project sidecar, rejection, non-destructive settings
     importers.py       CR2 and SLN importers with entry metadata
     processing.py      registration and fusion availability and plan validation
+    preview.py         proxy identity, cached-transform keys and preview names
     engine.py          bridge build and subprocess driver
-    jobs.py            single-worker job queue, progress, cancellation
+    jobs.py            single-worker job queue, progress, per-job cancellation
     exif.py            read-only TIFF/EXIF inspection
     profiles.py        engine .film catalog
   native/
     bridge.c           CLI: import, recovery, output policy, previews and export
+    preview_reg.c/h    registered proxy preview, cached transforms, motion masks
     sequence.c/h       registration, storage-backed fusion and resumable export
     tiff_writer.c/h    8-bit uncompressed RGB TIFF output
     hidpi_dev.c/h      16-bit Q16 linear RAW reconstruction (experimental)
@@ -143,6 +157,10 @@ session, EXIF display and subprocesses.
   assumed blur model. Genuine handheld burst quality remains unverified.
 - The configured RAM budget applies to registered development. The ordinary
   blend follows the existing full-frame compositor.
+- Preview pixels come from the reduced-resolution proxies. On a real 30D CR2 the
+  recipe preview matched the final rendered preview to a mean of 1.9 sRGB codes
+  (99th percentile 23); isolated high-contrast edges differ more because the
+  proxy is averaged before the nonlinear film curve.
 - The ordinary TIFF writer emits uncompressed 8-bit RGB. The experimental
   16-bit TIFF / linear DNG path is separate: it bypasses the film render and
   registered fusion, uses the engine's identity CCM (so the DNG declares sRGB
