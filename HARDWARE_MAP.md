@@ -106,6 +106,13 @@ Confirmed by decrypting and dissecting `30d00106.fir`:
   address with `mov`+`add`, so a literal-pool search finds no reference (that is why the
   M1 Skeptic reported it unused). Sibling `0x46`/`0x44` values differ only in bit 1.
   `EdLedOn/Off` (`0xFFB0E690/678`) write `0xC0210014` — a factory debug line, not the lamp.
+  *Hold protocol, 2026-12-02 `[RE]` `[EMU]` (`docs/NATIVE_STARTUP_REVIEW_30D.md` D4):* both
+  routines take `r0` = hold and keep a hold word at RAM `0xD254` (literals `0xFFACD734`,
+  `0xFFACD708`; first words `mov r2, #0xA0` / `mov r1, #0xA0`). "Off" with hold 0 leaves the
+  lamp lit while a holder has set the word (test at `0xFFACD6F4`). Wrappers: `0xFFACD7E8`
+  (off, 0), `0xFFACD7F8` (on, 0), `0xFFAD121C`/`0xFFAD1228` (the caller's `r0`). Which
+  callers pass 1 is not traced. Once Canon runs, SL drives the lamp only through these
+  routines with hold 0. Before Canon runs, the bit is SL's alone.
 
 ## 4. Sensor / imaging pipeline event procedures `[RE]`
 
@@ -336,7 +343,8 @@ allocator semantics and consequences: `docs/MEMORY_ARCHITECTURE.md`.
   `link.ld` links at `0x0017E000`, while `entry.S` says `0x00170000`. The three figures are
   unreconciled. Any such reserve takes memory from Canon's kernel pool and belongs only to
   this retired path; it is not a normal-operation grant (`docs/MEMORY_ARCHITECTURE.md` §3.3).
-- Services: `CreateTask 0xFFB171C0(name, prio 1..32, stack, entry, arg)`;
+- Services: `CreateTask 0xFFB171C0(name, prio 1..32, stack, entry, arg)` → the task object,
+  or odd 3/5 on failure; Canon's callers test bit 0 (`RESEARCH.md` §4t, 2026-12-02);
   `msleep 0xFFB21D50(ms)` → `taskDelay 0xFFB363C0`; Canon FIO wrappers (as `CFTestTask`):
   remove `0xFFAAEBC4`, create `0xFFAAEBB4`, write `0xFFAAEBF4`, close `0xFFAAEC00`, open
   `0xFFAAEBA4`, read `0xFFAAEBDC`; paths `A:/NAME.EXT`.

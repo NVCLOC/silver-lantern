@@ -21,7 +21,9 @@ usrInit. This tool runs both paths up to usrInit and compares the state each one
                         Emulated: c1 = 0x78 at mmuLibInit leaves the PU and both caches off
   LC4 runtime vs ROM    the built image, run from LC1's entry state to its usrInit clone, against
                         LC2's state at ROM usrInit: every item MATCH; usrInit BY DESIGN (R-63
-                        reconciled 2026-12-02: c1, start type and MMIO now match the ROM)
+                        reconciled 2026-12-02: c1, start type and MMIO now match the ROM). The
+                        IO reference is the flag-set handoff: mode 1's exit 0x101CA8, executed from
+                        the image, then the cold path's two writes (review 2026-12-02, D5)
   LC5 cache coherence   the same run under a write-back cache rule model (RAM is cacheable and
                         bufferable, BL12): no instruction is fetched from a line written since its
                         last clean + write-buffer drain + I-cache invalidate, no dirty line is
@@ -30,13 +32,24 @@ usrInit. This tool runs both paths up to usrInit and compares the state each one
                         jumps to 0xFF810000 (BL3): mode 1 makes no CP15 write, so the main firmware
                         gets the flag-clear boot's c1; its MMIO writes stay in the GPIO block
                         0xC0220000, and mode 6 adds none outside it
+  LC7 CF interface      with stage 2's CF_POWER 0x101BE0 executed (not stubbed), every register
+      handoff           stage 2 writes holds the same value at usrInit on the flag-set fallback
+                        (mode 1 -> 0xFF810000 -> usrInit) and on route B (mode 6 -> the built
+                        image -> its usrInit clone). Mode 6 enters the image with the card powered
+                        ([0xC0220084] = 0x46, [0xC0220088] = 0x48); mode 1 powers it down at
+                        0x101CA8 before Canon starts, so the image must do the same
+  LC8 refusal signal    with a usrInit word that differs from 1.0.6, the image refuses before any
+                        Canon code: one CF-lamp write (lit), then a branch-to-self with IRQ/FIQ
+                        masked. The signal needs no timing (the caches stay on, so a busy-wait
+                        blink would run at an unmeasured speed)
 
 Static scans cover direct branches, literal pools and literal-based loads and stores; a pointer
 formed any other way would be missed (stated in RESEARCH.md §4r). The emulation models CP15 as
 registers only (no protection faults, caches or TCM), stubs the .data DMA routine (it waits on a DMA
 interrupt) and maps MMIO as plain memory. LC5 is a rule model of the ARM946E-S c7 operations ([DOC]),
 not a cache simulator; LC6 stubs the CF and FAT routines as bootloader_check does, so their own MMIO
-is not seen. Nothing here touches a camera, card, flash or NVRAM.
+is not seen; LC7 executes CF_POWER but still stubs the CF controller and FAT routines, so the ATA
+controller block (0xC0203000) is not compared. Nothing here touches a camera, card, flash or NVRAM.
 
 Usage (WSL):
     OUT=/tmp/sl_autoload bash payload/autoload/build.sh
@@ -676,7 +689,9 @@ def lc4_runtime(d, ctx):
     retargeted, changes = clone_diff(m, r["clone"], r["clone_at"])
     want_changes = {a: (w, s.get(c, c) if isinstance(c, str) else c) for a, (w, c) in USRINIT_CHANGES.items()}
     lo, hi = s["_start"], s["_bss_end"]
-    extra = [x for x in r["io"] if x not in rom["io"]]
+    exit_io = mode1_exit_io(d)
+    flagset_io = (exit_io or []) + rom["io"]                   # Canon's flag-set handoff, in order
+    extra = [x for x in r["io"] if x not in flagset_io]
     v, why = {}, {}
 
     def put(item, ok, detail, diverge="DIVERGES"):
@@ -703,9 +718,11 @@ def lc4_runtime(d, ctx):
     put("TCM regions", all(r["cp"].get(k) == rom["cp"].get(k) for k in ((9, 1, 0), (9, 1, 1))),
         "c9 DTCM 0x%X ITCM 0x%X / 0x%X 0x%X" % (rom["cp"][(9, 1, 0)], rom["cp"][(9, 1, 1)],
                                                 r["cp"][(9, 1, 0)], r["cp"][(9, 1, 1)]))
-    put("IO before usrInit", r["io"] == rom["io"], "ROM %d writes; runtime %d: %s" % (
-        len(rom["io"]), len(r["io"]), "the same, in order" if r["io"] == rom["io"] else
-        "the ROM's plus %s" % io_summary(extra) if extra else "%s" % ["0x%X=0x%X" % x for x in r["io"]]))
+    put("IO before usrInit", exit_io is not None and r["io"] == flagset_io,
+        "flag-set handoff %d writes (mode 1's exit 0x%X: %s; then the cold path's %d); runtime %d: %s" % (
+            len(flagset_io), CF_GPIO_OFF, ", ".join("[0x%X]=0x%X" % x for x in exit_io or []), len(rom["io"]),
+            len(r["io"]), "the same, in order" if r["io"] == flagset_io else
+            "the handoff's plus %s" % io_summary(extra) if extra else "%s" % ["0x%X=0x%X" % x for x in r["io"]]))
     v["usrInit"] = "BY DESIGN" if changes == want_changes else "DIVERGES"
     why["usrInit"] = "RAM clone at 0x%X: %d branches retargeted to the same ROM targets; changes %s" % (
         r["clone_at"], retargeted, ", ".join("0x%X: 0x%08X -> 0x%08X" % (a, w, c) for a, (w, c) in
@@ -798,9 +815,107 @@ def lc6_fallback(d, ctx):
                      if not bad else "%r" % (bad[0],))
 
 
+def mmio_log(io):
+    """A setup hook for blc.call that appends every MMIO write to io."""
+    def setup(u):
+        u.mem_write(0x1000, b"\xA5" * (0x100000 - 0x1000))
+        u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, acc, a, n, v, _: io.append((a, v & 0xFFFFFFFF)),
+                   begin=0xC0000000, end=0xC0FFFFFF)
+    return setup
+
+
+def mode1_exit_io(d):
+    """The MMIO writes of mode 1's exit routine 0x101CA8, executed from the image (None if it does not
+    return)."""
+    io = []
+    _, stop = blc.call(d, CF_GPIO_OFF, (), {}, mmio_log(io))
+    return io if stop == "RET" else None
+
+
+def stage2_cf_handoff(d, mode, disk, files):
+    """Stage 2 in mode 1 or 6 with CF_POWER executed; the CF controller and FAT routines stay stubbed.
+    Returns (stop, MMIO writes in order)."""
+    io, log = [], []
+    hooks = dict(blc.text_hooks(log))
+    hooks.update(blc.file_hooks(files, log))
+    hooks.update(blc.cf_hooks(disk, log))
+
+    def ret(v):
+        return lambda uc: uc.reg_write(UC_ARM_REG_R0, v)
+    hooks.update({blc.FAT_INIT: ret(0), blc.SCREEN: ret(0),
+                  blc.FLAG_WRITE: lambda uc: "FLAG_WRITE", blc.CF_WRITE: lambda uc: "CF_WRITE",
+                  blc.S2_MENU: lambda uc: "MENU", blc.RAM_EXEC: lambda uc: "JUMP"})
+    hooks.update({a: (lambda uc: "FLASH") for a in blc.FLASH_PRIMS})
+    _, stop = blc.call(d, blc.S2_RAM, (mode,), hooks, mmio_log(io))
+    return stop, io
+
+
+def lc7_cf_handoff(d, ctx):
+    m, p, s = ctx["main"], ctx["payload"], ctx["syms"]
+    marked = blc.sector_disk({0: blc.mbr([(0, 6, 63)]), 63: blc.vbr(blc.FAT16_MARKS)})
+    plain = blc.sector_disk({0: blc.mbr([(0, 6, 63)]), 63: blc.vbr(())})
+    stop1, io1 = stage2_cf_handoff(d, 1, plain, {})
+    stop6, io6 = stage2_cf_handoff(d, 6, marked, {"AUTOEXEC.BIN": p})
+    rom = ctx.get("rom") or cold_entry(m, HANDOFF_C1)
+    lc4 = ctx.get("lc4")
+    entry = ctx.get("entry") or {"r0": 0, "r1": blc.RAM_EXEC, "lr": blc.JUMP_RET, "sp": 0x40000F00, "cpsr": 0xD3}
+    r = lc4[2] if lc4 else runtime_path(m, p, s, entry)
+    regs = sorted({a for a, _ in io1} | {a for a, _ in io6})          # every register stage 2 writes
+
+    def final(seq):
+        st = {}
+        for a, v in seq:
+            st[a] = v
+        return {a: st.get(a) for a in regs}
+    jump, stock, routeb = final(io6), final(io1 + rom["io"]), final(io6 + r["io"])
+    diff = [a for a in regs if stock[a] != routeb[a]]
+    ok = stop1 == "RET" and stop6 == "JUMP" and r["stop"] == "CLONE" and regs and not diff
+
+    def show(st, keys):
+        return ", ".join("[0x%X]=%s" % (a, "-" if st[a] is None else "0x%X" % st[a]) for a in keys)
+    cf = [a for a in regs if a in (0xC0220084, 0xC0220088)]
+    return ok, ("stage 2 writes %d registers; mode 6 enters the image with %s (card powered); at usrInit "
+                "the flag-set fallback (mode 1 -> 0xFF810000) and route B (mode 6 -> image -> clone) both "
+                "hold %s" % (len(regs), show(jump, cf), show(routeb, regs))
+                if ok else "stops mode 1 %s, mode 6 %s, runtime %s; differ at usrInit: fallback %s / route B %s" % (
+                    stop1, stop6, r["stop"], show(stock, diff), show(routeb, diff)))
+
+
+LED_CF, BRANCH_SELF = 0xC02200A0, 0xEAFFFFFE
+
+
+def lc8_refusal(d, ctx):
+    """A main image whose usrInit root literal differs: the built image must refuse before any Canon
+    code, light the CF lamp once and stop on a branch-to-self with IRQ/FIQ masked (timing-free)."""
+    m, p, s = bytearray(ctx["main"]), ctx["payload"], ctx["syms"]
+    put_word(m, 0xFF810C60 - MAIN, 0xFF810A14)
+    mc = Machine(bytes(m), HANDOFF_C1, p)
+    mc.stops.update({s["usrinit_clone"]: "CLONE", USRINIT: "USRINIT"})
+    mark = {}
+
+    def at_refuse(uc, a, n, _):
+        mark.setdefault("io", len(mc.io))
+    mc.u.hook_add(UC_HOOK_CODE, at_refuse, begin=s["refuse"], end=s["refuse"])
+    entry = ctx.get("entry") or {"r0": 0, "r1": blc.RAM_EXEC, "lr": blc.JUMP_RET, "sp": 0x40000F00, "cpsr": 0xD3}
+    stop = mc.run(blc.RAM_EXEC, {UC_ARM_REG_R0: entry["r0"], UC_ARM_REG_R1: entry["r1"],
+                                 UC_ARM_REG_LR: entry["lr"], UC_ARM_REG_SP: entry["sp"],
+                                 UC_ARM_REG_CPSR: entry["cpsr"]}, count=200_000)
+    after = mc.io[mark["io"]:] if "io" in mark else []
+    pc, cpsr = mc.u.reg_read(UC_ARM_REG_PC), mc.u.reg_read(UC_ARM_REG_CPSR)
+    spin = u32(mc.u.mem_read(pc, 4), 0) == BRANCH_SELF and s["_start"] <= pc < s["_bss_start"]
+    ok = (stop == "COUNT" and "io" in mark and len(after) == 1 and after[0][0] == LED_CF and after[0][1] & 2
+          and spin and cpsr & 0xC0 == 0xC0)
+    return ok, ("usrInit root literal 0xFF810A14: refused before usrInit; after refuse() one write [0x%X]=0x%X "
+                "(lamp lit), then b . at 0x%X with IRQ/FIQ masked" % (LED_CF, after[0][1], pc)
+                if ok else "stop %s, refuse %s, writes after it %s, pc 0x%X (%s), cpsr 0x%X" % (
+                    stop, "entered" if "io" in mark else "NOT entered", ["0x%X=0x%X" % x for x in after[:4]],
+                    pc, "b ." if spin else "not b .", cpsr))
+
+
 CHECKS = (("LC1 stage-1 handoff", lc1_handoff), ("LC2 Canon cold entry", lc2_cold_entry),
           ("LC3 PU never set up", lc3_pu), ("LC4 runtime vs ROM", lc4_runtime),
-          ("LC5 cache coherence", lc5_coherence), ("LC6 flag-set fallback", lc6_fallback))
+          ("LC5 cache coherence", lc5_coherence), ("LC6 flag-set fallback", lc6_fallback),
+          ("LC7 CF interface handoff", lc7_cf_handoff), ("LC8 refusal signal", lc8_refusal))
 
 
 def run_all(d, ctx):
@@ -840,6 +955,16 @@ def c_start_type_2(d, ctx):                                   # sl_boot_c: mov r
 
 def c_extra_io(d, ctx):                                       # [0xC0000010] -> [0xC0000014]
     return d, payload_patch(ctx, "sl_entry", 0x40, 0xFFFFFFFF, 0xE5801010, lambda w: 0xE5801014)
+
+
+def c_no_cf_power_down(d, ctx):                               # entry: drop mode 1's CF power-down
+    c = payload_patch(ctx, "sl_entry", 0x40, 0xFFFFFFFF, 0xE5812084, lambda w: NOP)   # str r2, [r1, #0x84]
+    return d, payload_patch(c, "sl_entry", 0x40, 0xFFFFFFFF, 0xE5812088, lambda w: NOP)  # str r2, [r1, #0x88]
+
+
+def c_refusal_lamp_off(d, ctx):                               # refuse(): orr #2 -> bic #2 (lamp stays dark)
+    return d, payload_patch(ctx, "refuse", 0x20, 0xFFF00FFF, 0xE3800002,
+                            lambda w: (w & ~0x01E00000) | 0x01C00000)
 
 
 def c_no_image_clean(d, ctx):                                 # entry: drop the D-line clean
@@ -910,6 +1035,8 @@ def c_stage1_no_pu(d, ctx):
 CONTROLS = (("entry-pu-off", c_entry_pu_off, {"LC4 runtime vs ROM"}),
             ("start-type-2", c_start_type_2, {"LC4 runtime vs ROM"}),
             ("extra-io", c_extra_io, {"LC4 runtime vs ROM"}),
+            ("no-cf-power-down", c_no_cf_power_down, {"LC4 runtime vs ROM", "LC7 CF interface handoff"}),
+            ("refusal-lamp-dark", c_refusal_lamp_off, {"LC8 refusal signal"}),
             ("no-image-clean", c_no_image_clean, {"LC5 cache coherence"}),
             ("no-icache-invalidate", c_no_icache_inv, {"LC5 cache coherence"}),
             ("no-drain", c_no_drain, {"LC5 cache coherence"}),
@@ -921,7 +1048,7 @@ CONTROLS = (("entry-pu-off", c_entry_pu_off, {"LC4 runtime vs ROM"}),
             ("bootline-zero-kept", c_bootline_zero, {"LC4 runtime vs ROM"}),
             ("stage1-pu-map", c_stage1_no_pu, {"LC1 stage-1 handoff"}),
             ("jump-keeps-v", c_jump_keeps_v, {"LC1 stage-1 handoff"}),
-            ("mode1-io", c_mode1_io, {"LC6 flag-set fallback"}))
+            ("mode1-io", c_mode1_io, {"LC4 runtime vs ROM", "LC6 flag-set fallback", "LC7 CF interface handoff"}))
 
 
 def main():
@@ -955,7 +1082,7 @@ def main():
             failures.append(name)
     if "lc4" in out:
         v, why, _ = out["lc4"]
-        print("reconciliation (Canon cold path / SL runtime, at usrInit):")
+        print("reconciliation (Canon's flag-set handoff and cold path / SL runtime, at usrInit):")
         for k in EXPECTED:
             print("  %-18s %-9s %s" % (k, v[k], why[k]))
     print("positive: %s" % ("PASS" if not failures else "FAIL"))

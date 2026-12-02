@@ -15,12 +15,17 @@ What runs:
   4. the payload creates "SilverLantern" at priority 30 with a 0x1000 stack;
   5. Canon's real Startup body runs to its shooting-task wrappers and Canon's own
      instructions call CreateTask("ShootMain", 21, ...) and CreateTask("MainCtrl", 21, ...);
-  6. the SL task runs one real policy step and makes no platform call in WAIT_CANON.
+  6. the SL task runs one real policy step and makes no platform call in WAIT_CANON;
+  7. the root routine reads CreateTask's result as Canon does (the task object on success, an
+     odd code 3/5 on failure; the convention is re-derived from the ROM), signals once or twice
+     through Canon's own CF-lamp routines, never runs SL code in the priority-0 root task, and
+     leaves a lamp that Canon holds lit (docs/NATIVE_STARTUP_REVIEW_30D.md).
 
 Deliberately stubbed (and named in the output): driver/library init inside usrInit,
-usrRoot and Startup, VxWorks kernelInit's scheduler body, CreateTask's scheduler tail, and
-the imaging runtime behind sl_rt_*. No timing is claimed. A failing check or an accepted
-control exits non-zero.
+usrRoot and Startup, VxWorks kernelInit's scheduler body, CreateTask's scheduler tail (the
+intercept returns an even object pointer, as Canon's success path does), and the imaging
+runtime behind sl_rt_*. No timing is claimed. A failing check or an accepted control exits
+non-zero.
 
 Usage:
   python3 tools/startup_lifecycle_emu.py \
@@ -63,6 +68,20 @@ RESERVE_END = 0x0017E000
 POOL_START  = 0x0002CE70
 STARTUP_ENTRY = 0xFF810F9C
 WAIT_CANON = 0
+
+# CreateTask's results (RESEARCH.md §4t): odd codes on failure, the new task object on success.
+# The intercept returns an even object pointer in Canon's pool, as the success path does.
+CREATE_RESULT_WORDS = {0xFFB171F8: 0xE3A00003,   # mov r0, #3    bad priority or entry
+                       0xFFB17258: 0xE2505000,   # subs r5, r0, #0   the 0x68-byte task object
+                       0xFFB1725C: 0x03A00005,   # moveq r0, #5  no object
+                       0xFFB17320: 0xE3A00005,   # mov r0, #5    not started
+                       0xFFB17380: 0xE1A00005}   # mov r0, r5    success: the object
+CANON_TASK_HANDLE = 0x0003F2A8
+CREATE_FAILED = 5
+# Canon's CF-lamp routines and their hold word (HARDWARE_MAP.md; payload/runtime/rom30d.h)
+CF_LAMP, LAMP_HOLD = 0xC02200A0, 0x0000D254
+LAMP_ON, LAMP_OFF = 0xFFACD70C, 0xFFACD6D0
+LAMP_OFF_HOLD_TEST = 0xFFACD6F4                     # cmp r2, #0: off only while unheld
 
 md = Cs(CS_ARCH_ARM, CS_MODE_ARM)
 
@@ -116,6 +135,11 @@ class Machine:
         self.stop_after_calls = None
         self.stopped_at = None
         self.intercept_create = True
+        self.create_rc = CANON_TASK_HANDLE  # what the CreateTask intercept returns
+        self.hold_at_create = False         # Canon holds the lit CF lamp when SL signals
+        self.watch = set()                  # addresses whose execution is recorded
+        self.entered = set()
+        self.returned = False               # the run reached the RET sentinel
         self.u.hook_add(UC_HOOK_CODE, self._code)
         self.u.hook_add(UC_HOOK_MEM_WRITE, self._write)
 
@@ -127,8 +151,11 @@ class Machine:
 
     def _code(self, uc, addr, size, ud):
         if addr == RET:
+            self.returned = True
             uc.emu_stop()
             return
+        if addr in self.watch:
+            self.entered.add(addr)
         if addr in self.stop_at:
             self.stopped_at = addr
             uc.emu_stop()
@@ -169,7 +196,11 @@ class Machine:
                                uc.reg_read(UC_ARM_REG_R1),
                                uc.reg_read(UC_ARM_REG_R2),
                                uc.reg_read(UC_ARM_REG_R3)))
-            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_R0, self.create_rc)
+            if self.hold_at_create:                 # a Canon card access holds the lamp lit
+                uc.mem_write(LAMP_HOLD, struct.pack("<I", 1))
+                lamp = struct.unpack("<I", uc.mem_read(CF_LAMP, 4))[0]
+                uc.mem_write(CF_LAMP, struct.pack("<I", lamp | 2))
             if self.stop_after_calls and len(self.calls) >= self.stop_after_calls:
                 uc.emu_stop()
                 return
@@ -212,9 +243,13 @@ class Machine:
 
 
 # --------------------------------------------------------------------------- scenarios
-def payload_trace(img, payload, syms, load=LOAD_BASE):
-    """Run the payload from its load address through the first-task creation."""
+def payload_trace(img, payload, syms, load=LOAD_BASE, create_rc=CANON_TASK_HANDLE, hold=False):
+    """Run the payload from its load address through the first-task creation and the root
+    routine's return. create_rc is CreateTask's result; hold makes Canon hold the lit lamp."""
     m = Machine(img, payload, load)
+    m.create_rc = create_rc
+    m.hold_at_create = hold
+    m.watch = {syms["sl_task"]} if "sl_task" in syms else set()
     m.refuse = syms.get("refuse")
     m.stubs |= bl_targets(img, USRROOT, 0xFF810B40)
     m.stubs |= bl_targets(img, PRE_TASK, 0xFF811328)
@@ -254,6 +289,48 @@ def sl_task_step(img, payload, syms, load=LOAD_BASE):
     return m, err
 
 
+def createtask_convention(img):
+    """CreateTask's result words, and the callers that test bit 0 of it (Canon's own check)."""
+    words_ok = all(struct.unpack_from("<I", img, a - ROM)[0] == w for a, w in CREATE_RESULT_WORDS.items())
+    bit0 = 0
+    for o in range(0, len(img) - 16, 4):
+        w = struct.unpack_from("<I", img, o)[0]
+        if (w & 0x0F000000) != 0x0B000000 or (w >> 28) == 0xF:
+            continue
+        off = w & 0xFFFFFF
+        off -= 0x1000000 if off & 0x800000 else 0
+        if ROM + o + 8 + 4 * off != CREATE_TASK:
+            continue
+        regs = {0}                               # r0 and the registers it is copied to
+        for k in range(1, 4):
+            x = struct.unpack_from("<I", img, o + 4 * k)[0]
+            if (x & 0x0FFF0FF0) == 0x01A00000 and (x & 15) in regs:      # mov rd, rm
+                regs.add((x >> 12) & 15)
+            elif ((x & 0x0FF0F000) == 0x03100000 or (x & 0x0FE00000) == 0x02000000) \
+                    and (x & 0xFFF) == 1 and ((x >> 16) & 15) in regs:      # tst/and(s) rn, #1
+                bit0 += 1
+                break
+    return words_ok, bit0
+
+
+def lamp_edges(writes):
+    """Number of off->on transitions of bit 1 in a sequence of CF-lamp register writes."""
+    prev, n = 0, 0
+    for v in writes:
+        if v & 2 and not prev & 2:
+            n += 1
+        prev = v
+    return n
+
+
+def root_signal(img, payload, syms, load, create_rc, hold=False):
+    """(blinks, sl_task entered by the root task, root returned, lamp lit at the end, error)."""
+    m, err = payload_trace(img, payload, syms, load, create_rc, hold)
+    lamp = [v for a, v in m.io_writes if a == CF_LAMP]
+    lit = bool(m.rd(CF_LAMP) & 2)
+    return lamp_edges(lamp), bool(m.entered), m.returned, lit, err or ("refused" if m.refused else None)
+
+
 def createtask_accepts(img, prio, entry):
     """Execute Canon's real CreateTask far enough to observe its bounds check."""
     m = Machine(img)
@@ -276,8 +353,8 @@ class Result:
         return ok
 
 
-def evaluate(img, payload, syms, res, verbose=True, load=LOAD_BASE):
-    m, err = payload_trace(img, payload, syms, load)
+def evaluate(img, payload, syms, res, verbose=True, load=LOAD_BASE, create_rc=CANON_TASK_HANDLE):
+    m, err = payload_trace(img, payload, syms, load, create_rc)
     trace = m.calls
     sl = syms.get("sl_task", 0)
     want = [("Startup", 25, 0x2000, STARTUP_ENTRY), ("SilverLantern", 30, 0x1000, sl)]
@@ -301,6 +378,27 @@ def evaluate(img, payload, syms, res, verbose=True, load=LOAD_BASE):
     res.check("createtask-rejects-bad", not createtask_accepts(img, 0, sl)
               and not createtask_accepts(img, 33, sl) and not createtask_accepts(img, 30, 0),
               "real CreateTask rejects prio 0/33 and entry 0")
+
+    # The root routine against CreateTask's real result convention and Canon's lamp protocol.
+    words_ok, bit0 = createtask_convention(img)
+    res.check("createtask-result", words_ok and bit0 >= 5,
+              "returns 3/5 (odd) on failure, the task object (r5) on success; %d callers test bit 0"
+              % bit0)
+    blinks = lamp_edges([v for a, v in m.io_writes if a == CF_LAMP])
+    in_root, returned = bool(m.entered), m.returned
+    res.check("root-created", err is None and not m.refused and blinks == 1 and not in_root and returned,
+              "CreateTask -> 0x%X: %d blink(s), sl_task %s in the root task, root %s" % (
+                  create_rc, blinks, "RUN" if in_root else "not run",
+                  "returned" if returned else "did NOT return"))
+    blinks, in_root, returned, _, rerr = root_signal(img, payload, syms, load, CREATE_FAILED)
+    res.check("root-not-created", rerr is None and blinks == 2 and not in_root and returned,
+              "CreateTask -> %d: %d blink(s), sl_task %s in the root task, root %s" % (
+                  CREATE_FAILED, blinks, "RUN" if in_root else "not run",
+                  "returned" if returned else "did NOT return"))
+    _, in_root, returned, lit, rerr = root_signal(img, payload, syms, load, create_rc, hold=True)
+    res.check("root-honours-hold", rerr is None and lit and not in_root and returned,
+              "Canon holds the lit lamp ([0x%X] = 1) while SL signals: lamp %s at the end" % (
+                  LAMP_HOLD, "lit" if lit else "DARK"))
 
     # Stock Startup body: same two shooting tasks, before and after the payload ran.
     base, berr = startup_trace(img)
@@ -351,11 +449,22 @@ def patch_bytes(data, old, new):
     return data[:i] + new + data[i + len(old):]
 
 
-def control(img, payload, syms, load=LOAD_BASE):
+def root_controls(img, payload, load):
+    """Controls for the root-routine checks: (name, rom, payload, load, note, harness)."""
+    return [
+        ("createtask-returns-0", img, payload, load,
+         "the pre-review intercept (CreateTask -> 0) must not read as a created task",
+         {"create_rc": 0}),
+        ("rom-lamp-ignores-hold", patch_u32(img, LAMP_OFF_HOLD_TEST, ROM, 0xE1500000), payload, load,
+         "Canon's lamp-off made to ignore its hold: the held lamp must be seen going dark", {}),
+    ]
+
+
+def control(img, payload, syms, load=LOAD_BASE, **harness):
     """A control is rejected when at least one positive check fails."""
     res = Result()
     try:
-        evaluate(img, payload, syms, res, verbose=False, load=load)
+        evaluate(img, payload, syms, res, verbose=False, load=load, **harness)
         return bool(res.fails), res.fails[:3]
     except Exception as e:                     # a crash is a rejection, not a pass
         return True, ["exception: %s" % e]
@@ -420,13 +529,17 @@ def main():
     pending.append(("payload-bad-entry", img,
                     b"\xfe\xff\xff\xea" + payload[4:], args.load_base,
                     "payload entry replaced by a branch-to-self"))
+    # 8-9. Root routine (docs/NATIVE_STARTUP_REVIEW_30D.md D1, D4).
+    pending.extend(root_controls(img, payload, args.load_base))
 
-    for name, mi, mp, load, note in pending:
+    for item in pending:
+        name, mi, mp, load, note = item[:5]
+        harness = item[5] if len(item) > 5 else {}
         if mi is None or mp is None:
             print("WARN %-27s pattern not found; control skipped" % name)
             continue
         total += 1
-        rej, fails = control(mi, mp, syms, load=load)
+        rej, fails = control(mi, mp, syms, load=load, **harness)
         print("ctl %-28s %s  %s" % (name, "rejected" if rej else "ACCEPTED", note))
         if rej:
             rejected += 1

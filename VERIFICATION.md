@@ -3584,3 +3584,57 @@ Branch `research/cf-boot-config-reassess`, base `cf7a033`.
 
 Release gates unchanged (WITHHELD). Risk changes: R-62 reassessed, R-63 reconciled (🟨, open
 until route-B `[EXEC]`), R-76 added.
+
+## Native startup runtime vs Canon's stock environment (2026-12-02) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Branch `review/native-startup-stock-env-6a2f`, base `f7e872d`.
+
+**Scope.**
+- An offline review of the reconciled route-B runtime against Canon's stock environment:
+  startup, recovery, the normal-context services and the qualification criteria.
+- Offline only. No camera execution; no card, flash, NVRAM, bootflag or MPU access; no persistent
+  write; no deployment. No gate was relaxed.
+- The record is `docs/NATIVE_STARTUP_REVIEW_30D.md`. The traces are in `RESEARCH.md` §4t.
+- Risks: R-14 and R-63 annotated; R-77 and R-78 new.
+
+| Item | Evidence |
+|---|---|
+| Inputs (outside git) | Unchanged: bootloader window `8b0ec62d…`, `30d00106.fir`, `30d106.dec`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3` |
+| Defects fixed | D1 `CreateTask` result read as Canon reads it (`CANON_TASK_CREATED`). D2 no `sl_task` fallback in the priority-0 root task. D3 native refusal: lamp held lit, `b .`, IRQ/FIQ masked. D4 lamp after Canon starts only through `0xFFACD70C`/`0xFFACD6D0` with hold 0; the integrity gate checks both routines' first words and hold literals. D5 the autoload entry replays mode 1's exit `0x101CA8` (`[0xC0220084] = 0`, `[0xC0220088] = 0x40`) before the cold path's two writes |
+| Payload change | `payload/autoload/entry.S` (D5); `payload/runtime/boot.c` (D1–D4; D3 only under `SL_NATIVE_ENTRY`); `payload/runtime/rom30d.h` (result convention, lamp routines, integrity words) |
+| Builds (each twice, identical) | arm-none-eabi-gcc 13.2.1 (13.2.rel1-2). `sl_autoload.bin` 4,008 B, `345a66ffe36cb06f734d3ee97c01d263471abbfd1df444d18c92f9ec5ca05a56`, footprint 5,788 B. `sl_startup.bin` 4,116 B, `e2310fa8d1f5244721b3629275cb05536f41525b0c97ec6bc81772058c92b56a`, footprint 5,896 B. `sl_rt.bin` 2,070 B, `b41dc98767ae57cfe0918da05529ff1f7eede3c0861800ea6e11409a12c5c59c` (changed from `cf3c9c4d…` because `boot.c` is shared; its `task.c:74` sign-compare warning predates this branch) |
+| Tools (LF) | `tools/loader_contract_check.py` `575e35ba…5128`: LC4's IO reference is the flag-set handoff; new LC7 (CF interface at `usrInit` on both flag-set paths, `CF_POWER` executed) and LC8 (native refusal). `tools/startup_lifecycle_emu.py` `c03632e2…1111`: the `CreateTask` intercept returns Canon's success value; new `createtask-result`, `root-created`, `root-not-created`, `root-honours-hold`. `tools/autoload_check.py` `f75d086f…bbf6`: runs the two root controls at every base |
+| `loader_contract_check`, new image | LC1–LC8 PASS. LC4 all MATCH except `usrInit` BY DESIGN; IO before `usrInit` 4 writes, in order. LC5 134 lines cleaned, 2 I-invalidates, 14 linked lines. LC7 5 registers equal at `usrInit`: `[0x84] = 0`, `[0x88] = 0x40`, `[0xA0] = 0x44`, `[0xA4] = 0x44`, `[0xC0400008] = 0x430005`; mode 6 enters the image with `0x46`/`0x48`. LC8 one write `[0xC02200A0] = 0x2`, then `b .` at `0x17E1C8`. Controls 17/17 as declared (new: `no-cf-power-down` → LC4 + LC7, `refusal-lamp-dark` → LC8; `mode1-io` now also trips LC4 and LC7). `RESULT: PASS` |
+| `payload/startup/check.sh` | 18 positive checks; `createtask-result` finds 7 bit-0 callers; `root-created` 1 blink, `root-not-created` 2 blinks, neither runs `sl_task` in the root task, both return; `root-honours-hold` lamp lit at the end. 9/9 controls rejected (new: `createtask-returns-0`, `rom-lamp-ignores-hold`). `RESULT: PASS` |
+| Negative (`f7e872d` builds, rebuilt: `ce81516a…3c2e`, `d8d0f7c9…0d05`) | `loader_contract_check`: `FAIL LC4` (IO before `usrInit` 2 writes against 4), `FAIL LC7` (`0x46`/`0x48` against `0`/`0x40`), `FAIL LC8` (`pc 0x17E10C`, not `b .`); LC1–LC3, LC5, LC6 pass. `startup_lifecycle_emu`: `FAIL root-created` (handle `0x3F2A8`: 2 blinks, `sl_task` run in the root task, root did not return), `FAIL root-not-created` (the same), `FAIL root-honours-hold` (lamp dark at the end); `RESULT: FAIL` |
+| Gates rerun | `payload/autoload/check.sh`: 18 checks at each of 6 bases, 8 payload controls rejected at each, card 32 checks, self-test 14/14, 7/7 gate controls, **gate: WITHHELD** (9 prerequisites missing), `RESULT: PASS (artifact deployable: False)`. `bootloader_check`: positive PASS, 12/12 controls. `dflags_check`: DF1–DF6 PASS, 6/6 controls. `lifecycle_check`: positive PASS, 9/9 controls. `tools/test_fir_release.py` (`--keys` at the out-of-git key directory): exit 0, 25 ok, "all FIR release controls behaved as required", real release record WITHHELD |
+| Re-derived citations | A read-only disassembly of the 1.0.6 main image confirms: `tRootTask` (`0xFFB31620`) created at `0xFFB3B22C` with priority `r8 = 0` (`0xFFB3B158`) and options 6; the lamp routines' first words and hold literals; the hold test `0xFFACD6F4`; the wrappers `0xFFACD7E8`/`0xFFACD7F8` (`mov r0, #0`); MainCtrl's `0x72` send `0xFF822FD4`–`0xFF822FE0`, then `0xFF822FE8` `bl 0xFF81B8A4`; the jump table `0xFF81B8FC` |
+| Environment | WSL Ubuntu 24.04, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7 |
+
+**Findings.**
+- D1/D2 have been in every committed `boot.c` since `c2257ed`. The old emulation hid them because
+  its `CreateTask` intercept returned 0. Test A's "2-blink failure signal" fits a successful
+  creation under that source; which source test A ran is not recorded (R-14).
+- After the fixes the runtime matches Canon's flag-set handoff at `usrInit` on every compared
+  item except the two clone words, and uses `CreateTask` and the lamp as Canon's callers do.
+- Route B reaches the sequential services (task, lamp, storage from the SL task, readiness by
+  polling). It cannot reach the key filter, power-off or capture-start hooks with the evidenced
+  hook points (R-78). Display needs an untraced window installation (R-26).
+- Recovery: the refusal is timing-free, but the signals stay ambiguous and early failures need a
+  battery pull (R-77).
+- Qualification stages Q0–Q5 with fixed pass and stop rules are in the review's §8. None is
+  authorized.
+
+### Self-review: native startup runtime review (offline)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Every fact comes from this body's bootloader or the 1.0.6 main image. Cache semantics are `[DOC]`; the cached blink rate of the old refusal is labelled an estimate |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4t; the integrity gate, the emulated checks and a read-only disassembly re-derive each one |
+| 3 | Related-model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Pass.** No timing claim. Q4's 0.5 s bound is a chosen acceptance threshold, labelled as one |
+| 5 | Reversibility | **Pass.** Nothing ran on a camera and nothing was written. Q1, Q3 and Q4 write no flash; Q2 is M4 and unchanged |
+| 6 | Real behaviour and controls | **Pass, scoped.** The built images run with Canon's real code. Every new check fails on `f7e872d` and has a control. LC5 is a rule model and CF/FAT/DMA are stubbed, so this is `[EMU]` |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-14 and R-63 annotated, R-77 and R-78 added.

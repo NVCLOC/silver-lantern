@@ -780,6 +780,50 @@ Each address form does `bic #0x1F`, so lines are 32 bytes.
   `0xFF810C60`.
 - LC5: 135 lines cleaned, 2 I-invalidates, and the DMA target `[0x1900, 0xEEF0)` free of lines.
 
+## 4t. Native startup runtime against Canon's stock environment `[RE]` `[EMU]` (2026-12-02)
+
+Branch `review/native-startup-stock-env-6a2f`, from `f7e872d`. Full write-up in
+`docs/NATIVE_STARTUP_REVIEW_30D.md` (defects D1–D5). Everything here is offline. Each address
+below was re-read from the 1.0.6 main image or this body's bootloader window, and the image's
+integrity gate or an emulated check re-reads it on every run.
+
+**`CreateTask` `0xFFB171C0` results.** Failure returns odd codes: `0xFFB171F8` `mov r0, #3`
+(bad priority or entry), `0xFFB1725C` `moveq r0, #5` (no 0x68-byte task object, after
+`0xFFB17258` `subs r5, r0, #0`) and `0xFFB17320` `mov r0, #5` (not started). Success returns
+the task object: `0xFFB17380` `mov r0, r5`. A scan of every `bl 0xFFB171C0` finds 7 callers that
+test bit 0 of the result (`tst`/`ands rN, #1` within three words). `rc == 0` is never success.
+
+**The root task.** `kernelInit` creates `tRootTask` (name literal `0xFFB31620`) through
+`bl 0xFFB37DC8` at `0xFFB3B22C`, with `r2 = r8 = 0` (`0xFFB3B158` `mov r8, #0`) as its priority
+and `r3 = 6` as its options. SL's `sl_root` runs as that task, above every Canon task.
+
+**CF-lamp routines.** Both write bit 1 of `0xC02200A0` and take `r0` = hold.
+- On `0xFFACD70C` (first word `mov r2, #0xA0`, `0xE3A020A0`); off `0xFFACD6D0`
+  (`mov r1, #0xA0`, `0xE3A010A0`). Their literals `0xFFACD734` and `0xFFACD708` both name the
+  hold word `0xD254`.
+- With hold 1, "on" sets the hold word and "off" clears it. "Off" with hold 0 clears bit 1 only
+  while the word is 0 (test `cmp r2, #0` at `0xFFACD6F4`).
+- Wrappers: `0xFFACD7E8` (off, `mov r0, #0`) and `0xFFACD7F8` (on, `mov r0, #0`);
+  `0xFFAD121C` and `0xFFAD1228` pass the caller's `r0`. Which callers pass 1 is not traced.
+
+**Mode 1's exit against mode 6's entry.** Stage 2's mode 1 ends at `0x101CA8`
+(`[0xC0220084] = 0`, `[0xC0220088] = 0x40`) before stage 1 jumps to `0xFF810000`. Mode 6 calls
+`CF_POWER` `0x101BE0` (`0x46`, `0x48`) and jumps to the image without `0x101CA8`. Executed with
+`CF_POWER` live (CF controller and FAT stubbed), stage 2 writes 5 registers. After the fix both
+paths hold `[0x84] = 0`, `[0x88] = 0x40`, `[0xA0] = 0x44`, `[0xA4] = 0x44` and
+`[0xC0400008] = 0x430005` at `usrInit` (LC7).
+
+**Hook points the coexistence policy assumes.**
+- Key filter: Canon's key callback `0xFF81DA68` (slot `0xB9A4`, RAM) runs in the MPU/SIO
+  interrupt and tail-calls `0xFF81B5E4`. MainCtrl's MPU `0x72` send is `0xFF822FCC`–`0xFF822FE0`
+  (`mov r0, #0x72`; `bl 0xFFA66A18`). The point after it is `0xFF822FE8` `bl 0xFF81B8A4`, whose
+  class dispatch is a ROM jump table (`0xFF81B8FC` `ldrls pc, [pc, r3, lsl #2]`). The traced
+  instructions from the send to the dispatch load no code pointer from RAM. The rest of the path
+  is not traced.
+- Power switch: the `0x5C` handler `0xFF824340` (`push {r4, r5, lr}`) runs in MainCtrl.
+- Heap: `0xFFB17F1C` (returns `NULL` on failure).
+These are the reachability classes of `docs/NATIVE_STARTUP_REVIEW_30D.md` §7 (R-78).
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
@@ -791,8 +835,14 @@ Each address form does `bic #0x1F`, so lines are 32 bytes.
   against a stock boot?~~ The entry was reconciled offline (§4s), so the DTCM question and the
   uncached cost no longer apply. Still open:
   - the meaning of the dropped `0xC0400004` bit 1 and the `0xC0200000` masks;
-  - the CF interface state that stage 2 leaves;
+  - ~~the CF interface state that stage 2 leaves~~ matched to the flag-set fallback at the GPIO
+    level (§4t, LC7); the CF controller block `0xC0203000` is still not compared;
   - boot time with the flag set, with and without a card (R-76).
+- Route-B hook reachability (R-78, §4t): RAM indirections on MainCtrl's key path after the MPU
+  `0x72` send, on the `0x5C` power-off path and on SCap's capture-start path. Without one, the
+  coexistence policy needs RAM clones of those routines or a hook-free redesign.
+- Which Canon callers hold the CF lamp (pass 1 to `0xFFAD121C`/`0xFFAD1228`), and whether the
+  routines run with interrupts masked.
 - The erase-free flag clear (R-62, R-76): trace the calling context of the bypass primitives,
   and the exit and timeout of the poll at `0x10162C`.
 - The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):

@@ -206,6 +206,14 @@ def main():
         print("ctl %-28s %s  %s" % (name, "rejected" if good else "ACCEPTED", note))
         ok = ok and good
 
+    # Root-routine controls (docs/NATIVE_STARTUP_REVIEW_30D.md D1, D4): CreateTask's result read
+    # as Canon reads it, and Canon's lamp hold honoured. Same at every base.
+    for name, rom_mut, mp, _, note, harness in sle.root_controls(img, payload, BASES[0]):
+        rejected = [sle.control(rom_mut, mp, syms, load=base, **harness)[0] for base in BASES]
+        good = all(rejected)
+        print("ctl %-28s %s  %s" % (name, "rejected" if good else "ACCEPTED", note))
+        ok = ok and good
+
     # 3. Bootable card image: build, verify, and prove the verifier rejects mutations.
     card = autoload_card.build_image(payload, args.size_mb)
     checks = autoload_card.verify_image(card, payload)

@@ -25,6 +25,28 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-02, native startup runtime reviewed against Canon's stock environment; five compatibility defects fixed (offline `[SRC]` `[RE]` `[EMU]`).**
+- Record: `docs/NATIVE_STARTUP_REVIEW_30D.md`; traces in `RESEARCH.md` §4t. Nothing ran on a
+  camera, nothing was written or deployed, and no gate was relaxed.
+- Fixed (each with a new emulated check that fails on `f7e872d`, and a control):
+  - D1: `CreateTask` returns the task object, or odd 3/5 on failure; `boot.c` read success as
+    `rc == 0`, so every real creation looked failed.
+  - D2: on that "failure" `sl_root` ran `sl_task` inside Canon's priority-0 root task. Removed;
+    the root task signals and returns.
+  - D3: the native refusal blinked from an uncalibrated cached busy-wait; it now holds the lamp
+    lit and stops (LC8).
+  - D4: after Canon starts, the lamp goes only through Canon's routines with hold 0, so a Canon
+    card access is never darkened.
+  - D5: mode 6 entered the image with the CF interface powered; the entry now replays mode 1's
+    exit `0x101CA8`, and the GPIO state at `usrInit` matches the flag-set fallback (LC7).
+- New image `345a66ff…5a56` (4,008 B, reproducible); LC1–LC8 PASS, 17/17 controls. The startup
+  build is `e2310fa8…b56a`; the historical runtime build changed because `boot.c` is shared.
+- New R-77 (ambiguous startup signals) and R-78: route B cannot reach the key filter, power-off
+  and capture-start hooks with the evidenced hook points. The sequential services are reachable.
+- Staged supervised qualification Q0–Q5 with fixed pass/stop criteria (review §8). None is
+  authorized. The autoload gate and the FIR release gate stay WITHHELD.
+
+Previous:
 **2026-12-02, CF boot configuration reassessed under the revised requirement; R-63 reconciled (offline `[SRC]` `[RE]` `[EMU]`).**
 - Revised requirement: enabling Canon's native CF boot configuration (bootflag `-1`) is
   acceptable in principle as the sole intentional persistent change. SL stays RAM-resident.
@@ -613,6 +635,12 @@ exposure, and low-light remain the primary objectives.
       Build it and emulate every tear class before any enabler (R-62).
 - [ ] Erase-free bootflag clear (program-only, through stage 2's bypass primitives): design in
       `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §5.2; not built (R-76).
+- [x] Offline review of the native startup runtime against Canon's stock environment
+      (2026-12-02, `docs/NATIVE_STARTUP_REVIEW_30D.md`): D1–D5 fixed, image `345a66ff…5a56`.
+- [ ] Passthrough `AUTOEXEC.BIN` for Q3 (mode 1's exit writes, then `0xFF810000`), checked like
+      LC4/LC7; then the Q0 M1 package (`docs/NATIVE_STARTUP_REVIEW_30D.md` §8).
+- [ ] R-78: trace RAM indirections on the key, power-off and capture-start paths, or choose
+      RAM clones or a hook-free policy, before any route-B coexistence claim.
 - [x] Normal-context display adapter for the canonical GUI (`runtime/sl_gui_d30.c`) — host and
       ARM build only, no camera caller (2026-12-01); input/storage adapters and a measured
       RAM/code budget remain; the updater adapter (`runtime/sl_30d.c`) does not fit normal

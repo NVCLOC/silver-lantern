@@ -157,7 +157,7 @@ longer matters for the runtime: the DTCM stays enabled as on a stock boot.
 |---|---|---|---|---|
 | No card, or a card without both markers | mode 1, then stock boot at `0xFF810000` with the flag-clear c1 | none | 0 | BL3, LC6 `[EMU]` |
 | Marked card, no `AUTOEXEC.BIN` or no CF power | UART menu, blank LCD | remove the card, power-cycle (battery pull if the switch is not served) | 0 | BL11, DF5 `[EMU]` |
-| Marked card, image refuses (a checked ROM word differs) | CF lamp double-blinks forever; Canon is never started | remove the card, battery pull | 0 | `boot.c` `refuse()` `[SRC]` |
+| Marked card, image refuses (a checked ROM word differs) | CF lamp double-blinks forever; Canon is never started. *Since 2026-12-02 (`docs/NATIVE_STARTUP_REVIEW_30D.md` D3) the route-B build holds the lamp lit instead* | remove the card, battery pull | 0 | `boot.c` `refuse()` `[SRC]`; LC8 `[EMU]` |
 | Image or Canon hangs after entry | no response | battery pull, remove the card | 0 | RAM-resident by construction |
 | Canon runs, SL task misbehaves | camera usable or not | power off, remove the card | 0 | as above |
 | Official Canon update with the flag set | the update proceeds; update mode copies the flag, so the configuration survives | none | Canon's own 3 windows | BL6, DF3 |
@@ -276,7 +276,9 @@ Each step is a separate decision and needs its own M1 review. The order is fixed
      M1-reviewed beforehand**;
    - a pre-write record of sector 0 if D-FLAGS was chosen.
 4. **First route-B `[EXEC]`, in two stages:**
-   - **(a) A passthrough `AUTOEXEC.BIN`** that only jumps to `0xFF810000`. It checks the card
+   - **(a) A passthrough `AUTOEXEC.BIN`** that only jumps to `0xFF810000`. *Revised
+     2026-12-02 (`docs/NATIVE_STARTUP_REVIEW_30D.md` D5, §8 Q3): it first makes mode 1's exit
+     writes (`0x101CA8`).* It checks the card
      path and Canon's boot from a mode-6 handoff with no SL runtime. Accept if the camera
      shoots with the card in and boots stock with the card out (the fallback edge).
    - **(b) The reconciled runtime at `WAIT_CANON`.** Accept if the camera shoots, the task

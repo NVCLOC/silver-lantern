@@ -16,7 +16,11 @@
  * caches, DTCM, ITCM), the stage-1 TCM regions, SVC with IRQ/FIQ off. It writes no c1, c9 or
  * interrupt-controller register. Steps:
  *   1. SVC, IRQ/FIQ off (the contract's mode; no state change on the 30D loader).
- *   2. Canon's cold path 0xFF810054..0xFF810068: exactly its two MMIO writes.
+ *   2. The flag-set fallback's handoff (LC4, LC7): Canon's stage 2 ends mode 1 at 0x101CA8,
+ *      [0xC0220084] = 0 and [0xC0220088] = 0x40, which powers the CF interface down before
+ *      stage 1 jumps to 0xFF810000. Mode 6 enters this image with the card still powered by
+ *      CF_POWER 0x101BE0 (0x46 / 0x48), a state no stock boot hands the main firmware. Then
+ *      Canon's cold path 0xFF810054..0xFF810068: exactly its two MMIO writes.
  *   3. Copy this image to its link address with memmove semantics (the load base is not
  *      assumed), then clean the copy out of the write-back D-cache, drain the write buffer and
  *      invalidate the I-cache before running it (ARM946E-S c7; the 30D bootloader's own
@@ -37,7 +41,13 @@ sl_entry:                           /* 0x40 */
     /* 1. SVC, IRQ/FIQ masked; CP15 is left exactly as the loader set it. */
     msr     cpsr_c, #0xd3
 
-    /* 2. Canon's cold path (0xFF810054..0xFF810068): its only two MMIO writes. */
+    /* 2. Mode 1's exit 0x101CA8 (CF interface off, as on Canon's flag-set fallback), then
+     *    Canon's cold path (0xFF810054..0xFF810068): its only two MMIO writes. */
+    ldr     r1, =0xC0220000
+    mov     r2, #0
+    str     r2, [r1, #0x84]
+    mov     r2, #0x40
+    str     r2, [r1, #0x88]
     ldr     r1, =0xC0400000
     ldr     r2, =0x00430005
     str     r2, [r1, #8]
