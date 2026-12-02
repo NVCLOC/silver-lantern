@@ -269,6 +269,54 @@ class HighPrecisionExportTests(unittest.TestCase):
             self.assertEqual(_sha(c), _sha(d))
             self.assertEqual(_sha(self.fixture), before)
 
+    def test_desktop_blend_above_eight_exposures(self):
+        # Nine identical exposures averaged in Q16 linear light must reproduce
+        # the single exposure (the desktop has no eight-exposure limit).
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            before = _sha(self.fixture)
+            report, nine = self._export(root, "nine.tif", "tiff16", [self.fixture] * 9)
+            self.assertEqual(report["frames"], 9)
+            _, one = self._export(root, "one.tif", "tiff16")
+            a = tifffile.imread(nine).astype(np.int32)
+            b = tifffile.imread(one).astype(np.int32)
+            self.assertEqual(a.shape, b.shape)
+            self.assertLessEqual(int(np.abs(a - b).max()), 2)
+            self.assertEqual(_sha(self.fixture), before)
+
+    def test_lut_grades_tiff16_at_full_precision(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            n = 17
+            ident = ["LUT_3D_SIZE 17"]
+            inv = ["# Input Color Space: sRGB", "LUT_3D_SIZE 17"]
+            for bi in range(n):
+                for gi in range(n):
+                    for ri in range(n):
+                        r, g, b = ri / (n - 1), gi / (n - 1), bi / (n - 1)
+                        ident.append(f"{r:.6f} {g:.6f} {b:.6f}")
+                        inv.append(f"{1 - r:.6f} {1 - g:.6f} {1 - b:.6f}")
+            (root / "id.cube").write_text("\n".join(ident) + "\n")
+            (root / "inv.cube").write_text("\n".join(inv) + "\n")
+            _, plain = self._export(root, "plain.tif", "tiff16")
+            outs = {}
+            for name in ("id", "inv"):
+                out = root / f"{name}.tif"
+                self.bridge.collect(self.bridge.develop16_args(
+                    [self.fixture], out, "tiff16", "single", 1.0, lut=root / f"{name}.cube"))
+                outs[name] = tifffile.imread(out).astype(np.int32)
+            p = tifffile.imread(plain).astype(np.int32)
+            # identity keeps 16-bit codes (no 8-bit quantisation in the LUT path)
+            self.assertLessEqual(int(np.abs(outs["id"] - p).max()), 1)
+            self.assertGreater(len(np.unique(outs["id"][..., 1])), 256)
+            # negative control: an inverting LUT is applied, exactly
+            self.assertLessEqual(int(np.abs(outs["inv"] - (65535 - p)).max()), 2)
+            bad = root / "bad.cube"
+            bad.write_text("# Input Color Space: ACEScct\n" + "\n".join(ident) + "\n")
+            with self.assertRaisesRegex(EngineError, "cannot load the LUT"):
+                self.bridge.collect(self.bridge.develop16_args(
+                    [self.fixture], root / "bad.tif", "tiff16", "single", 1.0, lut=bad))
+
     def test_refuses_unsafe_or_unsupported_requests(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -284,9 +332,21 @@ class HighPrecisionExportTests(unittest.TestCase):
             with self.assertRaisesRegex(EngineError, "must be CR2"):
                 self.bridge.collect(self.bridge.develop16_args(
                     [bad], root / "x.tif", "tiff16", "single", 1.0))
-            with self.assertRaisesRegex(EngineError, "more than 8 exposures"):
+            with self.assertRaisesRegex(EngineError, "1..64 exposures"):
                 self.bridge.collect(self.bridge.develop16_args(
-                    [self.fixture] * 9, root / "x.tif", "tiff16", "average", 1.0))
+                    [self.fixture] * 65, root / "x.tif", "tiff16", "average", 1.0))
+            # the camera policy (8) is still enforced when a job asks for it
+            args = self.bridge.develop16_args(
+                [self.fixture] * 9, root / "x.tif", "tiff16", "average", 1.0)
+            cut = args.index("--")
+            with self.assertRaisesRegex(EngineError, "more than 8 exposures"):
+                self.bridge.collect(args[:cut] + ["--camera-policy", "1"] + args[cut:])
+            (root / "id.cube").write_text("LUT_3D_SIZE 2\n" + "".join(
+                f"{r} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+            with self.assertRaisesRegex(EngineError, "LUT grades display sRGB"):
+                self.bridge.collect(self.bridge.develop16_args(
+                    [self.fixture], root / "x.dng", "dng", "single", 1.0,
+                    lut=root / "id.cube"))
             self.assertEqual(_sha(self.fixture), before)
             self.assertFalse((root / "x.tif").exists())
 

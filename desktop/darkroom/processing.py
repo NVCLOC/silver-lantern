@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .capabilities import Availability, UnavailableError
-from .model import CAMERA_MAX_EXPOSURES, SLN_MAX_EXPOSURES, SOURCE_SLN
+from .model import DESKTOP_MAX_EXPOSURES, SOURCE_SLN
 
 
 class Stage(str, Enum):
@@ -96,12 +96,10 @@ class SequenceModule:
         if n < 2:
             raise ValueError(f"{self.label} needs at least two exposures")
         if self.sln_only and not sln:
-            raise ValueError(f"{self.label} is desktop-only: export the sequence as an SLN container "
-                             "and develop the container")
-        limit = SLN_MAX_EXPOSURES if sln else CAMERA_MAX_EXPOSURES
-        if n > limit:
-            raise ValueError(f"{self.label}: {n} exposures exceed the limit of {limit}"
-                             + ("" if sln else "; export an SLN container"))
+            raise ValueError(f"{self.label} reads an SLN container")
+        if n > DESKTOP_MAX_EXPOSURES:
+            raise ValueError(f"{self.label}: {n} exposures exceed the desktop limit of "
+                             f"{DESKTOP_MAX_EXPOSURES}")
         return ProcessingPlan(steps=(PlanStep(self.stage, self.id, self.description),))
 
 
@@ -113,13 +111,13 @@ ALIGN = SequenceModule(
 DENOISE = SequenceModule(
     "denoise.multiframe", "Multi-frame denoise", Stage.DENOISE,
     "Robust linear-light merge of the registered exposures (engine/experimental/multiframe); "
-    "camera development uses its 8-frame camera policy, SLN containers the 64-frame desktop policy.",
+    "desktop development (CR2 or SLN) uses the 64-frame desktop policy; the 8-frame camera "
+    "policy applies to the camera only.",
 )
 SUPERRES = SequenceModule(
     "fusion.superres", "Super-resolution", Stage.FUSE,
     "Multi-frame reconstruction at native, 1.5x, 2x or experimental 3x "
-    "(engine/experimental/superresolution). SLN containers only.",
-    sln_only=True,
+    "(engine/experimental/superresolution). Desktop only: CR2 sequences or SLN containers.",
 )
 
 DEFAULT_MODULES: tuple[ProcessingModule, ...] = (ALIGN, DENOISE, SUPERRES)

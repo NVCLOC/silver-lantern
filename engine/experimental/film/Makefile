@@ -14,14 +14,14 @@ CFLAGS   ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
 CPPFLAGS ?= -I../../src
 LDLIBS   := -lm
 
-CORE_SRC   := sl_fx.c sl_cube.c
+CORE_SRC   := sl_fx.c sl_cube.c sl_lutf.c
 ENGINE_SRC := ../../src/color.c ../../src/image.c ../../src/film.c ../../src/grain.c \
               ../../src/profile_io.c ../../src/lut3d.c
 RAW_SRC    := ../../src/cr2_decode.c ../../src/cr2_meta.c ../../src/lj92.c ../../src/raw_dev.c
 
 all: test_fx slfx
 
-test_fx: test_fx.c $(CORE_SRC) sl_fx.h sl_cube.h $(ENGINE_SRC)
+test_fx: test_fx.c $(CORE_SRC) sl_fx.h sl_cube.h sl_lutf.h $(ENGINE_SRC)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ test_fx.c $(CORE_SRC) $(ENGINE_SRC) $(LDLIBS)
 
 slfx: sl_fx_cli.c $(CORE_SRC) sl_fx.h sl_cube.h $(ENGINE_SRC) $(RAW_SRC)

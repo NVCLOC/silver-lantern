@@ -162,4 +162,4 @@ plausible displacement. `SL_REG_EXPECT_ACCEPT=1` additionally requires acceptanc
   3504-wide input beyond the measured 0.0 px case with an exact working-level shift).
 - No warping/compositing is performed; callers apply the returned transform and use the tile
   map to exclude moving regions from stacking.
-- Host-only evidence. DIGIC II wall time and camera integration are unmeasured (R-62).
+- Host-only evidence. DIGIC II wall time and camera integration are unmeasured (R-69).

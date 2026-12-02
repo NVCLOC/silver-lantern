@@ -91,7 +91,7 @@ bracketed sequence is in the repository, so no real-capture result is claimed.
 | 6 | Real behaviour, not mocks | Real C module, real registration code, real tiling, real callbacks and real sanitizer runs. Sensor input is synthetic and labelled; negative controls cover exposure normalisation, saturation, shadow/noise, alignment, deghosting, motion tiles, tiling and error paths. No result above `[HOST]`. |
 | 7 | Evidence tag | **`[SRC]` `[HOST]` only.** No `[EMU]`, `[EXEC]`, `[FEAT]`, `[PHOTO]` or deployment. |
 
-Residual risks are recorded as R-67 in `RISK_REGISTER.md`. The eight-exposure camera
+Residual risks are recorded as R-74 in `RISK_REGISTER.md`. The eight-exposure camera
 development policy is unchanged and asserted against `sl_seq_policy.h`.
 
 ## What this does not do

@@ -34,7 +34,7 @@ retained as the pre-freeze backlog and must not start until the freeze is explic
 > **Outside the freeze, `[HOST]` only (2026-12-02).**
 > `engine/experimental/superresolution/` is an experimental desktop multi-frame
 > super-resolution path. It is not linked into the alpha, is not part of these 37 frozen
-> files, and makes no camera claim. See `docs/SUPERRESOLUTION.md` and R-63.
+> files, and makes no camera claim. See `docs/SUPERRESOLUTION.md` and R-70.
 
 1. Establish host-side simulator (320x240 preview, film selection, ME overlay).
 2. Strengthen film profiles (tone curves, grain, halation) using EOS 30D RAWs where available.
@@ -66,7 +66,7 @@ Branch `photo/subpixel-registration-02` adds a separate experimental registratio
 confidence, local-motion tiles, frame rejection). It is not part of the alpha, is not linked
 into any build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE.sha256`
 (all 37 hashes still match). Host tests are 87/87 `[HOST]`; no camera evidence. Design and
-measured results: `docs/SUBPIXEL_REGISTRATION.md`; residuals: R-62. The pre-freeze backlog
+measured results: `docs/SUBPIXEL_REGISTRATION.md`; residuals: R-69. The pre-freeze backlog
 above remains frozen.
 
 ## Experimental, outside the freeze (2026-12-02, `photo/experimental-film-9d31`)
@@ -78,7 +78,7 @@ deterministic tile-consistent renderer, and a host `.cube` 3D LUT importer for t
 `sl_lut3d_t` engine. The 13 profiles are only read (mapped through `sl_fx_from_profile`); no
 frozen file changed and the photography freeze gate still reports 37/37 matches. Host tests
 are 143/143 `[HOST]`; comparison sheets use genuine EOS 30D CR2 fixtures. Design, parameter
-table and measured results: `docs/EXPERIMENTAL_FILM.md`; residuals: R-67, R-68.
+table and measured results: `docs/EXPERIMENTAL_FILM.md`; residuals: R-72, R-73.
 
 Branch `photo/hdr-reconstruction-7c3a` adds a separate experimental HDR reconstruction
 module `engine/experimental/hdr/` (2–64 bracketed RAW exposures, linear-light
@@ -88,5 +88,22 @@ callbacks). It reuses `sl_reg_result`/`sl_reg_tile_info` and preserves the eight
 camera development policy in its API. It is not part of the alpha, is not linked into any
 build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE.sha256` (all 37
 hashes still match). Host tests are 528/528 `[HOST]`, ASan/UBSan clean; no camera evidence.
-Design and measured results: `docs/HDR_RECONSTRUCTION.md`; residual R-67. The pre-freeze
+Design and measured results: `docs/HDR_RECONSTRUCTION.md`; residual R-74. The pre-freeze
 backlog above remains frozen.
+
+## Desktop integration (2026-12-02, `integration/desktop-photography-10`)
+
+The experimental branches above are consolidated into one desktop workflow
+(`docs/DESKTOP_PIPELINE.md`). For the photography owner:
+
+- **Action required on the frozen surface (R-72).** `engine/src/cr2_decode.c` emits a sliced
+  CR2's lossless-JPEG stream in stream order. A 30D file (`cr2_slice = [1, 1798, 1798]`) is
+  therefore developed as a 2x2 tiling by `engine/src/raw_dev.c`, and `runtime/sl_cr2src.c`
+  accepts the same layout (it refuses only `slices[0] > 1`). The desktop fix
+  (`desktop/native/cr2_frame.c`, outside the freeze) maps each stream sample to its sensor
+  position and matches `dcraw -E -4 -t 0` exactly on all four fixtures. The same reassembly
+  must be made in the frozen decoder and the runtime source, with a re-freeze rationale,
+  before a camera `[PHOTO]` claim that develops a 30D CR2. This branch does not edit them; the
+  freeze gate still reports 37/37.
+- The camera's eight-exposure development policy is unchanged; only the desktop takes 1..64.
+- LUTs and the film recipe apply in one order everywhere (LUT on display sRGB, then film).

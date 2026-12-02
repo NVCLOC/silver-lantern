@@ -226,8 +226,12 @@ bright sky; the imported cube grade moves it to `137.3 149.5 166.7`.
 (four copies of the scene, two colour variants), while the camera's embedded preview and
 dcraw both show the correct single 3596x2360 frame. dcraw reports 3522x2348 active pixels,
 consistent with one sensor frame. The develop sources are frozen, so this is out of scope
-here and recorded as R-67 for the photography owner. The sheets therefore decode with dcraw
+here and recorded as R-72 for the photography owner. The sheets therefore decode with dcraw
 (`-c -w -o 1`) and then downsample in linear light; `--decoder repo` reproduces the defect.
+*Root cause (2026-12-02):* the files are sliced (`cr2_slice = [1, 1798, 1798]`) and the
+frozen decoder emits the slice-major stream as raster rows. The desktop now reconstructs them
+with `desktop/native/cr2_frame.c` (exact against `dcraw -E -4 -t 0`); the frozen path is
+unchanged. See `docs/DESKTOP_PIPELINE.md`.
 
 `IMG_9955.CR2` is a nearly flat white frame (mean `249.5 222.1 249.6`) and is not used for
 visual sheets; the three used frames are genuine scenes.
@@ -279,5 +283,5 @@ python3 tools/arm_alpha_build.py --gate-only   # photography freeze gate
 - Single-threaded; no SIMD.
 - The `.cube` importer only supports `[0,1]` 3D LUTs up to 65^3 and quantises to 8 bits,
   inherited from the existing LUT engine.
-- Comparison sheets depend on dcraw because of the frozen develop-path defect (R-67); the
+- Comparison sheets depend on dcraw because of the frozen develop-path defect (R-72); the
   source photographs are private and are not redistributed.

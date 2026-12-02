@@ -20,6 +20,7 @@ gui/gui_screenshots
 desktop/build/
 desktop/native/test_sequence
 desktop/native/test_hidpi
+desktop/native/test_cr2_frame
 desktop/**/*.part
 host_alpha/sl_host_alpha
 host_alpha/sl_host_alpha.exe

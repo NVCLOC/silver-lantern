@@ -25,14 +25,15 @@ if str(ROOT) not in sys.path:
 from desktop.darkroom.exif import read_exif  # noqa: E402
 from desktop.darkroom.exif import ExifInfo  # noqa: E402
 from desktop.darkroom.model import (  # noqa: E402
-    CAMERA_MAX_EXPOSURES, FilmSettings, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_CAMERA, OUTPUT_SLN,
-    Project, SLN_MAX_EXPOSURES, allowed_outputs, fingerprint, required_output,
+    CAMERA_MAX_EXPOSURES, DESKTOP_MAX_EXPOSURES, FilmSettings, MODE_SEQUENCE, MODE_SINGLE,
+    OUTPUT_CAMERA, OUTPUT_DEVELOP, OUTPUT_SLN, Project, SLN_MAX_EXPOSURES, allowed_outputs,
+    desktop_outputs, fingerprint, required_output,
 )
 from desktop.darkroom.importers import (  # noqa: E402
     Cr2Importer, ImportedExposure, ImporterRegistry, IncompleteContainerError, SlnImporter,
     expand_input_paths,
 )
-from desktop.darkroom import processing  # noqa: E402
+from desktop.darkroom import calibration, paths, processing  # noqa: E402
 
 
 def _make_tiff(path: Path) -> None:
@@ -226,27 +227,28 @@ class SessionSourceTests(unittest.TestCase):
             out.append(p)
         return out
 
-    def test_effective_output_is_exclusive_and_mandatory_above_eight(self):
-        for n in range(1, 12):
+    def test_effective_output_is_exclusive_under_the_desktop_policy(self):
+        # Desktop development takes 1..64 CR2 exposures; nothing forces SLN
+        # export above the camera's eight (that limit is the camera's policy).
+        for n in list(range(1, 12)) + [DESKTOP_MAX_EXPOSURES]:
             p = Project(settings=FilmSettings(mode=MODE_SEQUENCE))
             for path in self._cr2s(n):
                 p.add(_imported(path))
-            for choice in (OUTPUT_CAMERA, OUTPUT_SLN):
+            for choice in (OUTPUT_DEVELOP, OUTPUT_SLN):
                 p.settings.output = choice
                 out = p.effective_output()
-                self.assertIn(out, (OUTPUT_CAMERA, OUTPUT_SLN))   # exactly one output
-                if n > CAMERA_MAX_EXPOSURES:
-                    self.assertEqual(out, OUTPUT_SLN, n)
-                elif n == 1:
-                    self.assertEqual(out, OUTPUT_CAMERA)          # a container needs two
+                self.assertIn(out, (OUTPUT_DEVELOP, OUTPUT_SLN))   # exactly one output
+                if n == 1:
+                    self.assertEqual(out, OUTPUT_DEVELOP)          # a container needs two
                 else:
-                    self.assertEqual(out, choice)
-        # rejecting frames brings a sequence back under the camera limit
-        p.settings.output = OUTPUT_CAMERA
-        for e in p.exposures[:3]:
-            e.rejected = True
-        self.assertEqual(len(p.active()), 8)
-        self.assertEqual(p.effective_output(), OUTPUT_CAMERA)
+                    self.assertEqual(out, choice, n)
+        self.assertEqual(desktop_outputs(DESKTOP_MAX_EXPOSURES), (OUTPUT_DEVELOP, OUTPUT_SLN))
+        self.assertEqual(desktop_outputs(DESKTOP_MAX_EXPOSURES + 1), ())
+        self.assertEqual(desktop_outputs(0), ())
+        self.assertEqual(DESKTOP_MAX_EXPOSURES, SLN_MAX_EXPOSURES)
+
+    def test_legacy_camera_output_loads_as_desktop_development(self):
+        self.assertEqual(FilmSettings.from_dict({"output": "camera"}).output, OUTPUT_DEVELOP)
 
     def test_sln_session_has_no_camera_output_and_refuses_mixing(self):
         c = self.dir / "seq.sln"
@@ -294,7 +296,7 @@ class SessionSourceTests(unittest.TestCase):
     def test_bad_settings_are_clamped(self):
         s = FilmSettings(output="bogus", fusion="bogus", sr_scale="9x", ram_budget_mb=1).validate()
         self.assertEqual((s.output, s.fusion, s.sr_scale, s.ram_budget_mb),
-                         (OUTPUT_CAMERA, "blend", "native", 64))
+                         (OUTPUT_DEVELOP, "blend", "native", 64))
 
 
 class ImporterTests(unittest.TestCase):
@@ -386,19 +388,71 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(processing.plan_for(self._req(1, "cr2", "blend")).steps, ())
         steps = processing.plan_for(self._req(2, "cr2", "denoise")).steps
         self.assertEqual([s.stage.value for s in steps], ["align", "denoise"])
-        processing.plan_for(self._req(CAMERA_MAX_EXPOSURES, "cr2", "denoise"))
+        processing.plan_for(self._req(CAMERA_MAX_EXPOSURES + 1, "cr2", "denoise"))  # no 8 cap
+        processing.plan_for(self._req(DESKTOP_MAX_EXPOSURES, "cr2", "superres"))
         steps = processing.plan_for(self._req(SLN_MAX_EXPOSURES, "sln", "superres")).steps
         self.assertEqual([s.stage.value for s in steps], ["align", "fuse"])
         refused = [
-            self._req(1, "cr2", "denoise"),                         # registration needs two
-            self._req(CAMERA_MAX_EXPOSURES + 1, "cr2", "denoise"),  # camera limit
-            self._req(2, "cr2", "superres"),                        # desktop-only
-            self._req(SLN_MAX_EXPOSURES + 1, "sln", "denoise"),     # container limit
+            self._req(1, "cr2", "denoise"),                          # registration needs two
+            self._req(DESKTOP_MAX_EXPOSURES + 1, "cr2", "denoise"),  # desktop/module limit
+            self._req(SLN_MAX_EXPOSURES + 1, "sln", "denoise"),      # container limit
             self._req(3, "sln", "bogus"),
         ]
         for req in refused:
             with self.assertRaises(ValueError):
                 processing.plan_for(req)
+
+
+class CalibrationTests(unittest.TestCase):
+    PROFILE = {
+        "schema": "silver-lantern.sensor-calibration/1",
+        "measurements": {
+            "black_level": {"per_iso": [
+                {"iso": 100, "black_level_dn": {"median": 128.0}},
+                {"iso": 1600, "black_level_dn": {"median": 129.4}},
+            ]},
+            "defects": {"points": [{"type": "hot", "x": 100, "y": 200},
+                                   {"type": "dead", "x": 7, "y": 9},
+                                   {"type": "hot", "x": -1, "y": 3}]},
+        },
+    }
+
+    def test_profile_to_bridge_arguments(self):
+        args = calibration.bridge_args(self.PROFILE, [1600, 1600])
+        self.assertEqual(args, ["--cal-black", "129", "--cal-defects", "100,200;7,9"])
+        # mixed or unmeasured ISO: no black override, defects still apply
+        self.assertEqual(calibration.bridge_args(self.PROFILE, [100, 1600]),
+                         ["--cal-defects", "100,200;7,9"])
+        self.assertEqual(calibration.bridge_args(self.PROFILE, [400])[0], "--cal-defects")
+        self.assertEqual(calibration.bridge_args(None, [100]), [])
+        self.assertEqual(calibration.identity([]), "")
+        self.assertNotEqual(calibration.identity(args), calibration.identity(args[:2]))
+
+    def test_untrusted_profiles_are_refused(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "bad.json"
+            bad.write_text("{not json")
+            with self.assertRaises(calibration.CalibrationError):
+                calibration.load(bad)
+            bad.write_text(json.dumps({"schema": "something-else"}))
+            with self.assertRaises(calibration.CalibrationError):
+                calibration.load(bad)
+            many = dict(self.PROFILE, measurements={"defects": {"points": [
+                {"x": i, "y": 0} for i in range(calibration.MAX_DEFECTS + 1)]}})
+            with self.assertRaises(calibration.CalibrationError):
+                calibration.bridge_args(many, [100])
+            good = Path(td) / "profile.json"
+            good.write_text(json.dumps(self.PROFILE))
+            self.assertEqual(calibration.load(good)["schema"], self.PROFILE["schema"])
+
+    def test_proxy_cache_names_carry_decode_version_and_calibration(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "a.CR2"
+            f.write_bytes(b"x")
+            plain = paths.cache_key(f)
+            self.assertNotEqual(plain, paths.cache_key(f, variant="abc"))
+            self.assertIn("v2", paths.CACHE_VERSION)
 
 
 class FrozenAlphaTests(unittest.TestCase):

@@ -14,7 +14,7 @@ residual/back-projection and regularisation, while the CPU path remains the defa
 portable fallback. It is not in the embedded engine or the alpha. Measured speedups, VRAM,
 transfer overhead, numerical agreement and refusal tests are in
 `engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md` and `VERIFICATION.md`; the
-residual host-only risk is R-67.
+residual host-only risk is R-75.
 
 ## What was built
 
@@ -82,7 +82,7 @@ exists so real sequences can be measured with the same metrics when available.
 | 6 | Real behaviour, not mocks | Real engine binaries, real PPM/PGM/CR2 code paths, real tiling and real CLI. Sensor input is simulated and is labelled as such; no result above `[HOST]`. Negative controls include identity capture, wrong transforms, an unmasked corrupt frame and equal noise weights. |
 | 7 | Evidence tag | **`[SRC]` `[HOST]` only.** No `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
 
-Residual risks are recorded as R-63 in `RISK_REGISTER.md`.
+Residual risks are recorded as R-70 in `RISK_REGISTER.md`.
 
 ## What this does not do
 

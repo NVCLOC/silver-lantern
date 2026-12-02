@@ -33,14 +33,21 @@
  *
  * develop16 is the experimental high-precision output path: it reconstructs
  * 16-bit linear samples directly from the RAW rows (never from an 8-bit
- * developed image), blends up to eight CR2 exposures in Q16 linear light, and
- * writes either a 16-bit sRGB TIFF with an embedded ICC profile or a 16-bit
- * linear DNG with DNG colour/white-balance metadata. Film rendering and
- * denoise/super-resolution are deliberately not part of this path.
+ * developed image), blends 1..64 CR2 exposures in Q16 linear light, and
+ * writes either a 16-bit sRGB TIFF with an embedded ICC profile (optionally
+ * graded by a float LUT) or a 16-bit linear DNG with DNG colour/white-balance
+ * metadata. Film rendering and denoise/super-resolution are not part of it.
  *
- * Output policy (sl_seq_policy): CR2 sources are camera development, at most
- * 8 exposures; above that the sequence must be exported as an SLN container,
- * which the desktop then develops (denoise, super-resolution or blend).
+ * Options for every command that reads a CR2 or renders a look:
+ *   --lut <file.cube|file.sl3d>   3D LUT on display sRGB, before the film stage
+ *   --cal-black <dn> --cal-defects "x,y;x,y" --cal-crop x,y,w,h --full-frame 1
+ *                                 sensor calibration (cr2_frame.h)
+ * Every CR2 is reconstructed in sensor order by cr2_frame.c (slice table and
+ * SensorInfo active-area crop); see docs/DESKTOP_PIPELINE.md.
+ *
+ * Exposure policy: desktop development takes 1..64 CR2 exposures (the module
+ * limit). The camera policy (sl_seq_policy: at most 8, SLN export above that)
+ * applies when a job passes --camera-policy 1. SLN export stays 2..64.
  *
  * Progress is one line per update on stdout:  PROGRESS <0..1> <stage>
  * Success is one line:                         OK <json>
@@ -75,6 +82,8 @@
 #include "sl_scratch.h"
 #include "sl_seq_policy.h"
 #include "sln_format.h"
+#include "cr2_frame.h"
+#include "sl_lutf.h"
 
 /* The policy limits must be the module limits (also checked by
  * engine/experimental/sequence/test_seq_policy). */
@@ -86,6 +95,24 @@ typedef char seq_sln_limits_are_module_limits
       SL_SEQ_SLN_MAX_EXPOSURES == SL_MF_MAX_FRAMES &&
       SL_SEQ_SLN_MAX_EXPOSURES == SL_SR_MAX_FRAMES &&
       SL_SEQ_SLN_MAX_EXPOSURES < SL_SCRATCH_MAX_LAYERS) ? 1 : -1];
+
+/* Desktop CR2 development: 1..64 exposures (the SLN/multi-frame module
+ * limit). The camera policy (sl_seq_policy, at most 8) applies only when a job
+ * asks for it with --camera-policy 1. */
+#define SL_DESKTOP_MAX_EXPOSURES SL_SEQ_SLN_MAX_EXPOSURES
+
+static int policy_check(int n, int camera, char *err, size_t cap) {
+    if (camera) {
+        int st = sl_seq_check(n, SL_SEQ_OUT_CAMERA_DEVELOP);
+        if (st != SL_SEQ_OK) { snprintf(err, cap, "%s", sl_seq_error_text(st)); return -1; }
+        return 0;
+    }
+    if (n < 1 || n > SL_DESKTOP_MAX_EXPOSURES) {
+        snprintf(err, cap, "desktop development takes 1..%d exposures", SL_DESKTOP_MAX_EXPOSURES);
+        return -1;
+    }
+    return 0;
+}
 
 static void progress(double p, const char *stage) {
     if (p < 0.0) p = 0.0;
@@ -212,13 +239,52 @@ static int load_profile(const char *path, sl_profile_t *out) {
     return sl_profile_load_file(out, path);
 }
 
-static int cr2_dims(const sl_cr2_meta_t *m, int *w, int *h) {
-    int components;
-    if (!m || !m->valid || m->width <= 0 || m->height <= 0) return -1;
-    components = m->ljpeg.components > 0 ? m->ljpeg.components : 1;
-    *w = m->width * components;
-    *h = m->height;
-    return (*w > 0 && *h > 0) ? 0 : -1;
+/* Sensor calibration for every CR2 this process develops (--cal-black,
+ * --cal-defects "x,y;x,y", --cal-crop x,y,w,h, --full-frame 1). */
+static sl_cr2f_calib_t g_cal;
+static int g_cal_defects[2 * 4096];
+
+static int parse_calibration(int argc, char **argv, char *err, size_t cap) {
+    const char *d = opt(argc, argv, "--cal-defects");
+    const char *c = opt(argc, argv, "--cal-crop");
+    memset(&g_cal, 0, sizeof g_cal);
+    g_cal.black = opt_int(argc, argv, "--cal-black", 0);
+    g_cal.full_frame = opt_int(argc, argv, "--full-frame", 0) == 1;
+    if (g_cal.black < 0 || g_cal.black > 65535) { snprintf(err, cap, "invalid --cal-black"); return -1; }
+    if (c && sscanf(c, "%d,%d,%d,%d", &g_cal.crop_x, &g_cal.crop_y, &g_cal.crop_w,
+                    &g_cal.crop_h) != 4) {
+        snprintf(err, cap, "--cal-crop needs x,y,w,h");
+        return -1;
+    }
+    while (d && *d) {
+        int x, y, used = 0;
+        if (sscanf(d, "%d,%d%n", &x, &y, &used) != 2 || x < 0 || y < 0 ||
+            g_cal.ndefects >= (int)(sizeof g_cal_defects / sizeof g_cal_defects[0]) / 2) {
+            snprintf(err, cap, "--cal-defects needs x,y;x,y... (at most 4096)");
+            return -1;
+        }
+        g_cal_defects[2 * g_cal.ndefects] = x;
+        g_cal_defects[2 * g_cal.ndefects + 1] = y;
+        g_cal.ndefects++;
+        d += used;
+        if (*d == ';') d++;
+        else if (*d) { snprintf(err, cap, "--cal-defects needs x,y;x,y..."); return -1; }
+    }
+    g_cal.defects = g_cal.ndefects ? g_cal_defects : NULL;
+    return 0;
+}
+
+/* Custom 3D LUT (--lut file.cube|file.sl3d), applied to display sRGB (C2)
+ * after development/fusion and before the film stage, in every output. */
+static sl_lutf_t g_lut;
+static int g_have_lut;
+
+static void lut_image(sl_image *img) {
+    if (g_have_lut && img) sl_lutf_apply_u8(&g_lut, img->data, img->w * img->h);
+}
+
+static int cr2_dims(const char *path, int *w, int *h) {
+    return sl_cr2f_dims(path, &g_cal, w, h);
 }
 
 /* Strict decimal SLN entry number. */
@@ -288,7 +354,7 @@ static int develop_cr2_progress(const char *path, sl_image **out, double lo, dou
     cr2_copy_ctx ctx;
     int w = 0, h = 0;
     if (!path || !out) return -1;
-    if (sl_cr2_parse_metadata(path, &m) != 0 || cr2_dims(&m, &w, &h) != 0) return -1;
+    if (sl_cr2_parse_metadata(path, &m) != 0 || cr2_dims(path, &w, &h) != 0) return -1;
     img = sl_image_new(w, h);
     if (!img) return -1;
     ctx.img = img;
@@ -296,7 +362,7 @@ static int develop_cr2_progress(const char *path, sl_image **out, double lo, dou
     ctx.last_pct = -1;
     ctx.lo = lo;
     ctx.hi = hi;
-    if (sl_raw_develop_stream(path, cr2_copy_row, &ctx) != 0) {
+    if (sl_cr2f_develop_stream(path, &g_cal, cr2_copy_row, &ctx) != 0) {
         sl_image_free(img);
         return -1;
     }
@@ -339,14 +405,16 @@ static int cmd_probe(int argc, char **argv) {
     int w, h;
     if (argc < 3) return fail("probe needs a CR2 path");
     if (sl_cr2_parse_metadata(argv[2], &m) != 0 || !m.valid) return fail("not a readable CR2 file");
-    if (cr2_dims(&m, &w, &h) != 0) return fail("CR2 dimensions unavailable");
+    if (cr2_dims(argv[2], &w, &h) != 0) return fail("CR2 dimensions unavailable");
     printf("OK {\"valid\":1,\"model\":");
     json_string(m.model);
     printf(",\"raw_width\":%d,\"raw_height\":%d,\"output_width\":%d,\"output_height\":%d,"
-           "\"bits\":%d,\"components\":%d,\"raw_length\":%u,\"slices\":[%d,%d,%d]}",
+           "\"bits\":%d,\"components\":%d,\"raw_length\":%u,\"slices\":[%d,%d,%d],"
+           "\"active_area\":[%d,%d,%d,%d]}",
            m.width, m.height, w, h, m.bits_per_sample,
            m.ljpeg.components > 0 ? m.ljpeg.components : 1,
-           m.raw_length, m.slices[0], m.slices[1], m.slices[2]);
+           m.raw_length, m.slices[0], m.slices[1], m.slices[2],
+           m.crop_l, m.crop_t, m.crop_w, m.crop_h);
     printf("\n");
     return 0;
 }
@@ -402,8 +470,9 @@ static int cmd_policy(int argc, char **argv) {
     allowed = sl_seq_allowed(n);
     required = sl_seq_required(n);
     printf("OK {\"n\":%d,\"camera_max\":%d,\"sln_min\":%d,\"sln_max\":%d,"
-           "\"camera\":%d,\"sln\":%d,\"required\":%s}\n",
+           "\"desktop_max\":%d,\"desktop\":%d,\"camera\":%d,\"sln\":%d,\"required\":%s}\n",
            n, SL_SEQ_CAMERA_MAX_EXPOSURES, SL_SEQ_SLN_MIN_EXPOSURES, SL_SEQ_SLN_MAX_EXPOSURES,
+           SL_DESKTOP_MAX_EXPOSURES, (n >= 1 && n <= SL_DESKTOP_MAX_EXPOSURES) ? 1 : 0,
            (allowed & SL_SEQ_OUT_CAMERA_DEVELOP) ? 1 : 0, (allowed & SL_SEQ_OUT_SLN_EXPORT) ? 1 : 0,
            required == SL_SEQ_OUT_SLN_EXPORT ? "\"sln\"" : "null");
     return 0;
@@ -704,6 +773,7 @@ static int cmd_preview(int argc, char **argv) {
         before_work = sl_image_clone(work);
         if (!before_work) { errmsg = "out of memory for the before image"; goto done; }
     }
+    lut_image(work);
     if (have_film) {
         progress(0.80, "film");
         sl_preview_apply_film(work, &film, (uint32_t)seed);
@@ -829,8 +899,9 @@ static int develop_sequence(int argc, char **argv, const char *sln, char **sourc
         job.sln_entries = entries;
     } else {
         job.cr2_paths = (const char *const *)sources;
-        job.camera = 1;
+        job.camera = opt_int(argc, argv, "--camera-policy", 0) == 1;
     }
+    job.cal = &g_cal;
     job.n = n;
     job.reference = opt_int(argc, argv, "--reference", 0);
     job.fusion = fusion;
@@ -841,6 +912,7 @@ static int develop_sequence(int argc, char **argv, const char *sln, char **sourc
     job.work_root = work_root;
     job.keep_work = opt_int(argc, argv, "--keep-work", 0) == 1;
     job.film = film;
+    job.lut = g_have_lut ? &g_lut : NULL;
     job.seed = (uint32_t)seed;
     job.out_path = out;
     job.format = format;
@@ -910,6 +982,7 @@ static int hidpi_emit(hidpi_state_t *st, int y,
         return 0;
     }
     sl_hidpi_render_row(&st->dev, st->linear, st->width, st->out_row, st->out_srgb);
+    if (g_have_lut) sl_lutf_apply_u16(&g_lut, st->out_row, st->width);
     if (sl_hidpi_row(st->writer, st->out_row) != 0) return -1;
     if ((y & 31) == 0 || y + 1 == st->height)
         progress(st->progress_lo + (st->progress_hi - st->progress_lo) *
@@ -935,6 +1008,17 @@ static int hidpi_row_cb(int row, const uint16_t *row_pixels, int width, void *us
     if (row == st->height - 1)
         if (hidpi_emit(st, row, st->rowbuf[(row - 1) % 3], st->rowbuf[row % 3],
                        st->rowbuf[row % 3]) != 0) return -1;
+    return 0;
+}
+
+/* Levels and as-shot WB from the CR2; geometry from the developed frame
+ * (cr2_frame crop), which is what the row buffers are sized for. */
+static int hidpi_dev_load(const char *path, sl_hidpi_dev_t *d, int width, int height) {
+    sl_cr2_meta_t m;
+    if (sl_cr2_parse_metadata(path, &m) != 0) return -1;
+    sl_hidpi_dev_init(d, &m);
+    d->width = width;
+    d->height = height;
     return 0;
 }
 
@@ -969,8 +1053,13 @@ static int cmd_develop16(int argc, char **argv) {
     else if (strcmp(fmt_name, "dng") == 0) format = SL_HIDPI_DNG;
     else return fail("format must be tiff16 or dng (experimental high-precision export)");
     if (nraw <= 0) return fail("develop16 needs at least one CR2 source");
-    st_code = sl_seq_check(nraw, SL_SEQ_OUT_CAMERA_DEVELOP);
-    if (st_code != SL_SEQ_OK) return fail(sl_seq_error_text(st_code));
+    if (g_have_lut && format == SL_HIDPI_DNG)
+        return fail("a LUT grades display sRGB; a DNG stores scene-linear camera data");
+    {
+        char perr[160];
+        if (policy_check(nraw, opt_int(argc, argv, "--camera-policy", 0) == 1, perr, sizeof perr) != 0)
+            return fail(perr);
+    }
 
     memset(&state, 0, sizeof state);
     memset(&meta, 0, sizeof meta);
@@ -982,7 +1071,7 @@ static int cmd_develop16(int argc, char **argv) {
         if (output_aliases_source(out, argv[start + i]))
             return fail("an output would replace one of its own sources");
         if (!sln_is_cr2_file(argv[start + i])) return fail("develop16 sources must be CR2 files");
-        if (sl_cr2_parse_metadata(argv[start + i], &m) != 0 || cr2_dims(&m, &w, &h) != 0)
+        if (sl_cr2_parse_metadata(argv[start + i], &m) != 0 || cr2_dims(argv[start + i], &w, &h) != 0)
             return fail("cannot read a CR2 source");
         if (i == 0) {
             width = w;
@@ -1011,9 +1100,8 @@ static int cmd_develop16(int argc, char **argv) {
      * DNG AsShotNeutral and the metadata record. */
     srgb = format == SL_HIDPI_TIFF16;
     {
-        sl_cr2_meta_t m0;
-        if (sl_cr2_parse_metadata(argv[start], &m0) != 0) return fail("cannot read the first CR2");
-        sl_hidpi_dev_init(&first_dev, &m0);
+        if (hidpi_dev_load(argv[start], &first_dev, width, height) != 0)
+            return fail("cannot read the first CR2");
         meta.black_level = first_dev.black;
         meta.white_level = first_dev.white;
         meta.wb_r_q16 = (unsigned)first_dev.wb_r;
@@ -1058,13 +1146,9 @@ static int cmd_develop16(int argc, char **argv) {
         state.progress_lo = 0.06;
         state.progress_hi = 0.97;
         progress(0.02, "develop");
-        {
-            sl_cr2_meta_t m;
-            if (sl_cr2_parse_metadata(argv[start], &m) != 0)
-                return fail("cannot read the CR2 metadata");
-            sl_hidpi_dev_init(&state.dev, &m);
-        }
-        if (sl_cr2_decode_raw_stream(argv[start], hidpi_row_cb, &state) != 0) goto decode_failed;
+        if (hidpi_dev_load(argv[start], &state.dev, width, height) != 0)
+            return fail("cannot read the CR2 metadata");
+        if (sl_cr2f_stream(argv[start], &g_cal, hidpi_row_cb, &state) != 0) goto decode_failed;
         if (state.rows_received == 1) {
             if (hidpi_emit(&state, 0, state.rowbuf[0], state.rowbuf[0], state.rowbuf[0]) != 0)
                 goto decode_failed;
@@ -1074,14 +1158,12 @@ static int cmd_develop16(int argc, char **argv) {
         writer = NULL;
     } else {
         for (i = 0; i < nraw; i++) {
-            sl_cr2_meta_t m;
             lo = 0.02 + 0.60 * ((double)i / (double)nraw);
             hi = 0.02 + 0.60 * ((double)(i + 1) / (double)nraw);
             state.progress_lo = lo;
             state.progress_hi = hi;
-            if (sl_cr2_parse_metadata(argv[start + i], &m) != 0) goto decode_failed;
-            sl_hidpi_dev_init(&state.dev, &m);
-            if (sl_cr2_decode_raw_stream(argv[start + i], hidpi_row_cb, &state) != 0)
+            if (hidpi_dev_load(argv[start + i], &state.dev, width, height) != 0) goto decode_failed;
+            if (sl_cr2f_stream(argv[start + i], &g_cal, hidpi_row_cb, &state) != 0)
                 goto decode_failed;
             if (state.rows_received != height) goto decode_failed;
             progress(hi, "develop");
@@ -1099,6 +1181,7 @@ static int cmd_develop16(int argc, char **argv) {
             memcpy(render_fx, acc + (size_t)i * 3u * (size_t)width,
                    sizeof(fx_t) * 3u * (size_t)width);
             sl_hidpi_render_row(&first_dev, render_fx, width, render_u16, srgb);
+            if (g_have_lut) sl_lutf_apply_u16(&g_lut, render_u16, width);
             if (sl_hidpi_row(writer, render_u16) != 0) goto encode_failed;
             if ((i & 31) == 0 || i + 1 == height)
                 progress(0.64 + 0.33 * ((double)(i + 1) / (double)height), "encode");
@@ -1204,9 +1287,9 @@ static int cmd_develop(int argc, char **argv) {
     if (quality < 1) quality = 1;
     if (quality > 100) quality = 100;
     if (!sln) {
-        /* CR2 sources are camera development: at most 8 exposures. */
-        st = sl_seq_check(nraw, SL_SEQ_OUT_CAMERA_DEVELOP);
-        if (st != SL_SEQ_OK) return fail(sl_seq_error_text(st));
+        char perr[160];
+        if (policy_check(nraw, opt_int(argc, argv, "--camera-policy", 0) == 1, perr, sizeof perr) != 0)
+            return fail(perr);
     } else if (nraw > SLN_MAX_EXPOSURES) {
         return fail("too many SLN entries");
     }
@@ -1309,6 +1392,7 @@ static int cmd_develop(int argc, char **argv) {
         result = first;
     }
     progress(0.56, "composite");
+    lut_image(result);
 
     if (have_film) {
         progress(0.62, "film");
@@ -1378,7 +1462,14 @@ static int cmd_develop(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    char cal_err[160];
     sl_color_init();
+    if (parse_calibration(argc, argv, cal_err, sizeof cal_err) != 0) return fail(cal_err);
+    if (opt(argc, argv, "--lut")) {
+        if (sl_lutf_load(&g_lut, opt(argc, argv, "--lut")) != 0)
+            return fail("cannot load the LUT (.cube or .sl3d; declared colour spaces must be sRGB)");
+        g_have_lut = 1;
+    }
     if (argc < 2) return fail("usage: darkroom_bridge <probe|profile|thumb|policy|sln-info|sln-export|"
                               "sln-recover|cache|preview|develop|develop16> ...");
     if (strcmp(argv[1], "probe") == 0) return cmd_probe(argc, argv);

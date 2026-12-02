@@ -15,6 +15,7 @@
 
 #include "sl_fx.h"
 #include "sl_cube.h"
+#include "sl_lutf.h"
 #include "../../src/color.h"
 #include "../../src/image.h"
 #include "../../src/film.h"
@@ -889,6 +890,141 @@ static void test_cube_import(void) {
     }
 }
 
+
+/* ------------------------------------------------------------- float LUT */
+
+/* A non-trivial graded cube: smooth per-channel curves plus a cross term. */
+static size_t make_graded_cube(char *buf, size_t cap, int n) {
+    size_t used = 0;
+    int r, g, b;
+    used += (size_t)snprintf(buf + used, cap - used,
+                             "# Input Color Space: sRGB\n# Output Color Space: sRGB\n"
+                             "LUT_3D_SIZE %d\n", n);
+    for (b = 0; b < n; b++)
+        for (g = 0; g < n; g++)
+            for (r = 0; r < n; r++) {
+                double R = (double)r / (n - 1), G = (double)g / (n - 1), B = (double)b / (n - 1);
+                double o0 = 0.9 * R * R + 0.1 * G, o1 = sqrt(G) * 0.95 + 0.05 * B;
+                double o2 = 0.7 * B + 0.3 * R * G;
+                used += (size_t)snprintf(buf + used, cap - used, "%.6f %.6f %.6f\n", o0, o1, o2);
+            }
+    return used;
+}
+
+static void test_float_lut(void) {
+    static char text[1200000];   /* 33^3 lines of ~27 bytes */
+    sl_lutf_t f;
+    sl_lut3d_t *q = NULL;
+    float *tab = NULL;
+    int n = 0, i, worst = 0, c;
+    size_t used;
+    FILE *fp;
+    printf("float LUT (16-bit path)\n");
+
+    /* identity: every 16-bit code survives exactly */
+    make_identity_cube(text, sizeof text, 17);
+    fp = fopen("test_fx_tmp_id.cube", "wb");
+    if (fp) { fputs(text, fp); fclose(fp); }
+    CHECK(sl_lutf_load(&f, "test_fx_tmp_id.cube") == 0 && f.n == 17, "identity cube loads as float");
+    {
+        int bad = 0;
+        for (i = 0; i < 65536; i += 7) {
+            uint16_t px[3] = {(uint16_t)i, (uint16_t)(65535 - i), (uint16_t)((i * 31) & 0xffff)};
+            uint16_t o[3] = {px[0], px[1], px[2]};
+            sl_lutf_apply_u16(&f, o, 1);
+            for (c = 0; c < 3; c++) if (abs((int)o[c] - (int)px[c]) > 1) bad = 1;
+        }
+        CHECK(!bad, "identity float LUT keeps 16-bit codes within 1");
+    }
+    sl_lutf_free(&f);
+    remove("test_fx_tmp_id.cube");
+
+    /* full precision is kept: the float table is not the 8-bit table */
+    used = make_graded_cube(text, sizeof text, 33);
+    CHECK(sl_cube_parse_float(&n, &tab, text, used) == 0 && n == 33, "graded cube parses as float");
+    CHECK(sl_cube_parse(&q, text, used) == 0 && q, "graded cube parses as 8-bit");
+    if (tab && q) {
+        int quant_ok = 1, finer = 0;
+        size_t k, cnt = (size_t)33 * 33 * 33 * 3;
+        for (k = 0; k < cnt; k++) {
+            int qq = (int)(tab[k] * 255.0 + 0.5);
+            if (qq != q->data[k]) quant_ok = 0;
+            if (fabs(tab[k] * 255.0 - q->data[k]) > 1e-3) finer = 1;
+        }
+        CHECK(quant_ok, "8-bit table is exactly the quantised float table");
+        CHECK(finer, "float table carries precision the 8-bit table lacks");
+    }
+
+    /* agreement with the engine's integer tetrahedral apply on 8-bit inputs */
+    fp = fopen("test_fx_tmp_g.cube", "wb");
+    if (fp) { fwrite(text, 1, used, fp); fclose(fp); }
+    if (q && sl_lutf_load(&f, "test_fx_tmp_g.cube") == 0) {
+        sl_image *img = sl_image_new(256, 64);
+        int x, y;
+        for (y = 0; y < 64; y++)
+            for (x = 0; x < 256; x++) {
+                uint8_t *p = img->data + ((size_t)y * 256 + x) * 3;
+                p[0] = (uint8_t)x; p[1] = (uint8_t)(y * 4); p[2] = (uint8_t)((x * 7 + y * 13) & 255);
+            }
+        {
+            sl_image *ref = sl_image_new(256, 64);
+            memcpy(ref->data, img->data, (size_t)256 * 64 * 3);
+            sl_lut3d_apply_image(q, ref);
+            for (i = 0; i < 256 * 64; i++) {
+                float v[3];
+                for (c = 0; c < 3; c++) v[c] = img->data[3 * i + c] / 255.0f;
+                sl_lutf_apply(&f, v);
+                for (c = 0; c < 3; c++) {
+                    int d = abs((int)(v[c] * 255.0f + 0.5f) - (int)ref->data[3 * i + c]);
+                    if (d > worst) worst = d;
+                }
+            }
+            sl_image_free(ref);
+        }
+        sl_image_free(img);
+        printf("  float vs engine 8-bit apply: max %d code(s)\n", worst);
+        CHECK(worst <= 2, "float apply agrees with the engine tetrahedral apply (<= 2 codes)");
+        /* .sl3d of the same table loads to the same lattice within 1/255 */
+        if (sl_lut3d_save_file(q, "test_fx_tmp_g.sl3d") == 0) {
+            sl_lutf_t s3;
+            if (sl_lutf_load(&s3, "test_fx_tmp_g.sl3d") == 0) {
+                size_t k, cnt = (size_t)33 * 33 * 33 * 3;
+                float md = 0;
+                for (k = 0; k < cnt; k++) {
+                    float d = fabsf(s3.data[k] - f.data[k]);
+                    if (d > md) md = d;
+                }
+                CHECK(s3.n == 33 && md <= 0.5f / 255.0f + 1e-6f, ".sl3d and .cube load to the same lattice");
+                sl_lutf_free(&s3);
+            } else CHECK(0, ".sl3d loads as float");
+            remove("test_fx_tmp_g.sl3d");
+        }
+        /* negative control: a channel-swapped table must not agree */
+        {
+            float v[3] = {0.8f, 0.2f, 0.4f}, w[3];
+            sl_lutf_apply(&f, v);
+            w[0] = 0.2f; w[1] = 0.8f; w[2] = 0.4f;
+            sl_lutf_apply(&f, w);
+            CHECK(fabsf(v[0] - w[0]) > 0.05f, "control: swapped inputs give different outputs");
+        }
+        sl_lutf_free(&f);
+    } else CHECK(0, "graded cube loads as float");
+    remove("test_fx_tmp_g.cube");
+    free(tab);
+    sl_lut3d_free(q);
+
+    /* declared colour spaces: sRGB only */
+    {
+        const char *ok1 = "# Input Color Space: sRGB\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        const char *bad1 = "# Input Color Space: ACEScct\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        const char *bad2 = "# Output Color Space: sRGB-linear\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        CHECK(cube_rejects(ok1) == 0, "declared sRGB input accepted");
+        CHECK(cube_rejects(bad1) == -1, "declared non-sRGB input rejected");
+        CHECK(cube_rejects(bad2) == -1, "declared linear output rejected");
+    }
+    CHECK(sl_lutf_load(&f, "x.png") == -1, "unknown LUT extension rejected");
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(void) {
@@ -904,6 +1040,7 @@ int main(void) {
     test_profiles();
     test_parse_and_looks();
     test_cube_import();
+    test_float_lut();
 
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -14,12 +14,13 @@ keeps Q16 linear samples from the RAW reconstruction to the file:
 
 ```
 CR2 rows (12-bit sensor samples)
-  -> engine CR2 decoder            sl_cr2_decode_raw_stream
+  -> engine CR2 decoder + sensor-order placement   cr2_frame.c (R-72)
+  -> active-area crop, optional calibration        cr2_frame.c
   -> black/white levels            sl_raw_levels
   -> bilinear RGGB reconstruction  hidpi_dev.c (same maths as raw_dev.c)
   -> Q16 linear scene RGB          no 8-bit intermediate
-  -> Q16 linear blend (1-8 CR2)    engine expo.c, one stage per row
-  -> 16-bit sRGB TIFF   or   16-bit linear DNG
+  -> Q16 linear blend (1-64 CR2)   engine expo.c, one stage per row
+  -> 16-bit sRGB TIFF [-> float LUT]   or   16-bit linear DNG
 ```
 
 Nothing in `engine/src` is edited; the path only calls exported engine
@@ -70,10 +71,13 @@ darkroom_bridge develop16 --out out.tif --format tiff16 \
 darkroom_bridge develop16 --out out.dng --format dng ... -- /path/IMG_8676.CR2
 ```
 
-Limits: 1-8 CR2 exposures (the ordinary camera-development policy), identical
-dimensions, outputs written to `<out>.part` and renamed only after a complete
-encode. An output that aliases a source is refused. SLN container entries,
-film rendering, denoise and super-resolution are not part of this path.
+Limits: 1-64 CR2 exposures (the desktop policy; `--camera-policy 1` applies the
+camera's 8), identical dimensions, outputs written to `<out>.part` and renamed
+only after a complete encode. An output that aliases a source is refused.
+`--lut <file.cube|file.sl3d>` grades the 16-bit sRGB TIFF in floating point
+(`engine/experimental/film/sl_lutf.c`) and is refused for DNG, which stores
+scene-linear camera data. SLN container entries, film rendering, denoise and
+super-resolution are not part of this path (R-68).
 
 ## Desktop UI
 

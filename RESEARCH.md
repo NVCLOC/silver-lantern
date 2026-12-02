@@ -669,5 +669,5 @@ manifest remains 37/37.
 backend allocation is 3.4 MiB at 2x. Unsupported configurations refuse with a
 reason and leave the CPU result byte-identical. Full tables:
 engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md; self-review:
-VERIFICATION.md; residual risk: R-67. This is [HOST] only; no camera,
+VERIFICATION.md; residual risk: R-75. This is [HOST] only; no camera,
 DIGIC II, ARM or deployment inference is made.

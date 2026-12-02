@@ -10,13 +10,17 @@ which carries `integration/photo-darkroom-07`)
 
 | Input | Workflow |
 |---|---|
-| Loose CR2 | Develop 1-8 selected exposures using the Camera development policy. Choose linear-light blend or registered denoise. |
-| Loose CR2 | Export 2-64 selected exposures as an SLN. This is the required route for 9-64 exposures. |
+| Loose CR2 | Develop 1-64 selected exposures on the desktop: linear-light blend, registered denoise or registered super-resolution (2-64 for registration), or the 16-bit TIFF / linear DNG path. |
+| Loose CR2 | Optionally export 2-64 selected exposures as an SLN container for archiving or later development. |
 | One SLN | Verify and expose indexed CR2 entries, read embedded EXIF, then use blend, registered denoise, or registered super-resolution. |
 
-The model and UI apply the same count limits as `engine/experimental/sequence`.
-The bridge enforces the selected operation again. The action labelled Camera
-development runs on the host and follows the camera frame-count policy.
+The desktop is not bound by the camera's eight-exposure policy: ordinary desktop development
+takes up to 64 exposures, the module limit of registration, multi-frame fusion,
+super-resolution and SLN. The camera policy (`engine/experimental/sequence`, at most 8, SLN
+export mandatory above 8) is unchanged and still enforced for camera development; the bridge
+applies it when a job passes `--camera-policy 1`. The model and UI apply the desktop limits;
+the bridge enforces them again. See `docs/DESKTOP_PIPELINE.md` for the end-to-end workflow,
+colour-space contract and look order.
 
 `sln-info` verifies records before import. `sln-export` stages and revalidates
 the archive before publishing it. `sln-recover` writes intact entries to a
@@ -60,15 +64,20 @@ resolution; the reconstruction itself runs on export.
 ## Host limits
 
 - The post-export preview comes from the final rendered pixels. On a real 30D
-  CR2 the proxy recipe preview matched the final preview to mean 1.9 sRGB codes
-  (p99 23, p99.5 35); proxy averaging before the nonlinear film curve accounts
-  for the isolated edge tail.
+  CR2 the proxy recipe preview matched the final preview to mean 1.355 sRGB codes
+  (p99 13, p99.5 17), measured on the slice-correct decode (2026-12-02); the
+  earlier 1.9-code figure was measured on the tiled decode of R-72. Proxy
+  averaging before the nonlinear film curve accounts for the isolated edge tail.
+- CR2 frames are reconstructed by `desktop/native/cr2_frame.c` (slice table,
+  SensorInfo active area 3504x2334 at (84,20)); the frozen decoder's raster
+  order produced a 2x2 tiling (R-72). Custom LUTs and a sensor calibration
+  profile are chosen in the Film tab.
 - The RAM planner applies to registered export and reports its plan and process
   peak RSS. Scratch storage grows with developed input and output size.
 - TIFF output is uncompressed 8-bit RGB. TkDND depends on the local display
   server, with file pickers available as a fallback.
 - Matched handheld bursts, camera resource use, and high-resolution quality on a
-  measured optical reference remain open. See R-62, R-63, R-65 and R-66.
+  measured optical reference remain open. See R-69, R-70, R-65 and R-66.
 
 See `desktop/README.md` for the workflow and `VERIFICATION.md` for measured
 results and reproduction commands.

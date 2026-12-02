@@ -18,7 +18,8 @@ Design and measured results: `docs/EXPERIMENTAL_FILM.md`.
 |---|---|
 | `sl_fx.h` | parameter, compiled-state and look-preset API |
 | `sl_fx.c` | tone LUT, pixel stage, spatial stages, tile-independent renderer (no stdio) |
-| `sl_cube.h`, `sl_cube.c` | host `.cube` 3D LUT importer into the existing `sl_lut3d_t` |
+| `sl_cube.h`, `sl_cube.c` | host `.cube` 3D LUT importer into the existing `sl_lut3d_t`; `sl_cube_parse_float` keeps full precision; declared colour spaces must be sRGB |
+| `sl_lutf.h`, `sl_lutf.c` | float 3D LUT (`.cube`/`.sl3d`) with the engine's tetrahedra, for the desktop 8/16-bit outputs |
 | `sl_fx_cli.c` | host CLI: PPM/CR2 render, parameter overrides, tiling, cube conversion |
 | `test_fx.c` | 143 host assertions incl. negative controls |
 | `bench_fx.c` | throughput and whole-image vs tiled equality |

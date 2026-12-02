@@ -22,14 +22,19 @@ BLEND_MODES = ("average", "add", "lighten", "darken", "weighted")
 MODE_SINGLE = "single"
 MODE_SEQUENCE = "sequence"
 
-# Output policy, mirroring engine/experimental/sequence/sl_seq_policy (the
-# bridge enforces it; tests compare this mirror with the bridge's `policy`).
+# Camera output policy, mirroring engine/experimental/sequence/sl_seq_policy
+# (tests compare this mirror with the bridge's `policy`). It governs the
+# camera; the desktop is not bound by its eight-exposure limit.
 CAMERA_MAX_EXPOSURES = 8
 SLN_MIN_EXPOSURES = 2
 SLN_MAX_EXPOSURES = 64
-OUTPUT_CAMERA = "camera"            # camera development of CR2 sources
+OUTPUT_CAMERA = "camera"            # camera-policy development (mirror only)
 OUTPUT_SLN = "sln"                  # SLN container export
-OUTPUTS = (OUTPUT_CAMERA, OUTPUT_SLN)
+# Desktop policy: ordinary CR2 development takes 1..64 exposures (the module
+# limit of registration, multi-frame fusion and SLN), with SLN export optional.
+DESKTOP_MAX_EXPOSURES = SLN_MAX_EXPOSURES
+OUTPUT_DEVELOP = "develop"          # desktop development of CR2 sources
+OUTPUTS = (OUTPUT_DEVELOP, OUTPUT_SLN)
 FUSIONS = ("blend", "denoise", "superres")
 SR_SCALES = ("native", "1.5x", "2x", "3x")
 FORMATS = ("jpeg", "tiff", "tiff16", "dng")
@@ -50,6 +55,16 @@ def allowed_outputs(n: int) -> tuple[str, ...]:
 def required_output(n: int) -> str | None:
     """SLN export above the camera limit (while a container can hold it)."""
     return OUTPUT_SLN if CAMERA_MAX_EXPOSURES < n <= SLN_MAX_EXPOSURES else None
+
+
+def desktop_outputs(n: int) -> tuple[str, ...]:
+    """Outputs the desktop offers for n CR2 exposures (none is mandatory)."""
+    out = []
+    if 1 <= n <= DESKTOP_MAX_EXPOSURES:
+        out.append(OUTPUT_DEVELOP)
+    if SLN_MIN_EXPOSURES <= n <= SLN_MAX_EXPOSURES:
+        out.append(OUTPUT_SLN)
+    return tuple(out)
 
 
 def entry_fingerprint(entry: int, sha256: str) -> str:
@@ -81,10 +96,12 @@ class FilmSettings:
     contrast: float = 1.0
     bloom: float = 0.0
     grain_size: float = 1.0
-    output: str = OUTPUT_CAMERA     # CR2 sessions: camera development or SLN export
+    output: str = OUTPUT_DEVELOP    # CR2 sessions: desktop development or SLN export
     fusion: str = "blend"           # blend | denoise (registered) | superres (SLN only)
     sr_scale: str = "native"
     ram_budget_mb: int = 512
+    lut: str = ""                   # .cube/.sl3d graded on display sRGB, before the film stage
+    calibration: str = ""           # tools/sensor_calibration profile.json
 
     @classmethod
     def from_profile(cls, profile: FilmProfile) -> "FilmSettings":
@@ -119,10 +136,13 @@ class FilmSettings:
         s.contrast = _clamp(s.contrast, 0.4, 1.6)
         s.bloom = _clamp(s.bloom, 0.0, 0.6)
         s.grain_size = _clamp(s.grain_size, 0.5, 2.5)
-        s.output = s.output if s.output in OUTPUTS else OUTPUT_CAMERA
+        # Projects saved before the desktop policy stored "camera" for development.
+        s.output = s.output if s.output in OUTPUTS else OUTPUT_DEVELOP
         s.fusion = s.fusion if s.fusion in FUSIONS else "blend"
         s.sr_scale = s.sr_scale if s.sr_scale in SR_SCALES else "native"
         s.ram_budget_mb = int(_clamp(s.ram_budget_mb, 64, 16384))
+        s.lut = s.lut if isinstance(s.lut, str) else ""
+        s.calibration = s.calibration if isinstance(s.calibration, str) else ""
         return s
 
     def overrides(self) -> dict[str, float]:
@@ -155,6 +175,8 @@ class FilmSettings:
             "fusion": self.fusion,
             "sr_scale": self.sr_scale,
             "ram_budget_mb": self.ram_budget_mb,
+            "lut": self.lut,
+            "calibration": self.calibration,
         }
 
     @classmethod
@@ -310,15 +332,11 @@ class Project:
         return e
 
     def effective_output(self) -> str | None:
-        """The one output a CR2 session uses: SLN export is mandatory above the
-        camera limit. SLN sessions are developed on the desktop (None)."""
+        """The one output a CR2 session uses: desktop development (1..64) or SLN
+        export (2..64). SLN sessions are developed on the desktop (None)."""
         if self.source_kind != SOURCE_CR2:
             return None
-        n = len(self.active())
-        required = required_output(n)
-        if required:
-            return required
-        allowed = allowed_outputs(n)
+        allowed = desktop_outputs(len(self.active()))
         if self.settings.output in allowed:
             return self.settings.output
         return allowed[0] if allowed else None

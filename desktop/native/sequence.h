@@ -35,6 +35,8 @@
 #include <stdint.h>
 
 #include "film.h"
+#include "cr2_frame.h"
+#include "sl_lutf.h"
 #include "raw_dev.h"
 #include "sl_multiframe.h"
 #include "sl_register.h"
@@ -57,7 +59,8 @@ typedef struct {
     int n;
     int reference;                   /* index into the sources */
 
-    int camera;                      /* 1: camera development (CR2 sources) */
+    int camera;                      /* 1: camera policy (CR2 sources, at most 8, no SR) */
+    const sl_cr2f_calib_t *cal;      /* sensor calibration for CR2 sources; NULL: none */
     seq_fusion_t fusion;
     sl_sr_scale scale;               /* SEQ_FUSION_SUPERRES only */
     int allow_3x;
@@ -68,6 +71,7 @@ typedef struct {
     const char *work_root;           /* job directory parent */
     int keep_work;                   /* keep the journal after a successful export */
 
+    const sl_lutf_t *lut;            /* NULL: no LUT; graded before the film stage */
     const sl_film_t *film;           /* NULL: no film rendering */
     uint32_t seed;
     const char *out_path;

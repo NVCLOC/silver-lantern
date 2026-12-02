@@ -39,6 +39,7 @@ ENGINE_SOURCES = [
     "src/cr2_decode.c",
     "src/raw_dev.c",
     "src/tile.c",
+    "src/lut3d.c",
     # Experimental host modules (outside the frozen camera alpha).
     "experimental/sln/sln_format.c",
     "experimental/sln/sha256.c",
@@ -49,6 +50,8 @@ ENGINE_SOURCES = [
     "experimental/scratch/sl_journal.c",
     "experimental/scratch/sl_store_file.c",
     "experimental/sequence/sl_seq_policy.c",
+    "experimental/film/sl_cube.c",
+    "experimental/film/sl_lutf.c",
 ]
 
 ENGINE_INCLUDES = [
@@ -59,6 +62,7 @@ ENGINE_INCLUDES = [
     "experimental/superresolution",
     "experimental/scratch",
     "experimental/sequence",
+    "experimental/film",
 ]
 
 NATIVE_SOURCES = [
@@ -69,6 +73,7 @@ NATIVE_SOURCES = [
     "desktop/native/tiff_writer.c",
     "desktop/native/hidpi_dev.c",
     "desktop/native/hidpi_writer.c",
+    "desktop/native/cr2_frame.c",
 ]
 
 
@@ -311,9 +316,10 @@ class Bridge:
 
     def cache_args(
         self, source: str | Path, out: str | Path, max_w: int, max_h: int,
-        entry: int | None = None,
+        entry: int | None = None, calibration: Sequence[str] = (),
     ) -> list[str]:
-        args = ["cache", "--out", str(out), "--max-w", str(max_w), "--max-h", str(max_h)]
+        args = ["cache", "--out", str(out), "--max-w", str(max_w), "--max-h", str(max_h),
+                *calibration]
         if entry is not None:
             return args + ["--sln", str(source), "--entry", str(int(entry)), "--"]
         return args + ["--", str(source)]
@@ -336,6 +342,7 @@ class Bridge:
         reg_cache: str | Path | None = None,
         reference: int = 0,
         reg_max_dim: int = 640,
+        lut: str | Path | None = None,
     ) -> list[str]:
         """Registered recipe preview over the cached proxies.
 
@@ -357,6 +364,8 @@ class Bridge:
             args += ["--mask", str(mask_out)]
         if reg_cache is not None:
             args += ["--reg-cache", str(reg_cache)]
+        if lut:
+            args += ["--lut", str(lut)]
         args += _override_args(overrides)
         args += ["--", *[str(p) for p in caches]]
         return args
@@ -375,11 +384,14 @@ class Bridge:
         iso: int | None = None,
         captured_at: str = "",
         source_name: str = "",
+        lut: str | Path | None = None,
+        calibration: Sequence[str] = (),
     ) -> list[str]:
-        """Experimental 16-bit TIFF / linear DNG export of 1-8 CR2 exposures.
+        """Experimental 16-bit TIFF / linear DNG export of 1-64 CR2 exposures.
 
         The bridge reconstructs 16-bit linear samples directly from the RAW
         rows; no 8-bit engine output is involved and no film render is applied.
+        A LUT grades the 16-bit sRGB TIFF at full precision (refused for DNG).
         """
         args = [
             "develop16", "--out", str(out), "--format", fmt,
@@ -396,7 +408,9 @@ class Bridge:
             args += ["--captured-at", str(captured_at)]
         if source_name:
             args += ["--source-name", str(source_name)]
-        args += ["--", *[str(p) for p in raws]]
+        if lut:
+            args += ["--lut", str(lut)]
+        args += [*calibration, "--", *[str(p) for p in raws]]
         return args
 
     def develop_args(
@@ -420,6 +434,8 @@ class Bridge:
         reference: int = 0,
         ram_budget_mb: int = 512,
         work_root: str | Path | None = None,
+        lut: str | Path | None = None,
+        calibration: Sequence[str] = (),
     ) -> list[str]:
         """``raws`` are CR2 paths, or entry numbers of the ``sln`` container."""
         args = [
@@ -438,6 +454,9 @@ class Bridge:
             args += ["--work-root", str(work_root)]
         if sln is not None:
             args += ["--sln", str(sln)]
+        if lut:
+            args += ["--lut", str(lut)]
+        args += list(calibration)
         args += _override_args(overrides)
         args += ["--", *[str(p) for p in raws]]
         return args

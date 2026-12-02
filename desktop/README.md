@@ -84,12 +84,14 @@ does.
 1. Add CR2 files or open one SLN container. Inspect their EXIF and reject any
    exposures you want to exclude.
 2. Choose a film recipe and select either one exposure or all accepted
-   exposures. A CR2 job chooses one output. One exposure uses Camera
-   development. For 2-8 exposures choose Camera development or SLN export.
-   For 9-64 exposures export an SLN. Open that container to develop it on the
-   desktop. Split larger sequences into containers of at most 64.
+   exposures. A CR2 job chooses one output: desktop development (1-64
+   exposures) or SLN export (2-64, optional). The camera's eight-exposure
+   policy does not apply on the desktop. Split larger sequences at 64.
+   Optionally choose a custom LUT (`.cube` / `.sl3d`, graded on display sRGB
+   before the film recipe) and a sensor calibration profile (`profile.json`
+   from `tools/sensor_calibration`) in the Film tab.
 3. Choose **blend** for the linear-light compositor, **denoise** for registered
-   noise reduction or **superres** for registered SLN reconstruction. The
+   noise reduction or **superres** for registered reconstruction. The
    recipe preview follows that choice on the proxy caches; the final preview
    shows the developed output pixels. A new preview request cancels a
    superseded preview job, so dragging a slider does not build a backlog.
@@ -158,15 +160,18 @@ session, EXIF display and subprocesses.
 - The configured RAM budget applies to registered development. The ordinary
   blend follows the existing full-frame compositor.
 - Preview pixels come from the reduced-resolution proxies. On a real 30D CR2 the
-  recipe preview matched the final rendered preview to a mean of 1.9 sRGB codes
-  (99th percentile 23); isolated high-contrast edges differ more because the
-  proxy is averaged before the nonlinear film curve.
+  recipe preview matched the final rendered preview to a mean of 1.355 sRGB
+  codes (99th percentile 13) on the slice-correct decode; isolated high-contrast
+  edges differ more because the proxy is averaged before the nonlinear film curve.
 - The ordinary TIFF writer emits uncompressed 8-bit RGB. The experimental
   16-bit TIFF / linear DNG path is separate: it bypasses the film render and
   registered fusion, uses the engine's identity CCM (so the DNG declares sRGB
   primaries rather than a measured camera matrix), and does not compress.
   Details and measurements: `docs/HIGH_PRECISION_EXPORT.md`.
-- Multi-slice CR2 files are rejected by the engine (R-61 in the engine notes).
+- CR2 files are reconstructed in sensor order from their slice table by
+  `desktop/native/cr2_frame.c`; on the four 30D fixtures this equals
+  `dcraw -E -4 -t 0` sample for sample. The frozen engine decoder is unchanged
+  and still emits stream order (R-72). See `docs/DESKTOP_PIPELINE.md`.
 - No AI-generated graphical assets are used. The UI is programmatic widgets; all
   photographic pixels are the user's own files processed by the engine.
 

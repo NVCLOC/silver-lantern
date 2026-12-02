@@ -109,8 +109,14 @@ def safe_stem(text: str, limit: int = 48) -> str:
     return (stem or "darkroom")[:limit]
 
 
-def cache_key(path: Path, entry: int | None = None) -> str:
-    """Stable cache name from an absolute path (and SLN entry) and its current identity."""
+# v2: slice-correct CR2 frames with the active-area crop (v1 proxies were
+# developed from the tiled decode, R-72) and the calibration identity.
+CACHE_VERSION = "sl-cache-v2"
+
+
+def cache_key(path: Path, entry: int | None = None, variant: str = "") -> str:
+    """Stable cache name from an absolute path (and SLN entry), its current
+    identity, the decode version and a calibration variant."""
     try:
         stat = path.stat()
         ident = f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
@@ -118,10 +124,12 @@ def cache_key(path: Path, entry: int | None = None) -> str:
         ident = str(path.resolve())
     if entry is not None:
         ident += f"#{entry}"
+    ident += f"|{CACHE_VERSION}|{variant}"
     return hashlib.sha256(ident.encode("utf-8", "surrogatepass")).hexdigest()[:24]
 
 
-def ppm_paths_for(path: Path, entry: int | None = None) -> tuple[Path, Path, Path]:
-    key = cache_key(path, entry)
+def ppm_paths_for(path: Path, entry: int | None = None,
+                  variant: str = "") -> tuple[Path, Path, Path]:
+    key = cache_key(path, entry, variant)
     c = cache_dir()
     return c / f"{key}.cache.ppm", c / f"{key}.thumb.ppm", c / f"{key}.preview.ppm"

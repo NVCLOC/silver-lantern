@@ -17,6 +17,7 @@ from typing import Any
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from . import calibration as calibration_mod
 from . import engine as engine_mod
 from . import paths
 from . import preview as preview_mod
@@ -27,9 +28,9 @@ from .importers import (
 )
 from .jobs import Job, JobManager
 from .model import (
-    BLEND_MODES, CAMERA_MAX_EXPOSURES, FORMATS, FUSIONS, HIGH_PRECISION_FORMATS, MODE_SEQUENCE,
-    MODE_SINGLE, OUTPUT_CAMERA, OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES,
-    Exposure, FilmSettings, Project, allowed_outputs, new_project,
+    BLEND_MODES, DESKTOP_MAX_EXPOSURES, FORMATS, FUSIONS, HIGH_PRECISION_FORMATS, MODE_SEQUENCE,
+    MODE_SINGLE, OUTPUT_DEVELOP, OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES,
+    Exposure, FilmSettings, Project, desktop_outputs, new_project,
 )
 from .profiles import ProfileCatalog
 
@@ -398,6 +399,26 @@ class DarkroomApp:
             style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
         ).grid(row=row + 1, column=0, sticky="w", pady=(8, 0))
 
+        # Custom LUT (display sRGB, before the film stage) and sensor calibration.
+        self.lut_var = tk.StringVar()
+        self.calibration_var = tk.StringVar()
+        for r, (title, var, choose, clear) in enumerate((
+                ("Custom LUT (.cube / .sl3d), graded before the film recipe",
+                 self.lut_var, self._choose_lut, self._clear_lut),
+                ("Sensor calibration profile (profile.json)",
+                 self.calibration_var, self._choose_calibration, self._clear_calibration))):
+            base = row + 2 + 3 * r
+            ttk.Label(film, text=title, style="Muted.TLabel", wraplength=300,
+                      justify=tk.LEFT).grid(row=base, column=0, sticky="w", pady=(12, 0))
+            ttk.Label(film, textvariable=var).grid(row=base + 1, column=0, sticky="w")
+            line = ttk.Frame(film)
+            line.grid(row=base + 2, column=0, sticky="w")
+            for col, (text, cmd) in enumerate((("Choose…", choose), ("Clear", clear))):
+                b = ttk.Button(line, text=text, command=cmd)
+                b.grid(row=0, column=col, padx=(0, 6))
+                self._buttons.append(b)
+        self._sync_look_labels()
+
         # Sequence tab
         seq.columnconfigure(0, weight=1)
         ttk.Label(seq, text="Sequence development", style="Accent.TLabel").grid(row=0, column=0, sticky="w")
@@ -439,11 +460,11 @@ class DarkroomApp:
         ttk.Label(seq, text="Output", style="Muted.TLabel").grid(row=11, column=0, sticky="w", pady=(12, 0))
         self.output_choice_var = tk.StringVar(value=self.project.settings.output)
         self.camera_radio = ttk.Radiobutton(
-            seq, text=f"Camera development (1-{CAMERA_MAX_EXPOSURES} CR2 exposures)",
-            variable=self.output_choice_var, value=OUTPUT_CAMERA, command=self._on_output)
+            seq, text=f"Develop on the desktop (1-{DESKTOP_MAX_EXPOSURES} CR2 exposures)",
+            variable=self.output_choice_var, value=OUTPUT_DEVELOP, command=self._on_output)
         self.camera_radio.grid(row=12, column=0, sticky="w")
         self.sln_radio = ttk.Radiobutton(
-            seq, text="Export SLN container (2-64, required above 8)",
+            seq, text=f"Export SLN container (2-{SLN_MAX_EXPOSURES}, optional)",
             variable=self.output_choice_var, value=OUTPUT_SLN, command=self._on_output)
         self.sln_radio.grid(row=13, column=0, sticky="w")
 
@@ -466,7 +487,7 @@ class DarkroomApp:
             seq,
             text="blend: the engine's linear-light exposure compositor (no registration). "
                  "denoise: sub-pixel registration + robust multi-frame merge. "
-                 "superres: registration + super-resolution (SLN containers only). "
+                 "superres: registration + super-resolution (desktop only). "
                  "The preview follows the selected fusion on reduced-resolution proxies; "
                  "cached transforms and local-motion masks keep it aligned without touching originals.",
             style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
@@ -708,6 +729,7 @@ class DarkroomApp:
             self.output_choice_var.set(s.output)
             self.fusion_var.set(s.fusion)
             self.sr_scale_var.set(s.sr_scale)
+            self._sync_look_labels()
             self._sync_mode_state()
         finally:
             self._loading_settings = False
@@ -771,6 +793,67 @@ class DarkroomApp:
         if self.project.settings.blend == "weighted":
             self._schedule_preview()
 
+    def _sync_look_labels(self) -> None:
+        s = self.project.settings
+        self.lut_var.set(Path(s.lut).name if s.lut else "None")
+        self.calibration_var.set(Path(s.calibration).name if s.calibration else
+                                 "None (engine black level, no defect repair)")
+
+    def _choose_lut(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose a 3D LUT", filetypes=[("3D LUT", "*.cube *.sl3d"), ("All files", "*.*")])
+        if path:
+            self.project.settings.lut = path
+            self._sync_look_labels()
+            self._save_settings_soon()
+            self._request_preview(False)
+
+    def _clear_lut(self) -> None:
+        self.project.settings.lut = ""
+        self._sync_look_labels()
+        self._save_settings_soon()
+        self._request_preview(False)
+
+    def _choose_calibration(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose a sensor calibration profile",
+            filetypes=[("Calibration profile", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            calibration_mod.load(path)
+        except calibration_mod.CalibrationError as exc:
+            messagebox.showerror("Sensor calibration", str(exc))
+            return
+        self.project.settings.calibration = path
+        self._calibration_changed()
+
+    def _clear_calibration(self) -> None:
+        self.project.settings.calibration = ""
+        self._calibration_changed()
+
+    def _calibration_changed(self) -> None:
+        self._cal_profile = None
+        self._sync_look_labels()
+        self._save_settings_soon()
+        for e in self.project.exposures:      # proxies are keyed by calibration
+            e.cache_path = ""
+        self._ensure_caches()
+
+    def _calibration_args(self, exposures: list[Exposure]) -> list[str]:
+        path = self.project.settings.calibration
+        if not path:
+            return []
+        cached = getattr(self, "_cal_profile", None)
+        try:
+            if not cached or cached[0] != path:
+                cached = (path, calibration_mod.load(path))
+                self._cal_profile = cached
+            return calibration_mod.bridge_args(cached[1], [(e.exif or {}).get("iso") for e in exposures])
+        except calibration_mod.CalibrationError as exc:
+            self.status_var.set(f"Sensor calibration not applied: {exc}")
+            return []
+
     def _on_output(self) -> None:
         if self._loading_settings:
             return
@@ -820,17 +903,17 @@ class DarkroomApp:
         kind = self.project.source_kind
         n = len(self.project.active())
         output = self.project.effective_output()
-        # Exactly one output: camera development is not offered above the camera limit.
+        # Exactly one output: desktop development (1-64) or SLN export (2-64).
         cr2 = kind == SOURCE_CR2
-        allowed = allowed_outputs(n) if cr2 else ()
-        self.camera_radio.configure(state=tk.NORMAL if OUTPUT_CAMERA in allowed else tk.DISABLED)
+        allowed = desktop_outputs(n) if cr2 else ()
+        self.camera_radio.configure(state=tk.NORMAL if OUTPUT_DEVELOP in allowed else tk.DISABLED)
         self.sln_radio.configure(state=tk.NORMAL if OUTPUT_SLN in allowed else tk.DISABLED)
         self.output_choice_var.set(output or "")
         self.export_button.configure(
             text="Export SLN container…" if output == OUTPUT_SLN else "Develop & Export…")
         high_precision = s.format in HIGH_PRECISION_FORMATS
         self.quality_spin.configure(state=tk.NORMAL if s.format == "jpeg" else tk.DISABLED)
-        fusions = list(FUSIONS) if kind == SOURCE_SLN else ["blend", "denoise"]
+        fusions = list(FUSIONS)
         if high_precision:
             fusions = ["blend"]
         self.fusion_box.configure(
@@ -838,7 +921,7 @@ class DarkroomApp:
             state="readonly" if (sequence and output != OUTPUT_SLN and not high_precision)
             else tk.DISABLED)
         self.sr_scale_box.configure(
-            state="readonly" if (kind == SOURCE_SLN and s.fusion == "superres") else tk.DISABLED)
+            state="readonly" if s.fusion == "superres" else tk.DISABLED)
         if kind == SOURCE_SLN:
             note = f"SLN container: {n} exposure(s) developed on the desktop."
             if s.fusion != "blend" and n < 2:
@@ -846,13 +929,10 @@ class DarkroomApp:
         elif kind == SOURCE_CR2 and n > SLN_MAX_EXPOSURES:
             note = f"{n} exposures: reject or split the sequence to the {SLN_MAX_EXPOSURES}-exposure SLN limit."
         elif kind == SOURCE_CR2 and output == OUTPUT_SLN:
-            note = (f"{n} exposures: SLN export is required (camera development is limited to "
-                    f"{CAMERA_MAX_EXPOSURES})." if n > CAMERA_MAX_EXPOSURES else
-                    f"{n} exposures will be exported to an SLN container for desktop development.")
+            note = f"{n} exposures will be exported to an SLN container for later development."
         elif kind == SOURCE_CR2:
-            note = f"{n} exposure(s): camera development."
-            if s.fusion == "superres":
-                note += " Super-resolution is desktop-only: export an SLN container to use it."
+            note = (f"{n} exposure(s): desktop development (up to {DESKTOP_MAX_EXPOSURES}; "
+                    "the camera's own limit of 8 does not apply here).")
         else:
             note = ""
         if high_precision:
@@ -882,7 +962,8 @@ class DarkroomApp:
 
     # ------------------------------------------------------------- caches
     def _cache_paths(self, e: Exposure) -> tuple[Path, Path, Path]:
-        return paths.ppm_paths_for(e.path, e.entry)
+        return paths.ppm_paths_for(e.path, e.entry,
+                                   calibration_mod.identity(self._calibration_args([e])))
 
     def _cache_valid(self, e: Exposure, cache: Path) -> bool:
         try:
@@ -906,7 +987,8 @@ class DarkroomApp:
                 e.status = "pending"
                 job = self.manager.submit(
                     "cache", f"Preparing {e.filename}",
-                    self.bridge.cache_args(e.path, cache, 1200, 900, entry=e.entry),
+                    self.bridge.cache_args(e.path, cache, 1200, 900, entry=e.entry,
+                                           calibration=self._calibration_args([e])),
                     # an SLN entry is extracted to <cache>.part.cr2 while it develops
                     cleanup=[Path(str(cache) + ".part"), Path(str(cache) + ".part.cr2"),
                              Path(str(cache) + ".part.cr2.part")],
@@ -1019,7 +1101,7 @@ class DarkroomApp:
         max_w, max_h = self._preview_bounds()
         material = [
             "inspect" if inspect else "recipe", s.mode, s.profile, s.blend,
-            f"{s.weight:.6f}", s.fusion, s.sr_scale, str(max_w), str(max_h),
+            f"{s.weight:.6f}", s.fusion, s.sr_scale, str(max_w), str(max_h), s.lut,
         ]
         for key in ("push_pull", "grain_intensity", "grain_size", "halation_intensity",
                     "saturation", "contrast", "bloom"):
@@ -1103,7 +1185,7 @@ class DarkroomApp:
             s.weight, self.project.seed(), max_w, max_h, s.overrides(),
             fusion=fusion, before_out=files.before,
             mask_out=files.mask if fusion != "blend" else None,
-            reg_cache=reg_cache, reference=reference,
+            reg_cache=reg_cache, reference=reference, lut=s.lut or None,
         )
         job = self.manager.submit(
             "preview", "Rendering preview", args,
@@ -1341,6 +1423,8 @@ class DarkroomApp:
                 iso=ex.get("iso"),
                 captured_at=_exif_datetime(ex.get("captured_at", "")),
                 source_name=ref.filename,
+                lut=(s.lut or None) if s.format == "tiff16" else None,
+                calibration=self._calibration_args(active),
             )
         else:
             args = self.bridge.develop_args(
@@ -1350,6 +1434,7 @@ class DarkroomApp:
                 s.overrides(),
                 fusion=fusion, sln=self.project.container if sln else None, sr_scale=s.sr_scale,
                 reference=reference, ram_budget_mb=s.ram_budget_mb, work_root=paths.jobs_dir(),
+                lut=s.lut or None, calibration=self._calibration_args(active),
             )
         cleanup = [Path(str(out) + ".part")]
         if preview_out is not None:

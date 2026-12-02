@@ -106,7 +106,7 @@ Timing on this host (mean of 20-40 calls): 5.6-6.2 ms at 320x240, 15.4-16.0 ms a
 204,288 B / 818,688 B / 332,032 B respectively. The module allocates nothing else.
 
 This is host evidence only. DIGIC II wall time, cache behaviour and camera integration are
-unmeasured (R-62). There is no `[PHOTO]` or `[EXEC]` claim.
+unmeasured (R-69). There is no `[PHOTO]` or `[EXEC]` claim.
 
 ## Real RAW sequences
 

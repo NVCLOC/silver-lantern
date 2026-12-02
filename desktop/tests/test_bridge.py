@@ -137,10 +137,20 @@ class BridgeIntegrationTests(unittest.TestCase):
             root = Path(td)
             archive = root / "nine.sln"
             raws = [self.fixture] * 9
+            # The camera policy refuses nine CR2 exposures; the desktop develops them.
+            args = self.bridge.develop_args(
+                raws, root / "refused.tif", "tiff", 90, None, "average", 1, 1, None)
+            cut = args.index("--")
             with self.assertRaisesRegex(EngineError, "more than 8 exposures"):
-                self.bridge.collect(self.bridge.develop_args(
-                    raws, root / "refused.tif", "tiff", 90, None, "average", 1, 1, None))
+                self.bridge.collect(args[:cut] + ["--camera-policy", "1"] + args[cut:])
             self.assertFalse((root / "refused.tif").exists())
+            nine = self.bridge.collect(self.bridge.develop_args(
+                raws, root / "nine.tif", "tiff", 90, None, "average", 1, 1, None))
+            self.assertEqual(nine["frames"], 9)
+            with self.assertRaisesRegex(EngineError, "1..64 exposures"):
+                self.bridge.collect(self.bridge.develop_args(
+                    [self.fixture] * 65, root / "too-many.tif", "tiff", 90, None,
+                    "average", 1, 1, None))
 
             expected_sha = hashlib.sha256(self.fixture.read_bytes()).hexdigest()
             self.assertEqual(self.bridge.collect(self.bridge.sln_export_args(raws, archive))["count"], 9)

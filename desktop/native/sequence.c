@@ -48,7 +48,7 @@
 #define SEQ_FRAMES_INSTANCE 0x5E01u
 #define SEQ_OUTPUT_INSTANCE 0x5E02u
 #define SEQ_JOB_ID          1
-#define SEQ_VERSION         "sl-seq-v1"
+#define SEQ_VERSION         "sl-seq-v2"  /* v2: slice-correct CR2 frames */
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -88,16 +88,10 @@ static uint64_t fnv1a(uint64_t h, const void *data, size_t n) {
 
 static uint64_t fnv_int(uint64_t h, long long v) { return fnv1a(h, &v, sizeof v); }
 
-/* Developed frame size, as the darkroom bridge reports it. */
-static int cr2_frame_dims(const char *path, int *w, int *h) {
-    sl_cr2_meta_t m;
-    int comp;
-    if (sl_cr2_parse_metadata(path, &m) != 0 || !m.valid || m.width <= 0 || m.height <= 0)
-        return -1;
-    comp = m.ljpeg.components > 0 ? m.ljpeg.components : 1;
-    *w = m.width * comp;
-    *h = m.height;
-    return 0;
+/* Developed frame size, as the darkroom bridge reports it (slice-correct,
+ * active-area crop, calibration). */
+static int cr2_frame_dims(const seq_job_t *job, const char *path, int *w, int *h) {
+    return sl_cr2f_dims(path, job->cal, w, h);
 }
 
 /* ----------------------------------------------------------------- adapters */
@@ -606,8 +600,10 @@ static int finish_output(seq_ctx *c) {
             goto done;
         }
         for (row = 0; row < c->band_rows && y0 + row < c->out_h; row++) {
-            const uint8_t *rgb = band + (size_t)row * (size_t)c->out_w * 3;
-            int st = fsx ? sl_film_stream_push(fsx, y0 + row, rgb, c->out_w)
+            uint8_t *rgb = band + (size_t)row * (size_t)c->out_w * 3;
+            int st;
+            if (job->lut) sl_lutf_apply_u8(job->lut, rgb, c->out_w);   /* C2 grade, then film */
+            st = fsx ? sl_film_stream_push(fsx, y0 + row, rgb, c->out_w)
                          : emit_row(y0 + row, rgb, c->out_w, &e);
             if (st != 0 || e.failed) { seq_fail(c->err, c->errcap, "encode failed"); goto done; }
         }
@@ -715,9 +711,6 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
         if (job->fusion == SEQ_FUSION_SUPERRES)
             return seq_fail(err, errcap, "super-resolution is desktop-only: export an SLN container "
                             "and develop it on the desktop");
-    } else if (!job->sln_path) {
-        return seq_fail(err, errcap, "desktop development reads an SLN container; CR2 sequences "
-                        "use camera development or SLN export");
     }
     if (job->fusion != SEQ_FUSION_DENOISE && job->fusion != SEQ_FUSION_SUPERRES)
         return seq_fail(err, errcap, "unknown fusion");
@@ -740,6 +733,16 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
     sig = fnv_int(sig, job->mf_hot_repair);
     sig = fnv_int(sig, ds);
     sig = fnv_int(sig, job->test_frame_source != NULL);
+    if (job->cal) {
+        int k;
+        sig = fnv_int(sig, job->cal->black);
+        sig = fnv_int(sig, job->cal->full_frame);
+        sig = fnv_int(sig, job->cal->crop_w > 0 ? job->cal->crop_x : -1);
+        sig = fnv_int(sig, job->cal->crop_w > 0 ? job->cal->crop_y : -1);
+        sig = fnv_int(sig, job->cal->crop_w);
+        sig = fnv_int(sig, job->cal->crop_w > 0 ? job->cal->crop_h : -1);
+        for (k = 0; k < 2 * job->cal->ndefects; k++) sig = fnv_int(sig, job->cal->defects[k]);
+    }
     if (job->sln_path) {
         sln_index_t idx;
         if (sln_validate(job->sln_path, &idx) != SLN_OK) {
@@ -780,7 +783,7 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
         goto done;
     }
     if (source_path(job, rep->work_dir, 0, path, sizeof path, &is_temp) != 0 ||
-        cr2_frame_dims(path, &c.w, &c.h) != 0) {
+        cr2_frame_dims(job, path, &c.w, &c.h) != 0) {
         if (is_temp) remove(path);
         seq_fail(err, errcap, "exposure 1 is not a readable CR2");
         goto done;
@@ -932,7 +935,7 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
                          job->sln_path ? job->sln_entries[i] : (unsigned)i);
                 goto done;
             }
-            if (cr2_frame_dims(path, &w2, &h2) != 0 || w2 != c.w || h2 != c.h) {
+            if (cr2_frame_dims(job, path, &w2, &h2) != 0 || w2 != c.w || h2 != c.h) {
                 if (is_temp) remove(path);
                 seq_fail(err, errcap, "exposure %d is unreadable or has different dimensions", i + 1);
                 goto done;
@@ -943,8 +946,10 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
             d.hi = 0.02 + 0.32 * (double)(i + 1) / (double)job->n;
             st = job->test_frame_source
                  ? job->test_frame_source(job->test_frame_user, i, develop_row, &d)
-                 : sl_raw_develop_stream(path, develop_row, &d);
-            if (sl_raw_peak_memory() > rep->mem_develop_peak) rep->mem_develop_peak = sl_raw_peak_memory();
+                 : sl_cr2f_develop_stream(path, job->cal, develop_row, &d);
+            /* sensor-order frame (u16, stored size) + one RGB row */
+            if ((size_t)c.w * (size_t)c.h * 2u + (size_t)c.w * 3u > rep->mem_develop_peak)
+                rep->mem_develop_peak = (size_t)c.w * (size_t)c.h * 2u + (size_t)c.w * 3u;
             if (is_temp) remove(path);
             if (st != 0 || d.failed) {
                 seq_fail(err, errcap, "exposure %d could not be developed", i + 1);

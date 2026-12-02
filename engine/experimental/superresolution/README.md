@@ -178,7 +178,7 @@ it as an additional cap produced 192x5 tiles for a 480x360 2x output.
 - **No genuine sequence was available in the repository.** No `.CR2` or other multi-frame
   capture sequence is present, so the measured results use simulated sensor sampling from a
   known high-resolution reference. `sr_cli recon` is the path for real sequences; it was
-  exercised on real PPM/PGM files but those are synthetic too. See R-63.
+  exercised on real PPM/PGM files but those are synthetic too. See R-70.
 - No camera, ARM, emulator or resource measurement. Float-per-pixel reconstruction is a
   desktop/experimental design; it is not proposed for the DIGIC II hot path.
 - The optional Vulkan backend is host-only and outside the embedded engine. Its measured
