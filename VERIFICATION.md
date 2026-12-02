@@ -1248,3 +1248,34 @@ and truncated windows, matching-CRC windows with wrong sector counts or recorded
 and two differing ROM1 windows with the same fingerprint. CLI checks rejected the archived
 rescue FIR and Canon's decrypted FIR and main firmware as unsupported capture sizes. No full
 camera dump has been acquired, and the result adds no hardware claim or release gate change.
+
+## 2026-12-02 — R-78 normal-operation alpha task [SRC] [RE] [EMU] [HOST]
+
+The ARM fixture runs the smallest coexistence policy from
+`docs/R78_COEXISTENCE_30D.md`. It is exercised with the pinned EOS 30D 1.0.6
+main image. The private task enters Canon's sleep API between polls. Canon's
+stock dispatch, playback JUMP, window composition, capture flag and shutdown
+state paths run in Unicorn. The required scheduler, allocator, queue, semaphore
+and LCD boundaries are modelled.
+
+| Check | Result |
+|---|---|
+| `tools/r78_check.py` | 10 scenario groups passed and 11 controls rejected. The task executes stock JUMP dispatch, window and modal lifetime, display restoration, capture and shutdown suppression, and ownership races. |
+| `tools/normal_input_check.py` | 10 groups passed and 9 controls rejected. |
+| `tools/verify_native_gui.py` | 19 groups passed and 11 controls rejected. |
+| Host GUI and runtime | 279 GUI, 636 GUI coexistence, 224 runtime and 188 adapter checks passed. GUI mutations rejected 9/9. The runtime coexistence model passed. |
+| `4c8408f` compatibility | The photography freeze manifest's 37 hashes matched in an archive. The R-78 task and panel produced identical fixture bytes with the startup review's baseline sources. |
+| Startup and package controls at `4c8408f` | Startup passed 18 checks and rejected 9 controls. The FIR regression controls passed and the real record stayed WITHHELD. The autoload gate alone stayed WITHHELD with 9 unmet prerequisites and 7 controls. |
+| Reproduction | ARM GCC 13.2.1 (13.2.rel1-2), Python 3.12.3, Unicorn 2.1.4 and Capstone 5.0.9 on WSL. Two builds matched at 3,359 bytes and a 3,392-byte span including BSS. SHA-256 `879ad713ea070ac8565a25c46edcd554329929ca64913c7f803bda145e8c987a`. |
+
+### Self-review
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D assumptions | **Pass for the offline scope.** The Canon 1.0.6 image supplies the command paths, window services and state readers. Physical LCD-on eligibility and shooting behaviour are deferred to R-78. |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4h and the R-78 trace link each interface to the 1.0.6 image and its callers. |
+| 3 | Related-model assumptions | **Pass.** The slice uses the EOS 30D image directly. |
+| 4 | Timing and headroom | **Deferred to R-78.** Sleep intervals are policy. Scheduler latency, heap occupancy and combined stack usage need qualification. |
+| 5 | Recovery and persistent changes | **Pass for the offline scope.** The fixture's ROM mapping is read/execute. The task stays outside the loader and package builds. Canon firmware, photography sources and release gates were kept out of the change. |
+| 6 | Real behaviour and controls | **Pass at [EMU].** Canon routines and compiled guest code execute with clearly identified service boundaries. Mutants cover command pass-through, window repaint, capture, shutdown, stock modal ownership and registration and teardown races. |
+| 7 | Evidence scope | **Pass.** Physical alpha execution, stock shoot/save while resident, and R-78 clearance remain pending. |

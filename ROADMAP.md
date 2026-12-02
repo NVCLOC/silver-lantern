@@ -157,9 +157,12 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
 
 ## Immediate work queue
 
-1. Preserve the existing corrected stack diagnostic; reconcile 17 rejected mutants plus one acceptance check, complete documentation and review. Do not discard uncommitted work.
-2. Review recovery evidence and independent recovery limitations. If unavailable, record a no-go for persistent integration rather than promising safety.
-3. Finish CF storage assessment from existing evidence; do not assume normal-firmware file APIs are available in the updater.
-4. Complete film integration and end-to-end RAW/JPEG memory accounting. Fix actual full-input allocation and duplicate buffers before claiming strict bounded memory.
-5. Implement the original six-tile portable interface independently of camera integration.
-6. Reconcile API aliases, test counts and progress on every documentation refresh.
+R-78 is the sole architectural priority. The target is the smallest
+normal-operation alpha with a JUMP status menu and stock photography.
+
+1. Use the task-level CtrlSrv observer and the Canon window manager proven
+   offline in `docs/R78_COEXISTENCE_30D.md`. Keep capture and shutdown under
+   Canon's ownership and leave CF work outside this panel.
+2. Keep R-78 open for allocator failure, display readiness and callback
+   lifetime, scheduler timing, and stock shoot/save and power-off evidence.
+   A camera run still requires the applicable loader and milestone gates.

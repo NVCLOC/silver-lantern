@@ -2,6 +2,14 @@
 
 Severity: 🟥 high / 🟧 medium / 🟨 low. Status: open / mitigated / accepted.
 
+### Active architectural priority
+
+| ID | Risk | Sev | Mitigation | Status |
+|---|---|---|---|---|
+| R-78 | **Normal-operation coexistence has offline evidence and still needs camera qualification.** The direct ROM sites in `4c8408f` are bypassed by a pass-through CtrlSrv observer, a Canon-managed window and read-only capture and shutdown samples. Canon's window allocation has a fatal low-memory path. LCD-on shooting eligibility, context and palette, callback and capture timing, and shooting and shutdown with the panel active remain unmeasured. | 🟧 | Keep the panel in the offline fixture. Establish a safe window allocation policy and route-B loading evidence before a camera candidate. Camera qualification still needs a matched stock shoot/save and shutdown run, display and stack evidence, and the applicable milestone review. See `docs/R78_COEXISTENCE_30D.md`. | open |
+
+### Existing risks
+
 | ID | Risk | Sev | Mitigation | Status |
 |---|---|---|---|---|
 | R-01 | **Bricking via bootflag / NVRAM write.** Calling Canon bootloader flag routines on wrong firmware soft-bricked 350Ds. | 🟥 | Only ever write the flag after a *volatile* diagnostic FIR has run once and reported correct card/flag state. Always provide the toggle-back path. Require explicit user authorization (AGENTS M4). Never write on firmware ≠ 1.0.6 without re-verifying addresses. | open |

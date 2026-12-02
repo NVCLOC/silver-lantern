@@ -230,3 +230,16 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
 - Display: `[BmpDDev]`/`[DispCon]` drivers at `0xFFA11xxx–0xFFA13xxx`; DispCon register block
   `0xC0F14000+` (table at RAM `0x8B44`). Bitmap overlay buffer address **not yet known**:
   it's set at runtime, so it'll be found from test A's RAM capture. No blind writes.
+
+## Normal-operation coexistence (1.0.6) [RE] [EMU]
+
+| Canon service | RAM objects and ROM interfaces |
+|---|---|
+| CtrlSrv command observer | `0x13C4C` slot, `0xFF90FB80` setter, `0xFF90FE94` factory callback, `0x597C` command hold. The worker at `0xFF90F424` receives GUI command `0x810` for JUMP after the MainCtrl MPU acknowledgement. |
+| Window manager | `0x1EA0` shooting background, `0x5C48` and `0x5C4C` head and tail, `0x5C50` type tag, `0x5C54` lock. Create, show and delete at `0xFF92FD38`, `0xFF930130` and `0xFF92F0DC`. `gui_redraw` at `0xFF9309BC` publishes the callback window and task at `0x5C58` and `0x5C5C`. |
+| LCD eligibility | `0x8E78` requested state and `0x8D68` device state. R-78 also checks `0x1E90` for IDLE, `0x5C74` for redraw suppression and `0x5C2C` for geometry. |
+| Capture | `0x286E0` holds the `CaptureEventFlag` handle. `0xFFB151B8` reads the type-5 object's bits without consuming them. |
+| Shutdown | MainCtrl writes bits `0x40` and `0x4000` to `0x27160`. ShootMain publishes a shutdown request at `0x2CA20`. |
+
+The R-78 task uses these interfaces only in the offline fixture.
+See `docs/R78_COEXISTENCE_30D.md` for the caller, context and ownership evidence.

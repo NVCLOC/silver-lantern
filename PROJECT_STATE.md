@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-02 (M1 bootloader video capture handoff)_
+_Last updated: 2026-12-02 (R-78 normal-operation coexistence)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -22,7 +22,21 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[RE]`    reverse-engineering fact derived from the firmware image (addresses, strings).
 - `[DOC]`   fact from vendor documentation / manuals.
 
-## Current status (one line)
+## Current architectural priority
+
+**R-78 is the sole architectural priority.** The offline EOS 30D 1.0.6 alpha
+task opens a read-only status panel with JUMP on Canon's shooting screen when
+the rear LCD is already on. CtrlSrv still forwards stock commands. Canon owns
+the compositor, capture, CF recording and shutdown. The prototype uses a
+volatile input callback, a Canon-managed window and read-only capture and
+power checks. `docs/R78_COEXISTENCE_30D.md` records the traces, tests and
+remaining qualification. The evidence is [SRC] [RE] [EMU].
+
+The task runs only in the offline fixture. Normal-operation loading and
+physical shooting with the panel active still require evidence. The
+photography engine remains frozen and the FIR and autoload gates remain withheld.
+
+## Previous bootloader evidence
 
 **Bootloader fact probe ran on the EOS 30D and returned to stock shooting** (`[EXEC]` `[FEAT]`).
 The operator completed the LCD loop, shut down with the power switch, then booted Canon 1.0.6
@@ -30,7 +44,7 @@ and saved a test photo. Page `00` showed CRC-32 `F2139226` and `0E496` non-erase
 The window contains `AUTOEXEC.BIN`, `EOS_DEVELOP` and `BOOTDISK`. The string references,
 card marker offsets, autoload behaviour and forced recovery still need a complete bootloader
 image. `tools/bootrom_verify.py` checks a captured image against this body's probe fingerprint.
-The next step is to qualify a read-only dump path for offline analysis and per-camera backup.
+The probe was recorded as input to later backup and recovery qualification.
 The FIR and autoload release gates remain withheld. See `VERIFICATION.md` for the run record.
 
 **M1 bootloader video capture: rebuild reproduced, physical run awaits operator authorization**

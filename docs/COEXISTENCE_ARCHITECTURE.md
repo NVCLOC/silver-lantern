@@ -6,6 +6,11 @@ execution, no firmware change, no deployment.
 **Files:** `runtime/sl_coexist.h`, `runtime/sl_coexist.c`, `runtime/test_coexist.c`,
 `tools/coexist_check.py`, `runtime/Makefile` (`coexist`, `coexist-arm-run`).
 
+For the R-78 normal-operation alpha, the current design and results are in
+[`R78_COEXISTENCE_30D.md`](R78_COEXISTENCE_30D.md). That task uses a read-only
+JUMP panel and leaves capture, storage and shutdown with Canon. The design below
+records the broader portable runtime and its host coexistence model.
+
 ## 1. Question, and what this document is
 
 The task was to work out what Silver Lantern needs in order to run *while the EOS 30D keeps

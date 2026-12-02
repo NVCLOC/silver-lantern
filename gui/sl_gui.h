@@ -159,6 +159,12 @@ typedef struct {
     void (*blit_span)(void *ctx, int x, int y, const uint8_t *rgb888, int length);
 } sl_gui_backend_t;
 
+/* One logical row of the read-only R-78 status menu, indexed by its two colours. */
+#define SL_GUI_R78_PANEL_WIDTH 192
+#define SL_GUI_R78_PANEL_HEIGHT 48
+void sl_gui_render_r78_panel_row(int y, uint8_t row[SL_GUI_R78_PANEL_WIDTH],
+                                 uint8_t background, uint8_t foreground);
+
 /* Render through backend callbacks. No framebuffer required. */
 void sl_gui_render(const sl_gui_app_t *app, const sl_gui_backend_t *backend);
 

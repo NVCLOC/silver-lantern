@@ -231,7 +231,24 @@ The three autoload strings are present. The probe found no matching aligned abso
 to them, so their callers and the card marker offsets need a complete ROM image. See the
 bootloader fact probe entry in `VERIFICATION.md` for the photo locations and decoded words.
 
-## 5. Open research threads
+## 4h. Normal-operation coexistence on EOS 30D 1.0.6 [RE] [EMU]
+
+`4c8408f` showed the post-ack MainCtrl dispatch site, synchronous power
+handler and capture trigger going through ROM. Following the decoded key
+into CtrlSrv exposed a caller-settable RAM observer after the acknowledgement.
+Canon's GUI creates and removes windows through task-callable ROM services.
+Canon's capture object has a non-destructive getter that copies the flag bits
+with IRQs masked. MainCtrl and ShootMain already publish shutdown state.
+`docs/R78_COEXISTENCE_30D.md` ties each interface to its image addresses
+and emulator checks.
+
+R-78 uses the CtrlSrv observer only for activation. Canon's factory callback
+result passes every command through the usual hold and stock dispatch checks.
+The task owns one short-lived window, keeps no CF work, samples capture and
+shutdown state, and requires no capture waiter or synchronous teardown hook.
+See R-78 for the remaining hardware evidence.
+
+## 5. Other research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
