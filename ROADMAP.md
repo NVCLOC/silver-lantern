@@ -203,3 +203,6 @@ Fusion 24 MP and Live View are experimental goals, not mandatory prerequisites t
    re-freeze and a recorded rationale (R-38, `docs/PHOTOGRAPHY_STATE.md`).
 8. Keep this ledger, `PROJECT_STATE.md` and `VERIFICATION.md` consistent on every refresh;
    risk and issue IDs follow the namespaces in `RISK_REGISTER.md`.
+9. The host desktop darkroom (`desktop/`, `docs/DESKTOP_DARKROOM.md`) is available for
+   offline workflow evaluation. It does not advance the R07–R09 gate items or any camera
+   milestone; alignment, denoise and fusion remain interfaces only (R-62).

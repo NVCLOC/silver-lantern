@@ -1,7 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: R-61 review of the bootloader
-video capture; power-switch latency fixed, offline)._
+_Last updated: 2026-12-02 (photo/desktop-darkroom-06: host desktop Digital Darkroom;
+R-61 bootloader video capture review unchanged, offline)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,6 +24,16 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-02, desktop Digital Darkroom `[SRC]` `[HOST]`, offline; no camera claim.**
+- New `desktop/` host application on `photo/desktop-darkroom-06` from `431e33a`: drag-and-drop
+  CR2 sequences, EXIF/Raw inspection, non-destructive reject/film settings, engine-backed
+  preview, progress/cancel, and full-resolution JPEG/TIFF export. The native bridge links the
+  frozen engine sources; no engine or profile file was edited. Reserved interfaces for the SLN
+  importer and alignment/denoise/fusion modules are visible as unavailable and are never faked.
+- Verified on Windows/MSVC and Linux/gcc: 18 desktop tests pass with genuine 30D fixtures
+  (15 pass, 3 skip without them); all 37 frozen photography hashes still match. Details:
+  `docs/DESKTOP_DARKROOM.md`, R-62.
 
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
