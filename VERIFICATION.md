@@ -3704,3 +3704,51 @@ time is a host measurement, so no camera throughput claim is implied.
 | 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
 
 Not an M0-M4 milestone: no loader, firmware, flash or hardware step. Residuals: R-64, R-65.
+
+## Experimental film look engine (2026-12-02, `photo/experimental-film-9d31`): `[SRC]` `[HOST]`, offline
+
+`engine/experimental/film/` extends the frozen film pipeline through a separate module:
+log-domain film curve with a C1 shoulder, exposure-dependent grain, adjustable halation,
+two-scale bloom, shadow/highlight colour tints, a deterministic tile-consistent renderer, and
+a host `.cube` 3D LUT importer for the existing `sl_lut3d_t` engine. `engine/src/film.c`,
+`grain.c`, `profile_io.c` and all 13 profiles are unchanged. Design and reproduction:
+`docs/EXPERIMENTAL_FILM.md`, `engine/experimental/film/README.md`.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Tones/colour/grain/halation/bloom are adjustable and deterministic | `make test`: 143 checks, 0 failed; same seed identical, different seed differs (control) | `test_fx.c` |
+| Rendering is tile-boundary consistent | one image rendered whole and through 8 grids (incl. 1x1, 61x1, 1x47) is byte-identical; a halo test proves glow crosses a tile boundary; out-of-range rects rejected | `test_fx.c` |
+| Grain is exposure-dependent | shadow/midtone/highlight residual sigma strictly ordered; intensity and shadow-boost monotonicity; coarser size raises neighbour correlation; zero intensity is a byte-identical no-op | `test_fx.c` |
+| Highlight rolloff is film-like | tone LUT monotone; soft shoulder lowers display white without crushing it and compresses the top decade more than a hard shoulder; toe lifts black; contrast steepens midtones and deepens the toe; +1 stop lifts the midtone, not black | `test_fx.c` |
+| Halation/bloom/veil are colour-correct and thresholded | halation red > green >= blue and crosses tiles; larger radius spreads further; bloom near-neutral across channels; veil wider than tight bloom; sub-threshold frames unchanged (control) | `test_fx.c` |
+| Shadow/highlight tints act on their own ranges | tints move the expected channels, neutral tints are byte-identical, shadow tint affects shadows relatively more, highlight tint leaves deep shadows alone; `is_bw` collapses to R=G=B | `test_fx.c` |
+| All 13 frozen profiles still load and render | every `.film` file maps, renders and is tile-consistent; each differs from the neutral render; freeze gate 37/37 | `test_fx.c`, `arm_alpha_build.check_freeze()` |
+| `.cube` importer is compatible with the LUT engine | identity cube matches `sl_lut3d_identity` byte for byte (n=4); channel-swap cube proves red-fastest transposition; identity round-trips through `sl_lut3d_apply_image`; 12 malformed/unsupported inputs rejected; file load incl. truncated file; cross-check against the film-lab tool's 17^3/33^3 Portra 400 `.cube` gives identical SL3D headers/sizes with 1 and 8 bytes differing by 1 LSB | `test_fx.c`, `sl_cube.c` |
+| Whole/tiled equality holds at production sizes | `bench_fx`: 320x240, 640x480 and 1000x1500 whole-image renders are byte-identical to 64x64 tiles | `bench_fx` |
+| Reproducible build and ARM portability | two clean gcc 13.3.0 builds hash-identical (`test_fx d0b2c9de...1bf9`, `slfx 9cf7c671...017e`, `bench_fx 44bb1a1e...e847`); `make cross` compiles the core for armv5te soft-float, max stack frame 472 B; `make asan` (ASan + UBSan) clean | `Makefile`, this file |
+| Comparison sheets use genuine photographs | 3 sheets x 15 panels rendered from real EOS 30D CR2 fixtures (dcraw decode, linear-light downsample); no synthetic or AI imagery | `tools/film_comparison_sheet.py`, `artifacts/validation/output/experimental_film/` (gitignored) |
+
+Benchmark (host, x86-64 WSL, gcc 13.3.0): 320x240 35.3 ms, 640x480 98.0 ms,
+1000x1500 419.9 ms whole-image; 64x64 tiled 101.8/370.2/1691.3 ms. Tiled is slower because
+each tile recomputes a 36-px halo. Times vary with host load. Not a DIGIC II measurement.
+
+**Decode finding (out of scope, frozen).** While validating the sheets, the frozen host
+develop path (`engine/src/raw_dev.c` via `sl_raw_develop_file`) produced a 2x2 tiled image for
+the two-component EOS 30D CR2 fixtures, while the camera preview JPEG and dcraw both show the
+correct single 3596x2360 frame (dcraw active area 3522x2348). The develop sources are frozen,
+so the sheets decode with dcraw; recorded as R-67.
+
+### Self-review: experimental film look engine (host milestone)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No chip/register/timing claim; desktop-only path, ARM build is a compile/stack sanity check |
+| 2 | Firmware identities/addresses | **Not applicable.** None used |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed; CR2 fixtures are identified as EOS 30D by metadata |
+| 4 | Processing performance | **Pass, scoped.** Measured on the recorded host and toolchain; explicitly not extrapolated to DIGIC II |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing installed, flashed or written to a camera or card |
+| 6 | Real behaviour and negative controls | **Pass, scoped.** Real binaries, real PPM/CR2 files, the real frozen LUT engine, 13 real profiles; each positive test has a control (different seed, zero effect, neutral tint, sub-threshold frame, malformed cube, out-of-range rect). Grain statistics are measured on synthetic patches and labelled as such |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+**Verdict.** The experimental film look engine is implemented and host-verified. It does not
+advance any camera, release or photographic claim. R-67 and R-68 remain open.

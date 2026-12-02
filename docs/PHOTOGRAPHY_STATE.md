@@ -68,3 +68,14 @@ into any build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE
 (all 37 hashes still match). Host tests are 87/87 `[HOST]`; no camera evidence. Design and
 measured results: `docs/SUBPIXEL_REGISTRATION.md`; residuals: R-62. The pre-freeze backlog
 above remains frozen.
+
+## Experimental, outside the freeze (2026-12-02, `photo/experimental-film-9d31`)
+
+Branch `photo/experimental-film-9d31` (from `5c81b25`) adds a separate experimental film look
+module `engine/experimental/film/`: log-domain tone curve with a soft shoulder, exposure-
+dependent grain, adjustable halation and two-scale bloom, shadow/highlight colour tints, a
+deterministic tile-consistent renderer, and a host `.cube` 3D LUT importer for the existing
+`sl_lut3d_t` engine. The 13 profiles are only read (mapped through `sl_fx_from_profile`); no
+frozen file changed and the photography freeze gate still reports 37/37 matches. Host tests
+are 143/143 `[HOST]`; comparison sheets use genuine EOS 30D CR2 fixtures. Design, parameter
+table and measured results: `docs/EXPERIMENTAL_FILM.md`; residuals: R-67, R-68.
