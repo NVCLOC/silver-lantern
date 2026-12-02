@@ -511,8 +511,8 @@ static void test_alignment(void)
     s.tex_amp = 0.25;
     frames_init(frames, N);
     for (f = 0; f < N; f++) {
-        true_dx[f] = fx_from_int(dx[f]);
-        true_dy[f] = fx_from_int(dy[f]);
+        true_dx[f] = D2FX((double)dx[f]);
+        true_dy[f] = D2FX((double)dy[f]);
         frames[f].dx = true_dx[f];
         frames[f].dy = true_dy[f];
     }
@@ -699,8 +699,8 @@ static void test_tile_invariance(void)
     s.hot = 1; s.hot_x = 11; s.hot_y = 9; s.hot_value = 1.0;
     frames_init(frames, N);
     for (f = 0; f < N; f++) {
-        frames[f].dx = fx_from_int((f % 3) - 1);
-        frames[f].dy = fx_from_int(((f / 3) % 3) - 1);
+        frames[f].dx = D2FX((double)((f % 3) - 1));
+        frames[f].dy = D2FX((double)(((f / 3) % 3) - 1));
     }
     s.frames = frames;
 
