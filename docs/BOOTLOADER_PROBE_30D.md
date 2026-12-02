@@ -31,7 +31,8 @@ This branch chooses the channel and builds the acquisition step:
 
 Status: B-R1, B2 and R-55 **stay open**. They close only when the probe runs on the camera,
 which is an M1 physical test that needs the user's go-ahead (§7). R-50 is mitigated offline.
-This is no `[EXEC]` claim and no loader claim.
+This is no `[EXEC]` claim and no loader claim. **The M1 review of `b32e147` returned GO** (§10).
+The run itself still waits for the user's explicit authorization.
 
 ## 2. The exact missing facts, and where the probe shows them
 
@@ -136,10 +137,12 @@ Definitions. Every offset is relative to `0xF87F0000`. Words are shown as the CP
   holds the intercom addresses. The card is only read, by Canon's loader, to fetch the FIR.
 - **No added delay before Canon's handshake.** Nothing is read until the operator's first
   key.
-- **Worst cases.** If the flasher's protection-unit table on the error path does not cover
-  the window, the first key ends in a data abort and the dialog freezes. That table is not
-  traced (`0x8FE9D8`/`0x8D96AC`, R-60), although Canon's own type-5 path reads the window in
-  the same instance. A freeze is recovered by a battery pull, as after the key-log freezes
+- **Worst cases.** If the protection unit is on and its map does not cover the window, the
+  first key ends in a data abort and the dialog freezes. The M1 review traced the flasher's
+  side (§10). The flasher never turns the PU on and never resets c1 on the `+0x30` entry. It
+  only adds regions to an inherited map. So coverage depends on the card loader's entry
+  state, and Canon's own reads on the same path support it. A freeze is recovered by a
+  battery pull, as after the key-log freezes
   (`[EXEC]`, E4), and nothing was written. If the flash were not in read-array mode, the
   pages would show status data. That is harmless, and the CRC exposes it later.
 - **`tools/transition_audit.py`.** It passes S, H, M and C and reports **F** for this FIR: the
@@ -148,7 +151,8 @@ Definitions. Every offset is relative to `0xF87F0000`. Words are shown as the CP
   as addresses. The read base is formed by immediates, so the proxy does not see it either.
   The evidence that no store reaches flash space is therefore the emulated write confinement,
   not the static proxy. The M1 reviewer must accept this explicitly (R-60). The keys are not
-  disguised to pass the proxy.
+  disguised to pass the proxy. *Accepted by the M1 review (§10),* backed by an independent
+  static taint audit of every store.
 
 ## 6. Offline verification (2026-12-01)
 
@@ -229,3 +233,41 @@ Reading the result (offline, afterwards):
 | 5 | Reversibility / brick safety | **Pass.** It is read-only and route-A, on Canon's write-free error path, with no MPU message. The worst case is a freeze recovered by a battery pull (§5) |
 | 6 | Tests exercise real behaviour | **Pass, scoped.** The real blob runs on Canon's real dispatcher and case 7 under Unicorn, against an independent model. The ROMs are synthetic, so this is `[EMU]`/`[HOST]` only. Every positive check has a rejected control |
 | 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` plus existing `[RE]`/`[EXEC]` citations; no new `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
+## 10. M1 review of `b32e147` (2026-12-01)
+
+**Verdict: GO for the physical run in §7, once the user gives an explicit go-ahead.**
+Nothing in the review changed the probe, the FIR or any gate. The evidence and the self-review
+checklist are in `VERIFICATION.md` ("M1 review of `b32e147`"). The checks are
+`tools/bootprobe_m1_review.py`, which shares no code with `tools/bootprobe_fir.py`.
+
+- **No persistent write is possible (A, static).**
+  - Every one of the blob's 67 stores resolves to its own variables or its own stack.
+  - Flash is dereferenced only at six loads, all through the window base. The search keys are
+    only compared, so the `transition_audit.py` F is accepted.
+  - The blob contains no CP15, PSR, SWI, coprocessor or swap instruction. It calls only the six
+    `[EXEC]` SL text/input externals.
+  - Five binary mutants are rejected.
+  - From the source, every window offset is at most `0xFFFC`, even for a corrupt `page`.
+- **Memory protection (B).**
+  - The flasher never enables the PU on its own. Its `+0x30` entry never resets c1, so the
+    `c1 = 0x78` routine `0x8001E8` is not on this path.
+  - With an inherited PU, the flasher reads the live regions back and only adds regions.
+  - With the PU off at entry (c1 reset value), it stays off and no protection fault is possible.
+  - With the PU on at entry, coverage is the card loader's. Canon's own flasher reads the same
+    8 MB flash bank before the dialog (`0xF8004002`). This is the B3 `[EMU]` trace of the path
+    that every `[EXEC]` SL FIR run took to the dialog.
+    It also digests exactly this window in its type-5 handler. Canon's own restart stub turns
+    the PU off before it enters an image at `+0x30`.
+  - If the loader's map excluded the window anyway, the result is the freeze in §7: a battery
+    pull, with nothing written.
+- **Reproducible.** Two more clean rebuilds gave blob `640954d4…614761a` and FIR
+  `cb04b836…695fbc6`, identical to `b32e147`. `bootprobe_fir.py` passed with 10/10 controls,
+  and `transition_audit.py` reported `RESULT: PASS`.
+- **Residuals (R-60):**
+  - the loader's PU state at entry;
+  - only literal-pool references are followed;
+  - flash is assumed to be in read-array mode;
+  - wall time is unmeasured.
+
+  None of them can write anything. They only decide whether the pages are informative.

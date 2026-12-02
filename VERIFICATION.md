@@ -3118,3 +3118,144 @@ disguised to pass the proxy; the M1 reviewer has to accept F explicitly (R-60).
 R-50: mitigated offline, open until the M1 run. R-55: narrowed and open; B-R1/B2 close only
 after the probe has run on the camera. New: R-60. The physical run needs the user's
 authorization (AGENTS M1).
+
+## M1 review of `b32e147`: bootloader fact probe (2026-12-01, `platform/normal-load-prereq-4d1a`): `[RE]` `[EMU]` `[HOST]`, offline
+
+**Scope.** The lead's self-review of `b32e147` for M1 physical readiness only (AGENTS M1).
+- It resolves R-60's static-audit item with an independent read/write access analysis.
+- It checks the memory-protection assumptions against Canon's 1.0.6 flasher.
+- Nothing else changed: no new feature, and the probe source, the FIR and every safety gate
+  are as committed.
+- Offline only: no camera, card, flash, bootflag or MPU access; no deployment; no subagent.
+- New: `tools/bootprobe_m1_review.py` (sha256
+  `2eda771929c69a0a08b6f47f709e9f3ae90c3cbef0a1ef5196e3984514ae2f59`, as committed). It shares no code with
+  `tools/bootprobe_fir.py`.
+
+**Verdict: GO for the M1 physical run (`docs/BOOTLOADER_PROBE_30D.md` §7), on the user's
+explicit go-ahead.**
+- No persistent write is possible. Every store resolves to the probe's own variables or
+  stack, and the probe contains no flash command, CP15 access, SWI or MPU message.
+- The worst case is still a frozen dialog that a battery pull clears (`[EXEC]` E4).
+- This clears M1 only. It is no `[EXEC]` claim and does not release the FIR. It does not
+  touch M4, the bootflag or `release/autoload/v0.1.0-alpha/GATE.json` (still `WITHHELD`).
+
+**Commands and results.** WSL Ubuntu; arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3,
+unicorn 2.1.4, capstone 5.0.7. The inputs are those of the probe section above, and the
+decrypted flasher is pinned at `2f6c14d6…591a5f`.
+
+| Run | Result |
+|---|---|
+| Two clean rebuilds into fresh directories (`OUT=<dir> bash payload/text/build_bootprobe.sh`), then `python3 -I tools/bootprobe_fir.py <fir> <dec> <dir>/bootprobe.bin <dir>/30D00107.FIR` on each | blob `640954d4d914d971eec5d807f803e6112c8d29a7a0b1e0a091e33ba16614761a` and FIR `cb04b836f96191bf56aa3a750e0643654e7c06fba6f0a53d9e604ac41695fbc6` (1,072,100 B) both times; `cmp` identical, and equal to the hashes recorded in `b32e147`. Each run: `RESULT: PASS`, 10/10 controls rejected |
+| `python3 -I tools/transition_audit.py <fir> <dec> <main> <rebuilt FIR>` | P1–P10 and the 10 audit controls ok. Probe FIR: hosted, 2 flasher words, `fails=F` (the three search keys); `RESULT: PASS` |
+| `python3 -I tools/bootprobe_m1_review.py <dec> <dir>/bootprobe.elf` on both rebuilt ELFs | identical output; `RESULT: PASS (A: access audit + 5 controls; B: PU trace + 2 controls; offline)` |
+
+**R-60 item 2, the static audit's F: resolved, and F is accepted.**
+
+Part A is a flow-sensitive, interprocedural taint analysis of the linked blob: 697 code words
+and 54 literal words. Every `.text` word is exactly one of the two. It tracks four taints:
+
+- W: a window address, formed only by `+0xF8000000` then `+0x7F0000`.
+- F: any other flash-space value.
+- D: data loaded through W.
+- K: a word loaded from the key table.
+
+Findings:
+- **Stores.** All 67 stores resolve. 44 go to 22 RW objects of the blob
+  (`0x9056C4`–`0x905BE0`), and 23 go to the function's own stack frame. No store has a
+  tainted base or index, and none goes to code, rodata or Canon memory.
+- **Flash reads.** Flash space is dereferenced at exactly six loads, all with a W base:
+  `0x904CD0` (`ldr_target`), `0x904D94` and `0x904EB8` (the `scan` byte reads), `0x905020`
+  (the `scan` word read), and `0x9050D8`/`0x9050FC` (`window`). No load has an F, D or K base.
+  The keys `0xF0000004`/`0xF8000000`/`0xF8000004` are loaded once (`0x904F44`) and only
+  compared.
+- **Forbidden instructions.** There is no CP15, PSR, SWI, BKPT, coprocessor or swap
+  instruction.
+- **Indirect branches.** They reach only the six known externals: the five SL text
+  primitives and Canon's relay `0x806420`. All of them are `[EXEC]` with `sl_text.c`/`sl_input.c`.
+- **Controls.** Five binary mutants are each rejected: a store into the window, a load
+  through ROM data, a CP15 c6 write, a store through a key, and a branch to ROM data.
+
+So F is the proxy reacting to compared constants, as `b32e147` stated. The reviewer accepts
+it on this evidence, and the keys stay undisguised.
+
+**Window bound, from `payload/text/bootprobe.c`.**
+- `scan` reads `RD8(o)` with `o < 0x10000`, `RD8(o + j)` with `j < n` and `o + n ≤ 0x10000`,
+  and `RD32(i)` with `i ≤ 0xFFFC`.
+- `find_ldr` reads up to `0xFFFC`.
+- `window()` reads `start + 0x18·part + 8·l (+4)`. `start` is either 0 (the vectors, up to
+  `0x44`) or `around()`, which clamps any value other than `NONE` into `[0, 0xFFD0]`. Its
+  maximum is `0xFFFC`, even for a corrupt `page`.
+
+So every flash read stays in `[0xF87F0000, 0xF87FFFFF]`. Edge ROM D in `bootprobe_fir.py`
+checks this dynamically.
+
+**R-60 item 1, the protection unit: traced, and narrowed to the card loader's entry state.**
+Part B uses Canon's 1.0.6 flasher. Every address below is asserted on every run.
+
+- **B1 `[RE]`: who can write c6 and set the PU bit.**
+  - c6 is written only by `0x8D96AC`, called from the vm library (`0x8FEA24`, `0x8FEB78`).
+  - The PU bit is set only by `0x8D9684`. It is called from stateSet, gated on the "PU already
+    on" flag `0x11234` (`0x8FE938`), and from `vmEnable(TRUE)` (`0x8FEC00`).
+  - The flasher's only `vmEnable` call passes FALSE (`0x8005B4`). It sits in the restart stub,
+    which flushes, clears the PU and caches (`0x8D9698`) and jumps to `+0x30`/`+0x34`.
+  - The masked setter `0x8D6C7C` runs only with bit 0 already set.
+  - All seven valid `c1` writes are classified. `0x8D9354`, `0x8D945C` and `0x8D9698` only
+    clear bits.
+  - The `c1 = 0x78` routine `0x8001E8` and the shadow setter `0x8D6CA4` have no branch, no
+    literal and no fall-through.
+  - The loader's `+0x30` entry (`0x800030 → 0x800084 → 0x8000BC → usrInit 0x800F98`) never
+    touches c1.
+  - **Correction:** `docs/SKEPTIC_REVIEW_SL_TEXT.md` F3 assumed that `0x8001E8` runs first. On
+    this path it does not run (`RESEARCH.md` §4o).
+- **B2 `[RE]`:** `sysPhysMemDesc` maps `[0xF8000000, 0xF8800000)` as valid, but
+  `globalMapInit` ignores it.
+- **B3 `[EMU]`: the boot path, emulated.**
+  - Start: `0x800030` with the ARM946E-S reset value `c1 = 0x78`.
+  - Canon's code passes `usrMmuInit` with no c1/c6 write and sets `0x11234 = 0`.
+  - Task `tStartup` reads flash `0xF8004002` (pc `0x8CD918`) before the FIR check and the
+    error dialog.
+  - Control: an inherited `c1 = 0x79` gives `0x11234 = 1`. The flasher then reads all eight
+    c6 regions back (`0x8D96DC`) before its first c6 write. It fills the first free region
+    (`0x1F8019`, 8 KB at `0x1F8000`) and re-enables the PU. So it extends the inherited map
+    and never establishes one.
+  - A further control shows that the reference check does find a `bl` and a literal.
+
+What this means for the probe's read:
+- **PU off at entry:** the PU stays off for the flasher's lifetime, so no protection check can
+  fault the read.
+- **PU on at entry:** the PU state is set by the 30D card loader and is unknown offline.
+  Coverage of the window is then the loader's map, extended only for flasher RAM buffers.
+  Three facts support coverage:
+  - Canon's flasher reads the same 8 MB bank before the dialog on this path. This is the B3
+    trace, and the dialog was reached on hardware in every SL FIR run (`[EXEC]`).
+  - Its type-5 handler digests exactly this window.
+  - Canon's restart stub turns the PU off before entering an image at `+0x30`.
+- **Fallback:** if the map still excluded the window, the first key would data-abort. That is
+  the §7 freeze stop rule: a battery pull, with nothing written.
+
+**Residuals (R-60, open).** None of these can cause a write; they only affect how informative
+the pages are.
+- The loader's PU state at entry is unknown.
+- Only literal-pool references are followed.
+- Flash is assumed to be in read-array mode. Canon's own read at `tStartup` and the
+  write-free error path support it.
+- The read's wall time on DIGIC II is unmeasured (6.0–7.7 M emulated instructions). A long
+  read only delays page 00.
+
+**Self-review (AGENTS.md checklist, M1).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The flasher's PU behaviour is traced in the 30D 1.0.6 image (`[RE]`/`[EMU]`). The loader's entry state cannot be known offline. Canon's own reads on the same path support it, and if it is wrong the result is a recoverable freeze |
+| 2 | Identities/addresses traced | **Pass.** Every address above is asserted by the tool on each run against the pinned image, and noted in `RESEARCH.md` §4o |
+| 3 | Related-model carry-over labelled | **Pass.** Nothing from a sibling model is relied on |
+| 4 | Performance measured or labelled | **Pass.** Wall time is not claimed |
+| 5 | Reversibility / brick safety | **Pass.** No persistent write is possible (A). Route A; battery-pull recovery is `[EXEC]` |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real linked blob and Canon's real flasher image; the ROMs are synthetic. Every positive check has a rejected control (5 + 2 here, 10 + 1 in `bootprobe_fir.py`) |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[HOST]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
+
+**Gates preserved.**
+- The physical run needs the user's authorization.
+- The FIR is not in `FIR_MANIFEST.md` and is not a release (R-40).
+- The autoload `GATE.json` stays `WITHHELD`.
+- No M4, bootflag or flash step.

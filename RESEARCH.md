@@ -493,8 +493,28 @@ Built 2026-12-01 (`payload/text/bootprobe.c`, `tools/bootprobe_fir.py`;
   rewrite the bootloader (`0x8029F4`–`0x802A00`). The probe reads exactly that window, so it
   needs neither the sibling `0xFFFF0000` mirror rule nor a new access pattern.
 - The flasher configures the ARM946 protection unit through VxWorks-style region setters
-  (`0x8D96AC` writes c6 regions 0–7; `0x8FE9D8`/`0x8FEACC` build them). The region table for
-  the error path is not traced (R-60).
+  (`0x8D96AC` writes c6 regions 0–7; `0x8FE9D8`/`0x8FEACC` build them). **Traced in the M1
+  review (2026-12-01, `tools/bootprobe_m1_review.py` B, every address asserted on each run):**
+  - The flasher never enables the PU on its own. The enable routine `0x8D9684` (`c1 |= 1`) is
+    called only from stateSet, gated on the "PU already on" flag `0x11234` (`0x8FE938`), and
+    from `vmEnable(TRUE)` (`0x8FEC00`).
+  - The only `vmEnable` call passes FALSE (`0x8005B4`). It is in the restart stub
+    `0x800580`–`0x8005D0`, which flushes, clears PU+I/D cache (`0x8D9698`) and jumps to
+    `+0x30`/`+0x34`.
+  - The masked setter `0x8D6C7C` runs only with bit 0 already set (`0x8FFE2C`). Of the seven
+    `c1` writes, `0x8D9354`, `0x8D945C` and `0x8D9698` only clear bits.
+  - The `c1 = 0x78` / cache-invalidate routine `0x8001E8` and the shadow setter `0x8D6CA4`
+    have no branch, no literal and no fall-through. The loader's `+0x30` entry
+    (`0x800030 → 0x800084 → 0x8000BC → usrInit 0x800F98`) never touches c1, so the PU state
+    at entry is the card loader's. This corrects the premise of `docs/SKEPTIC_REVIEW_SL_TEXT.md`
+    F3. Its coherence conclusion stands on the `[EXEC]` SL FIR runs, not on `0x8001E8`.
+  - `[EMU]`: with `c1 = 0x78` at entry, `usrMmuInit` writes neither c1 nor c6 and `0x11234 = 0`.
+    With an inherited `c1 = 0x79`, the flasher reads the live c6 regions back (`0x8D96DC`,
+    also used by `globalMapInit` `0x8E6DC8`), fills the first free region (`0x8FE95C`) and
+    re-enables. It extends the inherited map; it never establishes one. `sysPhysMemDesc`
+    holds the window (`[0xF8000000, 0xF8800000)`, state 5) but `globalMapInit` ignores it.
+  - Task `tStartup` (step `0x801180`) reads flash `0xF8004002` at `0x8CD918` before the FIR
+    check `0x8012C4` and the error dialog `0x801314`.
 - After `StartFirmup` the main firmware resets by watchdog and has no FIR reader (P2–P4), yet
   every SL FIR ran from `0x00800000` (`[EXEC]`). So the 30D's card loader lives outside the main
   firmware and the FIR. That is the `.FIR` anchor on the probe's pages 0E–10.

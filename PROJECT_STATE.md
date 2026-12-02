@@ -25,7 +25,17 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
-**2026-12-01, bootloader fact probe `[SRC]` `[HOST]` `[EMU]`, offline; M1 physical run NOT authorized.**
+**2026-12-01, bootloader fact probe `[SRC]` `[HOST]` `[EMU]`, offline; M1 review GO; physical run NOT yet authorized.**
+- M1 review of `b32e147` (same branch, `tools/bootprobe_m1_review.py`): **GO** for the §7
+  physical run, on the user's explicit go-ahead.
+  - An independent static taint audit resolves all 67 stores to the blob or its stack.
+    Flash is read only through the window base (6 loads), the search keys are only compared,
+    and 5 mutants are rejected. The audit's F is accepted.
+  - The flasher never enables the PU itself, its `+0x30` entry never resets c1, and it only
+    extends an inherited region map. So window coverage is the card loader's, supported by
+    Canon's own reads on the same path, and a freeze is the recoverable worst case.
+  - Rebuilds are byte-identical (`cb04b836…fbc6`).
+  - R-60: (1) narrowed, (2) resolved, (3)–(5) open. Gates unchanged.
 - `platform/normal-load-prereq-4d1a` (from `728d0aa`): R-50's channel is chosen and built. A
   write-free `30D00107.FIR` (`cb04b836…fbc6`, reproducible) is started from *Firmware update*
   and shows 32 QCD-stepped pages: a CRC-32, the vectors, and the strings, references and code
