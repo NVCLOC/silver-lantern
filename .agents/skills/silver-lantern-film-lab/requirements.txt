@@ -1,0 +1,14 @@
+# Core runtime dependencies (required)
+numpy>=1.24.0
+Pillow>=10.0.0
+
+# Recommended scientific optimization and plotting dependencies
+# (film_lab gracefully falls back to pure-NumPy/Pillow implementations if absent)
+scipy>=1.11.0
+matplotlib>=3.6.0
+
+# Optional extended colorimetry library
+# colour-science>=0.4.4
+
+# Testing
+pytest>=7.4.0
