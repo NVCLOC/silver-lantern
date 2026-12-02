@@ -2,6 +2,18 @@
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
+## Desktop darkroom `[SRC]` `[HOST]` (2026-12-02)
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Drag-and-drop CR2 sequences, exposure inspection/rejection, non-destructive film settings, progress/cancel, output preview and JPEG/TIFF export run as a host desktop app | Real engine bridge built with MSVC 14.44 on Windows and gcc 13.3 in WSL; 18 desktop tests pass with genuine 30D fixtures (15 pass, 3 skip without them); end-to-end UI flow cached two fixtures, rejected one, previewed, and exported JPEG at 3596x2360 | `desktop/`, `desktop/tests/`, `docs/DESKTOP_DARKROOM.md` |
+| The bridge reuses the engine's decoder, streaming developer, linear-light compositor, film renderer and JPEG encoder; no engine source is edited | Bridge links the unmodified `engine/src` sources; the frozen 37-file manifest is hashed on every run and matches; `python3 tools/arm_alpha_build.py --no-release-copy` passes all 83 alpha gates with the photography freeze check | `desktop/native/bridge.c`, `desktop/tests/test_core.py` |
+| SLN importer and alignment/denoise/fusion modules are interfaces only and cannot be used as working stages | Registry reports `available: false`; `UnavailableError` tested; UI renders UNAVAILABLE with the reason; no code path applies them | `desktop/darkroom/importers.py`, `desktop/darkroom/processing.py` |
+| Windows and Linux builds work from the same sources | Windows: `python desktop/build_bridge.py --force` -> bridge; WSL: `python3 desktop/build_bridge.py --force` -> bridge; both test suites pass; MSVC gets a force-included attribute shim only | `desktop/darkroom/engine.py`, `desktop/native/msvc_compat.h` |
+| Cancellation leaves no partial output | Job test terminates a bridge process and removes a `.part` file; integration export checks no `.part` remains | `desktop/darkroom/jobs.py`, `desktop/tests/test_jobs.py`, `desktop/tests/test_bridge.py` |
+
+Host-only. No camera, flash or deployment behaviour is claimed.
+
 ## Reverse-engineering `[RE]`
 
 | Claim | How verified | Artifact |

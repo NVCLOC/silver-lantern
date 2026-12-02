@@ -44,6 +44,7 @@ Progress is calculated from the non-overlapping acceptance milestones in [ROADMA
 | JPEG encoder | Baseline 4:2:0, adjustable quality, incremental RGB input, independently decoded output `[HOST][SRC]` |
 | Film profiles | 13 original, uncalibrated film-inspired profiles and portable transformations `[HOST]` |
 | Multiple exposure and low light | Portable compositor, denoise and multi-frame merge foundations `[HOST]` |
+| Desktop darkroom | Host-side `desktop/` app: CR2 sequence import, inspection/rejection, film previews, JPEG/TIFF export `[HOST]`; alignment/denoise/fusion interfaces only |
 | Fusion and Live View | Planned or research only; not working camera features |
 
 ## Hardware target

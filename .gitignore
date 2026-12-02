@@ -17,6 +17,8 @@ gui/test_gui
 gui/test_gui_coexist
 runtime/build/
 gui/gui_screenshots
+desktop/build/
+desktop/**/*.part
 host_alpha/sl_host_alpha
 host_alpha/sl_host_alpha.exe
 host_alpha/*.o

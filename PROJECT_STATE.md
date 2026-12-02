@@ -54,6 +54,16 @@ yet authorized).**
   access; original images are read-only. Details: `engine/experimental/scratch/README.md`,
   `RESULTS.md`; risks R-64, R-65.
 
+**2026-12-02, desktop Digital Darkroom `[SRC]` `[HOST]`, offline; no camera claim.**
+- New `desktop/` host application on `photo/desktop-darkroom-06` from `431e33a`: drag-and-drop
+  CR2 sequences, EXIF/Raw inspection, non-destructive reject/film settings, engine-backed
+  preview, progress/cancel, and full-resolution JPEG/TIFF export. The native bridge links the
+  frozen engine sources; no engine or profile file was edited. Reserved interfaces for the SLN
+  importer and alignment/denoise/fusion modules are visible as unavailable and are never faked.
+- Verified on Windows/MSVC and Linux/gcc: 18 desktop tests pass with genuine 30D fixtures
+  (15 pass, 3 skip without them); all 37 frozen photography hashes still match. Details:
+  `docs/DESKTOP_DARKROOM.md`, R-66.
+
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
   No flasher code services a watchdog, so a burst cannot starve one. Canon's flush is
