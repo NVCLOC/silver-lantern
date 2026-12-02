@@ -9,6 +9,8 @@ engine/tests/test_film_stream
 engine/tests/test_film_jpeg
 engine/tests/test_jpeg_golden
 engine/tests/config_test
+engine/experimental/sln/sln
+engine/experimental/sln/tests/test_sln
 engine/**/*.o
 gui/*.o
 gui/test_gui
