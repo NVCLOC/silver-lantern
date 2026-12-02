@@ -3410,3 +3410,57 @@ ran on the camera.
 **Final M1 verdict: GO** for the §6 physical run of FIR `85eb1a4e…a2b2b8`, once the operator
 authorizes it. `7369929`'s FIR `e8267475…` is **NO-GO**: its bursts can hold the power switch
 for many bursts and let the queue overflow into Canon's assert. Release gates unchanged.
+
+## `.SLN` lossless multi-exposure container (2026-12-02) `[SRC]` `[HOST]`
+
+Branch `photo/sln-container-01`, worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/sln-container-0f3a`, base `431e33a`. The assignment
+authorized **experimental host photography development only**. Nothing was compiled into the
+camera runtime, flashed or deployed. The photography freeze still matches its manifest (37/37
+frozen files, `tools/arm_alpha_build.py check_freeze`), and `release/host/v0.1.0-alpha` and its
+manifest were not touched.
+
+Format and tools: `engine/experimental/sln/README.md`. Implementation:
+`sln_format.c`, `sha256.c`, `sln_cli.c`; suite: `tests/test_sln.c` (389 checks with the four
+genuine fixtures, 321 without them).
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Complete original CR2 files survive packing and extraction byte-exactly | `./sln pack` of the four genuine EOS 30D fixtures, `./sln extract` each index, `cmp` against the originals, `sha256sum` equality: `69fbd7cb…c205` (8676), `a5ff1495…c57e` (9013), `faf0a01b…9609` (9955), `9bd8da31…20f9` (9963). 9955 agrees with the previously recorded fixture hash `faf0a01b…deda9c9609` | run log below; `tests/test_sln` genuine round-trip block |
+| Capture metadata is preserved without recompression or effect | Metadata block carries original name/size/mtime and the `cr2_meta` fields (model, width, height, orientation, bit depth, compression, WB, crop, RAW slices). Test asserts `model=Canon EOS 30D`, `width=1798`, `height=2360`, `parsed=1`, `original_name=…` for every fixture; the CR2 payload still carries the complete original EXIF | `sln_format.c` `build_metadata`; suite metadata block |
+| Each exposure is checksummed independently (payload and metadata) | SHA-256 over both blocks in the record header, repeated in the index. Negative controls: flipped payload byte, flipped metadata byte, flipped index digest, flipped trailer magic, flipped record magic/CRC, header magic/count, appended trailing byte, empty file, text file, 32-byte header — all `invalid`, never repaired | `tests/test_sln` malformed block |
+| Indexed extraction is direct and independent of other records | With exposure 0's payload corrupted, `validate` is `invalid`, `extract 0` fails, but `extract 3` succeeds and is byte-exact; a bad index digest blocks extraction instead of falling through | `tests/test_sln` indexed block |
+| Incremental streaming writes, bounded RAM | After each `write_add` the header is incomplete (`flags=0`, `count=0`) and the record is already on disk at `64 + 128 + meta + data`; `finalize` writes index, trailer, then the committed header. Peak RSS 2,784 KiB while packing/extracting 32,284,838 bytes of fixtures (asserted <24 MiB); 64 synthetic exposures also pass | suite incremental + RSS blocks |
+| 2–64 exposures, with output removed on rejection | 2 accepted, 64 accepted; 1 rejected at finalize and 65 rejected at add; the output file is removed in both rejection paths | suite bounds block |
+| Incomplete containers are recoverable | Externally truncated to 60 % (19,370,902 / 32,284,838 B): `validate` = incomplete (exit 1), 2 records recoverable; `recover` produced a complete container whose extractions `cmp` byte-exact against 8676 and 9013. Suite also covers: tear after two records, mid-payload (1 record, recovery refused), inside the first record header (0 recoverable), one trailer byte missing (4 recoverable), and a corrupt middle record inside a torn file (skips it, renumbers the rest, second recovered file equals original exposure 2). `recover` refuses to overwrite its source | run log below; suite interrupted block |
+| Malformed inputs do not masquerade as recoverable | A structurally complete container with a missing/inconsistent index, record or payload is `invalid`; only an absent tail (torn write) is `incomplete`. Trailing garbage after the trailer is invalid | suite malformed/interrupted blocks |
+| Memory safety | `make sanitize` (ASan + UBSan) 321 passed, 0 failed without fixtures. `-fno-sanitize=shift` covers only the pre-existing signed shift in `engine/src/cr2_meta.c`; the container code uses unsigned shifts | Makefile `sanitize` |
+| Reproducible build | Two clean `make` + `make tests/test_sln` builds produce identical `sln` `6f4317ebdf529eb8a1ebfb1460d54f30bfdc5b086c231223aacdd7495923fdc0` (53,176 B) and `tests/test_sln` `69683d71a5c326d9872149021c79babdb96efc221294e59ef59c5d85c134ddc4` (82,440 B); gcc 13.3.0, Ubuntu 24.04 under WSL | build log |
+
+External run (host, real files):
+
+```
+pack 4 fixtures 32,284,838 B -> 4 exposures, sha256 per record match the fixtures
+extract 0..3 -> cmp with originals: BYTE_EXACT_ALL_FOUR
+truncate 60 % -> state: incomplete, exposures: 2, validate exit 1
+recover -> state: complete, exposures: 2, extract 0/1 cmp: RECOVERED_TWO_BYTE_EXACT
+```
+
+Suite: `389 passed, 0 failed` (`SL_TEST_CR2_DIR` = the four fixtures); `321 passed, 0 failed`
+without fixtures; `make sanitize` 321/321.
+
+### Self-review: `.SLN` container (M0-adjacent, host scope)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** Host container only; uses genuine 30D CR2 files as data. |
+| 2 | Firmware addresses / registers | **Not applicable.** No firmware or register claim. |
+| 3 | Related-model assumptions | **None.** No camera compatibility claim; format is model-agnostic and tested on 30D files. |
+| 4 | Performance estimates | **Measured, not estimated:** peak RSS 2,784 KiB for 32.3 MB of CR2 data; no timing claim. |
+| 5 | Reversibility / flashing | **Pass.** Host-only read/write of ordinary files; no camera, card, flash or bootflag access. |
+| 6 | Real behaviour, not mocks | **Pass.** Real CLI, real CR2 fixtures, real truncated files and real corrupted bytes; the interrupted-write tests operate on actual file images. Negative controls accompany every positive claim. |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim. |
+
+**Not claimed:** camera-side `.SLN` packing, authenticated/encrypted containers, compression,
+and full EXIF extraction into the sidecar. The container detects corruption but is not a
+signature; the original CR2 payload remains the record of every capture field.

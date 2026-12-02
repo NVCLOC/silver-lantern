@@ -16,6 +16,9 @@ behaviour (see `../VERIFICATION.md`).
 - `src/denoise.[ch]` — hot-pixel, chroma/luma NR, edge-preserving (Phase 6).
 - `src/profile_io.[ch]` — CF-loadable `.film` text profiles (no runtime FPU needed).
 - `src/image.[ch]` — host PPM I/O (camera replaces with Canon FIO_*/YUV buffers).
+- `experimental/sln/` — experimental host `.SLN` lossless multi-exposure container
+  (complete CR2 bytes + capture metadata, per-exposure checksums, indexed extraction,
+  incomplete-container recovery). Not part of the camera runtime.
 - `profiles/*.film` — 13 film-inspired profiles (uncalibrated approximations).
 - `cli.c` — host driver (`sl film|expo|merge`).
 - `tests/run.c` — assert-based test suite (38 checks).
