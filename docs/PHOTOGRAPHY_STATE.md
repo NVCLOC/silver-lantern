@@ -79,3 +79,14 @@ deterministic tile-consistent renderer, and a host `.cube` 3D LUT importer for t
 frozen file changed and the photography freeze gate still reports 37/37 matches. Host tests
 are 143/143 `[HOST]`; comparison sheets use genuine EOS 30D CR2 fixtures. Design, parameter
 table and measured results: `docs/EXPERIMENTAL_FILM.md`; residuals: R-67, R-68.
+
+Branch `photo/hdr-reconstruction-7c3a` adds a separate experimental HDR reconstruction
+module `engine/experimental/hdr/` (2–64 bracketed RAW exposures, linear-light
+exposure-normalised fusion, saturation/shadow/noise weighting, reference-based deghosting
+plus registration moving tiles, bounded two-axis tiling, double radiance and 16-bit display
+callbacks). It reuses `sl_reg_result`/`sl_reg_tile_info` and preserves the eight-exposure
+camera development policy in its API. It is not part of the alpha, is not linked into any
+build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE.sha256` (all 37
+hashes still match). Host tests are 528/528 `[HOST]`, ASan/UBSan clean; no camera evidence.
+Design and measured results: `docs/HDR_RECONSTRUCTION.md`; residual R-67. The pre-freeze
+backlog above remains frozen.

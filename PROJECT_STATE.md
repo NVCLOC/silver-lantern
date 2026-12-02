@@ -24,6 +24,27 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-02, experimental HDR reconstruction `[SRC]` `[HOST]`, offline; no camera claim.**
+- `photo/hdr-reconstruction-7c3a` (isolated worktree from `5c81b25`) adds
+  `engine/experimental/hdr/`, a tiled linear-light reconstruction from 2–64 bracketed
+  RAW exposures. It reuses `sl_reg_result`/`sl_reg_tile_info` for subpixel transforms,
+  confidence and local motion, normalises every sample by its linear exposure, and
+  fuses radiance with saturation, shadow, read/shot-noise and confidence weights.
+  Deghosting compares each sample with a single best-exposed reference radiance and
+  adds registration moving-tile rejection. Output is high-precision double radiance
+  with an optional adjustable-tone-mapped 16-bit display callback.
+- Host regression: **528 passed, 0 failed** (`make test`), **528 passed** under
+  ASan/UBSan (`make asan`). Known step-wedge radiance 0.002–32 within 4% per band;
+  image log2 RMSE < 0.05. Controls cover wrong exposure normalisation, saturation,
+  shadow/noise weighting, alignment, deghosting, motion tiles, tiling, band output,
+  memory, callbacks and frame policy.
+- Bounded memory: 227,744 B at 64x32 tiles on 640x480 for every bracket from 2 to 64
+  frames; 85,984 B at 32x24 tiles for both 2 and 64 frames. 64x32 vs 128x64 tiles and
+  two output bands are bit-identical. Deghosting cuts moving-patch MAE 32.9x at eight
+  frames. The eight-exposure camera development policy is unchanged and asserted
+  against `sl_seq_policy.h`; the 37-file photography freeze is unchanged. Details:
+  `docs/HDR_RECONSTRUCTION.md`, `engine/experimental/hdr/RESULTS.md`; residual R-67.
+
 **2026-12-02, experimental multi-frame super-resolution `[SRC]` `[HOST]`, offline; no camera claim.**
 - `photo/superresolution-04` (from `431e33a`) adds `engine/experimental/superresolution/`, a tiled
   linear-light reconstruction that consumes caller-supplied subpixel transforms and confidence

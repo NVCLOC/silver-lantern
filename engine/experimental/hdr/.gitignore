@@ -1,0 +1,8 @@
+test_hdr
+test_hdr.exe
+test_hdr_asan
+test_hdr_asan.exe
+bench_hdr
+bench_hdr.exe
+*.o
+build/
