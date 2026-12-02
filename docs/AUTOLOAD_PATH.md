@@ -128,7 +128,7 @@ a user-visible setting, and why this branch does not pretend the updater can be 
 
 | # | Prerequisite | Current evidence | What closes it |
 |---|---|---|---|
-| 1 | 30D bootloader marker / `AUTOEXEC` / fallback behaviour (**B-R1**, **B2**) | **UNKNOWN** / `[SIBLING]` | A read-only `ROM1` dump of `0xFFFF0000`-`0xFFFFFFFF` (or UART/fromutil), after a Stage-1 audit of the public dumper (`docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §5) |
+| 1 | 30D bootloader marker / `AUTOEXEC` / fallback behaviour (**B-R1**, **B2**) | **UNKNOWN** / `[SIBLING]` | A read-only `ROM1` dump of `0xFFFF0000`-`0xFFFFFFFF` (or UART/fromutil), after a Stage-1 audit of the public dumper (`docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §5, on `master`). *2026-12-01:* the autoload path, marker offsets and flag consumer are now read by a route-A on-screen probe of Canon's own `0xF87F0000` window, built offline and awaiting M1 (`docs/BOOTLOADER_PROBE_30D.md`); the fallback still needs the full image |
 | 2 | Bootflag write on this body | routine `[RE]`, effect never observed | M4: AC adapter/full battery, written recovery plan, explicit authorization; first persistent step |
 | 3 | Backup of sector 0/1 and the ROM-manager stores (**B-R3**) | **BLOCKED** | The same read-only dump, hashed off-camera |
 | 4 | Stock fallback with the flag set / `DisableBootDisk` | `[SIBLING]` / `[RE]` effect unobserved | Only observable after step 2; not claimed |

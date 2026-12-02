@@ -141,7 +141,7 @@ The items are in dependency order. Every one is open.
 
 | # | Prerequisite | Closes | Gate |
 |---|---|---|---|
-| N1 | Choose and design the output channel for the dump (G1: an ATA/FAT writer in SL, LCD hash/hex, or another channel) | G1 | Design, then an M1 review |
+| N1 | Choose and design the output channel for the dump (G1: an ATA/FAT writer in SL, LCD hash/hex, or another channel) | G1 | Design, then an M1 review. *2026-12-01: chosen and built offline* — LCD fact pages for the route-B facts (`docs/BOOTLOADER_PROBE_30D.md`); the full image and B-R3 still need a card channel |
 | N2 | A read-only dump FIR for the bootloader, flash `0xF8000000`–`0xF800FFFF`, the ProductParameter store and the block list at `*0xE0B8`. Copies are kept off the camera, with hashes | U1, U2, B-R3; it turns I1–I5 into `[RE]` or refutes them | M1, then a physical test (writes nothing to the camera) |
 | N3 | Offline RE of the dumped bootloader: the flag and marker checks, the `AUTOEXEC` load path and address, and the fallback when no bootable card is present | U1, I1–I5 | Offline |
 | N4 | An answer for the MPU's acknowledgement in a session the bootloader starts, or a route B that never enters one | U3 (P08) | Design. Any intercom probe is M4-level (R-20) |

@@ -1,7 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (input/jump-toggle-7a31: one JUMP press opens and closes Silver
-Lantern; the MENU+SET chord and the emulated stock-menu entry are removed)._
+_Last updated: 2026-12-01 (platform/normal-load-prereq-4d1a: the R-50 output channel for the
+read-only bootloader evidence, built offline as a route-A on-screen probe)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,6 +24,16 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-01, bootloader fact probe `[SRC]` `[HOST]` `[EMU]`, offline; M1 physical run NOT authorized.**
+- `platform/normal-load-prereq-4d1a` (from `728d0aa`): R-50's channel is chosen and built. A
+  write-free `30D00107.FIR` (`cb04b836…fbc6`, reproducible) is started from *Firmware update*
+  and shows 32 QCD-stepped pages: a CRC-32, the vectors, and the strings, references and code
+  windows behind route B's go/no-go facts (`AUTOEXEC.BIN`, marker offsets, load base, flag
+  consumer). It reads only the 64 KB Canon's own flasher digests (`0xF87F0000`). 32/32 pages
+  match a host model on five synthetic ROMs; 10/10 controls are rejected. R-50 is mitigated
+  offline; R-55 is narrowed and open; R-60 records the probe's residuals. Details:
+  `docs/BOOTLOADER_PROBE_30D.md`, `VERIFICATION.md`.
 
 **2026-12-01, JUMP toggles Silver Lantern `[RE]` `[EMU]` `[SRC]` `[HOST]`, offline; physically NOT READY.**
 - `input/jump-toggle-7a31` (from `80fb681`): JUMP is class `0xA2`, identified from the 30D

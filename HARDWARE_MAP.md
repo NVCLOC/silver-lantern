@@ -184,7 +184,7 @@ its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, 
 | `0xF85F0000`–`0xF861FFFF` | bind resource |
 | `0xF8620000`–`0xF862FFFF` | not attributed |
 | `0xF8630000`–`0xF87EFFFF` | ROM-manager `ProductParameter` (two banks; FIR type-4 items) |
-| `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB) |
+| `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB). `[RE]` Canon's flasher digests exactly this 64 KB before a type-5 rewrite (`0x8029D4`, called at `0x8045E4`; `0x8029F4`–`0x802A00`); the read-only probe reads only this window (`docs/BOOTLOADER_PROBE_30D.md`) |
 
 Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
 

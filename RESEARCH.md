@@ -483,10 +483,33 @@ This closes no blocker. The `0x00800000` base and marker offsets are `[SIBLING]`
 bootloader (B-R1/B2), the M4 flag write, B-R3, R-22 and the normal-context adapter/RAM remain
 open. No `[EXEC]`.
 
+## 4o. Bootloader fact probe: the R-50 channel `[RE]` `[SRC]` `[HOST]` `[EMU]`
+
+Built 2026-12-01 (`payload/text/bootprobe.c`, `tools/bootprobe_fir.py`;
+`docs/BOOTLOADER_PROBE_30D.md`). Traces used, all from the 1.0.6 images:
+
+- Canon's flasher type-5 item handler `0x8029D4` (called by the item driver at `0x8045E4`)
+  digests `0xF8000000 + 0x7F0000`, length `0x10000`, through `0x801D28` before deciding to
+  rewrite the bootloader (`0x8029F4`–`0x802A00`). The probe reads exactly that window, so it
+  needs neither the sibling `0xFFFF0000` mirror rule nor a new access pattern.
+- The flasher configures the ARM946 protection unit through VxWorks-style region setters
+  (`0x8D96AC` writes c6 regions 0–7; `0x8FE9D8`/`0x8FEACC` build them). The region table for
+  the error path is not traced (R-60).
+- After `StartFirmup` the main firmware resets by watchdog and has no FIR reader (P2–P4), yet
+  every SL FIR ran from `0x00800000` (`[EXEC]`). So the 30D's card loader lives outside the main
+  firmware and the FIR. That is the `.FIR` anchor on the probe's pages 0E–10.
+
+The probe shows on 32 QCD-stepped pages: a CRC-32 and the used bytes of the window, the vectors,
+the four route-B strings with their literal references and code windows, and five keys
+(`0x00800000`, `0x00810000`, `0xF0000004`, `0xF8000000`, `0xF8000004`) with their first
+uses. It reads nothing before the first key, so Canon's `{0x61,1}` handshake is not delayed.
+Offline only: the ROMs are synthetic, and nothing here is evidence about the 30D bootloader.
+
 ## 5. Open research threads
 
 - Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the
-  read-only dump FIR (B-R1, H-6).
+  read-only dump FIR (B-R1, H-6). The route-B go/no-go facts now have an on-screen probe
+  (§4o) awaiting M1; the full image still needs a card channel.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
   LUT hardware for Phase 3 instead of a pure software pipeline.
 - Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).

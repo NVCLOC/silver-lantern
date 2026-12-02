@@ -3064,3 +3064,57 @@ SL (A4). R-58: after a bare authority grant the first JUMP opens SL.
 Closed: R-49 (physical exit), R-56, R-57, R-58. Open: R-59 (JUMP on the camera), and the
 physical-readiness blockers of the previous entry other than the entry gesture: R-26, R-28,
 R-50, R-54, R-55. No camera claim.
+
+## Bootloader fact probe: the R-50/R-55 loading prerequisite (2026-12-01, `platform/normal-load-prereq-4d1a`): `[SRC]` `[HOST]` `[EMU]`, offline
+
+**Scope.** Isolated worktree and branch from `728d0aa`. The task was to establish the missing
+normal-operation loading prerequisite in R-50/R-55 and to investigate only the exact missing
+bootloader compatibility facts. Offline only: no camera, card, flash, bootflag, NVRAM or MPU
+access; no subagent; no deployment. GUI, input, photography engine and runtime sources are
+unchanged (`sl_text.c` and `sl_input.c` are compiled as they are). The release records and
+`FIR_MANIFEST.md` are not touched.
+
+**Result.** R-50's channel is chosen and built. A route-A, write-free `30D00107.FIR` shows route
+B's go/no-go facts on 32 pages stepped with the QCD. It reads only `[0xF87F0000, 0xF8800000)`,
+the window Canon's flasher digests in its type-5 handler (`0x8029D4`, called at `0x8045E4`;
+`0x8029F4`–`0x802A00`). The probe reads nothing before the first SET or dial event, so Canon's
+`{0x61,1}` handshake is not delayed. The fact-to-page map, safety case and M1 hand-off are in
+`docs/BOOTLOADER_PROBE_30D.md`.
+
+**Commands and results** (WSL Ubuntu; arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3,
+unicorn 2.1.4, capstone 5.0.7; inputs `30d00106.fir` `1108426e…3722`, decrypted
+`2f6c14d6…591a5f`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`, all outside the repository).
+
+| Run | Result |
+|---|---|
+| `bash payload/text/build_bootprobe.sh` | links without libgcc; blob 4,580 B; static frames: draw chain 136 B to Canon's text call (the same as the hardware-run key-log client), read chain 104 B |
+| `python3 -I tools/bootprobe_fir.py <fir> <dec> build/bootprobe/bootprobe.bin <out>` | window fact ok and its moved-window control rejected; `selfcheck` 6 flasher bytes (`0x801C60`, `0x806280`), error-dialog path; Canon relay control ok; ROMs A (sibling-shaped, hand-written facts), B (erased), C (random), D (edges), E (`NFF` cap, `USED 10000`): 32/32 pages == host model each, zero ROM reads before the first key, navigation through Canon's real dispatcher and case 7, confined, glyphs fit; **controls 10/10 rejected**; `RESULT: PASS` |
+| Instruction count (Unicorn, measured) | first read 6.0–7.7 M; later draw 1,512; key 85. Wall time on the camera not measured |
+| `python3 -I tools/transition_audit.py <fir> <dec> <main> <probe FIR>` | P1–P10 and audit controls ok; probe FIR hosted, 2 words, **fails=F** (proxy on the search keys `0xF0000004`/`0xF8000000`/`0xF8000004`; no store, see below); `RESULT: PASS` |
+
+Reproducible build: two fresh output directories gave the same blob
+`640954d4d914d971eec5d807f803e6112c8d29a7a0b1e0a091e33ba16614761a` and the same FIR
+`cb04b836f96191bf56aa3a750e0643654e7c06fba6f0a53d9e604ac41695fbc6` (1,072,100 B).
+
+Rule F. The audit's hosted-build check is a static proxy: it flags any guest literal at or
+above `0xF0000000`. Here it flags the probe's search keys, which are compared against ROM
+words and never dereferenced. It does not see the read base, which is built from immediates.
+The no-store evidence is the emulated write confinement (stack and blob only, every page of
+five ROMs), the ROM mapped read-only, and the rejected `strb` mutant. The keys are not
+disguised to pass the proxy; the M1 reviewer has to accept F explicitly (R-60).
+
+**Self-review (AGENTS.md checklist, M1 design).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The window (Canon's type-5 digest), the 30D card loader (`[EXEC]` FIR runs plus `[RE]` P2–P4) and the I/O paths (`[EXEC]` `[FEAT]`) are 30D evidence. Protection-unit coverage of the window on the error path is inferred from Canon's own read, not traced (R-60) |
+| 2 | Identities/addresses traced | **Pass.** New: `0x8045E4`, `0x8029D4`, `0x8029F4`–`0x802A00` (checked on every run), the PU setters `0x8D96AC`/`0x8FE9D8` (noted, not relied on); `RESEARCH.md` §4o |
+| 3 | Related-model carry-over labelled | **Pass.** The sibling markers, the mirror base and `0x00800000` are search targets; nothing is read through the mirror |
+| 4 | Performance measured or labelled | **Pass.** Instruction counts measured in emulation; wall time not claimed |
+| 5 | Reversibility / brick safety | **Pass.** Read-only, route A, Canon's write-free error path, no MPU message, no card write. The worst case is a frozen dialog, recovered by a battery pull (`[EXEC]` E4) |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real blob runs through Canon's real dispatcher and case 7 under Unicorn and is compared with an independent model and zlib. The ROMs are synthetic, so this is `[EMU]`/`[HOST]`; 10 controls plus the window-fact control |
+| 7 | Evidence tags | **Pass.** No new `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
+R-50: mitigated offline, open until the M1 run. R-55: narrowed and open; B-R1/B2 close only
+after the probe has run on the camera. New: R-60. The physical run needs the user's
+authorization (AGENTS M1).

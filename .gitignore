@@ -47,3 +47,4 @@ artifacts/
 arm_alpha/freestanding/build*/
 *.su
 *.map
+build/bootprobe/
