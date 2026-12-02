@@ -582,11 +582,86 @@ decrypted 1.0.6 FIR. Items marked D are asserted on every run of `tools/bootcap_
   `0x8BA800`–`0x8BC000`) by direct calls. This is a reachability heuristic; indirect calls are
   not followed.
 
+## 4q. The 30D bootloader, traced from this body's image `[RE]` `[EMU]` (2026-12-02)
+
+Source: the 64 KB window read on the camera (`docs/BOOTLOADER_CAPTURE_30D.md` §10, SHA-256
+`8b0ec62d…1080e`). Every address below is re-derived by `tools/bootloader_check.py` (check in
+brackets). The assessment is `docs/BOOTLOADER_ASSESSMENT_30D.md`.
+
+- **Layout [BL2].**
+  - Reset `0xFFFF0000` → `0xFFFF0044`.
+  - Stage 2 is copied by `0xFFFF0F9C` from ROM `+0x26F0` to `0x100000`–`0x10C3D4`, with bss
+    to `0x141BB0`, and called with the mode in `r0`.
+  - Banners at window `+0x3D4`/`+0x424`/`+0x448`: `<K234 Board>`, `Boot loader Ver 0.51`,
+    `[K234-DD2 FROM-8M SDRAM-256M]`.
+- **Reset set-up [BL12].** `0xFFFF0158` calls the PU set-up `0xFFFF1E04`:
+  - c6 regions 0–5: `0x3F`, `0x3B`, `0xF8000035`, `0xC0000039`, `0xFF80002D`, `0x35`;
+  - c2 = c3 = c2.1 = `0x30` (regions 4 and 5 cacheable/bufferable);
+  - c5 = `0xFFF`;
+  - c1 \|= `0xC001107D`.
+
+  Then `0xFFFF015C`–`0xFFFF01B0` sets ITCM `c9,c1,1 = 6`, copies 16 vector words to 0,
+  clears V, sets DTCM `c9,c1,0 = 0x40000006` and enables the DTCM.
+- **Decision [BL3].** In order:
+  1. `0xFFFF01B4`: `[0xC0410008] & 1` → `0xFFFF0258` (`System reset by WDT`, modes 5 then 0,
+     then the menu `0xFFFF02F0`).
+  2. `0xFFFF01C8`: `[0xC0220080] & 1` → factory program `0xFFFF15C8`.
+  3. `0xFFFF01E0`: `[0xF8000004] == -1` → IO init `0xFFFF0B4C` and mode 1.
+  4. `0xFFFF01FC`: `[0xF8000008] != -1` → the same.
+  5. `0xFFFF020C`: `[0xF8000000] == -1` → mode 5; else `mov pc, #0xFF810000` (`0xFFFF0220`).
+
+  After mode 1, `r10 == 0` → mode 6 (`0xFFFF0294`). Otherwise `0xFFFF0224` re-tests the RAM
+  flag: `!= -1` → `mov pc, #0x800000` (`0xFFFF0238`); else the marker test.
+- **Stage 2 dispatcher `0x100000` [BL7].** Mode 1 (`0x100034`): CF power `0x101BE0`, then
+  `BOOTDISK(1)` `0x101CC4`. Mode 5 (`0x1000D8`), mode 6 (`0x10027C`). Mode 0 and failures go
+  to `FROMUTILITY` `0x1004B0` (UART). Modes 2–4 and 7–10 are not passed by stage 1.
+- **Flag sector [BL6, BL7].**
+  - `FLAG_READ` `0x103B40`, `FLAG_WRITE` `0x103A50`: `r0 = 0` covers `0xF8000000` (8
+    halfwords); `r0 = 1` covers `0xF8002000` (64 halfwords).
+  - The write sequence is: pre-call `0x101BAC`, sector erase `0x101740`, bypass on
+    `0x1017CC`, program `0x1017BC` per halfword, bypass off `0x1017F4`, `0x101BD0`, then a
+    verify compare.
+  - Mode 5 runs `FLAG_READ(0)`, `str -1 → +0xC`, `FLAG_WRITE(0)` at `0x1000E0`–`0x1000F8`,
+    unconditionally.
+- **Card check [BL4].** In `BOOTDISK` `0x101CC4`, the `EOS_DEVELOP` compare is at
+  `0x101E48`. The marker offsets are FAT12/16 `0x2B`/`0x40` and FAT32 `0x47`/`0x5C`.
+  Messages: `CF LOAD OK.`, `CF is not a startup disk.`, `CF LOAD NG. <<< ERRORNO=%x >>>`.
+- **Loader `0x101FD8` (check_only, name, &entry) [BL5].**
+  - A `.FIR` name ends in `F`,`I`,`R` (`0x102060`).
+  - The board ID is `[0xF8002014]`; erased → `0x234` (`0x102094`), then `| 0x80000000`, then
+    compared with FIR word 0 (`0x1020A0`).
+  - Decrypt `0x10139C(0x10800020, …)`. Entry: FIR `0x10800030`, `AUTOEXEC.BIN` `0x00800000`.
+  - RAM `0x1000`–`0xFFFFF` is zeroed. Whole-file reads go through `0x102160`, header reads
+    through `0x10233C`.
+- **Update mode [BL6].** `0x102408` builds the FIR directory (names `0x10700000`, flags
+  `0x10780000`, count `0x10BD78`). Names are tried highest first (`0x100168`–`0x1001A8`); the
+  ID-only load is at `0x1001D8`, the full load at `0x100214`. Screens go through
+  `0x104064(0/1/2)`.
+- **Jump [BL6, BL11].**
+  - `0x10133C` prints `Now jump to %s!!`, then `0x10BBAC` runs: vectors copied to 0,
+    `0x10BB78` clears V, `0x10BA4C` invalidates the I-cache, `0x10BA6C` invalidates the D-cache
+    (no clean), `0x10BAD8`.
+  - Then `0x10BBF8` executes `mov pc, r1` with `lr = 0x10BBE4`. On return, `0x10BB90` sets V
+    and the message `Now returned from %s!!` is printed.
+  - Mode 6 passes `"AUTOEXEC.BIN"` (`0x1003C8`).
+- **Writes [BL7].** 21 write sinks. Stage 1 and modes 0, 1 and 6 reach none of them. Mode 5
+  reaches only `FLAG_WRITE(0)`. Every `fopen` is mode 1, so the `fclose` write-back `0x108778`
+  stays off. The 18 indirect calls reach only sprintf's callbacks `0x10AC74`/`0x10AC88`/
+  `0x10AC90`. The menus `0xFFFF02F0` and `0x1004B0` read the UART before any write.
+- **No MPU traffic [BL8].** SIO set-up `0x103014` is called for channels 0/1 only, and no
+  constant falls in SIO3 `0xC0820300`–`0x3FF`.
+- **Main firmware agreement [BL9].** `EnableBootDisk` `0xFF9373C8` stores `-1` and
+  `DisableBootDisk` `0xFF9374AC` stores `0` at `0xF8000004`.
+- **Not in this image.** The constant `0x00810000` (F9). Canon's FAT reader drives the CF
+  controller's DMA (`0xC0500000`, `0xC0608000`), which is not emulated.
+
 ## 5. Open research threads
 
-- Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the
-  read-only dump FIR (B-R1, H-6). The route-B go/no-go facts now have an on-screen probe
-  (§4o) awaiting M1; the full image still needs a card channel.
+- ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
+  H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
+  (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision.
+- The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):
+  the bootloader sends nothing to the MPU, so this needs MPU-side evidence.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
   LUT hardware for Phase 3 instead of a pure software pipeline.
 - Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).

@@ -3444,3 +3444,43 @@ image, the frame logs and the by-eye readings are Canon data and stay outside gi
 | 7 | Evidence tags | **Pass.** `[EXEC]` (FIR ran, control page, burst presentation, glyph doubling), `[FEAT]` (full window read), `[HOST]` (tools) |
 
 Release gates unchanged (WITHHELD). R-61 updated in `RISK_REGISTER.md`.
+
+## Bootloader image assessment (2026-12-02) `[RE]` `[EMU]` `[SRC]` `[HOST]`
+
+Offline analysis of the image the capture read from this 30D. There was no camera, card,
+flash, NVRAM or MPU access, and no gate changed. The record is
+`docs/BOOTLOADER_ASSESSMENT_30D.md`; traces are in `RESEARCH.md` §4q, and the map is in
+`HARDWARE_MAP.md` § Bootloader.
+
+| Item | Evidence |
+|---|---|
+| Input | `30D_F87F0000_64K.bin`, SHA-256 `8b0ec62d…1080e`, CRC-32 `F2139226`. This is the `[EXEC]` `[FEAT]` capture above; it was not re-acquired. Canon inputs: `30d00106.fir` `1108426e…`, `30d106.dec` `2f6c14d6…`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…` (outside git) |
+| Tool | `tools/bootloader_check.py` (SHA-256 of the committed file `a1a49b5e…f15f1f5`). Canon's code runs under Unicorn 2.1.4 (ARM946) for BL3–BL6 and BL11; the other checks are static |
+| Results | `positive: PASS`, 12/12: identity; layout; power-on decision (64/64 combinations, 0 reads of an erased main image); card markers (8/8 cards, no CF write); file loader (`AUTOEXEC.BIN` `0x00800000`, no ID or checksum; FIR decrypts == `30d106.dec`; ModelID vs `[0xF8002014]`); update mode (unconditional sector-0 rewrite, entry `0x10800030`, screens 1/2); automatic writes (only `FLAG_WRITE(0)` in mode 5); no MPU SIO; bootflag polarity; handoff CP15; `AUTOEXEC.BIN` handoff (entry state; missing file or no CF power → UART menu; `0x00810000` formed nowhere); reset PU map |
+| Controls | 12/12, each tripping only its target: `identity`, `stage-2-size`, `flag-polarity`, `marker-offset`, `board-id-ignored`, `fir-retry`, `erase-in-mode-1`, `sio3`, `enable-writes-0`, `pu-reset-in-mode-1`, `autoexec-name`, `flash-cacheable`. `RESULT: PASS` (about 35 s). Three earlier controls were replaced because they also tripped a second, legitimately dependent check (assessment §9) |
+| Lifecycle | `tools/lifecycle_check.py` (committed file `050069f7…e027fab5`), with edges re-labelled from the bootloader evidence and route A's launch rewrite of sector 0 added. `positive: PASS`, 9 assertions; 7/7 controls; exit 0. B is still not supported (no `[EXEC]` card path); no state in A or B is a brick |
+| Environment | WSL Ubuntu, Python 3.12.3, unicorn 2.1.4 |
+
+Findings, each `[RE]` `[EMU]`:
+
+- B-R1, B2 and F3–F8 closed; F9 negative.
+- The card-removal fallback is Canon code.
+- Every update-mode entry erases sector 0 and reprograms 16 bytes. This is new risk R-62:
+  route A's launch is not write-free at Canon's level.
+- No image check and no key trigger, so B-R5 is confirmed.
+- The bootloader sends nothing to the MPU, so B-R2 stays open.
+
+### Self-review: bootloader image assessment (offline RE)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass.** The analysed bytes were read from this body; no other model is used |
+| 2 | Address provenance | **Pass.** Every address is traced in `RESEARCH.md` §4q and re-derived by a named check |
+| 3 | Related-model assumptions | **Pass.** Earlier `[SIBLING]` loader facts are replaced by this body's code |
+| 4 | Timing and performance | **Pass.** No timing claimed; R-62's window length is unmeasured |
+| 5 | Reversibility | **Pass.** Nothing ran on the camera. D-FLAGS and the M4 steps are specified, not built or authorized |
+| 6 | Real behaviour and controls | **Pass, scoped.** Canon's real code runs in emulation with named stubs (CF sectors, files, flash primitives, LCD screens), so this is `[EMU]`. Every check has an isolated control |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[SRC]` `[HOST]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-62 added; R-14, R-18, R-22, R-36, R-50,
+R-55 and R-60 updated.

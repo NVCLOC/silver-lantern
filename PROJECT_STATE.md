@@ -25,6 +25,26 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
+**2026-12-02, bootloader image assessed offline `[RE]` `[EMU]`: route B's loader is the 30D's own code; route B is still not supported.**
+- `tools/bootloader_check.py` re-derives the bootloader's behaviour from the image the capture
+  read from this body. Canon's code runs under emulation for the power-on decision, the card
+  check, the loader, update mode and the `AUTOEXEC.BIN` handoff. Result: 12/12 checks, 12/12
+  isolated controls.
+- Closed `[RE]` `[EMU]`: B-R1, B2, F3–F8.
+  - Load `0x00800000`, entry at offset 0, FAT12/16 markers `0x2B`/`0x40`, no ID or checksum.
+  - Bootflag `0xF8000004` is "set" at `-1`. With no marked card, Canon's code boots the main
+    firmware.
+  - The bootloader never talks to the MPU, so no update session is open on the card path.
+- Corrected: every menu launch enters update mode, which erases sector 0 and reprograms 16
+  bytes before it reads any FIR (new R-62). Route A is write-free for SL's code, not for
+  Canon's launch path.
+- Confirmed: no image check and no key trigger exist, so route C stays rejected (B-R5).
+- Open: B-R2 (MPU acknowledgement).
+- Next, non-destructive: D-FLAGS, a read-only route-A readout of sector 0 and the board ID
+  (acceptance criteria in `docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2; M1 review first). The
+  bootflag write after it is M4 and is not authorized. Gates unchanged.
+
+Previous:
 **2026-12-02, bootloader video capture on the 30D `[EXEC]` `[FEAT]`: full 64 KB window decoded, CRC-32 `F2139226`, probe fingerprint match.**
 - FIR `85eb1a4e…a2b2b8` ran from the card (copied and read back by SHA-256; the previous probe
   FIR backed up). One pass at MODE 5 was filmed hand-held (`IMG_6046.mov`, kept outside git).
@@ -526,16 +546,20 @@ exposure, and low-light remain the primary objectives.
 - [x] Research artifacts recovered from temp scratchpad into `artifacts/` (git-ignored).
 - [x] Pin the 30D first-task hook site: `CreateTask("Startup")` @ `0xFF811328` (2026-12-01,
       `docs/LOADER_MECHANISMS_30D.md`).
-- [ ] Pin the bootloader entries, the `AUTOEXEC.BIN` load base and the `0x00810000` image on a
-      read-only dump; `bl_match` in `payload/runtime/task.c` stays a labelled sibling
-      comparison until then.
+- [x] Pin the bootloader entries, the `AUTOEXEC.BIN` load base and the `0x00810000` image
+      (2026-12-02, `docs/BOOTLOADER_ASSESSMENT_30D.md`): load `0x00800000`, entry at offset 0;
+      the bootloader never forms `0x00810000`. `bl_match` in `payload/runtime/task.c` was not
+      changed by this pass.
 - [ ] Make the emulator claim reproducible: commit `tools/emu_boot.py`, automate clone-vs-ROM
       check, add image-size guard to `build.sh` (done).
 - [x] Validate the normal-startup lifecycle in Canon's real 1.0.6 code (2026-12-01):
       `payload/startup/` + `tools/startup_lifecycle_emu.py`; 14 checks, 7/7 controls. The
       loader is still absent, so this is `[EMU]` only (`docs/NORMAL_STARTUP_ALPHA.md`).
-- [ ] Read-only dump FIR for the bootloader, sector 0/1 and the ROM-manager stores (M1 review
-      first); this is the next evidence step for route B.
+- [x] Bootloader image read (2026-12-02 capture) and assessed (`tools/bootloader_check.py`).
+- [ ] D-FLAGS: a read-only route-A readout of `0xF8000000`–`0xF8001FFF` and `[0xF8002014]`
+      (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), M1 review first. It is the next evidence step
+      for route B and closes B-R3 for sector 0. Sector 1 and the ROM-manager stores still need
+      a backup channel.
 - [x] Normal-context display adapter for the canonical GUI (`runtime/sl_gui_d30.c`) — host and
       ARM build only, no camera caller (2026-12-01); input/storage adapters and a measured
       RAM/code budget remain; the updater adapter (`runtime/sl_30d.c`) does not fit normal

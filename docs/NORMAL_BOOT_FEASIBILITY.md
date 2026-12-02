@@ -12,6 +12,14 @@ firmware images and public documentation settle offline, and what stays open?
 
 ## 1. Answer
 
+**Update 2026-12-02 (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7).** B-R1 and B2 are closed `[RE]` `[EMU]` on the 30D's own bootloader, and `tools/lifecycle_check.py` was re-run with the new edges:
+
+- B's card-removal fallback is Canon code (`PREDICTED`).
+- A torn sector 0 leads to update mode, not to an unknown state; no state in A or B is a brick.
+- Route A gains the launch window of R-62.
+
+Verdicts are unchanged: no route is supported; B lacks `[EXEC]` and B-R2.
+
 **No supported normal-boot architecture exists today.** This is a no-go for persistent
 integration, not a proof that it is impossible.
 

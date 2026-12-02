@@ -12,6 +12,15 @@ Lantern runs?
 
 ## 1. Answer
 
+**Update 2026-12-02 (`docs/BOOTLOADER_ASSESSMENT_30D.md` §8).** The rows marked SIBLING/UNKNOWN in §4 are now the 30D's own behaviour, `[RE]` `[EMU]`:
+
+- load at `0x00800000`, entry at offset 0, no header or checksum;
+- FAT12/16 markers at `0x2B`/`0x40`;
+- the flag consumer `0xF8000004 == -1`;
+- the card-removal fallback.
+
+The artifact's assumptions hold. What remains is the `[EXEC]` card path (M4 flag write) and the normal-context services.
+
 **No supported normal-operation path exists on the current evidence.** The only normal-boot
 candidate is route B: the bootloader must load `AUTOEXEC.BIN` from a bootable card. The 30D
 bootloader is not in any image the project holds, its card-marker/`AUTOEXEC` behaviour is

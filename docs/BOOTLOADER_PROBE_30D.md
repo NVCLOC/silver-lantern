@@ -29,6 +29,8 @@ This branch chooses the channel and builds the acquisition step:
   pages match an independent host model on five synthetic ROMs, and 10/10 mutated builds are
   rejected (§6).
 
+**Update 2026-12-02 (`docs/BOOTLOADER_ASSESSMENT_30D.md`).** The full window was captured and assessed. B-R1 and B2 are closed `[RE]` `[EMU]`, F3–F8 are confirmed on the 30D's own code, and F9 is negative (the bootloader never forms `0x00810000`).
+
 Status: B-R1, B2 and R-55 **stay open**. They close only when the probe runs on the camera,
 which is an M1 physical test that needs the user's go-ahead (§7). R-50 is mitigated offline.
 This is no `[EXEC]` claim and no loader claim. **The M1 review of `b32e147` returned GO** (§10).

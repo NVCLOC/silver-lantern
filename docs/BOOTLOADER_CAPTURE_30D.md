@@ -231,8 +231,8 @@ cases.
 
 ## 7. What remains
 
-- ~~The physical run (§6)~~ done (§10). Next: RE of the full image for B-R1, B2, F4 (marker
-  offsets) and F7 (flag consumer).
+- ~~The physical run (§6)~~ done (§10). ~~RE of the full image for B-R1, B2, F4 and F7~~ done
+  2026-12-02 (`docs/BOOTLOADER_ASSESSMENT_30D.md`).
 - Not recorded in the run: the power-switch time during a burst, and the boot back into 1.0.6.
 - `bootcap_decode.py` still assumes 20-row glyphs; fold the doubled-glyph model (§10) into it
   and re-run its synthetic tests with LCD-shaped frames.

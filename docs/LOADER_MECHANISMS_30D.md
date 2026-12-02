@@ -82,7 +82,7 @@ New in this pass:
 - The two boot-disk procedures have no `bl` caller; they are event procedures reached by name.
   No 30D code reads the flag by any of those address forms.
 
-So within the main firmware the flag is a **write-only word for two service routines**. The
+*2026-12-02:* the consumer is in the bootloader, not in the main firmware: stage 1 reads `0xF8000004` with `cmn #1` at `0xFFFF01E4` (`docs/BOOTLOADER_ASSESSMENT_30D.md` §4). So within the main firmware the flag is a **write-only word for two service routines**. The
 consumer that makes it mean "start from the card" is not in the image. That is precisely B-R1,
 and nothing here closes it.
 

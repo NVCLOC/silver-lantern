@@ -169,8 +169,8 @@ The 30D ROM exposes a `RegisterEventProcedure` table (206 named procs; full list
 - ~~Exact 30D flasher RAM load address~~ **FOUND: `0x00800000`** (§3). The first-task hook site
   is **FOUND: `0xFF811328`** (`CreateTask("Startup", ...)`, §3). The `create_task_cmd_shell`
   name has no 30D counterpart (no shell task); the 5Dc `0xFF811218` value is not assumed equal.
-  Still open: an instruction-side install path for a hook (D4), and the `AUTOEXEC.BIN` load
-  base/entry.
+  Still open: an instruction-side install path for a hook (D4). ~~The `AUTOEXEC.BIN` load
+  base/entry~~ **FOUND 2026-12-02 `[RE]` `[EMU]`:** `0x00800000`, offset 0 (§ Bootloader below).
 - The RAM map / free region for the extension (5Dc reserves 512 KB; 30D has less total RAM).
 - Whether `SetLvFrameRateTime` + `LiveviewImagePass` can be driven to deliver **full-field**
   (not 5×/10× crop) frames to a RAM buffer. This is the Phase 1 gate.
@@ -182,7 +182,7 @@ its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, 
 
 | Range | Contents |
 |---|---|
-| `0xF8000000`–`0xF8001FFF` (sector 0) | update marker `+0`, bootflag `+4`, rest unknown |
+| `0xF8000000`–`0xF8001FFF` (sector 0) | update marker `+0`, bootflag `+4`, RAM-exec flag `+8`, word `+0xC` (forced to `-1` by update mode). Every update-mode entry erases the sector and programs back only these 16 bytes (2026-12-02, § Bootloader) |
 | `0xF8002000`–`0xF8003FFF` | board adjustment data |
 | `0xF8004000`–`0xF800FFFF` | ROM-manager `UserSetting` (two banks) |
 | `0xF8010000`–`0xF85EFFFF` | main firmware (94 × 64 KB) |
@@ -192,6 +192,26 @@ its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, 
 | `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB). `[RE]` Canon's flasher digests exactly this 64 KB before a type-5 rewrite (`0x8029D4`, called at `0x8045E4`; `0x8029F4`–`0x802A00`); the read-only probe reads only this window (`docs/BOOTLOADER_PROBE_30D.md`) |
 
 Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
+
+## Bootloader (window `0xF87F0000`, runs at `0xFFFF0000`) `[RE]` `[EMU]` (2026-12-02)
+
+Read from this body (`docs/BOOTLOADER_CAPTURE_30D.md` §10) and assessed in
+`docs/BOOTLOADER_ASSESSMENT_30D.md`. Every row is re-derived by `tools/bootloader_check.py`
+(BL1–BL12); traces are in `RESEARCH.md` §4q.
+
+| Item | Value |
+|---|---|
+| Identity | `Boot loader Ver 0.51`, `[K234-DD2 FROM-8M SDRAM-256M]`, `<K234 Board> SystemCLK 108MHz`; SHA-256 `8b0ec62d…1080e` |
+| `0xFF800000`–`0xFFFFFFFF` | the 8 MB flash seen again: window `0xF87F0000` runs at `0xFFFF0000`; main firmware `0xF8010000` runs at `0xFF810000` |
+| Stage 1 | ROM `0xFFFF0000`–`0xFFFF26EF`; stacks in DTCM `0x40000000`–`0x40000FFF`; UART `0xC0800000` |
+| Stage 2 | RAM `0x100000`–`0x10C3D4`, bss to `0x141BB0`; modes 0 (UART menu), 1 (card check), 5 (update), 6 (`AUTOEXEC.BIN`) |
+| Decision inputs | `0xC0410008` bit 0 (WDT reset) → update mode; `0xC0220080` bit 0 (factory strap); `0xF8000004` (bootflag), `0xF8000008` (RAM flag), `0xF8000000` (marker), each "set" only at `0xFFFFFFFF` |
+| Card boot | FAT12/16 VBR `EOS_DEVELOP` `0x2B`, `BOOTDISK` `0x40`; FAT32 `0x47`/`0x5C`; `AUTOEXEC.BIN` written via `0x10800000`, entered at `0x00800000`; no ID or checksum |
+| FIR load | ModelID `0x80000234` vs board ID `[0xF8002014]` (erased = `0x234`); checksum; decrypted at `0x10800000`, entered at `0x10800030`; highest name first |
+| Flag writer | `0x103A50`: `(0)` erases `0xF8000000` and programs 8 halfwords; `(1)` erases `0xF8002000` (board adjustment) and programs 64. Only `(0)` is reached automatically, from update mode |
+| PU at reset (`0xFFFF1E04`) | regions 0 `0`/4 GB, 1 `0`/1 GB, 2 `0xF8000000`/128 MB, 3 `0xC0000000`/512 MB, 4 `0xFF800000`/8 MB, 5 `0`/128 MB; only regions 4 and 5 cached; all full access; I+D caches on; ITCM 4 KB at 0 (vectors), DTCM 4 KB at `0x40000000` |
+| Handoff to a loaded image | `r0 = 0`, `lr = 0x10BBE4` (return → UART menu), SVC, IRQ/FIQ off, vectors at 0, I/D caches invalidated, RAM `0x1000`–`0xFFFFF` zeroed |
+| MPU | no SIO3 (`0xC0820300`) access; SIO channels 0/1 only (LCD panel) |
 The bootloader fact probe read `0xF87F0000`–`0xF87FFFFF` on the physical 30D `[EXEC]`.
 The reset vector points to `0xFFFF0044` at the linked address `[RE]` from the displayed words.
 See `VERIFICATION.md` for the CRC and the capture record.
