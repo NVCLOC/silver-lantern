@@ -334,9 +334,16 @@ paths offline before using a scratch card for a physical dump.
 
 ### Stage 2 — Read-only bootloader dump (M1, hardware)
 
-- Run `DUMP_30D.FIR` (or the audited variant) from the Firmware-update menu with a scratch CF
-  card and an AC adapter or full battery.
-- Capture `RESCUE.LOG`, `ROM0.BIN`, `ROM1.BIN`; verify the MD5 on a PC; hash the files.
+- Run only a dump candidate that has passed Stage 1 and received explicit hardware-test
+  authorization. Use a scratch CF card and an AC adapter or full battery.
+- Preserve the original capture and any dump log. Verify any checksums supplied by the dumper
+  and record each file's SHA-256.
+- Run `python3 -I tools/bootrom_verify.py <capture>` on the 64 KiB bootloader window, the
+  8 MiB physical flash image, or the 16 MiB `ROM1.BIN` image. The check uses the physical
+  30D probe's CRC-32, per-sector populated byte counts, ARM words and string positions.
+  Record its reported file offset and SHA-256 before using the dump for loader decisions.
+  The check covers the bootloader window. It cannot establish recovery behaviour or validate
+  the per-camera parameter backups required by Stage 3.
 - Map the 16 MB `ROM1` at `0xFF000000` (if that is the image the tool produces); read the
   bootloader at `0xFF7F0000`/`0xFFFF0000` and the main firmware at `0xFF810000`.
 - Compare the reset vector, fromutil, card-marker check, marker/bootflag readers and update

@@ -1238,3 +1238,13 @@ locally. The two CRC frames are identified by SHA-256
 | 5 | Reversibility | **Pass for this session.** The operator shut down using the switch and saved a stock photo after restart. The bootflag, forced recovery and backup gates remain separate (R-22). |
 | 6 | Regression and negative controls | **Pass for the tested FIR.** The M1 review records two matching builds, 10/10 probe mutants, and 7/7 access/protection controls. The independent local rebuild and CompactFlash read-back matched the same SHA-256. |
 | 7 | Evidence scope | **Pass.** `[EXEC]` and `[FEAT]` cover the ROM read, LCD navigation, and the observed recovery from the diagnostic. The partial disassembly is `[RE]`. The saved stock photo is a recovery check. |
+
+### Bootloader dump validation `[HOST]`
+
+`tools/bootrom_verify.py` checks the existing physical probe evidence when a complete capture
+becomes available. WSL Python 3.12.3 passed seven `tools/test_bootrom_verify.py` tests. Synthetic
+inputs exercise the 64 KiB, 8 MiB and 16 MiB layouts. Controls include a byte change, erased
+and truncated windows, matching-CRC windows with wrong sector counts or recorded landmarks,
+and two differing ROM1 windows with the same fingerprint. CLI checks rejected the archived
+rescue FIR and Canon's decrypted FIR and main firmware as unsupported capture sizes. No full
+camera dump has been acquired, and the result adds no hardware claim or release gate change.

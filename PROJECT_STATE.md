@@ -29,7 +29,8 @@ The operator completed the LCD loop, shut down with the power switch, then boote
 and saved a test photo. Page `00` showed CRC-32 `F2139226` and `0E496` non-erased bytes.
 The window contains `AUTOEXEC.BIN`, `EOS_DEVELOP` and `BOOTDISK`. The string references,
 card marker offsets, autoload behaviour and forced recovery still need a complete bootloader
-image. The next step is to qualify a read-only dump for offline analysis and per-camera backup.
+image. `tools/bootrom_verify.py` checks a captured image against this body's probe fingerprint.
+The next step is to qualify a read-only dump path for offline analysis and per-camera backup.
 The FIR and autoload release gates remain withheld. See `VERIFICATION.md` for the run record.
 
 The probe source is `b32e147` and its
