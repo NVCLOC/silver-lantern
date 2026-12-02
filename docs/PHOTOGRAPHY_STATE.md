@@ -31,6 +31,11 @@
 **Frozen — no active photography feature work for the embedded alpha.** The items below are
 retained as the pre-freeze backlog and must not start until the freeze is explicitly lifted.
 
+> **Outside the freeze, `[HOST]` only (2026-12-02).**
+> `engine/experimental/superresolution/` is an experimental desktop multi-frame
+> super-resolution path. It is not linked into the alpha, is not part of these 37 frozen
+> files, and makes no camera claim. See `docs/SUPERRESOLUTION.md` and R-62.
+
 1. Establish host-side simulator (320x240 preview, film selection, ME overlay).
 2. Strengthen film profiles (tone curves, grain, halation) using EOS 30D RAWs where available.
 3. Multiple-exposure compositor validation (add/avg/lighten/darken/weighted).

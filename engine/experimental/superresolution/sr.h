@@ -1,0 +1,130 @@
+/* sr.h — experimental multi-frame super-resolution for Silver Lantern.
+ *
+ * This is an experimental photography path.  It is not part of the frozen
+ * alpha (docs/PHOTOGRAPHY_FREEZE.sha256) and it makes no camera claim.
+ *
+ * The reconstruction is genuine multi-frame super-resolution:
+ *   - subpixel transforms are supplied by the caller (no registration is
+ *     guessed here);
+ *   - every frame contributes to a high-resolution linear-light estimate
+ *     through non-uniform interpolation weighted by confidence and noise;
+ *   - iterative back-projection refines the estimate against the measured
+ *     low-resolution samples;
+ *   - an edge-preserving smoothness term limits noise amplification.
+ * Bicubic interpolation is only the sampling operator; the detail above the
+ * low-resolution Nyquist limit comes from the fusion and back-projection
+ * terms, not from an unsharp mask.
+ *
+ * All arithmetic is done in linear light.  Output is encoded to sRGB8 through
+ * the engine's existing color primitives.
+ *
+ * Memory: reconstruction is tiled in both axes.  Every working allocation is
+ * proportional to the tile, the frame count and the transform footprint, not
+ * to the output image.  Tiles are delivered through a callback so the caller
+ * may stream them to storage or assemble an image.
+ *
+ * GPLv2. Part of Silver Lantern.
+ */
+#ifndef SL_SR_H
+#define SL_SR_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "image.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SL_SR_MAX_FRAMES 32
+
+typedef enum {
+    SL_SR_NATIVE = 0,          /* 1x: same grid, multi-frame fusion only */
+    SL_SR_1_5X = 1,            /* 3/2 linear reconstruction */
+    SL_SR_2X = 2,              /* 2x linear reconstruction */
+    SL_SR_3X_EXPERIMENTAL = 3  /* desktop-only experimental mode */
+} sl_sr_scale;
+
+/* Affine transform mapping frame low-resolution coordinates to reference
+ * low-resolution coordinates.  Coordinates are continuous boundary
+ * coordinates: pixel (i,j) spans [i,i+1) x [j,j+1), its centre is
+ * (i+0.5, j+0.5).
+ *
+ *   ref_x = a * frame_x + b * frame_y + tx
+ *   ref_y = c * frame_x + d * frame_y + ty
+ *
+ * Frame 0 is normally the identity.  A translation of (+0.3, -0.2) means the
+ * frame content appears 0.3 px right and 0.2 px up of the reference.
+ */
+typedef struct {
+    double a, b, tx;
+    double c, d, ty;
+} sl_sr_transform;
+
+typedef struct {
+    const sl_image *image;      /* low-resolution sRGB8 frame, all frames equal size */
+    sl_sr_transform to_ref;     /* frame grid -> reference grid (caller supplied) */
+    const uint8_t *confidence;  /* optional w*h mask, 0=untrusted, 255=fully trusted */
+    float gain;                 /* linear gain applied before fusion; <=0 => 1.0 */
+    float noise_sigma;          /* linear-light noise std; <=0 => estimated from frame */
+} sl_sr_frame;
+
+typedef struct {
+    int iterations;             /* back-projection passes, 0..16; 0 disables it */
+    int tile_w, tile_h;         /* high-resolution tile size; 0 => choose automatically */
+    float lambda;               /* edge-preserving smoothness, 0..1; 0 disables */
+    float psf_sigma;            /* sensor PSF std in low-resolution pixels, 0..2 */
+    float kernel_sigma;         /* stage-A splat kernel std in HR pixels; 0 => auto */
+    float relaxation;           /* back-projection step, 0.05..1.5; 0 => 0.7 */
+    int allow_3x;               /* must be 1 for SL_SR_3X_EXPERIMENTAL */
+    size_t ram_budget;          /* target working-set bytes; 0 => 16 MiB */
+} sl_sr_opts;
+
+typedef struct {
+    int out_w, out_h;           /* reconstructed dimensions */
+    int frames_used;            /* frames that contributed at least one sample */
+    int iterations;
+    size_t output_bytes;        /* out_w * out_h * 3 */
+    size_t peak_working_bytes;  /* peak internal allocation, excludes output */
+    unsigned long long samples; /* fused low-resolution samples examined */
+    double seconds;             /* CPU time spent in sl_sr_reconstruct */
+} sl_sr_stats;
+
+/* Callback for one reconstructed tile.  rgb is row-major w*h*3 sRGB8 and is
+ * only valid for the duration of the call.  Tiles cover the output exactly.
+ * Return 0 to continue, non-zero to abort the reconstruction. */
+typedef int (*sl_sr_tile_cb)(void *user, int x, int y, int w, int h,
+                             const uint8_t *rgb);
+
+void sl_sr_defaults(sl_sr_opts *opts);
+
+const char *sl_sr_scale_name(sl_sr_scale scale);
+
+/* Output dimensions for a low-resolution size and scale. */
+int sl_sr_out_size(int w, int h, sl_sr_scale scale, int *out_w, int *out_h);
+
+/* Transform helpers. */
+sl_sr_transform sl_sr_transform_identity(void);
+sl_sr_transform sl_sr_transform_translation(double dx, double dy);
+/* Compose b after a: result(x) = b(a(x)).  Returns 0, or -1 if not invertible. */
+int sl_sr_transform_compose(const sl_sr_transform *a, const sl_sr_transform *b,
+                            sl_sr_transform *out);
+int sl_sr_transform_invert(const sl_sr_transform *in, sl_sr_transform *out);
+
+/* Reconstruct and deliver tiles.  Returns 0 on success, -1 on invalid input or
+ * allocation failure, -2 if the tile callback aborted. */
+int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
+                      const sl_sr_opts *opts, sl_sr_tile_cb cb, void *user,
+                      sl_sr_stats *stats);
+
+/* Convenience wrapper that assembles the tiles into one image.  The returned
+ * image is allocated with sl_image_new(); free it with sl_image_free(). */
+sl_image *sl_sr_reconstruct_image(const sl_sr_frame *frames, int nframes,
+                                  sl_sr_scale scale, const sl_sr_opts *opts,
+                                  sl_sr_stats *stats);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SL_SR_H */
