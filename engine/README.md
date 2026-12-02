@@ -27,6 +27,11 @@ make          # build the `sl` CLI and the test runner
 make cross    # compile every engine source for ARM (armv5te soft-float)
 ```
 
+## Experimental
+`experimental/scratch/` is a host-only storage-backed tile cache with resumable jobs for
+working sets larger than RAM. It is not part of the alpha and not built by the targets
+above; see its `README.md`. `make -C experimental/scratch test`.
+
 ## CLI
 ```
 sl film  profiles/velvia50.film in.ppm out.ppm [--denoise]

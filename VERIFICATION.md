@@ -3410,3 +3410,40 @@ ran on the camera.
 **Final M1 verdict: GO** for the §6 physical run of FIR `85eb1a4e…a2b2b8`, once the operator
 authorizes it. `7369929`'s FIR `e8267475…` is **NO-GO**: its bursts can hold the power switch
 for many bursts and let the queue overflow into Canon's assert. Release gates unchanged.
+
+## Storage-backed tile cache, experimental (2026-12-02, `photo/storage-backed-tiles-05`): `[SRC]` `[HOST]`, offline
+
+`engine/experimental/scratch/` is a host-only, portable C99 tile cache over abstract storage
+callbacks, with a resumable job layer. It does not run on the camera, does not use OS swap,
+does not touch camera storage or flash, and is not part of the frozen `v0.1.0-alpha` release.
+Scope, invariants and sizing: `engine/experimental/scratch/README.md`. Recorded run:
+`engine/experimental/scratch/RESULTS.md`.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Bounded RAM window, bounded scratch files, forward-ordered writes, dirty-tile writeback and prefetching behave as specified | `make test`: 424 checks, 0 failed, including one write per tile, full content round-trip, RAM within budget, per-file cap, prefetch hit accounting, and the controls "plain load is not a prefetch hit" and "depth 0 issues nothing" | `test_scratch.c`, `RESULTS.md` |
+| A job resumes after cancellation, a torn journal write, a damaged record and a damaged output tile; the tiled output equals the whole-image reference at clipped edges | same suite; resume points 7/20, 0/20, 19/20 and 5/20 respectively; reference PPM comparison | `sl_journal.c`, `RESULTS.md` |
+| Storage exhaustion stops the job with a durable prefix and the job completes after capacity returns; scratch-slot exhaustion is reported as `SL_EBUSY` and recovers after a consumed tile is dropped | same suite; `SL_ENOSPC` after a partial prefix, exact-prefix resume, output matches | `sl_scratch.c`, `sl_store_sim.c` |
+| Temp cleanup is scoped to one instance and preserves unrelated files and other instances | same suite; crash simulation, cleanup, one unrelated file and one other instance kept | `sl_scratch.c` |
+| Original images are never modified | source PPM CRC compared before and after every job, and at the end | `test_scratch.c` |
+| The code is portable C99 and compiles for the ARM target | `make cross`: `armv5te` soft-float compile of cache + journal OK | `RESULTS.md` |
+| The tests have teeth | `make controls`: 3/3 mutations rejected (wrong tile offset, dirty data dropped, output CRC not checked) | `controls.py` |
+| Reproducible build | `test_scratch` sha256 `80da4880...ebf7` and `bench_scratch` sha256 `92afb6b3...799a` from two clean gcc 13.3.0 builds | `RESULTS.md` |
+
+Benchmark: 8.19 MP, 512x512 tiles, RAM 3.5-32 MB, storage modelled at 2-7 MB/s. Counted
+traffic and modelled totals are in `RESULTS.md`; the storage rate is a model and the compute
+time is a host measurement, so no camera throughput claim is implied.
+
+### Self-review: storage-backed tile cache (host milestone)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** None claimed; no camera address, peripheral or media is touched |
+| 2 | Address/function provenance | **Not applicable.** No firmware symbols or addresses |
+| 3 | Related-model assumptions | **Not applicable** |
+| 4 | Performance | **Pass as a model.** Compute measured on the host; I/O modelled from counted bytes at 2-7 MB/s and labelled; camera CF behaviour is R-62 |
+| 5 | Reversibility | **Pass.** Host files only under the caller's directory; cleanup removes only `slc<instance>_*`/`slj<instance>_*`; no flash, bootflag or persistent camera state |
+| 6 | Real behaviour and negative controls | **Pass.** Real files, real RAM, real cache code; the simulated device is confined to tests; 3/3 mutations rejected. The device model is recorded as a model |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
+
+Not an M0-M4 milestone: no loader, firmware, flash or hardware step. Residuals: R-62, R-63.
