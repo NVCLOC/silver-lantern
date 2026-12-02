@@ -8,6 +8,14 @@ Branch `photo/superresolution-04`, from `431e33a`. Code lives in
 are in `engine/experimental/superresolution/README.md` and
 `engine/experimental/superresolution/RESULTS.md`.
 
+An optional desktop Vulkan backend was added on `photo/sr-vulkan-5c81b25` (from `5c81b25`):
+`engine/experimental/superresolution/gpu/vulkan/` accelerates stage-A splat, stage-B
+residual/back-projection and regularisation, while the CPU path remains the default and the
+portable fallback. It is not in the embedded engine or the alpha. Measured speedups, VRAM,
+transfer overhead, numerical agreement and refusal tests are in
+`engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md` and `VERIFICATION.md`; the
+residual host-only risk is R-67.
+
 ## What was built
 
 A tiled, linear-light, multi-frame reconstruction that consumes **caller-supplied subpixel

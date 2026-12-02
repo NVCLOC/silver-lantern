@@ -86,6 +86,15 @@ typedef struct {
     const sl_sr_reader *reader; /* consulted only when image is NULL */
 } sl_sr_frame;
 
+/* Optional reconstruction backend.  AUTO/CPU never require Vulkan; VULKAN
+ * asks for the desktop compute path and falls back to the CPU with a reason
+ * when the build or the machine cannot provide it. */
+typedef enum {
+    SL_SR_BACKEND_AUTO = 0,     /* Vulkan when compiled in and supported */
+    SL_SR_BACKEND_CPU = 1,      /* portable reference path */
+    SL_SR_BACKEND_VULKAN = 2    /* desktop Vulkan compute path */
+} sl_sr_backend;
+
 typedef struct {
     int iterations;             /* back-projection passes, 0..16; 0 disables it */
     int tile_w, tile_h;         /* high-resolution tile size; 0 => choose automatically */
@@ -94,6 +103,8 @@ typedef struct {
     float kernel_sigma;         /* stage-A splat kernel std in HR pixels; 0 => auto */
     float relaxation;           /* back-projection step, 0.05..1.5; 0 => 0.7 */
     int allow_3x;               /* must be 1 for SL_SR_3X_EXPERIMENTAL */
+    int backend;                /* sl_sr_backend; default CPU */
+    int gpu_index;              /* Vulkan physical device, <0 => auto (discrete first) */
     size_t ram_budget;          /* target working-set bytes; 0 => 16 MiB */
     int out_y0, out_y1;         /* output row band [y0,y1); 0,0 => whole image.
                                    Both must fall on the tile grid (y1 may be the
@@ -106,9 +117,17 @@ typedef struct {
     int frames_used;            /* frames that contributed at least one sample */
     int iterations;
     size_t output_bytes;        /* out_w * out_h * 3 */
-    size_t peak_working_bytes;  /* peak internal allocation, excludes output */
-    unsigned long long samples; /* fused low-resolution samples examined */
+    size_t peak_working_bytes;  /* peak host allocation, excludes output */
+    unsigned long long samples; /* low-resolution samples examined/supplied */
     double seconds;             /* CPU time spent in sl_sr_reconstruct */
+    double wall_seconds;        /* end-to-end wall time, including GPU waits */
+    char backend[16];           /* "cpu" or "vulkan" actually used */
+    char backend_reason[192];   /* why the requested GPU was refused, or empty */
+    char device[128];           /* Vulkan device name, or empty */
+    size_t device_peak_bytes;   /* peak Vulkan allocations (staging included) */
+    size_t device_heap_bytes;   /* total device-local heap, or 0 */
+    unsigned long long transfer_bytes; /* host <-> device staging traffic */
+    double transfer_seconds;    /* measured host-side staging copy time */
 } sl_sr_stats;
 
 /* Callback for one reconstructed tile.  rgb is row-major w*h*3 sRGB8 and is

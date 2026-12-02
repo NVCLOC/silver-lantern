@@ -616,3 +616,58 @@ displaced comparison to fail that floor and lose over 6 dB. A separate
 known-truth, simulated sampling test measures recovered detail against bicubic.
 An independently captured matched burst and measured optical ground truth
 remain open. See the integration entry in `VERIFICATION.md`.
+
+## 7. Optional Vulkan backend for the experimental SR engine [SRC] [HOST]
+
+**Question.** Can the desktop multi-frame SR reconstruction use the RTX 4060
+and the Radeon integrated GPU without moving camera code, changing the CPU
+result, or making GPU support a build requirement?
+
+**Design finding.** The tile-shaped split works cleanly: sr.c keeps frame
+extraction, streaming readers, noise estimation, tiling and sRGB encoding, and
+hands the padded high-resolution support to a portable job interface. The
+Vulkan layer owns only device state, buffers, descriptors, dispatch and staging.
+The embedded engine and the ARM alpha never include it, and make without the
+Vulkan option is unchanged. The two expensive stages are stage-A splat and
+stage-B residual/back-projection; the regulariser is small but is kept on the
+device so a tile makes one round trip. On the CPU, stage B plus regularisation
+is 1.027 s of the 1.064 s 2x run (96.5%, measured by running iterations=0).
+
+**Numerical findings.** A gather formulation of stage A is not automatically
+equivalent to the CPU's scatter. Two unit mistakes were found and fixed before
+any speed claim:
+1. The packed lin and es offsets are float indices, while confidence and
+   weight offsets are pixel indices. Using pixel units for the RGB arrays made
+   frame 1 read one third of the way into frame 0; the one-frame and constant
+   tests passed while multi-frame textures failed.
+2. The stage-A candidate radius must be the inverse-transform bound
+   support/scale * ||inverse linear|| + 0.708, not support * ||inverse||.
+
+After the fixes, the full 2x GPU image differs from the CPU by at most 4 codes
+(RTX 4060) / 5 codes (Radeon iGPU), mean 0.0004 code and 80.67/81.35 dB; the
+focused masked test reports 1 code and 90.96/89.71 dB. The difference is
+accumulation order and transcendental rounding, not a different operator.
+
+**Transfer finding.** Staging on write-combined host-visible memory spent
+85% of a quick run's wall time in host copies. Selecting cached+coherent
+host-visible memory moved the same bytes but cut that share to 13% and changed
+the measured 2x speedup from about 5.9x to 100.05x (RTX 4060). Transfer remains
+a measured cost: 10.6 MiB per 2x run, 10.3% of wall on the RTX and 3.0% on the
+Radeon iGPU.
+
+**Tile-plan finding.** sr_choose_tiles() was applying
+sl_tile_height_for_ram() as a secondary cap, although that shared helper
+already returns a height divided by row width. A 480x360 2x run therefore used
+192x5 tiles and re-extracted halos 96 times. The experimental planner now uses
+its own sr_estimate_tile_bytes(); the same CPU run fell from 4.287 s to
+1.064 s. engine/src/tile.c was not modified, and the frozen photography
+manifest remains 37/37.
+
+**Result.** Measured median wall speedups for the complete reconstruction on
+480x360, 8 frames, 5 iterations: 119.55x/34.75x at 1x, 87.87x/23.59x at 1.5x,
+100.05x/27.19x at 2x and 151.69x/29.93x at 3x (RTX 4060 / Radeon iGPU). Peak
+backend allocation is 3.4 MiB at 2x. Unsupported configurations refuse with a
+reason and leave the CPU result byte-identical. Full tables:
+engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md; self-review:
+VERIFICATION.md; residual risk: R-67. This is [HOST] only; no camera,
+DIGIC II, ARM or deployment inference is made.

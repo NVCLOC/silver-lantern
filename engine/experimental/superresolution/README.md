@@ -15,10 +15,18 @@ detail.
 Run through WSL Bash from this directory:
 
 ```sh
-make                 # sr_test, sr_bench, sr_cli
-make test            # 45 checks: invariants, tiling, ablations, negatives
-make bench           # writes RESULTS.md (about 35 s on the measured host)
+make                 # sr_test, sr_bench, sr_cli (portable CPU only)
+make test            # 61 checks: invariants, tiling, ablations, negatives
+make bench           # writes RESULTS.md
+make test-vk         # optional Vulkan backend + agreement/refusal tests
+make shaders         # regenerate embedded SPIR-V (needs glslang-tools)
 ```
+
+The optional desktop Vulkan backend lives in `gpu/vulkan/` and is not part of
+the embedded engine. It is built only for host tools; the default `make` above
+never includes it. A native Windows GPU build and its measured results are in
+[`gpu/vulkan/README.md`](gpu/vulkan/README.md) and
+[`gpu/vulkan/RESULTS_GPU.md`](gpu/vulkan/RESULTS_GPU.md).
 
 `sr_cli` reconstructs an external sequence:
 
@@ -118,10 +126,18 @@ Final measured run (`RESULTS.md`, gcc 13.3.0, Ubuntu 24.04/WSL2, AMD Ryzen 7 770
 
 | scale | frames | bicubic PSNR | SR PSNR | bicubic detail | SR detail | bicubic SSIM | SR SSIM | SR overshoot | SR time | peak working |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1x | 8 | 21.75 | **26.94** | 21.26 | **26.52** | 0.899 | **0.974** | 0.00% | 7.9 s | 1.06 MB |
-| 1.5x | 8 | 17.23 | **19.92** | 16.70 | **19.23** | 0.644 | **0.851** | 0.10% | 5.5 s | 0.75 MB |
-| 2x | 8 | 16.44 | **17.55** | 16.11 | **16.86** | 0.522 | **0.694** | 0.41% | 3.8 s | 0.56 MB |
-| 3x* | 18 | 16.01 | **16.52** | 15.98 | **16.06** | 0.406 | **0.523** | 0.46% | 7.4 s | 0.73 MB |
+| 1x | 8 | 21.75 | **26.94** | 21.26 | **26.52** | 0.899 | **0.974** | 0.00% | 2.6 s | 4.7 MB |
+| 1.5x | 8 | 17.23 | **19.92** | 16.70 | **19.23** | 0.644 | **0.851** | 0.10% | 1.6 s | 2.9 MB |
+| 2x | 8 | 16.44 | **17.55** | 16.11 | **16.86** | 0.522 | **0.694** | 0.41% | 1.3 s | 2.1 MB |
+| 3x* | 18 | 16.01 | **16.52** | 15.98 | **16.06** | 0.406 | **0.523** | 0.46% | 1.8 s | 2.3 MB |
+
+The default tile planner previously used 192x5 tiles because it applied
+`sl_tile_height_for_ram()` (which already divides by the row width) as a second
+cap. It now relies on `sr_estimate_tile_bytes()`, which already covers the
+padded tile, every frame's support and the residual buffers; the shared engine
+helper was not changed. The table above is the same CPU path with the corrected
+192x96 default. `gpu/vulkan/RESULTS_GPU.md` records both the corrected CPU
+baseline and the measured GPU speedups.
 
 `*` desktop-only experimental. 2x single-frame SR reaches 16.57 dB / detail 16.15; the
 multi-frame gain is therefore from fusion, not from back-projection alone.
@@ -148,8 +164,12 @@ ringing/overshoot by an order of magnitude.
 - `engine/src/image.[ch]` for frame I/O and buffers.
 - `engine/src/color.[ch]` for the sRGB <-> linear bridge; all fusion and reconstruction is in
   linear light.
-- `engine/src/tile.[ch]` (`sl_tile_height_for_ram`) for the RAM-to-tile bound.
 - `engine/src/raw_dev.[ch]` in `sr_cli --raw` for bounded-memory CR2 development.
+
+The RAM-to-tile bound is computed by the experimental module's own
+`sr_estimate_tile_bytes()`. It does not call `sl_tile_height_for_ram()`: that
+helper returns a height that has already been divided by the row width, so using
+it as an additional cap produced 192x5 tiles for a 480x360 2x output.
 - No source in the frozen photography manifest was changed. The freeze gate reports 37/37
   recorded hashes unchanged.
 
@@ -161,6 +181,9 @@ ringing/overshoot by an order of magnitude.
   exercised on real PPM/PGM files but those are synthetic too. See R-63.
 - No camera, ARM, emulator or resource measurement. Float-per-pixel reconstruction is a
   desktop/experimental design; it is not proposed for the DIGIC II hot path.
+- The optional Vulkan backend is host-only and outside the embedded engine. Its measured
+  speedups, VRAM and numerical agreement are in `gpu/vulkan/RESULTS_GPU.md`; they are
+  `[HOST]` evidence on one two-GPU desktop, not a camera or deployment claim.
 - Transform accuracy is the dominant real-world dependency. The module does not estimate
   registration; a wrong transform is worse than bicubic (ablation above). Confidence masks are
   the caller's mechanism for rejecting unreliable regions.
