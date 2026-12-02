@@ -1,8 +1,8 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (platform/freestanding-arm-runtime-7d2c: accepted baseline plus the freestanding runtime; consolidated accepted platform,
-storage, concurrency, dependency, resource, acceptance, CF-assessment and release-readiness
-work)._
+_Last updated: 2026-12-01 (integration/normal-operation-5e21: the freestanding runtime plus
+the autoload, lifecycle, MENU+SET chord and callback-side GUI branches as one normal-operation
+runtime)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -25,6 +25,18 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-01, one canonical normal-operation runtime `[SRC]` `[HOST]` `[EMU]`, offline; physically NOT READY.**
+- `integration/normal-operation-5e21` (from `a725b25`) carries the route-B autoload artifact
+  (`19435b1`), the lifecycle readiness latch and post-init re-check (`1bf179b`), the MENU+SET
+  chord recogniser (`146029d`) and the callback-side GUI adapter (`a293fa3`) over the
+  single-lifetime-owner policy. Every host, interleave, coexist, alpha, acceptance and
+  freestanding gate passes with its controls; alpha `2ff966a8…`, freestanding `0de3efba…`,
+  both reproducible. Details and the per-conflict resolutions: `VERIFICATION.md`.
+- Verdict: not ready for a physical test. MENU+SET has no evidenced held-state source and is
+  gated off (R-56) and would pass MENU/SET to Canon first (R-57); the images still enter
+  through an emulated stock-menu item; no load path (R-55, FIR WITHHELD, R-54), no draw
+  context outside Canon's callback (R-26), no granted memory (R-28).
 
 **2026-12-01, one embedded application architecture and one integrated alpha executable `[SRC]` `[HOST]` `[EMU]`, offline.** The six accepted branches (`4b97028` platform, `9fed738` imaging, `b2f22cb` storage, `1dffbcf` startup, `e8c015d` ARM build, `3f84941` FIR) are integrated from `604b605` on `integration/alpha-architecture-d41c`.
 - One product: `sl_coexist` owns the lifecycle, the display authority, the key filter and shutdown; `sl_runtime` is the one session; `sl_30d` (+ `sl_fio`/`sl_store`) is the one platform. Emulator infrastructure and the harness are separate link groups, and every physical service is listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md`).

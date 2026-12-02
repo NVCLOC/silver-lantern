@@ -2892,3 +2892,95 @@ emulated image and its budget is unchanged. Source hashes are recorded in
 
 Open: R-26 (the callback installation, the live palette values and the blit cost remain
 unverified on hardware), R-27 (window size/redraw frequency unmeasured). No camera claim.
+
+## Canonical normal-operation runtime (2026-12-01, `integration/normal-operation-5e21`): `[SRC]` `[HOST]` `[EMU]`, offline
+
+**Scope.** One isolated worktree and branch from `a725b25` (the freestanding ARM runtime)
+integrating four branches that each started at `47bde7f`: `19435b1` route-B autoload
+(`70f1fa7`, `a8fc88d` here), `1bf179b` normal-operation lifecycle (`7387861`, `263c801`),
+`146029d` MENU+SET chord (`39bc29e`) and `a293fa3` callback-side GUI display adapter
+(`376d05f`), followed by `bf36de4` (integration fixes) and the regenerated records `461e479`
+(ARM alpha) and `153866e` (freestanding). Target: MENU+SET activation with stock photography
+preserved. Offline only; no camera, card, flash, bootflag, NVRAM or MPU access; no subagent,
+no new feature, no deployment.
+
+**Interface conflicts and how each was resolved.**
+
+| Conflict | Resolution |
+|---|---|
+| `sl_coexist.c`: the lifecycle branch wrote `state` from SL's task and used `in_step`; `a725b25` has one lifetime owner (`rt_busy`), SL never writes `state` except STOPPED, and the public view is `sl_cx_state()` | Kept the `a725b25` ownership design. Added the lifecycle's readiness latch (`canon_ready`; TOGGLE needs it; SHOOT_END before READY returns to WAIT_CANON), the capture-service withholding in `fw_caps`, and the post-`sl_rt_init` re-check expressed as `if (!cx_foreground(cx)) return` (no state write). |
+| `test_lifecycle.c` asserted the lifecycle branch's semantics | The same two reconciliations `a725b25` made for the alpha harnesses: assert `sl_cx_state()` (not the raw field) after a reconcile, and a power-off inside the arena grant releases the session in the same `sl_cx_iterate` (returns -1, `deferred_releases == 1`, `clean()`). 84 checks, unchanged count. |
+| Mutation seams that named moved code | `controls_lifecycle.sh` (post-init re-check, hidden session release), `controls_accept.sh` (entry gesture now names the latched toggle; nibble order now mutates `sl_30d_pixel.c`), `tools/arm_alpha_build.py` A1 (anchors before the capture-service gate). Each retargeted control is rejected again. |
+| `sl_30d.h` included `sl_gui_display.h` (base) vs `sl_30d_pixel.h` (GUI) | Both. `controls_30d.sh` keeps the base's per-row `guest_permitted` mutant and the GUI branch's pixel-module mutants. |
+| Freestanding PORTABLE list (drift-gated against `arm_alpha/Makefile`) | Gains `sl_30d_pixel.c` and `sl_gui_d30.c` with their headers. |
+| Risk ID collisions (both new rows were R-48) | Autoload risk is **R-55**, chord risk is **R-56**; references in `PROJECT_STATE.md`, `VERIFICATION.md`, `docs/NORMAL_INPUT_30D.md` and `runtime/README.md` follow. |
+| `runtime/controls_integrated.sh` committed as UTF-16 in `37021bd` | `make controls` stopped there with Error 126 at `a725b25`; re-encoded UTF-8/LF, now runs (12/12). |
+
+One attempted change was reverted: making `sl_cx_notify` read the effective state broke the
+alpha's exit protocol (the harness hands the authority back, then sends TOGGLE, and relies on
+TOGGLE closing a raw FOREGROUND). The behaviour it targeted is recorded as R-58.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1 20231009, cc 13.3.0, qemu-arm 8.2.2,
+Python 3.12.3).**
+
+| Run | Result |
+|---|---|
+| `make -C runtime test` | runtime 452, 30d 502, cf 542, input PASS, integrated 1342, lifecycle 84, gui_d30 203; 0 failed |
+| `make -C runtime controls` | 18 + 15 + 34 + 7 + 12 + 6 + 12 mutants, all rejected |
+| `make -C runtime interleave` / `interleave-opt` / `interleave-controls` | PASS at -O1, -O0, -O2, -O3, -Os (ASan); 11/11 rejected |
+| `make -C runtime coexist` / `coexist-controls` / `coexist-arm-run` | PASS / all rejected / PASS under qemu-arm |
+| `make -C runtime normal-input-controls` / `lifecycle-controls` | 7/7 / 6/6 rejected |
+| `make -C runtime arm` | stack budget OK, worst frame 920 B (`draw_detail_screen`) |
+| `make -C arm_alpha check` | 82 checks, 0 failures, ARM == host; `ALPHA_CHART.JPG` `bc7a4af2…`, `ALPHA_30D_LCD.PPM` `ae54b828…` (recorded artifacts unchanged) |
+| `make -C arm_alpha controls` / `gate` | 19/19 rejected / gate result OK |
+| `make -C arm_alpha accept-check` / `accept-controls` | 172 checks, 0 failures, ARM == host / 12/12 rejected |
+| `python3 tools/arm_alpha_build.py --require-clean` (at `bf36de4`) | `sl_alpha.elf` `2ff966a8d1df0eecaa0f80b12eab4717ce376a604e6f7de1816a3faeab01c6b3`, identical to the `make check` build; record `release/arm/v0.1.0-alpha/` |
+| `python3 tools/freestanding_check.py --gate-only` / `--controls` / `--record --require-clean` (at `461e479`) | 49/49, two builds byte-identical, `sl_rt_ft.elf` `0de3efba08f424c02169e720e2fa858007ec8c93684f2a2d5c6a8b1b8091d6e8`, text 128,672 B / bss 197,400 B; 11/11 rejected |
+| `make -C arm_alpha/freestanding check` | ARM freestanding == host reference (transcript and LCD frame) |
+| `payload/autoload/check.sh` (local decrypted 1.0.6 ROM) | RESULT: PASS, **artifact deployable: False**; 7/7 gate controls; seven prerequisites still UNKNOWN/SIBLING/RE/BLOCKED |
+| `tools/test_fir_release.py` | **Not run**: needs the operator-owned official FIR and its decryption. FIR files unchanged by this branch; the FIR gate stays WITHHELD. |
+
+**RAM-only operation, recovery and release gates.** No source in this branch writes the
+bootflag, flash, NVRAM or the card in concurrent mode: the persistence gate covers the two new
+camera-facing sources (`sl_30d_pixel.c`, `sl_gui_d30.c`), storage stays withheld (A1, R-29),
+the autoload gate stays `deployable: false`, and the M4 flag step, R-18 and R-22 recovery
+requirements are unchanged.
+
+**Physical-readiness verdict: NOT READY. No physical test of this runtime is authorised by
+this evidence.** Each blocker is specific and none is closed offline:
+
+1. **MENU+SET cannot activate SL on a 30D.** The chord needs MENU/SET held state; the evidenced
+   key path delivers one event per press and no MENU/SET release (R-56), so the detector is
+   gated `SL_30D_KEY_STATE_UNAVAILABLE` and is not wired into either image's key hook. Both
+   images enter SL through an emulated "Silver Lantern" item in Canon's stock menu, which a
+   stock 30D does not have. There is therefore no physically available entry gesture, and no
+   physical exit either (R-49).
+2. **Even with a held-state source, the chord interferes with stock behaviour.** In
+   BACKGROUND the key filter passes MENU and SET to Canon, so the gesture opens Canon's menu
+   and acts on it before SL takes the screen (R-57), and the first gesture after an SL fault
+   is swallowed (R-58).
+3. **No load path.** Route B is `deployable: false` (R-55; bootloader load base, entry and
+   pre-Canon RAM state unknown, R-50); the FIR route is WITHHELD; there is no loader or
+   camera service body (R-54).
+4. **No draw context.** On a camera `display_begin` succeeds only inside Canon's window
+   callback; the SL-task present path works only in the emulator, and `sl_gui_d30` fails
+   closed because callback installation and window creation are unverified (R-26).
+5. **No granted memory** for 305,496 B of CR2-job arenas, or for the session (R-28).
+
+Stock photography is preserved **in emulation only**: the shutter always passes, a capture
+revokes the display before the next row, and capture services are withheld (A4, L-series,
+interleave). That is `[HOST]`/`[EMU]` evidence, not `[EXEC]`.
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new assumption; the chord gate stays closed for lack of 30D evidence. |
+| 2 | Identities/addresses traced | **Pass.** None added. |
+| 3 | Related-model carry-over labelled | **Pass.** The autoload load base remains `[SIBLING]` (R-55). |
+| 4 | Performance estimates measured or labelled | **Pass.** Sizes, frames and hashes measured; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code over labelled emulations; every retargeted control rejected. The FIR tests were not run (operator inputs absent). |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-26, R-28, R-49, R-50, R-54, R-55, R-56, R-57, R-58. No camera claim.
