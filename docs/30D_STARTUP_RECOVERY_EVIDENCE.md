@@ -312,6 +312,19 @@ Ordered by evidence value per unit of risk. No step writes flash, NVRAM or MPU u
 
 ### Stage 1 — Offline audit of `DUMP_30D.FIR` (M1 review, no hardware)
 
+**2026-12-01 follow-up.** The public dumper was recovered from the archive. The encrypted
+and decrypted SHA-256 values match §2.4. The body beginning at FIR offset `0x120` sets up its
+own processor mode and stack. The header's data-section
+field is outside the file. The candidate replaces Canon's updater rather than reusing its
+session code.
+
+`tools/transition_audit.py` passed its Canon facts and synthetic controls using the pinned
+1.0.6 inputs. It classified this FIR as `replacement fails=S` and reached its 400,000-instruction
+limit. The test leaves the dump and patch routines' write targets unresolved. The replacement lacks the reviewed
+Canon session path, so the archived FIR remains withheld. A later candidate needs an independently
+traced CF write path and an updater session and shutdown compatible with the 30D. Qualify those
+paths offline before using a scratch card for a physical dump.
+
 - Disassemble the decrypted payload with Capstone. Classify every store whose target can be
   `0xF0000000`–`0xFFFFFFFF`, every MPU/intercom access, and the "Patching" path.
 - Confirm the header/model/version and that the payload's only writes are to the CF card.
