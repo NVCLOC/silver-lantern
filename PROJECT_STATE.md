@@ -26,8 +26,8 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 **2026-12-02, desktop photography integration `[SRC]` `[HOST]`, offline; no camera claim.**
 - `integration/desktop-photography-10` (from `5c81b25`) consolidates `b732054` (16-bit export),
-  `90898a8` (registered preview), `614cabc` (film engine), `25cfa66` (HDR), `c55732b` (sensor
-  calibration), `902e45f` (Vulkan SR) and `7a5cce6` (Film Lab) into one desktop workflow with a
+  `90898a8` (registered preview), `614cabc` (film engine), `25cfa66` (HDR), `c55732b` (Vulkan
+  SR), `902e45f` (sensor calibration) and `7a5cce6` (Film Lab) into one desktop workflow with a
   written colour-space contract and look order (`docs/DESKTOP_PIPELINE.md`).
 - **CR2 two-component defect (R-72) root-caused and fixed on the desktop.** A 30D CR2 is
   sliced (`[1, 1798, 1798]`); the frozen decoder emits the slice-major stream as raster rows.

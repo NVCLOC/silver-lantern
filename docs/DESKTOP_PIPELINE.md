@@ -2,7 +2,7 @@
 
 Status: `[SRC]` `[HOST]`. Integrated on `integration/desktop-photography-10` from `5c81b25`,
 consolidating `b732054` (16-bit export), `90898a8` (registered preview), `614cabc` (film
-engine), `25cfa66` (HDR), `c55732b` (sensor calibration), `902e45f` (Vulkan SR) and `7a5cce6`
+engine), `25cfa66` (HDR), `c55732b` (Vulkan SR), `902e45f` (sensor calibration) and `7a5cce6`
 (Film Lab). Nothing here is camera evidence; the frozen camera alpha
 (`docs/PHOTOGRAPHY_FREEZE.sha256`, 37 files) is unchanged.
 

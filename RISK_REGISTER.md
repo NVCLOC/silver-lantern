@@ -122,7 +122,7 @@ move to the first IDs free on every branch. Every reference was rewritten line b
 | `614cabc` film engine | R-67 | R-72 | frozen develop path mis-reconstructs 30D CR2s |
 | `614cabc` film engine | R-68 | R-73 | film look engine is uncalibrated |
 | `25cfa66` HDR | R-67 | R-74 | HDR is host-only, synthetic, translation-only |
-| `902e45f` Vulkan SR | R-67 | R-75 | Vulkan SR backend is host-only and driver-scoped |
+| `c55732b` Vulkan SR | R-67 | R-75 | Vulkan SR backend is host-only and driver-scoped |
 
 ## Identifier namespaces (2026-12-01)
 
