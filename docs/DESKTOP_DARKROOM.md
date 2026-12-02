@@ -1,8 +1,9 @@
 ﻿# Desktop Digital Darkroom â€” design and verification
 
 **Status:** `[SRC]` `[HOST]` (host-side desktop application; no camera claim)
-**Branch:** `integration/photo-darkroom-07`
-**Base:** `431e33a`
+**Branch:** `photo/registered-preview-09` (registered preview; base `5c81b25`,
+which carries `integration/photo-darkroom-07`)
+**Base:** `5c81b25`
 **Date:** 2026-12-02
 
 ## Development paths
@@ -37,10 +38,31 @@ the remainder. The final pass streams the film render into JPEG or RGB TIFF
 and publishes the image from a sibling `.part` file. A registered worker
 holds the work directory lock for the lifetime of the job.
 
+## Registered preview
+
+The recipe preview runs on the same reduced-resolution proxies used for the
+contact list. In `denoise` and `superres` modes `desktop/native/preview_reg.c`
+registers each proxy against the selected reference with the experimental
+subpixel estimator, caches translation/rotation and local-motion tiles by proxy
+content, reference and working bound, and composites the proxies in linear
+light. Moving tiles are excluded per frame, so a moving subject falls back to
+the reference rather than ghosting. Film overrides are applied after the
+composite and never enter the transform cache: changing a slider reuses the
+cached registration and rewrites only the preview pixels.
+
+Each preview job writes the neutral composite (`BEFORE`) and the film-rendered
+result (`AFTER`). The canvas shows a draggable split, and a resize re-renders at
+the new output size without invalidating the proxy transforms. A newer preview
+request cancels only the superseded preview job. `Inspect frame` renders the
+selected proxy alone. `superres` previews the registered source at proxy
+resolution; the reconstruction itself runs on export.
+
 ## Host limits
 
-- The recipe preview uses the unaligned blend. The post-export preview comes
-  from the final rendered pixels.
+- The post-export preview comes from the final rendered pixels. On a real 30D
+  CR2 the proxy recipe preview matched the final preview to mean 1.9 sRGB codes
+  (p99 23, p99.5 35); proxy averaging before the nonlinear film curve accounts
+  for the isolated edge tail.
 - The RAM planner applies to registered export and reports its plan and process
   peak RSS. Scratch storage grows with developed input and output size.
 - TIFF output is uncompressed 8-bit RGB. TkDND depends on the local display

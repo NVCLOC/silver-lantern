@@ -58,6 +58,49 @@ burst remains open, along with calibrated optical detail and device budgets
 | 6. Real behavior and negative controls | Real bridge, CR2, SLN and TIFF files plus controlled registration, memory, container, output and journal failure cases. |
 | 7. Evidence tags | `[SRC]` and `[HOST]` for the darkroom integration. |
 
+## Registered recipe preview `[SRC]` `[HOST]` (2026-12-02)
+
+Branch `photo/registered-preview-09`, base `5c81b25` (carrying
+`integration/photo-darkroom-07`). The recipe preview no longer composites the
+unaligned proxies: it registers the cached reduced-resolution proxies, caches
+the transforms by proxy content/reference/working bound, masks local-motion
+tiles, and applies the film recipe non-destructively after the composite. The
+camera alpha and the 37 frozen photography hashes are unchanged.
+
+| Claim | Result |
+|---|---|
+| Registered preview matches the selected fusion | `desktop/native/preview_reg.c` calls `sl_reg_estimate` on the proxy luma planes, maps the result to proxy pixels, and composites translation+rotation in linear light. The reference contributes exactly; each used frame is bilinearly sampled; moving tiles fall back to the reference/remaining frames. |
+| Transform cache | A text cache (`SLPREV 1`) stores per-frame translation, rotation, confidence, local-motion metrics and moving tiles plus a 64-bit proxy content hash. The bridge reloads only when header, dimensions, reference, bound and every proxy hash match. A cache key in `desktop/darkroom/preview.py` additionally includes proxy path/size/mtime. |
+| Known shift, real and synthetic | A synthetic 640x480 proxy shifted by (6,-4) registered to 6.0/-4.0 within 0.5 px; registered mean absolute error against the reference was <2 sRGB codes, while the unaligned blend was more than 5 codes worse. A genuine 30D proxy (800x525) shifted by (5,-3) and cropped to a shared interior registered to 5.0/-3.0 within 0.6 px. |
+| Cache reuse and invalidation | A second preview reported `cached: 1`, identical transforms and a byte-identical BEFORE image; a 480x360 display request also reused the transforms (cached: 1) because registration is fixed at proxy resolution. Changing a film override reused the cache and kept BEFORE byte-identical while AFTER changed. Overwriting the cache with invalid text forced `cached: 0` and a correct recomputation. |
+| Motion mask | A synthetic moving 100x100 patch under a (3,2) global shift was flagged in the registration tiles; the mask had nonzero pixels, and the registered BEFORE image in the masked region matched the reference to <0.5 sRGB codes while the unaligned blend differed by >5. |
+| Preview/final numerical consistency | On genuine `IMG_8676.CR2`, the proxy recipe preview and the final-render preview (film at working resolution, then area downscale) matched at mean 1.917 sRGB codes, p99 23 and p99.5 35, with grain/halation/bloom disabled and push/saturation/contrast applied. The unaligned blend preview also matched its blend export at <2.5 mean codes. |
+| Before/after and inspection | The bridge writes the neutral composite (`--before`) and the film result (`--out`) from one registration/composite pass; `--mask` writes the motion mask. The UI shows a draggable split with BEFORE/AFTER labels, toggles comparison, re-renders on material canvas resize, and has `Inspect frame` for the selected proxy. Tk tests exercise the split, toggle and labels. |
+| Superseded preview cancellation | `JobManager.cancel(job_id)` cancels one queued or running job (idempotent outstanding accounting); UI requests that differ from the running preview key cancel only that preview and queue the newest request. Tests cover queued cancellation, running cancellation, and the UI supersede path. |
+| Frozen alpha | The 37-file `docs/PHOTOGRAPHY_FREEZE.sha256` manifest matched; no frozen engine/profile source changed. |
+
+### Reproduction
+
+- WSL Ubuntu 24.04, Python 3.12.3, gcc 13.3.0:
+  `SL_TEST_CR2=.../IMG_8676.CR2 SL_TEST_CR2_2=.../IMG_9013.CR2 python3 -m unittest discover -s desktop/tests -v`
+  -> **41 passed, 0 failed**, including the genuine-CR2 preview/final comparison.
+- `SL_TEST_CR2=.../IMG_8676.CR2 make -C desktop/native clean test`
+  -> **36 passed, 0 failed** (adapter suite; the compiled set now includes
+  `preview_reg.c`).
+- Two clean WSL bridge builds in separate `SL_DARKROOM_BUILD` directories
+  produced byte-identical executables:
+  SHA-256 `e0870e1332a2e2fc714bc075c91011e8c5096ec23509e13eabda7e57f845add1`.
+
+### Self-review
+
+| Checklist | Result |
+|---|---|
+| 1-3. Hardware, firmware identities, related models | Host-only. No camera register, address or family assumption is used; the estimator is the existing 30D host-tested module. |
+| 4. Performance and resources | Registration runs on proxies bounded by `--reg-max-dim 640`; preview memory is the proxy set plus row accumulators. Timings were observed on the host, not the camera. |
+| 5. Persistent camera state | Read-only; no flash, bootflag, NVRAM, card or camera write. |
+| 6. Real behavior and negative controls | Real engine bridge and genuine CR2; synthetic known shift; unaligned-blend control; corrupted-cache control; moving-patch mask control; real preview/final numerical comparison; queued/running cancellation tests. |
+| 7. Evidence tags | `[SRC]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim. |
+
 ## Desktop darkroom precursor `[SRC]` `[HOST]` (2026-12-02)
 
 | Claim | How verified | Artifact |

@@ -36,6 +36,7 @@ class Job:
     error: str = ""
     process: object | None = None
     cancelled: bool = False
+    counted: bool = False            # removed from the outstanding count once
     created: float = field(default_factory=time.time)
     finished: float | None = None
 
@@ -58,6 +59,7 @@ class JobManager:
         self.on_event = on_event
         self._queue: queue.Queue[Job] = queue.Queue()
         self._active: Job | None = None
+        self._pending: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._outstanding = 0
@@ -70,6 +72,7 @@ class JobManager:
                   cleanup=[Path(p) for p in cleanup])
         with self._lock:
             self._outstanding += 1
+            self._pending[job.id] = job
         self._queue.put(job)
         self._emit(job)
         return job
@@ -85,17 +88,40 @@ class JobManager:
     def cancel_current(self) -> bool:
         with self._lock:
             job = self._active
-        if job is not None:
-            job.cancelled = True
-            proc = job.process
-            if proc is not None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
+        if job is None:
+            return False
+        return self.cancel(job.id)
+
+    def cancel(self, job_id: str) -> bool:
+        """Cancel one queued or running job by id; leave every other job alone."""
+        queued = False
+        proc = None
+        with self._lock:
+            if self._active is not None and self._active.id == job_id:
+                job = self._active
+                proc = job.process
+            else:
+                job = self._pending.get(job_id)
+                if job is None:
+                    return False
+                self._pending.pop(job_id, None)
+                queued = True
+        job.cancelled = True
+        job.status = "cancelled"
+        job.stage = "cancelled"
+        job.finished = time.time()
+        if queued:
+            self._cleanup(job)
+            self._finish(job)
             self._emit(job)
             return True
-        return False
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self._emit(job)
+        return True
 
     def cancel_all(self) -> None:
         self.cancel_current()
@@ -104,11 +130,16 @@ class JobManager:
                 job = self._queue.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(job, _Sentinel):
+                break
             job.cancelled = True
             job.status = "cancelled"
+            job.stage = "cancelled"
             job.finished = time.time()
+            with self._lock:
+                self._pending.pop(job.id, None)
             self._cleanup(job)
-            self._finish()
+            self._finish(job)
             self._emit(job)
 
     def shutdown(self, timeout: float = 5.0) -> None:
@@ -126,8 +157,11 @@ class JobManager:
             time.sleep(0.02)
         return False
 
-    def _finish(self) -> None:
+    def _finish(self, job: Job) -> None:
         with self._lock:
+            if job.counted:
+                return
+            job.counted = True
             self._outstanding = max(0, self._outstanding - 1)
 
     # ---- worker ----------------------------------------------------------
@@ -136,8 +170,13 @@ class JobManager:
             job = self._queue.get()
             if isinstance(job, _Sentinel):
                 break
+            with self._lock:
+                self._pending.pop(job.id, None)
+                self._active = job
             if job.cancelled:
-                self._finish()
+                with self._lock:
+                    self._active = None
+                self._finish(job)
                 continue
             self._run_job(job)
 
@@ -218,7 +257,8 @@ class JobManager:
         job.finished = time.time()
         with self._lock:
             self._active = None
-        self._finish()
+            self._pending.pop(job.id, None)
+        self._finish(job)
         self._emit(job)
 
     def _cleanup(self, job: Job) -> None:

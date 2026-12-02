@@ -60,6 +60,13 @@ yet authorized).**
 - The bridge reuses the frozen engine and links the experimental fusion
   modules on the host. See `docs/DESKTOP_DARKROOM.md` and the integration entry
   in `VERIFICATION.md` for workflow, evidence and remaining limits.
+- `photo/registered-preview-09` (from `5c81b25`) replaces the unaligned recipe
+  preview with a proxy registration pipeline: cached transforms by proxy
+  content, linear-light translation/rotation compositing, local-motion masks,
+  non-destructive film overrides, BEFORE/AFTER split, single-exposure
+  inspection and per-job cancellation of superseded previews. A genuine 30D
+  preview/final comparison measured mean 1.917 sRGB codes; 41 desktop tests
+  pass. The 37-file photography freeze is unchanged (R-67).
 
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).

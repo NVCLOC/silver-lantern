@@ -49,6 +49,31 @@ class JobTests(unittest.TestCase):
         self.assertEqual(j.status, "failed")
         self.assertIn("expected failure", j.error)
 
+    def test_cancel_specific_queued_job_leaves_the_running_job_alone(self):
+        code = "import time\nprint('PROGRESS 0.1 work', flush=True)\ntime.sleep(0.4)\nprint('OK {\"ok\": 1}', flush=True)\n"
+        events = []
+        m = JobManager(_FakeBridge(code), on_event=events.append)
+        first = m.submit("test", "first", [])
+        second = m.submit("test", "second", [])
+        time.sleep(0.1)
+        self.assertTrue(m.cancel(second.id))
+        self.assertFalse(m.cancel("does-not-exist"))
+        self.assertTrue(m.wait_idle(5.0))
+        m.shutdown()
+        self.assertEqual(first.status, "done")
+        self.assertEqual(second.status, "cancelled")
+        self.assertTrue(any(e.id == second.id and e.status == "cancelled" for e in events))
+
+    def test_cancel_by_id_stops_the_running_job(self):
+        code = "import time\nprint('PROGRESS 0.1 work', flush=True)\ntime.sleep(30)\n"
+        m = JobManager(_FakeBridge(code))
+        job = m.submit("test", "running", [])
+        time.sleep(0.25)
+        self.assertTrue(m.cancel(job.id))
+        self.assertTrue(m.wait_idle(5.0))
+        m.shutdown()
+        self.assertEqual(job.status, "cancelled")
+
     def test_cancel_terminates_and_cleans_partial_output(self):
         with tempfile.TemporaryDirectory() as td:
             part = Path(td) / "out.jpg.part"

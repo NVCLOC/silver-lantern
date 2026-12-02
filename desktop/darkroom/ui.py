@@ -8,6 +8,7 @@ available and the status bar says drag-and-drop is unavailable.
 
 from __future__ import annotations
 
+import hashlib
 import queue
 import uuid
 from pathlib import Path
@@ -18,6 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import engine as engine_mod
 from . import paths
+from . import preview as preview_mod
 from . import processing
 from .exif import format_aperture, format_focal, format_shutter
 from .importers import (
@@ -68,10 +70,27 @@ class DarkroomApp:
         self._queued_cache: set[str] = set()
         self._thumbs: dict[str, tk.PhotoImage] = {}
         self._preview_photo: tk.PhotoImage | None = None
+        self._preview_before_photo: tk.PhotoImage | None = None
+        self._preview_after_photo: tk.PhotoImage | None = None
         self._preview_item: int | None = None
+        self._preview_before_item: int | None = None
+        self._preview_before_crop: tk.PhotoImage | None = None
+        self._preview_divider: int | None = None
+        self._preview_before_label: int | None = None
+        self._preview_after_label: int | None = None
         self._preview_file: str = ""
+        self._preview_split = 0.5
+        self._preview_dragging = False
         self._preview_inflight = False
-        self._preview_pending = False
+        self._preview_job_id: str | None = None
+        self._preview_current_key = ""
+        self._pending_inspect: bool | None = None
+        self._preview_has_before = False
+        self._preview_compare = tk.BooleanVar(value=True)
+        self._preview_bounds_used = (0, 0)
+        self._preview_is_inspect = False
+        self._preview_resizable = False
+        self._resize_after: str | None = None
         self._preview_after: str | None = None
         self._save_after: str | None = None
         self._loading_settings = False
@@ -236,7 +255,7 @@ class DarkroomApp:
         buttons = ttk.Frame(parent)
         buttons.grid(row=2, column=0, sticky="ew", pady=(8, 4))
         ttk.Button(buttons, text="Reject / restore", command=self.toggle_reject).pack(side=tk.LEFT)
-        ttk.Button(buttons, text="Inspect", command=self.preview).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(buttons, text="Inspect", command=self.inspect).pack(side=tk.LEFT, padx=(6, 0))
         self.summary_var = tk.StringVar(value="No exposures")
         ttk.Label(parent, textvariable=self.summary_var, style="Muted.TLabel",
                   wraplength=330, justify=tk.LEFT).grid(row=3, column=0, sticky="w", pady=(6, 0))
@@ -252,7 +271,10 @@ class DarkroomApp:
         self.canvas = tk.Canvas(parent, background="#0b0b0b", highlightthickness=2,
                                 highlightbackground="#2c2c2c", highlightcolor=ACCENT)
         self.canvas.grid(row=0, column=0, sticky="nsew")
-        self.canvas.bind("<Configure>", lambda _e: self._center_preview())
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<Button-1>", self._on_split_press)
+        self.canvas.bind("<B1-Motion>", self._on_split_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_split_release)
         self._preview_item = self.canvas.create_text(
             10, 10, anchor="nw", fill=MUTED, font=("Segoe UI", 11),
             text="Drop a CR2 exposure sequence here\nor use Add files / Add folder",
@@ -276,13 +298,19 @@ class DarkroomApp:
         actions.grid(row=3, column=0, sticky="ew")
         self.preview_button = ttk.Button(actions, text="Preview", command=self.preview)
         self.preview_button.pack(side=tk.LEFT)
+        self.inspect_button = ttk.Button(actions, text="Inspect frame", command=self.inspect)
+        self.inspect_button.pack(side=tk.LEFT, padx=(6, 0))
         self.export_button = ttk.Button(actions, text="Develop & Export…", style="Accent.TButton",
                                         command=self.export)
         self.export_button.pack(side=tk.LEFT, padx=(8, 0))
         self.cancel_button = ttk.Button(actions, text="Cancel job", style="Danger.TButton",
                                         command=self.cancel_job, state=tk.DISABLED)
         self.cancel_button.pack(side=tk.LEFT, padx=(8, 0))
-        self._buttons.extend([self.preview_button, self.export_button])
+        self.compare_check = ttk.Checkbutton(
+            actions, text="Before / after", variable=self._preview_compare,
+            command=self._render_preview_canvas)
+        self.compare_check.pack(side=tk.LEFT, padx=(12, 0))
+        self._buttons.extend([self.preview_button, self.inspect_button, self.export_button])
         self.output_var = tk.StringVar(value="")
         ttk.Label(actions, textvariable=self.output_var, style="Muted.TLabel").pack(side=tk.RIGHT)
 
@@ -420,7 +448,8 @@ class DarkroomApp:
             text="blend: the engine's linear-light exposure compositor (no registration). "
                  "denoise: sub-pixel registration + robust multi-frame merge. "
                  "superres: registration + super-resolution (SLN containers only). "
-                 "The preview is always the unaligned blend; registration and fusion run on export.",
+                 "The preview follows the selected fusion on reduced-resolution proxies; "
+                 "cached transforms and local-motion masks keep it aligned without touching originals.",
             style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
         ).grid(row=19, column=0, sticky="w", pady=(8, 0))
 
@@ -919,7 +948,19 @@ class DarkroomApp:
             10, 10, anchor="nw", fill=MUTED, font=("Segoe UI", 11), text=text
         )
         self._preview_photo = None
+        self._preview_after_photo = None
+        self._preview_before_photo = None
+        self._preview_has_before = False
+        self._preview_before_item = None
+        self._preview_before_crop = None
+        self._preview_divider = None
+        self._preview_before_label = None
+        self._preview_after_label = None
         self._preview_file = ""
+        try:
+            self.compare_check.configure(state=tk.DISABLED)
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------ preview
     def _schedule_preview(self) -> None:
@@ -937,69 +978,235 @@ class DarkroomApp:
             return 1180, 820
         return min(1400, max(360, raw_w - 18)), min(1000, max(240, raw_h - 18))
 
+    def _preview_key(self, exposures: list[Exposure], inspect: bool) -> str:
+        s = self.project.settings
+        max_w, max_h = self._preview_bounds()
+        material = [
+            "inspect" if inspect else "recipe", s.mode, s.profile, s.blend,
+            f"{s.weight:.6f}", s.fusion, s.sr_scale, str(max_w), str(max_h),
+        ]
+        for key in ("push_pull", "grain_intensity", "grain_size", "halation_intensity",
+                    "saturation", "contrast", "bloom"):
+            material.append(f"{key}={float(getattr(s, key)):.6f}")
+        material.extend(f"{e.fingerprint}:{e.cache_path}" for e in exposures)
+        return hashlib.sha1("|".join(material).encode("utf-8", "surrogatepass")).hexdigest()
+
     def preview(self) -> None:
-        if self._preview_inflight:
-            self._preview_pending = True
-            return
-        active = self.project.active()
-        if not active:
-            if self.project.settings.mode == MODE_SINGLE and self.project.selected_exposure() is not None:
-                self._show_placeholder("Selected exposure is rejected.\nRestore it to develop, or choose another frame.")
-            else:
-                self._show_placeholder("No accepted exposures. Add CR2 files or restore a rejected frame.")
-            return
-        missing = [e for e in active if not e.cache_path or not Path(e.cache_path).is_file()]
+        self._request_preview(False)
+
+    def inspect(self) -> None:
+        self._request_preview(True)
+
+    def _request_preview(self, inspect: bool) -> None:
+        if inspect:
+            selected = self.project.selected_exposure()
+            exposures = [selected] if selected is not None else []
+            if not exposures:
+                self._show_placeholder("Select an exposure to inspect.")
+                return
+        else:
+            exposures = self.project.active()
+            if not exposures:
+                if (self.project.settings.mode == MODE_SINGLE
+                        and self.project.selected_exposure() is not None):
+                    self._show_placeholder("Selected exposure is rejected.\n"
+                                           "Restore it to develop, or choose another frame.")
+                else:
+                    self._show_placeholder("No accepted exposures. Add CR2 files or restore a rejected frame.")
+                return
+
+        missing = [e for e in exposures if not e.cache_path or not Path(e.cache_path).is_file()]
         if missing:
             self._ensure_caches()
-            self._preview_pending = True
+            self._pending_inspect = inspect
             self.status_var.set("Waiting for preview caches…")
             return
 
+        key = self._preview_key(exposures, inspect)
+        if self._preview_inflight:
+            if key == self._preview_current_key:
+                return
+            # A newer request supersedes the running one: terminate only that
+            # preview job, then start the newest request when it reports back.
+            self._pending_inspect = inspect
+            if self._preview_job_id:
+                self.manager.cancel(self._preview_job_id)
+            self.status_var.set("Updating preview…")
+            return
+        self._submit_preview(exposures, inspect, key)
+
+    def _submit_preview(self, exposures: list[Exposure], inspect: bool, key: str) -> None:
         try:
             profile = self.catalog.get(self.project.settings.profile)
         except Exception as exc:
             messagebox.showerror("Film profile", str(exc))
             return
+        s = self.project.settings
         max_w, max_h = self._preview_bounds()
-        out = paths.cache_dir() / f"preview-{self.project.seed():08x}-{self.project.settings.mode}.ppm"
-        blend = "single" if self.project.settings.mode == MODE_SINGLE else self.project.settings.blend
+        files = preview_mod.preview_files(
+            paths.cache_dir(), self.project.seed(), s.mode,
+            inspect=exposures[0].fingerprint if inspect else None,
+        )
+        reference = 0
+        if not inspect:
+            selected = self.project.selected_exposure()
+            if selected in exposures:
+                reference = exposures.index(selected)
+            else:
+                reference = len(exposures) // 2
+        fusion = "blend"
+        if not inspect and len(exposures) >= 2:
+            fusion = s.fusion
+        blend = "single" if (inspect or s.mode == MODE_SINGLE) else s.blend
+        reg_cache = None
+        if fusion != "blend":
+            reg_cache = preview_mod.registration_cache_path(
+                paths.cache_dir(), [Path(e.cache_path) for e in exposures], reference)
         args = self.bridge.preview_args(
-            [e.cache_path for e in active], out, profile.path, blend,
-            self.project.settings.weight, self.project.seed(), max_w, max_h,
-            self.project.settings.overrides(),
+            [e.cache_path for e in exposures], files.after, profile.path, blend,
+            s.weight, self.project.seed(), max_w, max_h, s.overrides(),
+            fusion=fusion, before_out=files.before,
+            mask_out=files.mask if fusion != "blend" else None,
+            reg_cache=reg_cache, reference=reference,
         )
-        job = self.manager.submit("preview", "Rendering preview", args,
-                                  cleanup=[Path(str(out) + ".part")])
-        self._job_meta[job.id] = {"kind": "preview", "preview_out": str(out)}
+        job = self.manager.submit(
+            "preview", "Rendering preview", args,
+            cleanup=[Path(str(files.after) + ".part"), Path(str(files.before) + ".part"),
+                     Path(str(files.mask) + ".part")])
+        self._job_meta[job.id] = {
+            "kind": "preview", "preview_out": str(files.after),
+            "before_out": str(files.before), "mask_out": str(files.mask),
+            "inspect": inspect, "fusion": fusion,
+        }
         self._preview_inflight = True
-        self._preview_pending = False
+        self._preview_job_id = job.id
+        self._preview_current_key = key
+        self._preview_is_inspect = inspect
+        self._preview_bounds_used = (max_w, max_h)
+        self._pending_inspect = None
         self._set_busy(True)
-        self.status_var.set(
-            f"Rendering preview from {len(active)} exposure(s) with {profile.name}"
-            + (" (unaligned blend; registration and fusion run on export)."
-               if self.project.settings.fusion != "blend" else ".")
-        )
+        what = ("Inspecting " + exposures[0].filename) if inspect else (
+            f"Rendering preview from {len(exposures)} exposure(s)")
+        mode = "registered" if fusion != "blend" else "unaligned blend"
+        self.status_var.set(f"{what} with {profile.name} ({mode}).")
 
-    def _show_preview_file(self, path: str | Path) -> None:
+    def _show_preview_file(self, path: str | Path, before: str | Path | None = None,
+                           resizable: bool = True) -> None:
         try:
             photo = tk.PhotoImage(file=str(path))
         except tk.TclError as exc:
             self.status_var.set(f"Cannot display preview: {exc}")
             return
+        self._preview_resizable = resizable
+        before_photo = None
+        if before:
+            try:
+                before_photo = tk.PhotoImage(file=str(before))
+            except tk.TclError:
+                before_photo = None
         self._preview_photo = photo
+        self._preview_after_photo = photo
+        self._preview_before_photo = before_photo
+        self._preview_has_before = before_photo is not None
+        self._preview_compare.set(before_photo is not None)
         self._preview_file = str(path)
-        self.canvas.delete("all")
-        self._preview_item = self.canvas.create_image(0, 0, anchor=tk.NW, image=photo)
-        self._center_preview()
+        self._render_preview_canvas()
 
-    def _center_preview(self) -> None:
-        if self._preview_photo is None or self._preview_item is None:
+    def _clear_preview_items(self) -> None:
+        for item in (self._preview_item, self._preview_before_item, self._preview_divider,
+                     self._preview_before_label, self._preview_after_label):
+            if item is not None:
+                try:
+                    self.canvas.delete(item)
+                except tk.TclError:
+                    pass
+        self._preview_item = None
+        self._preview_before_item = None
+        self._preview_before_crop = None
+        self._preview_divider = None
+        self._preview_before_label = None
+        self._preview_after_label = None
+
+    def _render_preview_canvas(self) -> None:
+        if self._preview_after_photo is None:
             return
+        self._clear_preview_items()
+        w = self._preview_after_photo.width()
+        h = self._preview_after_photo.height()
         cw = max(1, self.canvas.winfo_width())
         ch = max(1, self.canvas.winfo_height())
-        x = max(0, (cw - self._preview_photo.width()) // 2)
-        y = max(0, (ch - self._preview_photo.height()) // 2)
-        self.canvas.coords(self._preview_item, x, y)
+        x = max(0, (cw - w) // 2)
+        y = max(0, (ch - h) // 2)
+        self._preview_item = self.canvas.create_image(x, y, anchor=tk.NW,
+                                                      image=self._preview_after_photo)
+        if not (self._preview_has_before and self._preview_compare.get()
+                and self._preview_before_photo is not None):
+            self.compare_check.configure(state=tk.NORMAL if self._preview_has_before else tk.DISABLED)
+            return
+        self.compare_check.configure(state=tk.NORMAL)
+        split = max(0, min(w, int(round(w * self._preview_split))))
+        if split > 0:
+            cropped = tk.PhotoImage(width=split, height=h)
+            self.root.tk.call(str(cropped), "copy", str(self._preview_before_photo),
+                              "-from", 0, 0, split, h, "-to", 0, 0)
+            self._preview_before_crop = cropped
+            self._preview_before_item = self.canvas.create_image(x, y, anchor=tk.NW,
+                                                                 image=cropped)
+        self._preview_divider = self.canvas.create_line(
+            x + split, y, x + split, y + h, fill=ACCENT, width=2)
+        self._preview_before_label = self.canvas.create_text(
+            x + 10, y + 10, anchor=tk.NW, text="BEFORE", fill="#ffffff",
+            font=("Segoe UI", 9, "bold"))
+        self._preview_after_label = self.canvas.create_text(
+            x + w - 10, y + 10, anchor=tk.NE, text="AFTER", fill="#ffffff",
+            font=("Segoe UI", 9, "bold"))
+
+    def _center_preview(self) -> None:
+        self._render_preview_canvas()
+
+    def _on_canvas_configure(self, _event=None) -> None:
+        if self._preview_after_photo is not None:
+            self._render_preview_canvas()
+            max_w, max_h = self._preview_bounds()
+            old_w, old_h = self._preview_bounds_used
+            if (self._preview_resizable and old_w and old_h
+                    and (abs(max_w - old_w) > max(48, old_w // 8)
+                         or abs(max_h - old_h) > max(48, old_h // 8))):
+                if self._resize_after:
+                    try:
+                        self.root.after_cancel(self._resize_after)
+                    except tk.TclError:
+                        pass
+                inspect = self._preview_is_inspect
+                self._resize_after = self.root.after(
+                    420, lambda: self._resize_preview(inspect))
+
+    def _resize_preview(self, inspect: bool) -> None:
+        self._resize_after = None
+        self._request_preview(inspect)
+
+    def _on_split_press(self, event) -> None:
+        if not (self._preview_has_before and self._preview_compare.get()
+                and self._preview_photo is not None):
+            return
+        self._preview_dragging = True
+        self._set_split_from_event(event)
+
+    def _on_split_drag(self, event) -> None:
+        if self._preview_dragging:
+            self._set_split_from_event(event)
+
+    def _on_split_release(self, _event) -> None:
+        self._preview_dragging = False
+
+    def _set_split_from_event(self, event) -> None:
+        w = self._preview_photo.width() if self._preview_photo is not None else 1
+        cw = max(1, self.canvas.winfo_width())
+        ch = max(1, self.canvas.winfo_height())
+        x0 = max(0, (cw - w) // 2)
+        ratio = (event.x - x0) / max(1, w)
+        self._preview_split = max(0.02, min(0.98, ratio))
+        self._render_preview_canvas()
 
     # ------------------------------------------------------------- export
     def export(self) -> None:
@@ -1046,13 +1253,21 @@ class DarkroomApp:
         except Exception as exc:
             messagebox.showerror("Film profile", str(exc))
             return
-        self._preview_pending = False
+        self._pending_inspect = None
         if self._preview_after:
             try:
                 self.root.after_cancel(self._preview_after)
             except tk.TclError:
                 pass
             self._preview_after = None
+        if self._resize_after:
+            try:
+                self.root.after_cancel(self._resize_after)
+            except tk.TclError:
+                pass
+            self._resize_after = None
+        if self._preview_inflight and self._preview_job_id:
+            self.manager.cancel(self._preview_job_id)
         job_id = uuid.uuid4().hex[:12]
         preview_out = paths.cache_dir() / f"output-{job_id}.ppm"
         blend = "single" if s.mode == MODE_SINGLE else s.blend
@@ -1145,7 +1360,6 @@ class DarkroomApp:
         self.progress_label.configure(
             text="done" if job.status == "done" else job.status
         )
-        self._preview_inflight = False
 
         if kind == "cache":
             self._queued_cache.discard(meta.get("fingerprint", ""))
@@ -1157,40 +1371,58 @@ class DarkroomApp:
                 self._make_thumb(e)
                 self._refresh_tree(self.project.selected)
                 self._update_summary()
-                if self._preview_pending and self.project.ready:
-                    self._preview_pending = False
-                    self.root.after(50, self.preview)
+                if self._pending_inspect is not None and self.project.ready:
+                    inspect = self._pending_inspect
+                    self._pending_inspect = None
+                    self.root.after(50, lambda: self._request_preview(inspect))
             elif job.status == "failed" and e is not None:
                 e.status = "error"
                 e.error = job.error
+                self._pending_inspect = None
                 self._refresh_tree(self.project.selected)
                 self.status_var.set(f"Cache failed for {e.filename}: {job.error}")
             elif job.status == "cancelled" and e is not None:
                 e.status = "pending"
         elif kind == "preview":
-            if job.status == "done":
-                self._show_preview_file(meta.get("preview_out", ""))
-                self.status_var.set(
-                    f"Preview ready ({job.result.get('width')}x{job.result.get('height')}, "
-                    f"{job.result.get('frames')} frame(s))."
-                )
-                if self._preview_pending:
-                    self._preview_pending = False
-                    self.root.after(50, self.preview)
-            elif job.status == "failed":
-                self.status_var.set(f"Preview failed: {job.error}")
-                messagebox.showerror("Preview", job.error)
-                if self._preview_pending:
-                    self._preview_pending = False
-                    self.root.after(50, self.preview)
-            elif job.status == "cancelled":
-                self.status_var.set("Preview cancelled.")
+            current = job.id == self._preview_job_id
+            if current:
+                self._preview_inflight = False
+                self._preview_job_id = None
+                self._preview_current_key = ""
+            if job.status == "done" and current:
+                self._show_preview_file(meta.get("preview_out", ""), meta.get("before_out"))
+                r = job.result or {}
+                if meta.get("inspect"):
+                    text = (f"Inspection ready ({r.get('width')}x{r.get('height')}, "
+                            f"single exposure).")
+                else:
+                    text = (f"Preview ready ({r.get('width')}x{r.get('height')}, "
+                            f"{r.get('frames')} frame(s)).")
+                if r.get("registered"):
+                    moving = sum(int(x.get("moving_tiles") or 0)
+                                 for x in r.get("registration") or [])
+                    text = (f"Registered preview ({r.get('frames_used')}/{r.get('frames')} frames"
+                            + (", cached transforms" if r.get("cached") else ", transforms cached")
+                            + (f", {moving} motion tile(s) masked" if moving else "")
+                            + f"; {r.get('width')}x{r.get('height')}).")
+                self.status_var.set(text)
+            elif job.status == "failed" and current:
+                if self._pending_inspect is None:
+                    self.status_var.set(f"Preview failed: {job.error}")
+                    messagebox.showerror("Preview", job.error)
+            elif job.status == "cancelled" and current:
+                if self._pending_inspect is None:
+                    self.status_var.set("Preview cancelled.")
+            if self._pending_inspect is not None:
+                inspect = self._pending_inspect
+                self._pending_inspect = None
+                self.root.after(0, lambda: self._request_preview(inspect))
         elif kind == "develop":
             if job.status == "done":
                 out = meta.get("output", "")
                 self.last_output = out
                 self.output_var.set(f"Last export: {Path(out).name}")
-                self._show_preview_file(meta.get("preview_out", ""))
+                self._show_preview_file(meta.get("preview_out", ""), resizable=False)
                 r = job.result or {}
                 text = (f"Exported {out} ({r.get('width')}x{r.get('height')}, "
                         f"{r.get('frames')} frame(s), {str(r.get('format', '')).upper()}")

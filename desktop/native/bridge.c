@@ -57,6 +57,7 @@
 #include "jpeg.h"
 #include "tiff_writer.h"
 #include "bridge_util.h"
+#include "preview_reg.h"
 #include "sequence.h"
 #include "sl_scratch.h"
 #include "sl_seq_policy.h"
@@ -550,53 +551,216 @@ static int cmd_cache(int argc, char **argv) {
 }
 
 /* ---------- preview ---------- */
+static const char *preview_reg_reason(const sl_preview_frame_reg_t *r) {
+    if (!r || r->used) return NULL;
+    if (r->confidence < 450) return "low registration confidence";
+    if (r->motion_milli > 250) return "too much local motion";
+    return "too little texture to register";
+}
+
+static int write_preview_optional(const sl_image *img, const char *path,
+                                  const char *what) {
+    if (!path) return 0;
+    if (bu_write_ppm_atomic(img, path) != 0) return -1;
+    (void)what;
+    return 0;
+}
+
 static int cmd_preview(int argc, char **argv) {
     const char *out = opt(argc, argv, "--out");
+    const char *before = opt(argc, argv, "--before");
+    const char *mask_path = opt(argc, argv, "--mask");
     const char *profile = opt(argc, argv, "--profile");
     const char *blend = opt(argc, argv, "--blend");
+    const char *fusion = opt(argc, argv, "--fusion");
+    const char *reg_cache = opt(argc, argv, "--reg-cache");
     int maxw = opt_int(argc, argv, "--max-w", 0);
     int maxh = opt_int(argc, argv, "--max-h", 0);
     int seed = opt_int(argc, argv, "--seed", 1);
+    int reference = opt_int(argc, argv, "--reference", 0);
+    int reg_max = opt_int(argc, argv, "--reg-max-dim", 640);
     double weight = opt_double(argc, argv, "--weight", 1.0);
-    sl_image **frames = NULL, *dst = NULL;
-    int n = 0, dw, dh;
+    sl_image **frames = NULL, **scaled = NULL;
+    sl_image *work = NULL, *before_work = NULL, *dst = NULL;
+    sl_image *before_img = NULL, *mask_img = NULL;
+    sl_preview_regs_t regs;
+    int n = 0, ww = 0, wh = 0, dw = 0, dh = 0, i, rc = 0;
+    int registered = fusion != NULL &&
+                     (strcmp(fusion, "denoise") == 0 || strcmp(fusion, "superres") == 0);
+    int frames_used = 0, cached = 0;
     sl_profile_t p;
     sl_film_t film;
     int have_film = 0;
-    sl_preview_opts_t opts;
+    const char *errmsg = NULL;
 
+    sl_preview_regs_init(&regs);
     if (!out) return fail("preview needs --out");
     frames = read_ppms(argc, argv, &n);
-    if (!frames || n <= 0) return fail("preview needs one or more cached PPM exposures");
-    bu_fit_dims(frames[0]->w, frames[0]->h, maxw, maxh, &dw, &dh);
-    dst = sl_image_new(dw, dh);
-    if (!dst) { free_ppms(frames, n); return fail("out of memory"); }
+    if (!frames || n <= 0) {
+        free_ppms(frames, n);
+        return fail("preview needs one or more cached PPM exposures");
+    }
+    ww = frames[0]->w;
+    wh = frames[0]->h;
+    bu_fit_dims(ww, wh, maxw, maxh, &dw, &dh);
+    work = sl_image_new(ww, wh);
+    if (!work) { free_ppms(frames, n); return fail("out of memory"); }
+
+    scaled = (sl_image **)calloc((size_t)n, sizeof(*scaled));
+    if (!scaled) { free_ppms(frames, n); sl_image_free(work); return fail("out of memory"); }
+    for (i = 0; i < n; i++) {
+        if (frames[i]->w == ww && frames[i]->h == wh) {
+            scaled[i] = frames[i];
+        } else {
+            scaled[i] = sl_image_new(ww, wh);
+            if (!scaled[i]) { errmsg = "out of memory for preview proxies"; goto done; }
+            sl_preview_downscale_area(frames[i], scaled[i]);
+        }
+    }
 
     if (!profile_is_none(profile)) {
-        if (load_profile(profile, &p) != 0) { free_ppms(frames, n); sl_image_free(dst); return fail("cannot load film profile"); }
+        if (load_profile(profile, &p) != 0) { errmsg = "cannot load film profile"; goto done; }
         apply_overrides(&p, argc, argv);
         sl_film_compile(&film, &p);
         have_film = 1;
     }
 
-    memset(&opts, 0, sizeof opts);
-    opts.downscale_mode = 2;
-    opts.blend_intensity = fx_from_double(clampd(weight, 0.0, 1.0));
-    progress(0.72, "render");
-    if (sl_preview_render(dst, frames, n, parse_blend(blend), have_film ? &film : NULL,
-                          &opts, 100, 0, 0, 5500, (uint32_t)seed) != 0) {
-        free_ppms(frames, n); sl_image_free(dst); return fail("preview render failed");
+    if (registered) {
+        if (n < 2) { errmsg = "registered preview needs at least two exposures"; goto done; }
+        progress(0.35, "register");
+        if (sl_preview_register(scaled, n, reference, reg_max, reg_cache, &regs,
+                                NULL, 0) != 0) {
+            errmsg = "preview registration failed";
+            goto done;
+        }
+        frames_used = regs.frames_used;
+        cached = regs.cached;
+        if (frames_used < 2) {
+            static char reg_err[512];
+            int j, at = 0;
+            at += snprintf(reg_err + at, sizeof(reg_err) - (size_t)at,
+                           "registration accepted %d of %d exposures; at least two are needed",
+                           frames_used, n);
+            for (j = 0; j < n && at < (int)sizeof(reg_err); j++) {
+                const char *why = preview_reg_reason(&regs.frames[j]);
+                if (!why) continue;
+                at += snprintf(reg_err + at, sizeof(reg_err) - (size_t)at,
+                               " (#%d: %s, confidence %d, motion %d)",
+                               j + 1, why, regs.frames[j].confidence,
+                               regs.frames[j].motion_milli);
+            }
+            errmsg = reg_err;
+            goto done;
+        }
+        if (mask_path) {
+            mask_img = sl_image_new(ww, wh);
+            if (!mask_img) { errmsg = "out of memory for the motion mask"; goto done; }
+        }
+        progress(0.68, "composite");
+        rc = sl_preview_composite_registered(work, scaled, &regs, mask_img);
+    } else {
+        progress(0.68, "composite");
+        rc = sl_preview_composite(work, scaled, n, parse_blend(blend),
+                                  fx_from_double(clampd(weight, 0.0, 1.0)));
+        frames_used = n;
     }
-    progress(0.94, "write");
+    if (rc != 0) { errmsg = "preview render failed"; goto done; }
+
+    if (before) {
+        before_work = sl_image_clone(work);
+        if (!before_work) { errmsg = "out of memory for the before image"; goto done; }
+    }
+    if (have_film) {
+        progress(0.80, "film");
+        sl_preview_apply_film(work, &film, (uint32_t)seed);
+    }
+
+    /* Film is rendered at proxy resolution, then reduced for display, which is
+     * the same order as the final export (render, then output preview). */
+    if (dw == ww && dh == wh) {
+        dst = work;
+        work = NULL;
+    } else {
+        dst = sl_image_new(dw, dh);
+        if (!dst) { errmsg = "out of memory for the preview image"; goto done; }
+        sl_preview_downscale_area(work, dst);
+    }
+    if (before_work) {
+        if (dw == ww && dh == wh) {
+            before_img = before_work;
+            before_work = NULL;
+        } else {
+            before_img = sl_image_new(dw, dh);
+            if (!before_img) { errmsg = "out of memory for the before preview"; goto done; }
+            sl_preview_downscale_area(before_work, before_img);
+        }
+    }
+
+    progress(0.92, "write");
+    if (before && write_preview_optional(before_img, before, "before") != 0) {
+        errmsg = "cannot write before preview";
+        goto done;
+    }
+    if (mask_path && mask_img && write_preview_optional(mask_img, mask_path, "mask") != 0) {
+        errmsg = "cannot write motion mask";
+        goto done;
+    }
     if (bu_write_ppm_atomic(dst, out) != 0) {
-        free_ppms(frames, n); sl_image_free(dst); return fail("cannot write preview");
+        errmsg = "cannot write preview";
+        goto done;
     }
+
+done:
+    if (errmsg) {
+        if (scaled) {
+            for (i = 0; i < n; i++) if (scaled[i] && scaled[i] != frames[i]) sl_image_free(scaled[i]);
+        }
+        free(scaled);
+        sl_image_free(work);
+        sl_image_free(before_work);
+        sl_image_free(before_img);
+        sl_image_free(mask_img);
+        sl_image_free(dst);
+        sl_preview_regs_free(&regs);
+        free_ppms(frames, n);
+        return fail(errmsg);
+    }
+
+    if (scaled) {
+        for (i = 0; i < n; i++) if (scaled[i] != frames[i]) sl_image_free(scaled[i]);
+    }
+    free(scaled);
     free_ppms(frames, n);
+    sl_image_free(work);
+    sl_image_free(before_work);
+    sl_image_free(before_img);
+    sl_image_free(mask_img);
     sl_image_free(dst);
     progress(1.0, "done");
     printf("OK {\"path\":");
     json_string(out);
-    printf(",\"width\":%d,\"height\":%d,\"frames\":%d}\n", dw, dh, n);
+    printf(",\"width\":%d,\"height\":%d,\"work_width\":%d,\"work_height\":%d,"
+           "\"frames\":%d,\"frames_used\":%d,"
+           "\"registered\":%d,\"cached\":%d,\"before\":",
+           dw, dh, ww, wh, n, frames_used, registered, cached);
+    if (before) json_string(before); else printf("null");
+    printf(",\"mask\":");
+    if (mask_path) json_string(mask_path); else printf("null");
+    printf(",\"registration\":[");
+    for (i = 0; i < (registered ? regs.n : 0); i++) {
+        const sl_preview_frame_reg_t *r = &regs.frames[i];
+        const char *reason = preview_reg_reason(r);
+        printf("%s{\"source\":%d,\"used\":%d,\"reference\":%d,\"dx\":%.4f,\"dy\":%.4f,"
+               "\"rotation_deg\":%.5f,\"confidence\":%d,\"motion\":%d,"
+               "\"moving_tiles\":%d,\"reason\":",
+               i ? "," : "", i, r->used, r->is_reference, r->tx, r->ty,
+               r->theta * 180.0 / 3.14159265358979323846, r->confidence,
+               r->motion_milli, r->ntiles);
+        if (reason) json_string(reason); else printf("null");
+        printf("}");
+    }
+    printf("]}\n");
+    sl_preview_regs_free(&regs);
     return 0;
 }
 

@@ -64,6 +64,7 @@ ENGINE_INCLUDES = [
 NATIVE_SOURCES = [
     "desktop/native/bridge.c",
     "desktop/native/bridge_util.c",
+    "desktop/native/preview_reg.c",
     "desktop/native/sequence.c",
     "desktop/native/tiff_writer.c",
 ]
@@ -326,12 +327,34 @@ class Bridge:
         max_w: int,
         max_h: int,
         overrides: dict[str, float] | None = None,
+        *,
+        fusion: str = "blend",
+        before_out: str | Path | None = None,
+        mask_out: str | Path | None = None,
+        reg_cache: str | Path | None = None,
+        reference: int = 0,
+        reg_max_dim: int = 640,
     ) -> list[str]:
+        """Registered recipe preview over the cached proxies.
+
+        ``fusion`` selects the same path as export: ``blend`` composites the
+        proxies without alignment; ``denoise``/``superres`` register them first.
+        ``before_out`` receives the same composite before the film render, and
+        ``mask_out`` the local-motion mask. ``reg_cache`` is the transform cache.
+        """
         args = [
             "preview", "--out", str(out), "--max-w", str(max_w), "--max-h", str(max_h),
             "--profile", "-" if profile is None else str(profile),
             "--blend", blend, "--weight", f"{weight:.6f}", "--seed", str(seed),
+            "--fusion", fusion, "--reference", str(int(reference)),
+            "--reg-max-dim", str(int(reg_max_dim)),
         ]
+        if before_out is not None:
+            args += ["--before", str(before_out)]
+        if mask_out is not None:
+            args += ["--mask", str(mask_out)]
+        if reg_cache is not None:
+            args += ["--reg-cache", str(reg_cache)]
         args += _override_args(overrides)
         args += ["--", *[str(p) for p in caches]]
         return args
