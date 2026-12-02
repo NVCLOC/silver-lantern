@@ -663,6 +663,22 @@ Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_ch
 `positive: PASS` and rejects 4/4. No payload source changed and nothing is built, so there is no
 build hash. `tools/transition_audit.py` was not re-run: none of its inputs changed.
 
+### 30D firmware artifact provenance (2026-12-01): offline
+
+Method and evidence: `docs/30D_STARTUP_RECOVERY_EVIDENCE.md` §2. The Canon artifacts were checked
+outside the repository; no Canon bytes are committed. No camera, card, flash or MPU was touched.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| 1.0.4/1.0.5/1.0.6 `.exe` carry a valid Canon Inc. Authenticode signature; their SHA-1s match the archive records | `Get-AuthenticodeSignature` + `Get-FileHash` on the archived downloads | `[RE]` |
+| Their extracted `.fir` files have the recorded SHA-256 values and all carry 12 items, types 8/3/4 only; **no type 5** | StuffIt extraction + FIR directory parse | `[RE]` |
+| A public 30D rescue FIR (`DUMP_30D.FIR`) has a valid 30D header (`ModelID 0x80000234`, `hsz 0x120`, checksum) and is marked untested on the 30D | Decrypt/parse; ML thread status | `[RE]` / `[COMMUNITY]`; no `[EXEC]` |
+| The four `SL_FP_*` words match 1.0.6 and differ in 1.0.4/1.0.5, so the gate rejects the older versions | Extract `MAIN_FIRMWARE` from the three decrypted FIRs and compare the four words at `0xFF810000`, `0xFF9373C8`, `0xFFA06068`, `0xFFB0C370` | `[RE]` |
+
+Self-review: offline only; the hashes are reproducible; the bootloader result is a negative over
+three real Canon images, not an inference; the public rescue tool's hardware behaviour stays
+`[COMMUNITY]`/untested. No claim above `[RE]` is made.
+
 ### Self-review: CF read-only access investigation (2026-12-01)
 
 Lead self-review against the AGENTS.md checklist. No subagent was used. No camera access, no
@@ -3259,3 +3275,63 @@ the pages are.
 - The FIR is not in `FIR_MANIFEST.md` and is not a release (R-40).
 - The autoload `GATE.json` stays `WITHHELD`.
 - No M4, bootflag or flash step.
+
+## EOS 30D bootloader fact probe on hardware (2026-12-01)
+
+The operator ran `b32e147` on the physical EOS 30D through Canon's Firmware update menu.
+The [M1 record](https://github.com/NVCLOC/silver-lantern/blob/3be0c17f84fabd4c18389cb4a7b2ec04ed201615/docs/BOOTLOADER_PROBE_30D.md#10-m1-review-of-b32e147-2026-12-01)
+pins the candidate. The CompactFlash read-back matched the reviewed 1,072,100-byte FIR and
+SHA-256 `cb04b836f96191bf56aa3a750e0643654e7c06fba6f0a53d9e604ac41695fbc6`.
+
+- `[EXEC]` The initial screen prompted for SET or dial input (`IMG_6005`). The ROM scan
+  then completed. `IMG_6006` and `IMG_6039` show the same page `00`: CRC-32 `F2139226` and
+  `0E496` non-`FF` bytes in `0xF87F0000`–`0xF87FFFFF`. The eight per-block counts in
+  `IMG_6007` and `IMG_6040` sum to the displayed `0E496` (58,518 bytes).
+- `[FEAT]` The rear Quick Control Dial advanced through the probe and wrapped. `IMG_6038`
+  shows page `1F` by its starting offset `01E8`, and `IMG_6039` shows page `00` again.
+  The operator reported a full loop. Page `1B` is photographed during a redraw (`IMG_6033`)
+  and page `1E` has no usable photo. Ten pages contain the four-dash placeholder on each
+  row because the probe found no matching reference for those windows.
+- `[EXEC]` The operator reported that the power switch shut down the diagnostic, no battery
+  pull was needed, Canon 1.0.6 booted normally, and a test photo saved. This is recovery
+  from the volatile diagnostic session on this body. Recovery after a failed or modified
+  normal boot remains open.
+
+### Readouts and limited disassembly
+
+All offsets are relative to the 64 KiB bootloader window. The original photos are retained
+locally. The two CRC frames are identified by SHA-256
+`1739f7d15029fb304b32f396a14d0e59cfdb8b54c41eba2152e46f13e18fa5dc` and
+`0c7404e8a45abae5dc49b145b6c1d9ab7c30a51b55c065de9515db24a8310c9e`.
+
+| Evidence | Result |
+|---|---|
+| Pages `02`–`04` (`IMG_6008`–`6010`) | The reset entry `E59FF018` reads the word at `0x0020` into PC. That word is `FFFF0044`, consistent with the bootloader linked at `0xFFFF0000`. |
+| Pages `05`, `08`, `0B` (`IMG_6011`, `6014`, `6017`) | `AUTOEXEC.BIN` at `0x2AB8`, `EOS_DEVELOP` at `0x4614`, `BOOTDISK` at `0x4620`. Each shows `N01 R00`. The string search succeeded. The limited aligned absolute-pointer search gives no callers or card offsets. |
+| Page `0E` (`IMG_6020`) | The exact uppercase byte string `.FIR` had no match. The planned extension-string anchor was inconclusive. |
+| Pages `11`–`13` (`IMG_6023`–`6025`) | `0x00800000` first operand hit at `0x0234`. `E3A00502 E1A0F000` decodes as `mov r0, #0x800000` then `mov pc, r0`. The window shows a branch to that address. It does not identify what provided the code there. |
+| Pages `14`–`16` (`IMG_6026`–`6028`) | The `0x00810000` operand hit at `0x2BA0` decodes as `mvn r5, #0x810000`. The following add gives `0xF87EFFFF` modulo 32 bits. This hit gives no evidence of a write to `0x00810000`. |
+| Pages `17`, `1A`, `1C` (`IMG_6029`, `6032`, `6034`) | No exact `0xF0000004` match. There is an immediate `0xF8000000` at `0x020C`, with a nearby `cmn r1, #1` and conditional branch at `0x0214`–`0x0218`. The update-mode conditions remain open. |
+| Pages `1D`, `1F` (`IMG_6037`, `6038`) | One literal `0xF8000004` at `0x0518`, with a reported literal load at `0x01E0`. The photographed second window shows `cmn r1, #1` and `bne` at `0x01E8`–`0x01EC`. The missing first window and the downstream branches leave flag polarity and fallback unresolved. |
+
+### Self-review: physical bootloader fact probe
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass.** The physical LCD shows a reset table, ROM strings, a nonzero byte count, and matching CRC readouts across wrap. |
+| 2 | Address provenance | **Pass.** Photo numbers and offsets are listed above. Capstone 5.0.9 decoded the transcribed ARM words. `RESEARCH.md` §4g records the results. |
+| 3 | Related model assumptions | **Pass.** The FAT marker offsets and no-card fallback still require 30D evidence. |
+| 4 | Timing and performance | **Deferred.** No camera timing was taken and no performance claim is made. |
+| 5 | Reversibility | **Pass for this session.** The operator shut down using the switch and saved a stock photo after restart. The bootflag, forced recovery and backup gates remain separate (R-22). |
+| 6 | Regression and negative controls | **Pass for the tested FIR.** The M1 review records two matching builds, 10/10 probe mutants, and 7/7 access/protection controls. The independent local rebuild and CompactFlash read-back matched the same SHA-256. |
+| 7 | Evidence scope | **Pass.** `[EXEC]` and `[FEAT]` cover the ROM read, LCD navigation, and the observed recovery from the diagnostic. The partial disassembly is `[RE]`. The saved stock photo is a recovery check. |
+
+### Bootloader dump validation `[HOST]`
+
+`tools/bootrom_verify.py` checks the existing physical probe evidence when a complete capture
+becomes available. WSL Python 3.12.3 passed seven `tools/test_bootrom_verify.py` tests. Synthetic
+inputs exercise the 64 KiB, 8 MiB and 16 MiB layouts. Controls include a byte change, erased
+and truncated windows, matching-CRC windows with wrong sector counts or recorded landmarks,
+and two differing ROM1 windows with the same fingerprint. CLI checks rejected the archived
+rescue FIR and Canon's decrypted FIR and main firmware as unsupported capture sizes. No full
+camera dump has been acquired, and the result adds no hardware claim or release gate change.
