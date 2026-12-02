@@ -3704,3 +3704,66 @@ time is a host measurement, so no camera throughput claim is implied.
 | 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
 
 Not an M0-M4 milestone: no loader, firmware, flash or hardware step. Residuals: R-64, R-65.
+
+## Experimental HDR reconstruction (2026-12-02, `photo/hdr-reconstruction-7c3a`): `[SRC]` `[HOST]`, offline
+
+Isolated worktree `C:/Users/Ari/.t3/worktrees/silver-lantern/hdr-reconstruction-7c3a`,
+branch `photo/hdr-reconstruction-7c3a`, from `5c81b25`. New
+`engine/experimental/hdr/` (`sl_hdr.[ch]`, `test_hdr.c`, `bench_hdr.c`, `Makefile`,
+`README.md`, `RESULTS.md`). It is outside the frozen photography manifest, is not
+linked into the ARM alpha, and modifies no frozen file. Design and self-review:
+`docs/HDR_RECONSTRUCTION.md`.
+
+**Scope.** Reconstruction from 2–64 bracketed 16-bit RAW exposures: black/white
+normalisation, division by the frame's linear relative exposure, saturation-aware
+weighting, shadow reliability, read/shot-noise inverse-variance weighting, a
+single-best-exposed reference radiance with radiance-deviation deghosting, and
+registration moving-tile rejection. Transforms and confidence come from
+`sl_reg_result`/`sl_reg_tile_info`; the module does not re-estimate registration.
+Tiling is two-axis and pointwise; high-precision double radiance and optional
+adjustable-tone-mapped 16-bit display callbacks are delivered per tile. Camera policy
+is 8 exposures (desktop 64), asserted against `sl_seq_policy.h`.
+
+**Commands (WSL, `engine/experimental/hdr/`).**
+
+- `make test`: **528 passed, 0 failed**.
+- `make asan`: **528 passed, 0 failed**, no leaks.
+- `make bench`: 640x480 synthetic reference, 64x32 tiles; 2/4/8/16/64-frame log2
+  RMSE 1.5671/0.0088/0.0022/0.0012/0.0006, peak working set 227,744 B for every
+  bracket. Deghost ablation at 8 frames: 0.00541 -> 0.00016 (32.9x). 64x32 vs
+  128x64 tiles bit-identical. `RESULTS.md` is the generated report.
+- Freeze check: all **37** files in `docs/PHOTOGRAPHY_FREEZE.sha256` match
+  (`sha256sum -c`).
+
+| Check | Result |
+|---|---|
+| Known HDR reference | Step wedge 0.002–32; every band mean within 4%; log2 RMSE < 0.05 |
+| Exposure normalisation | Correct relative exposures vs all-1 control: >4x lower error |
+| Saturation weighting | Zero at white and a ramp below it; disabled control restores clipped weight |
+| Shadow/noise weighting | Near-black weight <0.2 of a midtone; exposure-squared noise scaling; both disabled controls |
+| Subpixel alignment | Known shifts: aligned log2 error <0.5x identity control |
+| Registration interface | Real `sl_reg_estimate()` recovers known shifts within 0.5 px, accepts, feeds `sl_hdr_frame_from_registration()` and improves fusion |
+| Deghosting | Moving-patch MAE 0.00541 -> 0.00016 at 8 frames; rejected count non-zero |
+| Registration motion tiles | Moving `sl_reg_tile_info` tiles alone cut ghost MAE >2x |
+| Tiling / bands | 96x72, 13x7 and 1x1 tiles and two 36-row bands are bit-identical |
+| Bounded memory | 2 and 64 frames at 32x24 tiles both peak at 85,984 B; auto plan honours 32 KiB |
+| Output precision | Double radiance and 16-bit display callbacks both exceed 8-bit precision |
+| Frame policy | Camera 8 accepted / 9 refused; desktop 64 accepted; 1 and 65 refused |
+| Error paths | Callback abort, source I/O failure, NULL args, bad region/RAW/gamma/confidence, no usable frames |
+| Camera evidence | **None.** Synthetic 12-bit RAW brackets only. |
+
+### Self-review: experimental HDR reconstruction
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No chip, register, timing or camera-path claim; host double/libm implementation |
+| 2 | Firmware identities/addresses | **Not applicable.** None used |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed |
+| 4 | Processing performance | **Pass, scoped.** Measured on the recorded host/toolchain; not extrapolated to DIGIC II. No fixed-point/ARM path exists |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing installed, flashed, written to a camera/card or deployed |
+| 6 | Real behaviour and negative controls | **Pass, scoped.** Real module, real `sl_reg_estimate`, real tiling and callbacks; synthetic sensor input is labelled. Controls cover exposure, saturation, shadow/noise, alignment, deghosting, motion tiles, tiling/bands, memory, precision and errors; ASan/UBSan clean |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` or deployment |
+
+**Verdict.** The experimental host HDR reconstruction is implemented and host-verified.
+It does not advance any camera, release or photographic claim. R-67 remains open. The
+eight-exposure camera development policy and the frozen alpha are unchanged.

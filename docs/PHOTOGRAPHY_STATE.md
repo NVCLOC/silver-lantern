@@ -68,3 +68,14 @@ into any build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE
 (all 37 hashes still match). Host tests are 87/87 `[HOST]`; no camera evidence. Design and
 measured results: `docs/SUBPIXEL_REGISTRATION.md`; residuals: R-62. The pre-freeze backlog
 above remains frozen.
+
+Branch `photo/hdr-reconstruction-7c3a` adds a separate experimental HDR reconstruction
+module `engine/experimental/hdr/` (2–64 bracketed RAW exposures, linear-light
+exposure-normalised fusion, saturation/shadow/noise weighting, reference-based deghosting
+plus registration moving tiles, bounded two-axis tiling, double radiance and 16-bit display
+callbacks). It reuses `sl_reg_result`/`sl_reg_tile_info` and preserves the eight-exposure
+camera development policy in its API. It is not part of the alpha, is not linked into any
+build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE.sha256` (all 37
+hashes still match). Host tests are 528/528 `[HOST]`, ASan/UBSan clean; no camera evidence.
+Design and measured results: `docs/HDR_RECONSTRUCTION.md`; residual R-67. The pre-freeze
+backlog above remains frozen.
