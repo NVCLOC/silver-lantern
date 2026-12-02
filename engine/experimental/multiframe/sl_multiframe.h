@@ -118,8 +118,8 @@ void sl_mf_frame_init(sl_mf_frame_t *frame);
 int sl_mf_max_frames(sl_mf_policy_t policy);
 
 /* Largest tile height whose estimated working set fits ram_budget. Returns 16
- * for budget 0 and at least 1 otherwise. Clamp to the image height at the call
- * site if desired. */
+ * for budget 0, and 1 as the floor when even one row exceeds the budget. Clamp
+ * to the image height at the call site if desired. */
 int sl_mf_tile_height_for_ram(int width, size_t ram_budget);
 
 /* Deterministic upper bound for the module's working set at a tile height. */
@@ -127,8 +127,8 @@ size_t sl_mf_working_set_bytes(int width, int tile_height);
 
 /* Process all frames and write the aligned, merged result.
  *
- * Each frame is read once per tile: up to five evenly spaced frames seed the
- * median and the rest are streamed in. Frames are never held in memory.
+ * Each frame is read once per tile: up to five evenly spaced frames are kept as
+ * seed tiles and the rest are streamed in. No full frame is ever resident.
  * Returns SL_MF_OK or a negative SL_MF_ERR_* code. */
 int sl_mf_process(const sl_mf_config_t *cfg,
                   const sl_mf_frame_t *frames,
