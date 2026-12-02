@@ -3526,3 +3526,76 @@ decode path and its rejection path were exercised with the pair above. No `[PHOT
 
 **Verdict:** experimental host milestone accepted: working code, tests and measurements.
 The module remains outside the alpha; no release gate, frozen file or camera state changes.
+
+## Experimental multi-frame super-resolution (2026-12-02) `[SRC]` `[HOST]`
+
+Branch `photo/superresolution-04`, from `431e33a`. New
+`engine/experimental/superresolution/` (`sr.[ch]`, `sr_eval.[ch]`, `sr_cli.c`, `sr_test.c`,
+`sr_bench.c`, `Makefile`, `README.md`, `RESULTS.md`). It is outside the frozen photography
+manifest and is not linked into the ARM alpha. Details: `docs/SUPERRESOLUTION.md`.
+
+**Scope.** Genuine multi-frame reconstruction from caller-supplied affine transforms and
+confidence masks: linear-light shift-and-add over the union of measured samples, confidence and
+`1/sigma^2` noise weighting, iterative back-projection through a sensor PSF, edge-preserving
+regularisation, and bounded-memory two-axis tiling with a tile callback. Native, 1.5x and 2x are
+supported; 3x is desktop-only, requires `allow_3x`, and is compiled out under
+`SL_ENGINE_NO_HOST_IO`. Bicubic is only the sampling operator, not a final sharpening pass.
+
+**Build and tests.** WSL2 Ubuntu 24.04, gcc 13.3.0, `-O2 -std=c99`, AMD Ryzen 7 7700X.
+`make test` -> **45 passed, 0 failed**; no compiler warnings. A separate
+`-fsanitize=address,undefined` build passes the suite and `sr_bench --quick` with no ASan/UBSan
+diagnostic. Reproducible: two clean builds produce identical hashes:
+
+```
+13c30a95fccfc916a2a6e6168ceeb7ddc8a69979c819e83dcc98d43b1e0123b0  sr_test
+8ab8159f0c03ec388c82e8b1e4c675eec3f85a56f1e1d799b5d2665de5514021  sr_bench
+84336ef5ff6124d3a43abcf836e26e1eb4f4d96a257483a17664715fd20c5fc0  sr_cli
+```
+
+**Benchmark (`sr_bench`, 480x360 known reference, simulated sensor sampling, 8 frames except
+3x's 18; linear-light bicubic of frame 0; metrics exclude an 8 px border).**
+
+| scale | bicubic PSNR | SR PSNR | bicubic detail | SR detail | bicubic SSIM | SR SSIM | SR overshoot | SR time | SR peak working |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1x | 21.75 | **26.94** | 21.26 | **26.52** | 0.899 | **0.974** | 0.00% | 7.9 s | 1,058,256 B |
+| 1.5x | 17.23 | **19.92** | 16.70 | **19.23** | 0.644 | **0.851** | 0.10% | 5.5 s | 752,976 B |
+| 2x | 16.44 | **17.55** | 16.11 | **16.86** | 0.522 | **0.694** | 0.41% | 3.8 s | 558,528 B |
+| 3x* | 16.01 | **16.52** | 15.98 | **16.06** | 0.406 | **0.523** | 0.46% | 7.4 s | 733,288 B |
+
+`*` desktop-only experimental mode. 2x single-frame SR is 16.57 dB / detail 16.15, so the
+multi-frame gain is not back-projection alone. 2x negative controls/ablations: identity claim
+with true frames 15.35 dB vs 17.60 registered; corrupt frame without mask 15.68 dB vs 17.55
+masked; one noisy frame with equal weights 16.94 dB / 2.79% overshoot vs noise-weighted 17.29 dB
+/ 0.23%. In `sr_test`, identity capture with no subpixel diversity (no back-projection) is
+15.645 dB vs bicubic 15.647, i.e. fusion invents no detail without data.
+
+**Bounded memory and tiling.** Fixed 64x48 tiles and three frames: a 240x180 LR input
+(480x360 output) and a 120x90 input (240x180 output) both peak at 332,152 B of internal working
+memory while output bytes differ 4x. A 32x24 tiled run matches a single whole-image tile to
+within 1 sRGB code. The output image, when assembled by `sl_sr_reconstruct_image()`, is excluded
+from the working-set figure and reported separately.
+
+**Reuse and freeze.** Uses `engine/src/image.[ch]`, `color.[ch]` for the linear-light bridge,
+`tile.[ch]` (`sl_tile_height_for_ram`), and `raw_dev.[ch]` in `sr_cli --raw`. No frozen file was
+edited; `tools/arm_alpha_build.py` `check_freeze()` reports **37/37 frozen photography files
+match their recorded hashes**.
+
+**Genuine sequences.** None is present in the repository (no `.CR2` or other multi-frame capture
+sequence), so the measured results use simulated sampling from a synthetic reference. `sr_cli
+recon` was exercised on real PPM frames, a transform file and a PGM confidence mask; those
+inputs are synthetic too. R-63 records the residual.
+
+### Self-review: experimental multi-frame super-resolution
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No chip/register/timing claim; desktop/experimental path, 3x compiled out of embedded builds. |
+| 2 | Firmware identities/addresses | **Not applicable.** None used. |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed. |
+| 4 | Processing performance | **Pass, scoped.** Measured on the recorded host with the recorded toolchain; explicitly not extrapolated to DIGIC II. |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing installed, flashed or written to a camera/card. |
+| 6 | Real behaviour and negative controls | **Pass, scoped.** Real binaries, real PPM/PGM code paths, real tiling and real CLI; the CR2 branch compiles against the existing RAW primitive but no CR2 fixture was available to run. Sensor input is simulated and labelled. Controls: identity capture, wrong transforms, unmasked corrupt frame, equal noise weights. ASan/UBSan clean. |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The experimental host super-resolution path is implemented and host-verified. It
+does not advance any camera, release or photographic claim. R-63 remains open.

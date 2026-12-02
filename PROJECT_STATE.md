@@ -1,7 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: R-61 review of the bootloader
-video capture; power-switch latency fixed, offline)._
+_Last updated: 2026-12-02 (photo/superresolution-04: experimental host multi-frame
+super-resolution, `[SRC]` `[HOST]`; no camera claim).
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,6 +24,22 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**2026-12-02, experimental multi-frame super-resolution `[SRC]` `[HOST]`, offline; no camera claim.**
+- `photo/superresolution-04` (from `431e33a`) adds `engine/experimental/superresolution/`, a tiled
+  linear-light reconstruction that consumes caller-supplied subpixel transforms and confidence
+  masks. It uses shift-and-add over the union of measured samples, confidence/noise weighting,
+  iterative back-projection and edge-preserving regularisation; it does not rely on interpolation
+  or sharpening. Scales: native, 1.5x, 2x, and an explicitly gated desktop-only 3x.
+- Host regression: **45 passed, 0 failed** (`make test`, ASan/UBSan clean). Known-reference
+  simulated 2x improves over bicubic by +1.12 dB PSNR and +0.75 dB in the detail band; 1.5x by
+  +2.69 dB; native fusion by +5.19 dB. Tiled vs whole-image max difference 1 sRGB code. Working
+  memory is independent of output size (332,152 B for two 2x outputs differing 4x in bytes).
+- Negative controls: identity capture with no subpixel diversity is within 0.01 dB of bicubic;
+  wrong transforms lose 2.25 dB; an unmasked corrupt frame loses 1.88 dB; equal weights on a
+  noisy frame raise overshoot from 0.23% to 2.79%. No genuine multi-frame sequence is in the
+  repository; simulated sampling only. The 37-file photography freeze is unchanged. Details:
+  `docs/SUPERRESOLUTION.md`, `engine/experimental/superresolution/RESULTS.md`; residual R-63.
 
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
