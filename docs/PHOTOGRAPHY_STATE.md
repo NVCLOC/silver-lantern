@@ -54,3 +54,12 @@ retained as the pre-freeze backlog and must not start until the freeze is explic
 ## Remaining uncertainties
 - Whether 30D RAWs are available for calibration.
 - Performance budgets on DIGIC II (unbenchmarked).
+
+## Experimental, outside the freeze (2026-12-02)
+Branch `photo/subpixel-registration-02` adds a separate experimental registration module
+`engine/experimental/registration/` (coarse-to-fine subpixel translation + rotation,
+confidence, local-motion tiles, frame rejection). It is not part of the alpha, is not linked
+into any build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE.sha256`
+(all 37 hashes still match). Host tests are 87/87 `[HOST]`; no camera evidence. Design and
+measured results: `docs/SUBPIXEL_REGISTRATION.md`; residuals: R-62. The pre-freeze backlog
+above remains frozen.
