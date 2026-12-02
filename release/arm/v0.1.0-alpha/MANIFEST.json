@@ -3,10 +3,10 @@
   "budgets": {
     "bss_bytes": 206292,
     "data_bytes": 2024,
-    "static_total_bytes": 404160,
-    "text_bytes": 195844
+    "static_total_bytes": 404264,
+    "text_bytes": 195948
   },
-  "build_time_utc": "2026-12-01T23:59:06Z",
+  "build_time_utc": "2026-12-02T02:39:56Z",
   "capability_boundary": {
     "not_evidence_of": "No camera execution, no firmware image, no bootflag or flash change. Emulator and host results are [EMU]/[HOST] only and never imply EOS 30D compatibility.",
     "not_sized_for_camera": "The camera image reserve is 8 KiB code+data+BSS; this executable is far above it by design and must not be installed on a camera.",
@@ -18,7 +18,7 @@
       "name": "BUDGETS.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "BUDGETS.json",
-      "sha256": "5d6a5c8e90c279a859c531bd5a7121108d83f56d1ec7372eaa57eddf5e3ef89f",
+      "sha256": "5fc968fb83acb3c9aab035fa0f234c41dd0e5abf4efa074ec33040a1331b46ed",
       "size_bytes": 3777,
       "status": "informational"
     },
@@ -27,8 +27,8 @@
       "name": "BUILD_INFO.json",
       "notes": "Build, budget or emulation metadata.",
       "path": "BUILD_INFO.json",
-      "sha256": "52a54fcc09e67f90a95c49d8d0ac87901cee93e16a6436b5ca761d0ac191d6ab",
-      "size_bytes": 2120,
+      "sha256": "0ec5f5cf55caea15c38d40a71e0a02bda787cab9e3543c99196adc0868267ef1",
+      "size_bytes": 2115,
       "status": "informational"
     },
     {
@@ -72,8 +72,8 @@
       "name": "sl_alpha.elf",
       "notes": "armv5te soft-float static ELF; runs under qemu-arm user mode, not a firmware image.",
       "path": "bin/sl_alpha.elf",
-      "sha256": "e9eb68161cc6a27e204d4b4468d6712e1f7350147e0389efee46f167f43ec210",
-      "size_bytes": 649372,
+      "sha256": "2ff966a8d1df0eecaa0f80b12eab4717ce376a604e6f7de1816a3faeab01c6b3",
+      "size_bytes": 649656,
       "status": "offline-emulation-image"
     },
     {
@@ -81,8 +81,8 @@
       "name": "sl_alpha.map",
       "notes": "Link map for the budgeted sections.",
       "path": "bin/sl_alpha.map",
-      "sha256": "462eb9b3571b583674755132e0fa96a10ac03b6f36a623b1f497004c6f512d7f",
-      "size_bytes": 314199,
+      "sha256": "b55ccf360ae990ee6f654872bc1c20c034e42f3795e58fcbebb8ccee707a41da",
+      "size_bytes": 316121,
       "status": "informational"
     },
     {
@@ -99,8 +99,8 @@
       "name": "ARM_ALPHA.md",
       "notes": "Documentation and licence material.",
       "path": "docs/ARM_ALPHA.md",
-      "sha256": "0b95522c3554162a014d0fa609eab598cf01c537f6864d54fd8ebf98a49392c6",
-      "size_bytes": 8692,
+      "sha256": "954cb1a2343cffcb65f465e8d54618605ba60be291f81f0b10393b13c54d483a",
+      "size_bytes": 8670,
       "status": "informational"
     },
     {
@@ -333,7 +333,7 @@
         "group": "portable-runtime",
         "object": "sl_30d.o",
         "path": "runtime/sl_30d.c",
-        "sha256": "da1369c425a80c5679d55bd0322cc242993547b5ebb5d06e38f54ca8b36107ed"
+        "sha256": "8b9e7ed53eb30167db6552a4c67e305f08646b8279ee5b5ae3bc73189c727424"
       },
       {
         "group": "emulated-platform",
@@ -342,10 +342,16 @@
         "sha256": "03bfd5e4afc26c63f1e51a0ae36cd2bfc1c19f997e218fe000042f95a212c9bd"
       },
       {
+        "group": "portable-runtime",
+        "object": "sl_30d_pixel.o",
+        "path": "runtime/sl_30d_pixel.c",
+        "sha256": "44053842c90e2a07c9bae2b7665e00b06b616e0cc614d66c7f61931c653b5d77"
+      },
+      {
         "group": "application-harness",
         "object": "sl_alpha.o",
         "path": "arm_alpha/sl_alpha.c",
-        "sha256": "c75b73790b626d827a3e8316f354c7a1642f3a3b75711c08711b030dc7909a87"
+        "sha256": "e591ba43942473427f1af373bdca36e65a17702cd61bbe93d2314941c1a99932"
       },
       {
         "group": "emulated-platform",
@@ -357,7 +363,7 @@
         "group": "portable-runtime",
         "object": "sl_coexist.o",
         "path": "runtime/sl_coexist.c",
-        "sha256": "f2a49d716016f1a31e4f6b1c66419339b010fdb909720867486f4e6014a6c205"
+        "sha256": "1024b6c4dfd982a96602fb52100466ba43f5139daea52762b71ef5dab3ffe797"
       },
       {
         "group": "portable-runtime",
@@ -382,6 +388,12 @@
         "object": "sl_gui_coexist.o",
         "path": "gui/sl_gui_coexist.c",
         "sha256": "012423c0e87e431d2c619e13e17f9d4bae310ff46b7961dd95382ae68ab8efcf"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_d30.o",
+        "path": "runtime/sl_gui_d30.c",
+        "sha256": "634ec86ae3cfd9aeba91ef79f1234a22eff7b6306acad0d569a23eeaf67e468b"
       },
       {
         "group": "portable-runtime",
@@ -411,7 +423,7 @@
         "group": "portable-runtime",
         "object": "sl_input_30d.o",
         "path": "runtime/sl_input_30d.c",
-        "sha256": "7e9b510fd518d9afab98aa4e0a4239d65464ddb00093f208e9e36157775d6b96"
+        "sha256": "a9aeea06780acd0e32277ecb647461267eab4a4a40938993dbd1019b5100df8d"
       },
       {
         "group": "portable-runtime",
@@ -482,10 +494,12 @@
         "profile_io.o",
         "raw_dev.o",
         "sl_30d.o",
+        "sl_30d_pixel.o",
         "sl_coexist.o",
         "sl_cr2src.o",
         "sl_denoise_stream.o",
         "sl_fio.o",
+        "sl_gui_d30.o",
         "sl_gui_display.o",
         "sl_gui_model.o",
         "sl_gui_render.o",
@@ -507,9 +521,12 @@
         "sl_30d_shutdown",
         "sl_30d_capture_signal",
         "sl_30d_classify_key",
-        "sl_gui_display_init"
+        "sl_gui_display_init",
+        "sl_gui_d30_init",
+        "sl_gui_d30_present",
+        "sl_gui_d30_close"
       ],
-      "text_bytes": 105696
+      "text_bytes": 107772
     },
     "services": {
       "camera_body": 0,
@@ -520,7 +537,7 @@
   },
   "deployable_firmware": false,
   "emulator": "qemu-arm user mode, -cpu arm926",
-  "git_commit": "ec27e4515a9e83a66ca02a7926ed070d3c17aed6",
+  "git_commit": "bf36de41bbea7d7e4bbff390ad1073d4e541d9a8",
   "memory_split": {
     "application_harness_memory_bytes": 44192,
     "c_library_memory_bytes": 2672,
@@ -533,6 +550,6 @@
   "release": "0.1.0-alpha",
   "release_channel": "alpha",
   "schema": "silver-lantern.arm-alpha-manifest.v2",
-  "source_tree_sha256": "7d339e4739a5d97de308f2de5705c55e57dc2437e3a287dcb6ccba00c3b8624b",
+  "source_tree_sha256": "cd0242439e800cc3fe41754b12de20e7d90f0b14ea1de83eba95ed496a2a0315",
   "target": "armv5te-soft-float"
 }

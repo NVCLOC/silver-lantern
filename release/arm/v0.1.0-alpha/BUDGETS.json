@@ -1,6 +1,6 @@
 {
   "camera_image_reserve_bytes": 8192,
-  "camera_reserve_multiple": 49.34,
+  "camera_reserve_multiple": 49.35,
   "deployable_firmware": false,
   "limits": {
     "bss_bytes": 360448,
@@ -15,8 +15,8 @@
   "measured": {
     "bss_bytes": 206292,
     "data_bytes": 2024,
-    "static_total_bytes": 404160,
-    "text_bytes": 195844
+    "static_total_bytes": 404264,
+    "text_bytes": 195948
   },
   "measured_from": "bin/sl_alpha.elf (loadable sections), its symbol table and the .su stack records",
   "memory": {
@@ -59,7 +59,7 @@
         "bss_bytes": 12740,
         "data_bytes": 0,
         "memory_bytes": 12740,
-        "text_bytes": 94266
+        "text_bytes": 94370
       }
     },
     "method": "linked ELF symbol sizes in loadable sections, charged to the group of the defining object; unattributed bytes are linker output no symbol covers",
@@ -67,7 +67,7 @@
     "totals": {
       "bss_bytes": 206292,
       "data_bytes": 2024,
-      "text_bytes": 195844
+      "text_bytes": 195948
     },
     "unattributed": {
       "bss_bytes": 28,
