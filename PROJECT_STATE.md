@@ -41,6 +41,19 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   repository; simulated sampling only. The 37-file photography freeze is unchanged. Details:
   `docs/SUPERRESOLUTION.md`, `engine/experimental/superresolution/RESULTS.md`; residual R-63.
 
+**2026-12-02, experimental storage-backed tile cache `[SRC]` `[HOST]`, offline; host-only,
+not in the alpha. Bootloader M1 verdict unchanged (GO for FIR `85eb1a4e…`, physical run NOT
+yet authorized).**
+- `photo/storage-backed-tiles-05` (from `431e33a`): `engine/experimental/scratch/` is a
+  portable C99 tile cache over abstract storage callbacks with a configurable RAM window,
+  bounded scratch files, sequential forward writes, dirty-tile writeback, prefetching and
+  a resumable job layer (output file + checksummed journal). Cancellation, torn writes,
+  storage exhaustion, damaged tails and crash cleanup are covered. 424 host checks pass,
+  3/3 mutations rejected, cache + journal compile for armv5te. Benchmark: 8.19 MP,
+  3.5–32 MB RAM, modelled 2–7 MB/s storage. No OS swap, camera storage, flash or bootflag
+  access; original images are read-only. Details: `engine/experimental/scratch/README.md`,
+  `RESULTS.md`; risks R-64, R-65.
+
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
   No flasher code services a watchdog, so a burst cannot starve one. Canon's flush is
