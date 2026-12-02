@@ -25,9 +25,9 @@ from .importers import (
 )
 from .jobs import Job, JobManager
 from .model import (
-    BLEND_MODES, CAMERA_MAX_EXPOSURES, FUSIONS, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_CAMERA,
-    OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES, Exposure, FilmSettings, Project,
-    allowed_outputs, new_project,
+    BLEND_MODES, CAMERA_MAX_EXPOSURES, FORMATS, FUSIONS, HIGH_PRECISION_FORMATS, MODE_SEQUENCE,
+    MODE_SINGLE, OUTPUT_CAMERA, OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES,
+    Exposure, FilmSettings, Project, allowed_outputs, new_project,
 )
 from .profiles import ProfileCatalog
 
@@ -39,6 +39,23 @@ MUTED = "#8d8d8d"
 ACCENT = "#e0a84a"
 DANGER = "#d06a5a"
 OK = "#8fbf7f"
+
+FORMAT_LABELS = {
+    "jpeg": "JPEG",
+    "tiff": "TIFF (8-bit)",
+    "tiff16": "TIFF (16-bit, experimental)",
+    "dng": "Linear DNG (16-bit, experimental)",
+}
+FORMAT_BY_LABEL = {label: value for value, label in FORMAT_LABELS.items()}
+
+
+def _exif_datetime(text: str) -> str:
+    """Model ISO-ish capture time -> EXIF ``YYYY:MM:DD HH:MM:SS``."""
+    text = str(text or "").strip()
+    if len(text) >= 19:
+        return text[:10].replace("-", ":") + " " + text[11:19]
+    return ""
+
 
 FILM_SLIDERS = (
     ("push_pull", "Push / pull", -3.0, 3.0, 0.1),
@@ -377,8 +394,10 @@ class DarkroomApp:
         self.weight_scale.grid(row=6, column=0, sticky="ew")
 
         ttk.Label(seq, text="Output format", style="Muted.TLabel").grid(row=7, column=0, sticky="w", pady=(12, 0))
-        self.format_var = tk.StringVar(value=self.project.settings.format.upper())
-        self.format_box = ttk.Combobox(seq, textvariable=self.format_var, values=("JPEG", "TIFF"),
+        self.format_var = tk.StringVar(
+            value=FORMAT_LABELS.get(self.project.settings.format, "JPEG"))
+        self.format_box = ttk.Combobox(seq, textvariable=self.format_var,
+                                       values=tuple(FORMAT_LABELS.values()),
                                        state="readonly")
         self.format_box.grid(row=8, column=0, sticky="ew")
         self.format_box.bind("<<ComboboxSelected>>", lambda _e: self._on_format())
@@ -655,7 +674,7 @@ class DarkroomApp:
             self.mode_var.set(s.mode)
             self.blend_var.set(s.blend)
             self.weight_var.set(s.weight)
-            self.format_var.set(s.format.upper())
+            self.format_var.set(FORMAT_LABELS.get(s.format, "JPEG"))
             self.quality_var.set(int(s.quality))
             self.output_choice_var.set(s.output)
             self.fusion_var.set(s.fusion)
@@ -746,7 +765,11 @@ class DarkroomApp:
     def _on_format(self) -> None:
         if self._loading_settings:
             return
-        self.project.settings.format = "tiff" if self.format_var.get().upper() == "TIFF" else "jpeg"
+        value = FORMAT_BY_LABEL.get(self.format_var.get(), "jpeg")
+        self.project.settings.format = value if value in FORMATS else "jpeg"
+        self.project.settings = self.project.settings.validate()
+        self.fusion_var.set(self.project.settings.fusion)
+        self._sync_mode_state()
         self._save_settings_soon()
 
     def _on_quality(self) -> None:
@@ -776,9 +799,15 @@ class DarkroomApp:
         self.output_choice_var.set(output or "")
         self.export_button.configure(
             text="Export SLN container…" if output == OUTPUT_SLN else "Develop & Export…")
+        high_precision = s.format in HIGH_PRECISION_FORMATS
+        self.quality_spin.configure(state=tk.NORMAL if s.format == "jpeg" else tk.DISABLED)
         fusions = list(FUSIONS) if kind == SOURCE_SLN else ["blend", "denoise"]
-        self.fusion_box.configure(values=fusions,
-                                  state="readonly" if (sequence and output != OUTPUT_SLN) else tk.DISABLED)
+        if high_precision:
+            fusions = ["blend"]
+        self.fusion_box.configure(
+            values=fusions,
+            state="readonly" if (sequence and output != OUTPUT_SLN and not high_precision)
+            else tk.DISABLED)
         self.sr_scale_box.configure(
             state="readonly" if (kind == SOURCE_SLN and s.fusion == "superres") else tk.DISABLED)
         if kind == SOURCE_SLN:
@@ -797,6 +826,13 @@ class DarkroomApp:
                 note += " Super-resolution is desktop-only: export an SLN container to use it."
         else:
             note = ""
+        if high_precision:
+            if kind == SOURCE_SLN:
+                note += (" Experimental 16-bit export reads CR2 files directly; SLN container "
+                         "entries are not supported.")
+            else:
+                note += (" Experimental 16-bit export: 16-bit linear samples are taken directly "
+                         "from the RAW; the film recipe and registered fusion are bypassed.")
         self.policy_var.set(note)
 
     def _save_settings_soon(self) -> None:
@@ -1024,28 +1060,47 @@ class DarkroomApp:
         except ValueError as exc:
             messagebox.showerror("Develop & Export", str(exc))
             return
-        ext = ".tif" if s.format == "tiff" else ".jpg"
+        high_precision = s.format in HIGH_PRECISION_FORMATS
+        if high_precision and sln:
+            messagebox.showerror(
+                "Develop & Export",
+                "The experimental 16-bit export reads CR2 files directly and does not "
+                "develop SLN container entries. Use JPEG / 8-bit TIFF for this session, "
+                "or open the original CR2 files.")
+            return
+        if high_precision and s.mode == MODE_SEQUENCE and s.fusion != "blend":
+            messagebox.showerror(
+                "Develop & Export",
+                "The experimental 16-bit export supports linear-light blending only. "
+                "Choose the blend fusion, or select JPEG / 8-bit TIFF for registered "
+                "denoise or super-resolution.")
+            return
+        ext = {"jpeg": ".jpg", "tiff": ".tif", "tiff16": ".tif", "dng": ".dng"}[s.format]
         first = active[0]
-        default = f"{first.path.stem}_{Path(s.profile).stem}{ext}"
+        suffix = "_16bit" if high_precision else Path(s.profile).stem
+        default = f"{first.path.stem}{suffix}{ext}"
         path = filedialog.asksaveasfilename(
             title="Develop and export",
             defaultextension=ext,
             initialdir=str(first.path.parent),
             initialfile=default,
-            filetypes=(("TIFF image", "*.tif *.tiff"), ("JPEG image", "*.jpg *.jpeg")),
+            filetypes=(("TIFF image", "*.tif *.tiff"), ("Linear DNG", "*.dng"),
+                       ("JPEG image", "*.jpg *.jpeg")),
         )
         if not path:
             return
         out = Path(path)
-        if out.suffix.lower() not in (".jpg", ".jpeg", ".tif", ".tiff"):
+        if out.suffix.lower() not in (".jpg", ".jpeg", ".tif", ".tiff", ".dng"):
             out = out.with_suffix(ext)
         if out.exists() and not messagebox.askyesno("Overwrite", f"{out.name} already exists. Replace it?"):
             return
-        try:
-            profile = self.catalog.get(s.profile)
-        except Exception as exc:
-            messagebox.showerror("Film profile", str(exc))
-            return
+        profile = None
+        if not high_precision:
+            try:
+                profile = self.catalog.get(s.profile)
+            except Exception as exc:
+                messagebox.showerror("Film profile", str(exc))
+                return
         self._preview_pending = False
         if self._preview_after:
             try:
@@ -1054,30 +1109,52 @@ class DarkroomApp:
                 pass
             self._preview_after = None
         job_id = uuid.uuid4().hex[:12]
-        preview_out = paths.cache_dir() / f"output-{job_id}.ppm"
+        preview_out: Path | None = None if high_precision else paths.cache_dir() / f"output-{job_id}.ppm"
         blend = "single" if s.mode == MODE_SINGLE else s.blend
         pmax_w, pmax_h = self._preview_bounds()
         selected = self.project.selected_exposure()
         reference = active.index(selected) if selected in active else len(active) // 2
         paths.jobs_dir().mkdir(parents=True, exist_ok=True)
-        args = self.bridge.develop_args(
-            [e.entry for e in active] if sln else [e.path for e in active],
-            out, s.format, s.quality, profile.path,
-            blend, s.weight, self.project.seed(), preview_out, pmax_w, pmax_h,
-            s.overrides(),
-            fusion=fusion, sln=self.project.container if sln else None, sr_scale=s.sr_scale,
-            reference=reference, ram_budget_mb=s.ram_budget_mb, work_root=paths.jobs_dir(),
-        )
+        if high_precision:
+            ref = active[reference]
+            ex = ref.exif or {}
+            args = self.bridge.develop16_args(
+                [e.path for e in active], out, s.format, blend, s.weight,
+                push_pull=s.push_pull,
+                exposure_seconds=ex.get("exposure_seconds"),
+                fnumber=ex.get("fnumber"),
+                iso=ex.get("iso"),
+                captured_at=_exif_datetime(ex.get("captured_at", "")),
+                source_name=ref.filename,
+            )
+        else:
+            args = self.bridge.develop_args(
+                [e.entry for e in active] if sln else [e.path for e in active],
+                out, s.format, s.quality, profile.path,
+                blend, s.weight, self.project.seed(), preview_out, pmax_w, pmax_h,
+                s.overrides(),
+                fusion=fusion, sln=self.project.container if sln else None, sr_scale=s.sr_scale,
+                reference=reference, ram_budget_mb=s.ram_budget_mb, work_root=paths.jobs_dir(),
+            )
+        cleanup = [Path(str(out) + ".part")]
+        if preview_out is not None:
+            cleanup.append(Path(str(preview_out) + ".part"))
         job = self.manager.submit(
-            "develop", f"Developing {len(active)} exposure(s)", args,
-            cleanup=[Path(str(out) + ".part"), Path(str(preview_out) + ".part")],
+            "develop", f"Developing {len(active)} exposure(s)", args, cleanup=cleanup,
         )
         self._job_meta[job.id] = {
-            "kind": "develop", "output": str(out), "preview_out": str(preview_out),
+            "kind": "develop", "output": str(out),
+            "preview_out": "" if preview_out is None else str(preview_out),
             "format": s.format, "count": len(active), "fusion": fusion,
+            "high_precision": high_precision,
         }
         self._set_busy(True)
-        self.status_var.set(f"Developing {len(active)} exposure(s) with {profile.name} → {out}")
+        if high_precision:
+            self.status_var.set(
+                f"Exporting {len(active)} exposure(s) at 16 bits (linear pipeline, film recipe "
+                f"bypassed) → {out}")
+        else:
+            self.status_var.set(f"Developing {len(active)} exposure(s) with {profile.name} → {out}")
         self.stage_var.set("develop")
 
     def export_sln(self, active: list[Exposure]) -> None:
@@ -1190,7 +1267,9 @@ class DarkroomApp:
                 out = meta.get("output", "")
                 self.last_output = out
                 self.output_var.set(f"Last export: {Path(out).name}")
-                self._show_preview_file(meta.get("preview_out", ""))
+                preview = meta.get("preview_out", "")
+                if preview:
+                    self._show_preview_file(preview)
                 r = job.result or {}
                 text = (f"Exported {out} ({r.get('width')}x{r.get('height')}, "
                         f"{r.get('frames')} frame(s), {str(r.get('format', '')).upper()}")
@@ -1204,6 +1283,11 @@ class DarkroomApp:
                             text += f", excluded {', '.join(excluded)}"
                     if r["bands_resumed"]:
                         text += f", {r['bands_resumed']} band(s) resumed"
+                if r.get("bits") == 16:
+                    rss = int((r.get("memory") or {}).get("peak_rss", 0))
+                    text += f", 16-bit {r.get('encoding', '')} data"
+                    if rss:
+                        text += f", {rss / (1 << 20):.1f} MiB peak RSS"
                 self.status_var.set(text + ").")
                 self.stage_var.set("exported")
             elif job.status == "failed":

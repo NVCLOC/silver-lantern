@@ -66,6 +66,8 @@ NATIVE_SOURCES = [
     "desktop/native/bridge_util.c",
     "desktop/native/sequence.c",
     "desktop/native/tiff_writer.c",
+    "desktop/native/hidpi_dev.c",
+    "desktop/native/hidpi_writer.c",
 ]
 
 
@@ -334,6 +336,44 @@ class Bridge:
         ]
         args += _override_args(overrides)
         args += ["--", *[str(p) for p in caches]]
+        return args
+
+    def develop16_args(
+        self,
+        raws: Iterable[str | Path],
+        out: str | Path,
+        fmt: str,
+        blend: str,
+        weight: float,
+        *,
+        push_pull: float = 0.0,
+        exposure_seconds: float | None = None,
+        fnumber: float | None = None,
+        iso: int | None = None,
+        captured_at: str = "",
+        source_name: str = "",
+    ) -> list[str]:
+        """Experimental 16-bit TIFF / linear DNG export of 1-8 CR2 exposures.
+
+        The bridge reconstructs 16-bit linear samples directly from the RAW
+        rows; no 8-bit engine output is involved and no film render is applied.
+        """
+        args = [
+            "develop16", "--out", str(out), "--format", fmt,
+            "--blend", blend, "--weight", f"{weight:.6f}",
+            "--push", f"{float(push_pull):.6f}",
+        ]
+        if exposure_seconds:
+            args += ["--exposure-time", f"{float(exposure_seconds):.9f}"]
+        if fnumber:
+            args += ["--fnumber", f"{float(fnumber):.6f}"]
+        if iso:
+            args += ["--iso", str(int(iso))]
+        if captured_at:
+            args += ["--captured-at", str(captured_at)]
+        if source_name:
+            args += ["--source-name", str(source_name)]
+        args += ["--", *[str(p) for p in raws]]
         return args
 
     def develop_args(

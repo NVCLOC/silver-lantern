@@ -32,6 +32,8 @@ OUTPUT_SLN = "sln"                  # SLN container export
 OUTPUTS = (OUTPUT_CAMERA, OUTPUT_SLN)
 FUSIONS = ("blend", "denoise", "superres")
 SR_SCALES = ("native", "1.5x", "2x", "3x")
+FORMATS = ("jpeg", "tiff", "tiff16", "dng")
+HIGH_PRECISION_FORMATS = ("tiff16", "dng")
 SOURCE_CR2 = "cr2"
 SOURCE_SLN = "sln"
 
@@ -102,7 +104,12 @@ class FilmSettings:
         s = replace(self)
         s.mode = s.mode if s.mode in (MODE_SINGLE, MODE_SEQUENCE) else MODE_SEQUENCE
         s.blend = s.blend if s.blend in BLEND_MODES else "average"
-        s.format = "tiff" if str(s.format).lower() == "tiff" else "jpeg"
+        s.format = str(s.format).lower()
+        if s.format not in FORMATS:
+            s.format = "jpeg"
+        if s.format in HIGH_PRECISION_FORMATS:
+            # The experimental linear path has no registered fusion stages.
+            s.fusion = "blend"
         s.weight = _clamp(s.weight, 0.0, 1.0)
         s.quality = int(_clamp(s.quality, 1, 100))
         s.push_pull = _clamp(s.push_pull, -3.0, 3.0)
