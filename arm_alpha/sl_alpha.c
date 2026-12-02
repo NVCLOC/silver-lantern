@@ -306,7 +306,7 @@ static void exit_sl(void) {
 }
 
 /* The adapter's documented blit: each RGB pixel to the nearest live palette entry
- * (sl_30d.c nearest_palette), packed 2 pixels per byte, even x in the low nibble. Re-derived
+ * (sl_30d_pixel.c), packed 2 pixels per byte, even x in the low nibble. Re-derived
  * here so the LCD is compared with the GUI frame, not only counted. */
 static unsigned palette_index(const uint8_t *p) {
     unsigned best = 0, bestd = 0xFFFFFFFFu;

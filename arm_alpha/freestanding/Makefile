@@ -23,8 +23,8 @@ ENGINEH := ../../engine
 INPUT   := ../../payload/text
 
 PORTABLE := sl_coexist.c sl_runtime.c sl_cr2src.c sl_denoise_stream.c            \
-            sl_30d.c sl_fio.c sl_store.c sl_input_30d.c sl_input.c               \
-            sl_gui_model.c sl_gui_render.c sl_gui_display.c                      \
+            sl_30d.c sl_30d_pixel.c sl_fio.c sl_store.c sl_input_30d.c sl_input.c \
+            sl_gui_model.c sl_gui_render.c sl_gui_display.c sl_gui_d30.c         \
             jpeg.c film.c color.c grain.c profile_io.c config.c                  \
             raw_dev.c cr2_decode.c cr2_meta.c lj92.c image.c
 # Storage is not simulated in this image: no CF volume and no FIO service.  Unsupported
@@ -41,6 +41,7 @@ DEP := $(RUNTIME)/sl_contract.h $(RUNTIME)/sl_coexist.h $(RUNTIME)/sl_runtime.h 
        $(RUNTIME)/sl_30d.h $(RUNTIME)/sl_30d_emu.h $(RUNTIME)/sl_30d_memmap.h \
        $(RUNTIME)/sl_fio.h $(RUNTIME)/sl_store.h $(RUNTIME)/sl_input_30d.h \
        $(RUNTIME)/sl_cr2src.h $(RUNTIME)/sl_denoise_stream.h \
+       $(RUNTIME)/sl_30d_pixel.h $(RUNTIME)/sl_gui_d30.h \
        $(GUI)/sl_gui.h $(GUI)/sl_gui_display.h $(GUI)/sl_gui_coexist.h \
        $(ENGINE)/film.h $(ENGINE)/color.h $(ENGINE)/fixed.h $(INPUT)/sl_input.h
 

@@ -103,7 +103,7 @@ control "failed session is not a fault" MEMORY ../runtime/sl_coexist.c sed \
 
 # The entry hook is the only way in from Canon's stock item.
 control "entry gesture ignored" MENU ../runtime/sl_coexist.c sed \
-    's/if (s == SL_CX_BACKGROUND \&\& !cx->shooting \&\& !cx->power_off) {/if (0) {/'
+    's/if (s == SL_CX_BACKGROUND \&\& cx->canon_ready \&\& !cx->shooting \&\& !cx->power_off) {/if (0) {/'
 
 # MENU is SL's BACK inside SL's menu in the normal-operation context.
 control "MENU is not BACK" MENU ../runtime/sl_runtime.c sed \
@@ -118,7 +118,7 @@ control "disabled item adjustable" CAPS ../gui/sl_gui_model.c sed \
     's/if (!sl_gui_item_is_available(app, item)) {/if (0) {/'
 
 # Even x is the low nibble; the wrong order is visible in the LCD and nowhere else.
-control "packed nibble order swapped" MENU ../runtime/sl_30d.c sed \
+control "packed nibble order swapped" MENU ../runtime/sl_30d_pixel.c sed \
     's/if (px \& 1u)/if (!(px \& 1u))/'
 
 echo "controls_accept: $n/$n mutants rejected"

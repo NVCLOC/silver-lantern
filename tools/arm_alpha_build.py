@@ -1494,7 +1494,8 @@ def flow_controls(args):
             "an engine build without SL_ENGINE_NO_HOST_IO must fail the closure gate")
     control("service boundary", service_gap, "a missing service assignment must be rejected")
     control("A1 storage withheld", behaviour(
-        "runtime/sl_coexist.c", "    o->max_path_bytes = 0;\n}", "}",
+        "runtime/sl_coexist.c", "    o->max_path_bytes = 0;\n    /* Capture-side",
+        "    /* Capture-side",
         "the policy withholds every file capability in concurrent mode (R-29)"),
         "a policy that leaves the card path visible must fail A1")
     control("A4 display gate", behaviour(
