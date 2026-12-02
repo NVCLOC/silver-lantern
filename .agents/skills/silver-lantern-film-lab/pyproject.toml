@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "silver-lantern-film-lab"
+version = "0.1.0"
+description = "Photographic 3D LUT generation, evaluation, refinement, and Silver Lantern export toolkit."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+science = [
+    "scipy>=1.11",
+    "matplotlib>=3.6",
+]
+full = [
+    "scipy>=1.11",
+    "matplotlib>=3.6",
+    "colour-science>=0.4.4",
+]
+dev = [
+    "pytest>=7.4",
+]
+
+[tool.setuptools.packages.find]
+where = ["scripts"]
+include = ["film_lab*"]
