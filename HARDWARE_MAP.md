@@ -168,6 +168,9 @@ its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, 
 | `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB) |
 
 Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
+The bootloader fact probe read `0xF87F0000`–`0xF87FFFFF` on the physical 30D `[EXEC]`.
+The reset vector points to `0xFFFF0044` at the linked address `[RE]` from the displayed words.
+See `VERIFICATION.md` for the CRC and the capture record.
 
 ## Flasher key input (flasher RAM, 1.0.6) `[RE]` + `[EMU]`
 - Runs in the SIO3 interrupt: `SIO3_ISR` `0x8BBD98` (interrupt `0x36`) → byte handler

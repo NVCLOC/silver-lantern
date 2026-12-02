@@ -220,6 +220,17 @@ traced above.
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
 
+## 4g. Bootloader facts from the physical 30D `[EXEC]` `[RE]`
+
+The menu-launched fact probe read the 64 KiB window at `0xF87F0000` on 2026-12-01.
+The vectors show the bootloader's linked base is `0xFFFF0000` and the reset vector targets
+`0xFFFF0044`. The `0x0234` window shows a branch to `0x00800000`. Its caller and the
+payload source are still unknown. The `0x2BA0` match for `0x00810000` is the immediate
+operand of an `mvn`, so it does not identify the writer of the RAM boot-glue image.
+The three autoload strings are present. The probe found no matching aligned absolute pointers
+to them, so their callers and the card marker offsets need a complete ROM image. See the
+bootloader fact probe entry in `VERIFICATION.md` for the photo locations and decoded words.
+
 ## 5. Open research threads
 
 - Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).

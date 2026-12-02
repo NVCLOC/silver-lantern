@@ -21,8 +21,8 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | P04 | Task-context redraw demonstrated during ordinary observed input | DONE | [FEAT] one run without reported freeze; not a soak |
 | P05 | Previous runtime-transition failures classified offline | DONE | [RE][EMU] `501a929` |
 | P06 | Sustained input soak and valid stack watermark on hardware | OPEN | P03/P04; corrected diagnostic only offline |
-| P07 | Clean updater exit through Canon's normal lifecycle demonstrated | OPEN | P05; physical exit unconfirmed |
-| P08 | Independently accessible recovery after an unbootable main image established | BLOCKED | Bootloader update-mode entry (B-R1), MPU acknowledgement (B-R2) and per-camera backup (B-R3) remain open. The read-only bootloader fact probe (`b32e147`, M1 review `3be0c17`) is the next physical evidence step, pending operator authorization. See `PROJECT_STATE.md`. |
+| P07 | Clean updater exit through Canon's normal lifecycle demonstrated | OPEN | The bootloader fact probe shut down with the normal power switch and stock 1.0.6 saved a photo [EXEC]. The full updater shutdown lifecycle remains untraced. |
+| P08 | Independently accessible recovery after an unbootable main image established | BLOCKED | The fact probe confirmed ROM readability and found the three autoload strings [EXEC]. Bootloader update-mode entry (B-R1), MPU acknowledgement (B-R2) and per-camera backup (B-R3) remain open. See `VERIFICATION.md`. |
 | P09 | Supported normal-runtime integration architecture established | BLOCKED | No-go recorded 2026-12-01 (`docs/NORMAL_BOOT_FEASIBILITY.md`, `tools/lifecycle_check.py`): bootflag route recovers only on unverified edges; modified main image has a dead end at any evidence level; needs P08 |
 | P10 | Normal photography with Silver Lantern resident demonstrated | BLOCKED | P09 |
 | P11 | Automatic startup and stock fallback demonstrated | BLOCKED | P08/P09; no bootflag change assumed; card-removal fallback is sibling-only and observable only after a flag write (M4) |
