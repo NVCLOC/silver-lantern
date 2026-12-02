@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-01 (master consolidation integration)_
+_Last updated: 2026-12-01 (M1 bootloader probe handoff)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -23,6 +23,26 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current status (one line)
+
+**M1 bootloader fact probe: offline review passed, physical run awaits operator authorization**
+(`[SRC]` `[HOST]` `[EMU]` `[RE]`). The candidate source is `b32e147` and its
+[M1 review and handoff](https://github.com/NVCLOC/silver-lantern/blob/3be0c17f84fabd4c18389cb4a7b2ec04ed201615/docs/BOOTLOADER_PROBE_30D.md#7-m1-hand-off-prepared-not-executed)
+are pinned at `3be0c17` on `platform/normal-load-prereq-4d1a`. Two independent rebuilds
+matched FIR SHA-256 `cb04b836f96191bf56aa3a750e0643654e7c06fba6f0a53d9e604ac41695fbc6`.
+The probe rejected 10/10 controls and the access/protection review rejected 7/7. The
+transition audit still reports its reviewed `F` flag for flash addresses used as search keys.
+
+The next observation is the probe's LCD pages `00`–`1F`, followed by a return to stock
+1.0.6 and a successful photo. Record any freeze and whether stock operation returns
+after recovery. This test uses the update menu to read the bootloader window. Normal
+startup, automatic fallback, and per-camera data backup remain open. The FIR and autoload
+release gates remain withheld. Any bootflag or flash write requires a separate M4 review
+and operator decision.
+
+The consolidated runtime (`80fb681`) and JUMP toggle (`728d0aa`) are ancestors of the
+reviewed commit. The 1.0.6 input trace, host JUMP tests and all 173 host/ARM acceptance
+checks passed on that line. The physical normal-operation loader, display callback,
+memory grant and playback state still need evidence before a camera alpha test.
 
 **2026-12-01, normal-boot feasibility: no supported architecture today `[RE]`, offline.**
 - Flash geometry closed: sector 0 (8 KB) holds the marker and the bootflag; board adjustment is
