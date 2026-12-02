@@ -98,8 +98,9 @@ Measured 2026-12-02, WSL2 Ubuntu 24.04, gcc 13.3.0, AMD Ryzen 7 7700X:
 Timings are one run on a shared host and vary by a few percent; the quality metrics
 are deterministic for the fixed synthetic seed.
 
-Working set for the 640x480 runs is 4,985,032 B at every exposure count (the value
-depends only on width and tile height), versus a 29.5 MiB resident 8-frame stack.
+Working set for the 640x480 runs is 4,985,032 B (4.75 MiB) at every exposure count
+(the value depends only on width and tile height), versus a 28.1 MiB resident
+8-frame stack.
 At 3504x2336 the calculated ratio for a 64-frame resident stack is 5995 MiB to
 6.8 MiB (887x). The 8-frame robust merge costs about 3.5x the aligned average on this
 host because it repairs hot pixels, builds the median seed and evaluates the robust
