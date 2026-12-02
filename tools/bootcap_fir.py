@@ -26,6 +26,12 @@ camera):
   * end to end: the drawn frames, decoded by bootcap_decode, rebuild every ROM byte-exact;
     the ROM shaped like the hardware probe fingerprint passes bootrom_verify;
   * STEP mode on ROM A: SET/dial stepping, multi-detent, both ends back to the control page;
+  * the message queue on ROM A (R-61): *0x1BDC points at an object laid out as Canon's
+    CreateMessageQueue 0x8C01A8 builds it (count at +0x18), and messages "arrive" during a
+    page's pace as Canon's PostMessageQueue counts them. The burst must end after that page,
+    every SET still waiting must show no page, a dial still changes MODE, and an unusable
+    queue pointer or object must stop a burst (no page, no ROM read) but not STEP mode. A full
+    pass made of interrupted bursts must decode byte-exact;
   * pace() itself: the real loop runs n iterations (n = 0 as 1) and touches no memory;
   * confinement: code only in the blob, Canon's case 7 and the stubbed primitives; writes only
     the stack and the blob; no forbidden instruction; every glyph exists and every line fits;
@@ -39,7 +45,7 @@ import cfw_fir
 from cfw_fir import LOAD, u32
 import sl_text_fir as T
 from sl_text_fir import CB_POOL, SL_BASE, WIN, USER, FULL, STACK_TOP, STOP
-from sl_input_fir import MSG7_JT, RELAY, RELAY_END, FLUSH, Emu, canon_relay, mpu_post
+from sl_input_fir import MSG7_JT, RELAY, RELAY_END, FLUSH, MSGQ_VAR, Emu, canon_relay, mpu_post
 from bootprobe_fir import BL_BASE, BL_SIZE, window_fact, image, rom_a, rom_d
 from bootprobe_m1_review import elf_blob
 import bootcap_decode as D
@@ -48,12 +54,23 @@ PB, NPAGES, BURST, NMODES, MODE0 = D.PB, D.NPAGES, 0x80, 9, 5
 PRE = ["CAP F87F0000-F87FFFFF", "SET OR DIAL: READ ROM", "BOOTCAP 1 PAGES 097C"]
 CW, CCW, SET = (0xAA, 0x01), (0xAA, 0xFF), (0xA6, 0x00)    # QCD and SET [EXEC] SL input
 PARK = 0xF0100                     # emulation only: where an intercepted flush parks the CPU
+QOBJ, QBUF = 0x5C000, 0x5C100      # emulation only: the message task's queue object, buffer
+QCAP, QNAME = 0x28, 0x801284       # 0x801348..0x801350: CreateMessageQueue(0x801284, 0x28)
+RAM_TOP = 0x200000                 # flasher sysMemTop
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "payload", "text")
 
 
 def delay(mode):
     return 1 << (mode + 16)
+
+
+def queue_object(at, count=0):
+    """The 13 words CreateMessageQueue 0x8C01A8 stores (0x8C023C..0x8C02A8): type 4, name, two
+    empty list heads, pending count (+0x18), capacity (+0x1C), buffer, write and read index,
+    link. tools/bootcap_m1_review.py D checks this layout against Canon's code running."""
+    return struct.pack("<13I", 4, QNAME, at + 8, at + 8, at + 0x10, at + 0x10, count, QCAP, QBUF,
+                       0, 0, 0, 0)
 
 
 def control(rom, nxt, passes, mode):
@@ -81,26 +98,57 @@ def roms():
 class CapEmu(Emu):
     """sl_input_fir.Emu with the ROM mapped read-only at 0xF87F0000 (nothing else above RAM),
     Canon's flush running the blob's draw callback nested on the caller's stack, and pace()
-    recorded and skipped (its loop is checked separately by check_pace)."""
+    recorded and skipped (its loop is checked separately by check_pace). *0x1BDC points at the
+    message task's queue object (queue_object); post_at = {pace number: messages} makes messages
+    arrive during that pace, counted as Canon's PostMessageQueue counts them (0x8C0CD8..CE0)."""
 
     def __init__(self, img, rom, draw, msg7, pace_at):
         from unicorn import UC_PROT_READ, UC_HOOK_MEM_READ
         super().__init__(img, confine=(SL_BASE, LOAD + len(img)))
         self.mu.mem_map(BL_BASE, BL_SIZE, UC_PROT_READ)
         self.mu.mem_write(BL_BASE, rom)
+        self.mu.mem_write(QOBJ, queue_object(QOBJ))
+        self.mu.mem_write(MSGQ_VAR, struct.pack("<I", QOBJ))
         self.draw, self.msg7, self.pace_at = draw, msg7, pace_at
         self.rom_reads, self.paces, self.frames, self.shown, self.parked = 0, [], [], [], False
+        self.post_at = {}
         self.mu.hook_add(UC_HOOK_MEM_READ, self._rd, begin=BL_BASE, end=BL_BASE + BL_SIZE - 1)
 
     def _rd(self, uc, access, addr, size, value, _):
         assert size == 1, "ROM read of %d bytes at 0x%X" % (size, addr)
         self.rom_reads += 1
 
+    def qword(self, k, value=None):
+        """Word k of the queue object (6 = pending count); written when value is given."""
+        if value is not None:
+            self.mu.mem_write(QOBJ + 4 * k, struct.pack("<I", value))
+        return struct.unpack("<I", self.mu.mem_read(QOBJ + 4 * k, 4))[0]
+
+    def receive(self):
+        """The message task takes the next waiting message (0x8C0614..0x8C0624: count - 1)."""
+        n = self.qword(6)
+        assert n > 0, "no message waiting"
+        self.qword(6, n - 1)
+
+    def waiting(self):
+        """Model of the burst's stop rule: a message waits in a recognisable queue object, or the
+        object is not recognisable (null, unaligned, outside RAM, not type 4)."""
+        q = struct.unpack("<I", self.mu.mem_read(MSGQ_VAR, 4))[0]
+        if not 0x1000 <= q < RAM_TOP - 0x20 or q & 3:
+            return True
+        if q != QOBJ:
+            return struct.unpack("<I", self.mu.mem_read(q, 4))[0] != 4 or \
+                struct.unpack("<I", self.mu.mem_read(q + 0x18, 4))[0] != 0
+        return self.qword(0) != 4 or self.qword(6) != 0
+
     def _code(self, uc, addr, size, _):
         A = self.A
         if addr == self.pace_at:
             self.seen.add(addr)
             self.paces.append(uc.reg_read(A.UC_ARM_REG_R0))
+            n = self.post_at.pop(len(self.paces), 0)
+            if n:
+                self.qword(6, self.qword(6) + n)
             uc.reg_write(A.UC_ARM_REG_PC, uc.reg_read(A.UC_ARM_REG_LR))
         elif addr == FLUSH:
             self.calls.append(("flush", ()))
@@ -221,10 +269,16 @@ class Run:
         self.mode = (self.mode + n) % NMODES
         self.expect(key, [self.ctl()], "mode dial %02X" % key[1])
 
-    def burst(self):
+    def burst(self, post=None):
+        """SET in an automatic MODE. post = (k, m): m messages arrive during the k-th page's pace
+        (k from 1), so the burst must end after k pages. A message already waiting, or an
+        unrecognisable queue, means no page at all."""
         e, r0, p0, f0 = self.emu, self.emu.rom_reads, len(self.emu.paces), len(self.emu.frames)
         start = self.next
-        n = min(BURST, NPAGES - start)
+        n = 0 if e.waiting() else min(BURST, NPAGES - start)
+        if post:
+            assert 1 <= post[0] <= n, "post outside the burst"
+            n, e.post_at = post[0], {p0 + post[0]: post[1]}
         want = [D.page_lines(self.rom, p) for p in range(start, start + n)]
         self.next += n
         if self.next == NPAGES:
@@ -235,6 +289,7 @@ class Run:
         assert got[-1] == self.ctl(), "ROM %s: control page after a burst %r" % (self.name, got[-1])
         assert e.paces[p0:] == [delay(self.mode)] * n, "ROM %s: paces %r" % (self.name, e.paces[p0:p0 + 3])
         assert e.rom_reads - r0 == PB * n, "ROM %s: %d ROM reads for %d pages" % (self.name, e.rom_reads - r0, n)
+        assert not e.post_at, "the burst ended before the page that receives the message"
         return e.frames[f0:]
 
     def full_pass(self):
@@ -245,8 +300,9 @@ class Run:
                 return frames
 
 
-def exercise(img, rom, name, ent, step=False, first=CW):
-    """All emulated checks of one ROM. Returns the drawn frames of the automatic pass."""
+def exercise(img, rom, name, ent, step=False, first=CW, queue=False, full=True):
+    """All emulated checks of one ROM. Returns the drawn frames of the automatic pass and the
+    number of interrupted bursts of the queue checks (0 when not run)."""
     r = Run(img, rom, name, ent)
     r.start(first)
     for k in [CW] * 4 + [CCW] * 4 + [(0xAA, 0x03), (0xAA, 0xFD), (0xA9, 0x01), CCW]:
@@ -261,13 +317,14 @@ def exercise(img, rom, name, ent, step=False, first=CW):
     assert out == rom and not fails, "ROM %s: decode failed: %s" % (name, fails)
     if step:
         stepping(r)
+    nb = queue_checks(r, full) if queue else 0
     r.emu.check_insns()
     font = T.Font(r.emu.img)
     for text in r.emu.shown:
         for _, (_, _, x, _, s, *_r) in text:
             assert len(s) <= T.COLS and all(ch in font.glyph for ch in s), "unrenderable %r" % s
             assert x + sum(font.bitmap(ch)[0] for ch in s) <= T.BOX_W, "overflows: %r" % s
-    return frames
+    return frames, nb
 
 
 def stepping(r):
@@ -301,6 +358,62 @@ def stepping(r):
     assert len(r.emu.paces) - p0 == (NPAGES // BURST) * BURST, "STEP mode paced"
 
 
+def queue_checks(r, full=True):
+    """R-61: a message waiting in the message task's queue ends a burst after the page in
+    progress; an unusable queue fails safe (no page) without touching STEP mode. With full, the
+    pages drawn here, which end in a pass of randomly interrupted bursts, must decode
+    byte-exact. Starts on the control page with NEXT 0. Returns the number of bursts."""
+    e, f0, nb = r.emu, len(r.emu.frames), 0
+    data = lambda fs: [f for f in fs if not f[0].startswith("CRC ")]
+    assert r.next == 0 and e.qword(6) == 0
+    while r.mode:
+        r.dial_mode(CW)
+    e.mu.mem_write(MSGQ_VAR, struct.pack("<I", 0))
+    r.expect(SET, [D.page_lines(r.rom, 0)], "STEP SET with no queue object")
+    r.expect(CCW, [control(r.rom, 0, r.passes, 0)], "STEP back to the control page")
+    e.mu.mem_write(MSGQ_VAR, struct.pack("<I", QOBJ))
+    while r.mode != MODE0:
+        r.dial_mode(CW)
+    for k in (1, 0x40):                                   # one key during page k
+        r.burst(post=(k, 1))
+        assert e.qword(6) == 1, "the burst consumed the waiting message"
+        e.receive()
+    p = len(e.frames)
+    r.burst(post=(5, 3))                                  # SET, SET, power switch on page 5
+    for what in ("SET", "SET"):
+        e.receive()
+        assert r.burst() == [r.ctl()], "a SET waiting behind others showed a page"
+    e.receive()                                           # TERMINATE reaches case 5 next
+    assert e.qword(6) == 0 and len(data(e.frames[p:])) == 5, "pages drawn after the power switch"
+    r.burst(post=(3, 1))                                  # a dial during a burst
+    e.receive()
+    r.dial_mode(CW)
+    r.dial_mode(CCW)
+    for name, q in (("null", 0), ("unaligned", QOBJ + 2), ("below RAM", 0xFFC),
+                    ("window", BL_BASE), ("at sysMemTop", RAM_TOP - 0x20)):
+        e.mu.mem_write(MSGQ_VAR, struct.pack("<I", q))
+        assert e.waiting() and r.burst() == [r.ctl()], "queue %s: a page was shown" % name
+    e.mu.mem_write(MSGQ_VAR, struct.pack("<I", QOBJ))
+    e.qword(0, 5)
+    assert r.burst() == [r.ctl()], "queue object of another type: a page was shown"
+    e.qword(0, 4)
+    if not full:
+        return 0
+    rnd = random.Random(61)
+    while True:                                           # interrupted bursts to the pass end
+        r.burst(post=(rnd.randint(1, min(BURST, NPAGES - r.next)), 1))
+        e.receive()
+        nb += 1
+        if r.next == 0:
+            break
+    asm = D.Assembler()
+    for f in e.frames[f0:]:
+        asm.add(f)
+    out, fails = D.finish(asm, zlib.crc32(r.rom), r.name.startswith("F"), log=lambda *a: None)
+    assert out == r.rom and not fails, "interrupted bursts: decode failed: %s" % fails
+    return nb
+
+
 def check_pace(img, pace_at):
     """Run the real pace loop: n iterations (n = 0 as one), no memory access, clean return."""
     from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
@@ -322,7 +435,7 @@ def entries(img, syms):
     return draw, msg7, paces[0]
 
 
-def verify(img, dec, syms, cases=None, step=True):
+def verify(img, dec, syms, cases=None, step=True, full=True):
     known = {CW: [0x80D], CCW: [0x80B], SET: [0x812]}
     assert canon_relay(dec, list(known)) == list(known.values()), "control: Canon's relay disagrees"
     draw, msg7, pace_at = ent = entries(img, syms)
@@ -330,9 +443,13 @@ def verify(img, dec, syms, cases=None, step=True):
         "flasher words do not point at the blob's entries"
     check_pace(img, pace_at)
     for i, (name, rom) in enumerate(cases or roms()):
-        exercise(img, rom, name, ent, step=step and i == 0, first=SET if name.startswith("B") else CW)
-        print("  ROM %-20s %d pages + control == model; decoded byte-exact%s" % (
-            name, NPAGES, "; STEP mode OK" if step and i == 0 else ""))
+        _, nb = exercise(img, rom, name, ent, step=step and i == 0,
+                         first=SET if name.startswith("B") else CW, queue=i == 0, full=full)
+        print("  ROM %-20s %d pages + control == model; decoded byte-exact%s%s" % (
+            name, NPAGES, "; STEP mode OK" if step and i == 0 else "",
+            "; queue: bursts end on a waiting message, waiting SETs show no page, 6 unusable"
+            " queues stop bursts but not STEP; %d interrupted bursts decoded byte-exact" % nb
+            if i == 0 and full else ""))
 
 
 # ---- negative controls ----
@@ -351,7 +468,17 @@ MUTANTS = [
     ("burst runs past the pass end", "        if (!next_pg)\n            break;", ""),
     ("mode dial ignored", "            mode = mode + 1 < NMODES ? mode + 1 : 0;", "            ;"),
     ("byte order in a line", "for (i = 9 * l; i < 9 * l + 9; i++)", "for (i = 9 * l + 8; i + 1 > 9 * l; i--)"),
+    # R-61: the burst must look at the message queue before every page, and only in auto mode.
+    ("queue ignored (as 7369929)", "        if (mode && pending())\n", "        if (0 && mode && pending())\n"),
+    ("queue checked after a page", "        if (mode && pending())\n            break;                        "
+     "/* a key or the power switch is waiting */\n", ""),
+    ("STEP depends on the queue", "if (mode && pending())", "if (pending())"),
+    ("queue type not checked", " || q[0] != 4)", ")"),
+    ("queue capacity read as count", "return q[6];", "return q[7];"),
+    ("queue pointer not bounded", "(unsigned)q - 0x1000u >= RAM_TOP - 0x1000u - 0x20u || ", ""),
 ]
+MUTANTS_AFTER = {"queue checked after a page": ("        if (!next_pg)\n            break;",
+                                                "        if (!next_pg || pending())\n            break;")}
 
 
 def build(src_text, out):
@@ -382,14 +509,19 @@ def controls(enc, dec):
         cases = []
         for name, old, new in MUTANTS:
             assert src.count(old) == 1, "mutant %s: pattern found %d times" % (name, src.count(old))
-            cases.append((name, src.replace(old, new), None))
+            text = src.replace(old, new)
+            if name in MUTANTS_AFTER:
+                a, b = MUTANTS_AFTER[name]
+                assert text.count(a) == 1, "mutant %s: second pattern found %d times" % (name, text.count(a))
+                text = text.replace(a, b)
+            cases.append((name, text, None))
         cases += [("case-7 hook not patched", src, lambda img, t: struct.pack_into("<I", img, MSG7_JT - LOAD, RELAY)),
                   ("Canon's draw callback kept", src, lambda img, t: struct.pack_into("<I", img, CB_POOL - LOAD, 0x8019F0))]
         for name, text, mutate in cases:
             d = tempfile.mkdtemp(dir=tmp)
             base, blob, syms = elf_blob(build(text, d))
             try:
-                verify(image(enc, dec, blob, mutate)[1], dec, syms, one, step=False)
+                verify(image(enc, dec, blob, mutate)[1], dec, syms, one, step=False, full=False)
             except AssertionError as e:
                 print("  control %-30s rejected: %s" % (name, str(e)[:70]))
                 continue

@@ -3368,3 +3368,45 @@ document) and not executed.
 | 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` `[EMU]` only |
 
 M1 verdict: **GO** for the physical run once the operator authorizes it. Release gates unchanged.
+*Superseded by the R-61 review below: `7369929`'s FIR is NO-GO; the corrected FIR is GO.*
+
+## R-61 review of the bootloader video capture `7369929` (2026-12-02) `[RE]` `[SRC]` `[HOST]` `[EMU]`
+
+Branch `platform/bootrom-video-capture-8e3d`. Independent review of `7369929` for R-61: burst
+scheduling, LCD presentation, watchdog service and power-switch latency. Traces:
+`RESEARCH.md` §4p. Findings, fix and residuals: `docs/BOOTLOADER_CAPTURE_30D.md` §9. Nothing
+ran on the camera.
+
+**Baseline.** `7369929` rebuilt in a fresh directory gives blob
+`bf06d118bad816cf0e66a042e849fb2b7eae4361d44c661a8a82a1eba6e12f00` and FIR
+`e82674754a6663fae07e5d52d83051a4af4ee484f5f5f03acfb1fc62321bdb49`, as recorded.
+
+| Area | Result |
+|---|---|
+| Watchdog service | `[RE]` No flasher code addresses Canon's watchdog block `0xC0410000`; no periodic ICU→MPU send. `[EXEC]` (probe run): the dialog stays up and shuts down by the power switch. **Resolved: nothing to starve** |
+| LCD presentation | `[RE]` Canon's flush `0x88F6D0` posts to no queue and finishes in the caller; its waits are GUI mutexes and a timer-given semaphore on its GPIO branch. **Narrowed**; the panel itself is untested |
+| Burst scheduling | `[RE]` The task holds no Canon semaphore while it paces; interrupts (MPU, timers) run; CtrlSrv and PowerMgr are starved but reach no display or MPU code. No defect |
+| Shutdown latency, D1 | **Defect in `7369929`.** `TERMINATE` (message 5) and the MPU's `SHUT_DOWN` (message 6) wait behind the burst and every queued key, and each waiting SET runs a full burst. `[EMU]` same harness and container, MODE 5, SET + SET + `TERMINATE` during page 1: `7369929` draws **383** more pages (803,209,216 pace iterations) before `TERMINATE` is received; the fixed blob draws **0** |
+| Queue overflow, D2 | **Defect in `7369929`.** `[RE]` + `[EMU]` (Canon's code on the booted kernel): the 40-entry queue refuses a 41st post (`0xD`), and Canon's `TERMINATE` poster then asserts (`0x8D286C`, line `0x73A`) in the SIO3 interrupt. `7369929` never drained the queue during a burst |
+| Fix | `payload/text/bootcap.c`: `pending()` reads the queue's waiting count as Canon's accessor `0x8C0DB4` does (type 4, `+0x18`; pointer bounded to word-aligned RAM `[0x1000, 0x1FFFE0)`, else "waiting"); `run()` checks it before every page in an automatic MODE. STEP never reads it. Page format, control page and decoder unchanged |
+| `bootcap_fir.py` | 6 synthetic ROMs byte-exact end to end; STEP; queue checks on ROM A (bursts end after the page in progress; waiting SETs show no page; dial; 6 unusable queues stop bursts, not STEP; 35 randomly interrupted bursts decode byte-exact); **19/19 controls** (13 previous + queue ignored as in `7369929`, checked only after a page, STEP depends on the queue, type not checked, capacity as count, pointer not bounded) |
+| `bootcap_m1_review.py` | A: 452 code words, one window load in `rom8`, 42 stores resolved, `0x1BDC` the only added Canon variable, six `[EXEC]` externals, **6/6** binary mutants (new: store into Canon's queue). B unchanged. C: 72 B + 120 B = 192 B SL share (+56 B over the probe's camera path, +8 B over `7369929`). **D**: queue layout and error-path creation asserted; Canon's create/post/accessor agree with `+0x18`; blob `pending()` equals Canon's count for 0..0x28 and reads only `0x1BDC`, `+0`, `+0x18` (control: `+0x1C` disagrees); 6 unusable queues return 1; `TERMINATE` poster posts `{5,0,0}` or asserts into a full queue |
+| `transition_audit.py` | new FIR: hosted, 2 flasher words, `fails=-`, `RESULT: PASS` |
+| `test_bootrom_verify` 7/7, `test_bootcap_decode` 18/18 (including the two-pass H.264 video test) | decoder unchanged |
+| Reproducible build | blob `5502a172541c0677d9e65c86bf040441e47ecefb11d97c076811f77911971803` (2,228 B) from three fresh builds; FIR `85eb1a4e34dec9c08bf418201571ae8937fc084a45dbc63cd450898879a2b2b8` (1,069,748 B) twice; the control build inside `bootcap_fir.py` matches. arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7, numpy 1.26.4, Pillow 10.2.0, ffmpeg 9.1 |
+
+### Self-review: R-61 review and fix (M1 design)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Input, redraw and power-switch shutdown paths are `[EXEC]`; one message per SET press is `[EXEC]` (key log). Panel presentation during a busy burst stays unevidenced (R-61 (1)) |
+| 2 | Address provenance | **Pass.** New: `0x1BDC`, queue object layout, `0x8C01A8`/`0x8C0C4C`/`0x8C0568`/`0x8C0DB4`, posters `0x805C14`/`0x805CC8`, assert `0x8D286C`; traced in `RESEARCH.md` §4p and asserted by `bootcap_m1_review.py` D |
+| 3 | Related model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Deferred** (R-61 (4)): latency stated in emulated pages and pace iterations; wall time unmeasured |
+| 5 | Reversibility | **Pass.** Still read-only and write-free: the queue is read, never written (static audit + store mutant). Power-off now waits at most one page; every worst case is recovered by power switch or battery pull |
+| 6 | Regression and negative controls | **Pass.** 19 build controls, 6 binary controls, D's control, decoder negatives; the `7369929` behaviour is itself a rejected control |
+| 7 | Evidence scope | **Pass.** `[RE]` `[SRC]` `[HOST]` `[EMU]` only |
+
+**Final M1 verdict: GO** for the §6 physical run of FIR `85eb1a4e…a2b2b8`, once the operator
+authorizes it. `7369929`'s FIR `e8267475…` is **NO-GO**: its bursts can hold the power switch
+for many bursts and let the queue overflow into Canon's assert. Release gates unchanged.

@@ -1,7 +1,7 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: read-only bootloader video
-capture and decoder, offline)._
+_Last updated: 2026-12-02 (platform/bootrom-video-capture-8e3d: R-61 review of the bootloader
+video capture; power-switch latency fixed, offline)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -25,7 +25,18 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current status (one line)
 
-**2026-12-02, bootloader video capture `[SRC]` `[HOST]` `[EMU]`, offline; M1 self-review GO; physical run NOT yet authorized.**
+**2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
+- Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
+  No flasher code services a watchdog, so a burst cannot starve one. Canon's flush is
+  synchronous in the message task. Two defects in the power-switch path were fixed. Under
+  `7369929`, `TERMINATE` waited behind the burst and every queued key: 383 pages in emulation.
+  Canon's 40-entry queue also filled up during bursts, and its `TERMINATE` poster asserts when
+  a post fails. Now a burst ends after the page on screen whenever a message waits, read from
+  Canon's queue count as its accessor `0x8C0DB4` reads it. Pages and the decoder are unchanged.
+  Blob `5502a172…`, FIR `85eb1a4e…` reproducible; 19/19 + 6/6 controls; queue layout checked
+  against Canon's code on the booted kernel. `7369929`'s FIR `e8267475…` is NO-GO.
+
+**2026-12-02, bootloader video capture `[SRC]` `[HOST]` `[EMU]`, offline; M1 self-review GO (superseded above); physical run NOT yet authorized.**
 - `platform/bootrom-video-capture-8e3d` (from `3be0c17` + `8b6480e`'s probe record and verifier):
   `payload/text/bootcap.c` extends the probe that ran on the 30D into a read-only full-window
   capture. 2,428 CRC-16-checked pages of 27 bytes play in automatic bursts (QCD sets the pace,

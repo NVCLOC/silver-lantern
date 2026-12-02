@@ -15,6 +15,6 @@ ${CROSS}gcc $CFLAGS -fno-ipa-ra -c bootcap.c -o "$OUT/bootcap.o"
 # No -lgcc: any helper call (division, memcpy) fails the link instead of pulling in code.
 ${CROSS}ld -T link_input.ld "$OUT/sl_text.o" "$OUT/sl_input.o" "$OUT/bootcap.o" -o "$OUT/bootcap.elf"
 ${CROSS}objcopy -O binary "$OUT/bootcap.elf" "$OUT/bootcap.bin"
-${CROSS}nm -n "$OUT/bootcap.elf" | grep -E " (sl_draw|sl_msg7|sl_msg|sl_text_render|sl_input_event|scan|run|pace|load|rom8)$"
+${CROSS}nm -n "$OUT/bootcap.elf" | grep -E " (sl_draw|sl_msg7|sl_msg|sl_text_render|sl_input_event|scan|run|pace|pending|load|rom8)$"
 cat "$OUT"/*.su
 sha256sum "$OUT/bootcap.bin"

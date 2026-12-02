@@ -24,10 +24,13 @@
  *   control page, SET: MODE >= 1 shows BURST pages from NEXT, then the control page again;
  *                      MODE 0 shows page NEXT and stays on it;
  *   data page, dial: previous/next page (off either end: control page); SET: next page.
- * During a burst the message task does not return to its queue: keys pressed meanwhile are
- * handled after the burst, and the power switch acts at its end (or cut power).
+ * A burst runs in Canon's message task, which also carries the power switch (TERMINATE is
+ * message 5, the MPU's SHUT_DOWN message 6) and every key. Before each page of a burst the
+ * capture looks at that task's queue and ends the burst as soon as any message is waiting, so
+ * a key or the power switch waits at most for the page in progress (R-61).
  *
- * Reads: the window, in the message task only, byte by byte through rom8(). Draws read RAM.
+ * Reads: the window, in the message task only, byte by byte through rom8(); two words of
+ * Canon's message queue object (pending()). Draws read RAM.
  * Writes: own variables and the stack. Calls: the SL text/input primitives only.
  */
 #include "sl_text.h"
@@ -40,6 +43,8 @@ typedef int (*void_fn)(void);
 #define canon_show  ((win_fn)0x0088BAB0)  /* as sl_input.c: mark visible, invalidate      */
 #define canon_flush ((void_fn)0x0088F6D0) /* as sl_input.c: run pending redraws (sl_draw) */
 #define DLG_WIN     (*(volatile int *)0x1C20)
+#define MSGQ        (*(volatile unsigned *)0x1BDC) /* message task's queue, made at 0x801350 */
+#define RAM_TOP     0x200000u             /* flasher sysMemTop: the queue is heap memory    */
 
 #define BL_BASE  0xF87F0000u
 #define BL_SIZE  0x10000u
@@ -114,6 +119,19 @@ __attribute__((noinline)) static void pace(unsigned n)
     __asm__ volatile("1: subs %0, %0, #1\n\tbhi 1b" : "+r"(n) : : "cc");
 }
 
+/* Messages waiting for the message task, read the way Canon's own accessor 0x8C0DB4 reads them
+ * from a CreateMessageQueue (0x8C01A8) object: word 0 is the type, 4; word 6 (+0x18) counts the
+ * posted messages not yet received. Read only, RAM only. An object that is not recognisable
+ * counts as a waiting message, so a burst stops instead of running on. */
+__attribute__((noinline)) static unsigned pending(void)
+{
+    const volatile unsigned *q = (const volatile unsigned *)MSGQ;
+
+    if ((unsigned)q - 0x1000u >= RAM_TOP - 0x1000u - 0x20u || ((unsigned)q & 3) || q[0] != 4)
+        return 1;
+    return q[6];
+}
+
 static void redraw(void)
 {
     canon_show(DLG_WIN);
@@ -126,6 +144,8 @@ static void run(void)
     unsigned k, n = mode ? BURST : 1;
 
     for (k = 0; k < n; k++) {
+        if (mode && pending())
+            break;                        /* a key or the power switch is waiting */
         load(next_pg);
         on_data = 1;
         if (++next_pg == NPAGES) {

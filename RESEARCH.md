@@ -539,6 +539,49 @@ The three autoload strings are present. The probe found no matching aligned abso
 to them, so their callers and the card marker offsets need a complete ROM image. See the
 bootloader fact probe entry in `VERIFICATION.md` for the photo locations and decoded words.
 
+## 4p. The flasher's message task during a capture burst (R-61 review) `[RE]` `[EMU]`
+
+Traced 2026-12-02 for the review of `7369929` (`docs/BOOTLOADER_CAPTURE_30D.md` §9), from the
+decrypted 1.0.6 FIR. Items marked D are asserted on every run of `tools/bootcap_m1_review.py`.
+
+- **Queue (D).** The error path makes the message task's queue with `CreateMessageQueue
+  0x8C01A8(0x801284, 0x28)` and stores it at `0x1BDC` (`0x801348`–`0x80135C`, again at
+  `0x8014F4`). The object is 0x34 bytes: `+0` type 4, `+4` name, `+0x8`/`+0x10` list heads,
+  `+0x18` waiting-message count, `+0x1C` capacity, `+0x20` buffer, `+0x24`/`+0x28` write/read
+  index (`0x8C023C`–`0x8C02A8`). `PostMessageQueue 0x8C0C4C` returns `0xD` when count ==
+  capacity (`0x8C0CAC`), otherwise stores and counts up (`0x8C0CD8`–`0x8C0CE0`), and hands the
+  message on at once if a receiver waits. `ReceiveMessageQueue 0x8C0568` counts down
+  (`0x8C0614`–`0x8C0624`). Canon's own accessor `0x8C0DB4` checks type 4 and returns `+0x18`.
+  `[EMU]`: Canon's create/post/accessor on the booted flasher kernel agree with this layout.
+- **Who posts to it on the error path.** Startup `0x805944` (message 1, once, from
+  `0x801558`); the MPU key callback `0x805D7C` (message 7); the MPU command handler `0x805EBC`
+  (slot `0x4530`, SIO3 interrupt): `TERMINATE 0x5C` → `0x805C14` (message 5) and `SHUT_DOWN
+  0x52` → `0x805CC8` (message 6). Both call `assert 0x8D286C` if the post fails (lines `0x73A`,
+  `0x740`+). The handler acknowledges the MPU in the interrupt (`0x805F98` → `0x8B9BC8` →
+  `0x8B9EB8`). The other posters (`0x8059F8`, `0x805AAC`, `0x805B60`) are called only from the
+  update item driver (`0x804964`, `0x804970`, `0x804BB8`, `0x804CA4`). No periodic poster.
+- **Message-task cases.** 5 (`0x8063CC`) sends `COM_CMD_SHUT_DOWN 0x52` through `0x8B9B84`;
+  6 (`0x8063F0`) runs the shutdown sequence, `0x88F8F4` and `0x8B9BC8`, and ends the task. The
+  flasher's ICU→MPU sends (`0x8B9B84`) are only at `0x8013B8` and in cases 1, 2 and 5.
+- **Watchdog.** The main firmware's SelfReset `0xFFB289A0` clears bit 0 of `0xC0410008`, writes
+  `0x70` to `0xC0410000` and sets its bit 0. Over the flasher (`0x800000`–`0x9049B0`) there is
+  no literal in `0xC0410000`–`0xC0410FFF` and no `#0x410000` operand on a `0xC0000000` base (the
+  three `add rX, rX, #0x410000` at `0x8E2560`, `0x8E29CC`, `0x8E3028` build errno values for
+  `0x8F1804`). The flasher's `0xC0400000` uses (`0x800084`, `0x800278`–`0x8002A4`,
+  `0x8D3008`–`0x8D3184`) are clock-controller words `+0`/`+4`/`+8`. No flasher code services a
+  watchdog.
+- **Flush.** The static call graph of `0x88F6D0` (direct calls, depth 6) contains no queue post.
+  Its waits are the GUI mutexes `*0x9268`, `*0x926C`, `*0x9278` (given back on every exit),
+  and, when bit 0 of `*(*0x108E0)` (`0xC0220038`) is clear, a GPIO sequence on `0xC0220104`–
+  `0x10C` with a wait on `*0x4648`, which the timer callback `0x8BBA4C` gives (`0x8BDDA8`
+  schedules it). The present path then runs in the caller.
+- **Tasks.** `CreateTask 0x8C1F28` callers: Startup (`0x801140`, `0x19`), the message task
+  (`0x801378`/`0x801524`, `0x19`), PowerMgr (`0x8D2DB8`, `0x20`, entry `0x8D2F30`) and the spawn
+  wrapper `0x8CBFE8` (entry `0x8CC2F8`). With CtrlSrv (`0x870258`, `0x19`), none of PowerMgr,
+  `0x8CC2F8` or CtrlSrv reaches GUI/display code (`0x88B000`–`0x891000`, `0x8A1000`–`0x8A2400`,
+  `0x8BA800`–`0x8BC000`) by direct calls. This is a reachability heuristic; indirect calls are
+  not followed.
+
 ## 5. Open research threads
 
 - Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour from the

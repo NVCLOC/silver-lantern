@@ -255,6 +255,11 @@ Checked by `tools/transition_audit.py` (P1–P10); details in `docs/VOLATILE_COE
 - Flasher MPU command handler `0x805EBC` (slot `0x4530`): `0x52` SHUT_DOWN (MPU→ICU, msg 6),
   `0x5B` CANCEL_TERMINATE, `0x5C` TERMINATE (msg 5); `0x61` acks. Message-task case 5
   (`0x8063CC`) sends `COM_CMD_SHUT_DOWN` `0x52` ICU→MPU.
+- Flasher message queue `*0x1BDC`: `CreateMessageQueue 0x8C01A8(0x801284, 0x28)` (40 entries);
+  object `+0` type 4, `+0x18` waiting count, `+0x1C` capacity; post `0x8C0C4C` (full → `0xD`),
+  receive `0x8C0568`, count accessor `0x8C0DB4`. The `TERMINATE`/`SHUT_DOWN` posters
+  `0x805C14`/`0x805CC8` assert (`0x8D286C`) if the post fails. The flasher never addresses the
+  watchdog block `0xC0410000` (`RESEARCH.md` §4p).
 - Intercom classes `0xC6` (MPU/LPU ROM) and `0xCB` (EEPROM) are used by the flasher's update writes.
 - `[0x180000, 0x200000)` is not free: `0xFF811158` passes `0x180000`, `0x40000`, `0x1C0000` to
   `0xFFB1F238`, which allocates its control block from the application heap. Canon heap
