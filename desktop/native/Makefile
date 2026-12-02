@@ -17,10 +17,14 @@ HEADERS := $(shell $(ENGINE) print(' '.join(str(p) for p in e._header_paths()))"
 test_sequence: test_sequence.c $(SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(INCS) -o $@ test_sequence.c $(SRCS) -lm
 
-test: test_sequence
+test_hidpi: test_hidpi.c $(SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(INCS) -o $@ test_hidpi.c $(SRCS) -lm
+
+test: test_sequence test_hidpi
 	./test_sequence
+	./test_hidpi
 
 clean:
-	rm -f test_sequence
+	rm -f test_sequence test_hidpi hidpi_test.tif hidpi_test.dng
 
 .PHONY: test clean

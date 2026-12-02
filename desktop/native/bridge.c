@@ -26,6 +26,17 @@
  *           [--allow-3x 1] [--reference <i>] [--ram-budget-mb <n>]
  *           [--work-root <dir>] [--reg-downsample 1|2|4] [--hot-repair 0|1]
  *           [--keep-work 1] [--sln <file>] [overrides] -- <cr2...|entry...>
+ *   develop16 --out <tiff16|dng> --format <tiff16|dng> --blend <mode>
+ *           --weight <0..1> --push <ev> [--exposure-time <s>] [--fnumber <n>]
+ *           [--iso <n>] [--captured-at <YYYY:MM:DD HH:MM:SS>]
+ *           [--source-name <name>] -- <cr2...>
+ *
+ * develop16 is the experimental high-precision output path: it reconstructs
+ * 16-bit linear samples directly from the RAW rows (never from an 8-bit
+ * developed image), blends up to eight CR2 exposures in Q16 linear light, and
+ * writes either a 16-bit sRGB TIFF with an embedded ICC profile or a 16-bit
+ * linear DNG with DNG colour/white-balance metadata. Film rendering and
+ * denoise/super-resolution are deliberately not part of this path.
  *
  * Output policy (sl_seq_policy): CR2 sources are camera development, at most
  * 8 exposures; above that the sequence must be exported as an SLN container,
@@ -56,6 +67,8 @@
 #include "cr2_meta.h"
 #include "jpeg.h"
 #include "tiff_writer.h"
+#include "hidpi_dev.h"
+#include "hidpi_writer.h"
 #include "bridge_util.h"
 #include "sequence.h"
 #include "sl_scratch.h"
@@ -84,6 +97,27 @@ static int fail(const char *message) {
     fprintf(stderr, "ERR %s\n", message ? message : "failure");
     fflush(stderr);
     return 1;
+}
+
+/* Peak resident set of this process. Linux exposes VmHWM, which (unlike
+ * getrusage's ru_maxrss on this host) is not inherited from the launching
+ * process; elsewhere seq_peak_rss() already reads the platform counter. */
+static size_t bridge_peak_rss(void) {
+#if defined(__linux__)
+    FILE *f = fopen("/proc/self/status", "r");
+    char line[256];
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (strncmp(line, "VmHWM:", 6) == 0) {
+                unsigned long kb = strtoul(line + 6, NULL, 10);
+                fclose(f);
+                return (size_t)kb * 1024u;
+            }
+        }
+        fclose(f);
+    }
+#endif
+    return seq_peak_rss();
 }
 
 static void json_string(const char *s) {
@@ -689,6 +723,288 @@ static int develop_sequence(int argc, char **argv, const char *sln, char **sourc
     return 0;
 }
 
+/* ---------- develop16: experimental 16-bit TIFF / linear DNG ---------- */
+
+typedef struct {
+    sl_hidpi_dev_t dev;
+    int width, height, rows_received;
+    uint16_t *rowbuf[3];
+    fx_t *linear;                 /* 3*width, Q16 linear scene RGB */
+    uint16_t *out_row;            /* 3*width, output encoding */
+    int out_srgb;
+    sl_hidpi_writer_t *writer;    /* single exposure: direct row output */
+    sl_expo_t *expo_rows;         /* multiple exposures: one stage per row */
+    double progress_lo, progress_hi;
+} hidpi_state_t;
+
+static int hidpi_emit(hidpi_state_t *st, int y,
+                      const uint16_t *prev, const uint16_t *curr, const uint16_t *next) {
+    if (!st || y < 0 || y >= st->height) return 0;
+    sl_hidpi_demosaic_row(prev, curr, next, y, &st->dev, st->linear);
+    if (st->expo_rows) {
+        sl_expo_add_frame(&st->expo_rows[y], st->linear);
+        return 0;
+    }
+    sl_hidpi_render_row(&st->dev, st->linear, st->width, st->out_row, st->out_srgb);
+    if (sl_hidpi_row(st->writer, st->out_row) != 0) return -1;
+    if ((y & 31) == 0 || y + 1 == st->height)
+        progress(st->progress_lo + (st->progress_hi - st->progress_lo) *
+                 ((double)(y + 1) / (double)st->height), "encode");
+    return 0;
+}
+
+static int hidpi_row_cb(int row, const uint16_t *row_pixels, int width, void *user) {
+    hidpi_state_t *st = (hidpi_state_t *)user;
+    int slot = row % 3;
+    if (!st || !row_pixels || row < 0 || row >= st->height || width != st->width) return -1;
+    memcpy(st->rowbuf[slot], row_pixels, (size_t)st->width * sizeof(uint16_t));
+    st->rows_received = row + 1;
+    if (row == 0) return 0;
+    if (row == 1) {
+        if (hidpi_emit(st, 0, st->rowbuf[0], st->rowbuf[0], st->rowbuf[1]) != 0) return -1;
+        if (st->height == 2 &&
+            hidpi_emit(st, 1, st->rowbuf[0], st->rowbuf[1], st->rowbuf[1]) != 0) return -1;
+        return 0;
+    }
+    if (hidpi_emit(st, row - 1, st->rowbuf[(row - 2) % 3], st->rowbuf[(row - 1) % 3],
+                   st->rowbuf[row % 3]) != 0) return -1;
+    if (row == st->height - 1)
+        if (hidpi_emit(st, row, st->rowbuf[(row - 1) % 3], st->rowbuf[row % 3],
+                       st->rowbuf[row % 3]) != 0) return -1;
+    return 0;
+}
+
+static int cmd_develop16(int argc, char **argv) {
+    const char *out = opt(argc, argv, "--out");
+    const char *fmt_name = opt(argc, argv, "--format");
+    const char *captured = opt(argc, argv, "--captured-at");
+    const char *source_name = opt(argc, argv, "--source-name");
+    double exposure_seconds = opt_double(argc, argv, "--exposure-time", 0.0);
+    double fnumber = opt_double(argc, argv, "--fnumber", 0.0);
+    double bias_ev = clampd(opt_double(argc, argv, "--push", 0.0), -4.0, 4.0);
+    int iso = opt_int(argc, argv, "--iso", 0);
+    int start = positional_start(argc, argv);
+    int nraw = argc - start;
+    int i, st_code;
+    sl_hidpi_format format;
+    sl_hidpi_meta_t meta;
+    sl_hidpi_dev_t first_dev;
+    int width = 0, height = 0, npix = 0;
+    int srgb;
+    hidpi_state_t state;
+    fx_t *acc = NULL;
+    sl_expo_t *expo_rows = NULL;
+    fx_t *render_fx = NULL;
+    uint16_t *render_u16 = NULL;
+    sl_hidpi_writer_t *writer = NULL;
+    char *tmp = NULL;
+    double lo, hi;
+
+    if (!out || !fmt_name) return fail("develop16 needs --out and --format");
+    if (strcmp(fmt_name, "tiff16") == 0) format = SL_HIDPI_TIFF16;
+    else if (strcmp(fmt_name, "dng") == 0) format = SL_HIDPI_DNG;
+    else return fail("format must be tiff16 or dng (experimental high-precision export)");
+    if (nraw <= 0) return fail("develop16 needs at least one CR2 source");
+    st_code = sl_seq_check(nraw, SL_SEQ_OUT_CAMERA_DEVELOP);
+    if (st_code != SL_SEQ_OK) return fail(sl_seq_error_text(st_code));
+
+    memset(&state, 0, sizeof state);
+    memset(&meta, 0, sizeof meta);
+    memset(&first_dev, 0, sizeof first_dev);
+
+    for (i = 0; i < nraw; i++) {
+        sl_cr2_meta_t m;
+        int w = 0, h = 0;
+        if (output_aliases_source(out, argv[start + i]))
+            return fail("an output would replace one of its own sources");
+        if (!sln_is_cr2_file(argv[start + i])) return fail("develop16 sources must be CR2 files");
+        if (sl_cr2_parse_metadata(argv[start + i], &m) != 0 || cr2_dims(&m, &w, &h) != 0)
+            return fail("cannot read a CR2 source");
+        if (i == 0) {
+            width = w;
+            height = h;
+            npix = w * h;
+            meta.source_bits = m.bits_per_sample > 0 ? m.bits_per_sample : 12;
+            snprintf(meta.model, sizeof meta.model, "%.*s",
+                     (int)sizeof m.model - 1, m.model);
+            if (strncmp(m.model, "Canon", 5) == 0)
+                snprintf(meta.make, sizeof meta.make, "Canon");
+        } else if (w != width || h != height) {
+            return fail("exposures have different dimensions");
+        }
+    }
+
+    meta.captured_at[0] = 0;
+    if (captured) snprintf(meta.captured_at, sizeof meta.captured_at, "%s", captured);
+    if (source_name) snprintf(meta.source_name, sizeof meta.source_name, "%s", source_name);
+    meta.exposure_seconds = exposure_seconds;
+    meta.fnumber = fnumber;
+    meta.iso = iso;
+    meta.exposure_bias_ev = bias_ev;
+    meta.frames = nraw;
+
+    /* The first exposure supplies the as-shot WB/CCM used for the output, the
+     * DNG AsShotNeutral and the metadata record. */
+    srgb = format == SL_HIDPI_TIFF16;
+    {
+        sl_cr2_meta_t m0;
+        if (sl_cr2_parse_metadata(argv[start], &m0) != 0) return fail("cannot read the first CR2");
+        sl_hidpi_dev_init(&first_dev, &m0);
+        meta.black_level = first_dev.black;
+        meta.white_level = first_dev.white;
+        meta.wb_r_q16 = (unsigned)first_dev.wb_r;
+        meta.wb_g_q16 = (unsigned)first_dev.wb_g;
+        meta.wb_b_q16 = (unsigned)first_dev.wb_b;
+    }
+
+    state.width = width;
+    state.height = height;
+    state.linear = (fx_t *)malloc(sizeof(fx_t) * 3u * (size_t)width);
+    state.out_row = (uint16_t *)malloc(sizeof(uint16_t) * 3u * (size_t)width);
+    for (i = 0; i < 3; i++)
+        state.rowbuf[i] = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)width);
+    if (!state.linear || !state.out_row || !state.rowbuf[0] || !state.rowbuf[1] || !state.rowbuf[2])
+        goto oom;
+
+    if (nraw > 1) {
+        acc = (fx_t *)calloc(3u * (size_t)npix, sizeof(fx_t));
+        expo_rows = (sl_expo_t *)calloc((size_t)height, sizeof(sl_expo_t));
+        if (!acc || !expo_rows) goto oom;
+        for (i = 0; i < height; i++) {
+            sl_expo_init(&expo_rows[i], acc + (size_t)i * 3u * (size_t)width, width,
+                         parse_blend(opt(argc, argv, "--blend")));
+            if (expo_rows[i].mode == SL_BLEND_WEIGHTED)
+                sl_expo_set_weight(&expo_rows[i],
+                                   fx_from_double(clampd(opt_double(argc, argv, "--weight", 1.0), 0.0, 1.0)));
+            if (expo_rows[i].mode == SL_BLEND_ADD)
+                sl_expo_set_gain(&expo_rows[i],
+                                 fx_from_double(clampd(opt_double(argc, argv, "--weight", 1.0), 0.0, 1.0)));
+        }
+        state.expo_rows = expo_rows;
+    }
+
+    tmp = bu_part_path(out);
+    if (!tmp) goto oom;
+
+    if (nraw == 1) {
+        writer = sl_hidpi_begin(tmp, width, height, format, &meta);
+        if (!writer) goto open_failed;
+        state.writer = writer;
+        state.out_srgb = srgb;
+        state.progress_lo = 0.06;
+        state.progress_hi = 0.97;
+        progress(0.02, "develop");
+        {
+            sl_cr2_meta_t m;
+            if (sl_cr2_parse_metadata(argv[start], &m) != 0)
+                return fail("cannot read the CR2 metadata");
+            sl_hidpi_dev_init(&state.dev, &m);
+        }
+        if (sl_cr2_decode_raw_stream(argv[start], hidpi_row_cb, &state) != 0) goto decode_failed;
+        if (state.rows_received == 1) {
+            if (hidpi_emit(&state, 0, state.rowbuf[0], state.rowbuf[0], state.rowbuf[0]) != 0)
+                goto decode_failed;
+        }
+        if (state.rows_received != height) goto decode_failed;
+        if (!sl_hidpi_end(writer)) { writer = NULL; goto encode_failed; }
+        writer = NULL;
+    } else {
+        for (i = 0; i < nraw; i++) {
+            sl_cr2_meta_t m;
+            lo = 0.02 + 0.60 * ((double)i / (double)nraw);
+            hi = 0.02 + 0.60 * ((double)(i + 1) / (double)nraw);
+            state.progress_lo = lo;
+            state.progress_hi = hi;
+            if (sl_cr2_parse_metadata(argv[start + i], &m) != 0) goto decode_failed;
+            sl_hidpi_dev_init(&state.dev, &m);
+            if (sl_cr2_decode_raw_stream(argv[start + i], hidpi_row_cb, &state) != 0)
+                goto decode_failed;
+            if (state.rows_received != height) goto decode_failed;
+            progress(hi, "develop");
+        }
+        progress(0.64, "blend");
+        writer = sl_hidpi_begin(tmp, width, height, format, &meta);
+        if (!writer) goto open_failed;
+        state.writer = writer;
+        state.out_srgb = srgb;
+        render_fx = (fx_t *)malloc(sizeof(fx_t) * 3u * (size_t)width);
+        render_u16 = (uint16_t *)malloc(sizeof(uint16_t) * 3u * (size_t)width);
+        if (!render_fx || !render_u16) goto oom;
+        for (i = 0; i < height; i++) {
+            sl_expo_finalize(&expo_rows[i]);
+            memcpy(render_fx, acc + (size_t)i * 3u * (size_t)width,
+                   sizeof(fx_t) * 3u * (size_t)width);
+            sl_hidpi_render_row(&first_dev, render_fx, width, render_u16, srgb);
+            if (sl_hidpi_row(writer, render_u16) != 0) goto encode_failed;
+            if ((i & 31) == 0 || i + 1 == height)
+                progress(0.64 + 0.33 * ((double)(i + 1) / (double)height), "encode");
+        }
+        if (!sl_hidpi_end(writer)) { writer = NULL; goto encode_failed; }
+        writer = NULL;
+    }
+
+    if (!bu_commit_file(tmp, out)) goto encode_failed;
+    free(tmp);
+    tmp = NULL;
+    progress(1.0, "done");
+
+    printf("OK {\"path\":");
+    json_string(out);
+    printf(",\"width\":%d,\"height\":%d,\"format\":", width, height);
+    json_string(fmt_name);
+    printf(",\"bits\":16,\"encoding\":\"%s\",\"color_space\":\"%s\","
+           "\"frames\":%d,\"source_bits\":%d,\"linear_steps\":%d,"
+           "\"white_balance\":{\"r\":%.6f,\"g\":%.6f,\"b\":%.6f,\"applied\":%d},"
+           "\"exposure\":{\"seconds\":%.9f,\"fnumber\":%.6f,\"iso\":%d,\"bias_ev\":%.6f},"
+           "\"memory\":{\"linear_frame\":%llu,\"row_buffers\":%llu,\"peak_rss\":%llu}}",
+           srgb ? "srgb" : "linear",
+           srgb ? "sRGB IEC61966-2.1" : "linear camera RGB (sRGB primaries, D65)",
+           nraw, meta.source_bits, 16,
+           (double)meta.wb_r_q16 / 65536.0, (double)meta.wb_g_q16 / 65536.0,
+           (double)meta.wb_b_q16 / 65536.0, srgb ? 1 : 0,
+           exposure_seconds, fnumber, iso, bias_ev,
+           (unsigned long long)(acc ? 3u * (size_t)npix * sizeof(fx_t) : 0u),
+           (unsigned long long)((3u * (size_t)width * sizeof(uint16_t) * 3u) +
+                                (3u * (size_t)width * sizeof(fx_t)) +
+                                (3u * (size_t)width * sizeof(uint16_t))),
+           (unsigned long long)bridge_peak_rss());
+    printf("\n");
+    free(acc); free(expo_rows); free(render_fx); free(render_u16);
+    for (i = 0; i < 3; i++) free(state.rowbuf[i]);
+    free(state.linear); free(state.out_row);
+    return 0;
+
+decode_failed:
+    if (writer) sl_hidpi_abort(writer);
+    remove(tmp);
+    free(tmp);
+    free(acc); free(expo_rows); free(render_fx); free(render_u16);
+    for (i = 0; i < 3; i++) free(state.rowbuf[i]);
+    free(state.linear); free(state.out_row);
+    return fail("16-bit RAW development failed");
+encode_failed:
+    if (writer) sl_hidpi_abort(writer);
+    if (tmp) { remove(tmp); free(tmp); }
+    free(acc); free(expo_rows); free(render_fx); free(render_u16);
+    for (i = 0; i < 3; i++) free(state.rowbuf[i]);
+    free(state.linear); free(state.out_row);
+    return fail("16-bit output encode failed");
+open_failed:
+    if (writer) sl_hidpi_abort(writer);
+    if (tmp) { remove(tmp); free(tmp); }
+    free(acc); free(expo_rows); free(render_fx); free(render_u16);
+    for (i = 0; i < 3; i++) free(state.rowbuf[i]);
+    free(state.linear); free(state.out_row);
+    return fail("cannot open 16-bit output");
+oom:
+    if (writer) sl_hidpi_abort(writer);
+    if (tmp) { remove(tmp); free(tmp); }
+    free(acc); free(expo_rows); free(render_fx); free(render_u16);
+    for (i = 0; i < 3; i++) free(state.rowbuf[i]);
+    free(state.linear); free(state.out_row);
+    return fail("out of memory for 16-bit development");
+}
+
 /* ---------- develop ---------- */
 static int cmd_develop(int argc, char **argv) {
     const char *out = opt(argc, argv, "--out");
@@ -900,7 +1216,7 @@ static int cmd_develop(int argc, char **argv) {
 int main(int argc, char **argv) {
     sl_color_init();
     if (argc < 2) return fail("usage: darkroom_bridge <probe|profile|thumb|policy|sln-info|sln-export|"
-                              "sln-recover|cache|preview|develop> ...");
+                              "sln-recover|cache|preview|develop|develop16> ...");
     if (strcmp(argv[1], "probe") == 0) return cmd_probe(argc, argv);
     if (strcmp(argv[1], "profile") == 0) return cmd_profile(argc, argv);
     if (strcmp(argv[1], "thumb") == 0) return cmd_thumb(argc, argv);
@@ -911,5 +1227,6 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "cache") == 0) return cmd_cache(argc, argv);
     if (strcmp(argv[1], "preview") == 0) return cmd_preview(argc, argv);
     if (strcmp(argv[1], "develop") == 0) return cmd_develop(argc, argv);
+    if (strcmp(argv[1], "develop16") == 0) return cmd_develop16(argc, argv);
     return fail("unknown command");
 }

@@ -3704,3 +3704,42 @@ time is a host measurement, so no camera throughput claim is implied.
 | 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
 
 Not an M0-M4 milestone: no loader, firmware, flash or hardware step. Residuals: R-64, R-65.
+
+## Experimental 16-bit TIFF and linear DNG export (2026-12-02, `photo/hidpi-export-16bit`): `[SRC]` `[HOST]`, offline
+
+`desktop/native/hidpi_dev.c` and `desktop/native/hidpi_writer.c` are a desktop output path, outside
+the frozen photography surface. They reconstruct Q16 linear samples directly from the engine's
+streaming CR2 decoder (bilinear RGGB, black/white levels, as-shot WB, identity CCM) and write either
+a 16-bit sRGB TIFF with an embedded ICC profile or a 16-bit linear DNG with DNG colour, white-balance
+and EXIF metadata. No `engine/src` file was edited; `check_freeze()` reports **37/37 frozen
+photography files match their recorded hashes**. Design and limitations:
+`docs/HIGH_PRECISION_EXPORT.md`.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Genuine 16-bit data, not an 8-bit expansion | Interior samples divisible by 257: **0.427%** (uniform 0.389%; an 8-bit expansion would be 100%); 5,640 distinct TIFF values and 2,186 distinct DNG values on the 8.49 MP fixture | `test_hidpi.py` (`test_numerical_accuracy_against_engine_8bit`) |
+| The 16-bit reconstruction matches the frozen engine's developer | Single exposure, 16-bit sRGB TIFF rounded to 8 bits vs the engine's 8-bit TIFF: max **1** level, mean **0.0675**, **93.25%** exact; the residual is the engine's 12-bit sRGB table index | same |
+| The linear DNG and the 16-bit TIFF carry the same data through their metadata | Apply the DNG's `AsShotNeutral` to its linear samples, then sRGB-encode: max **2.965/65535**, mean **0.407**, p99 **1.457**, 0.33% of 25,459,311 unclipped samples differ by more than 2 | `test_dng_and_tiff_agree_through_the_metadata` |
+| Colour-space, white-balance and exposure metadata are present and readable | Embedded ICC parses and builds an sRGB transform (Pillow `ImageCms`); XMP `700`; DNG `ColorMatrix1`, `CalibrationIlluminant1` D65, `AsShotNeutral`, `BaselineExposure`, `WhiteLevel` 65535; EXIF `1/125`, f/8, ISO 200 and capture time in both files (exifread); dcraw 9.28 parses the DNG as Canon EOS 30D, 3596x2360, 3 colours | `test_tiff16_and_dng_structure_and_metadata`, `test_dng_is_parsed_by_dcraw` |
+| Single-exposure export is bounded-memory and streaming | 0.42 s, **2,956 KiB** peak RSS (`/usr/bin/time`) for 3,596x2,360x16-bit; `linear_frame` 0; 129,456 B of row buffers | `test_memory_report_and_streaming` |
+| Multi-exposure blend is bounded by one linear frame | 2 exposures: 0.85 s, **102,276 KiB** peak; `linear_frame` **101,838,720 B** = 3 x 3596 x 2360 x 4 | same |
+| Outputs are deterministic and sources are read-only | Two independent exports are byte-identical for both formats; the CR2 SHA-256 is unchanged | `test_deterministic_and_source_read_only` |
+| Unsafe/unsupported requests are refused | `jpeg` format, output aliasing the source, non-CR2 input and 9 CR2 exposures all raise; no output or `.part` file remains | `test_refuses_unsafe_or_unsupported_requests` |
+| Host arithmetic and writer layout are correct, with negative controls | `test_hidpi`: hand-computed constant RAW value, >256 distinct levels, WB/sRGB order, TIFF/DNG header/strip layout, and the "too many rows", "short file", "zero width" and `NULL` controls | `desktop/native/test_hidpi.c` |
+| Existing desktop behaviour is not regressed | Full desktop suite: **39 tests, 0 failures** (including the frozen-file hash test and the registered export paths) under WSL Ubuntu 24.04 | `desktop/tests/` |
+| Reproducible build | `darkroom_bridge` SHA-256 `bcaffb0fa92392acf6a7acc3d248df07fb549037114baa2d81cad1d05cf860d7` from two clean gcc 13.3.0 builds with `SL_DARKROOM_BUILD=/tmp/slbuild`; byte-identical | build log |
+
+### Self-review: experimental 16-bit export
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No camera hardware, register or timing claim; host export only. |
+| 2 | Firmware identities/addresses | **Not applicable.** None used. |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed; the DNG's colour matrix is explicitly the engine's identity-CCM sRGB assumption, not a 30D calibration. |
+| 4 | Processing performance | **Pass, scoped.** Host wall time and peak RSS measured on the recorded machine and toolchain; not extrapolated to DIGIC II. |
+| 5 | Install/flash reversibility | **Not applicable.** Writes only the requested desktop output under `<out>.part` + rename; original CR2 files are opened read-only; no flash, bootflag or card state. |
+| 6 | Real behaviour and negative controls | **Pass.** Real CR2 fixture, real 16-bit files, independent readers (`tifffile`, `exifread`, Pillow `ImageCms`, `dcraw`) and the frozen engine's own 8-bit output as a reference; negative controls include the 8-bit-expansion signature, too-many-rows, short-file and zero-width writer cases, and all unsafe-request refusals. |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The experimental 16-bit TIFF / linear DNG export is implemented and host-verified.
+It does not advance any camera, release or photographic claim. Residuals: R-67, R-68.

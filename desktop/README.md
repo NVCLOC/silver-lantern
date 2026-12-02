@@ -30,6 +30,11 @@ evidence of on-camera behaviour.
 - **Output preview and export**: full-resolution development writes JPEG (baseline
   engine encoder) or uncompressed 8-bit RGB TIFF (a new desktop output container),
   then shows a preview of the final developed pixels.
+- **Experimental high-precision export**: 16-bit TIFF and 16-bit linear DNG,
+  reconstructed directly from the RAW rows in Q16 linear light (never from the
+  8-bit engine output), with an embedded sRGB ICC profile or DNG colour /
+  white-balance metadata and EXIF exposure records. See
+  `docs/HIGH_PRECISION_EXPORT.md`.
 - **SLN import, export and recovery**: keep 2-64 original CR2 payloads byte for
   byte in one checksummed container. An interrupted container with at least two
   intact entries can be recovered into a new file.
@@ -78,9 +83,11 @@ does.
    noise reduction or **superres** for registered SLN reconstruction. The
    recipe preview uses the unaligned blend. The final preview shows the
    developed output.
-4. Export JPEG or TIFF, or save the selected CR2 sequence as an SLN. When
-   registered export is interrupted, retry with the same inputs, reference and
-   fusion settings to reuse verified output bands.
+4. Export JPEG, 8-bit TIFF, 16-bit TIFF or linear DNG, or save the selected CR2
+   sequence as an SLN. The two 16-bit formats use the experimental linear path
+   (no film render and no registered fusion). When registered export is
+   interrupted, retry with the same inputs, reference and fusion settings to
+   reuse verified output bands.
 
 ## Non-destructive data
 
@@ -113,6 +120,9 @@ desktop/
     bridge.c           CLI: import, recovery, output policy, previews and export
     sequence.c/h       registration, storage-backed fusion and resumable export
     tiff_writer.c/h    8-bit uncompressed RGB TIFF output
+    hidpi_dev.c/h      16-bit Q16 linear RAW reconstruction (experimental)
+    hidpi_writer.c/h   16-bit sRGB TIFF / linear DNG writer (experimental)
+    test_hidpi.c       host tests for the 16-bit path
     msvc_compat.h      MSVC-only include shim for the unmodified engine
   vendor/tkinterdnd2/  TkDND runtime (TkDND permissive / wrapper MIT), win-x64/arm64 and linux-x64/arm64
   tests/               unit + real-engine integration tests
@@ -133,8 +143,11 @@ session, EXIF display and subprocesses.
   assumed blur model. Genuine handheld burst quality remains unverified.
 - The configured RAM budget applies to registered development. The ordinary
   blend follows the existing full-frame compositor.
-- The TIFF writer emits uncompressed 8-bit RGB (no 16-bit, compression or metadata
-  beyond the standard required tags).
+- The ordinary TIFF writer emits uncompressed 8-bit RGB. The experimental
+  16-bit TIFF / linear DNG path is separate: it bypasses the film render and
+  registered fusion, uses the engine's identity CCM (so the DNG declares sRGB
+  primaries rather than a measured camera matrix), and does not compress.
+  Details and measurements: `docs/HIGH_PRECISION_EXPORT.md`.
 - Multi-slice CR2 files are rejected by the engine (R-61 in the engine notes).
 - No AI-generated graphical assets are used. The UI is programmatic widgets; all
   photographic pixels are the user's own files processed by the engine.
@@ -152,8 +165,11 @@ SL_TEST_CR2=/path/to/IMG_0001.CR2 python -m unittest discover -s desktop/tests -
 ```
 
 The desktop suite covers the output policy, genuine SLN and CR2 flows,
-registered export and retry, and the frozen-file hashes. For the WSL numerical
-suite, run `SL_TEST_CR2=/path/to/IMG_0001.CR2 make -C desktop/native test`.
+registered export and retry, and the frozen-file hashes. The high-precision
+tests additionally use `tifffile`/`numpy`, `exifread`, Pillow `ImageCms` and
+`dcraw` as independent readers and skip each check when its reader is absent.
+For the WSL numerical suite, run
+`SL_TEST_CR2=/path/to/IMG_0001.CR2 make -C desktop/native test`.
 
 ## Frozen alpha
 
