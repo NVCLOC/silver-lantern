@@ -159,12 +159,32 @@ def _parse_datetime(text: str) -> datetime | None:
     return None
 
 
-def read_exif(path: str | Path) -> ExifInfo:
-    """Return best-effort EXIF metadata. Never raises for unreadable files."""
+class _Window:
+    """Read-only view of ``size`` bytes at ``base`` of an open file, so a CR2
+    embedded in an SLN container is parsed in place with its own offsets."""
+
+    def __init__(self, f, base: int, size: int | None):
+        self.f, self.base, self.size, self.pos = f, base, size, 0
+
+    def seek(self, offset: int) -> None:
+        self.pos = offset
+
+    def read(self, n: int) -> bytes:
+        if self.size is not None:
+            n = max(0, min(n, self.size - self.pos))
+        self.f.seek(self.base + self.pos)
+        return self.f.read(n)
+
+
+def read_exif(path: str | Path, base: int = 0, size: int | None = None) -> ExifInfo:
+    """Return best-effort EXIF metadata. Never raises for unreadable files.
+
+    ``base``/``size`` select an embedded CR2 (an SLN container entry)."""
     info = ExifInfo()
     p = Path(path)
     try:
-        with p.open("rb") as f:
+        with p.open("rb") as raw:
+            f = _Window(raw, base, size)
             header = _read_at(f, 0, 8)
             if header[:2] == b"II":
                 endian = "<"

@@ -256,6 +256,40 @@ static void test_translation(void) {
     img_free(&ref);
 }
 
+/* An exact integer match has no sub-pixel residual: identical frames and
+ * integer shifts must register exactly (no bias from the SAD parabola). */
+static void test_exact_match(void) {
+    static const int shifts[][2] = { { 0, 0 }, { 5, -3 }, { -12, 7 } };
+    uint32_t seeds[] = { 12345u, 777u };
+    sl_reg_params p;
+    size_t si, i;
+    printf("exact integer match\n");
+    sl_reg_params_default(&p);
+    for (si = 0; si < sizeof(seeds) / sizeof(seeds[0]); si++) {
+        img_t ref = make_scene(640, 480, seeds[si]);
+        for (i = 0; i < sizeof(shifts) / sizeof(shifts[0]); i++) {
+            img_t src = shift_int(&ref, shifts[i][0], shifts[i][1]);
+            sl_reg_result r;
+            size_t arena = 0;
+            double ms = 0;
+            int rc = run_reg(&ref, &src, &p, &r, NULL, 0, &arena, &ms);
+            CHECK(rc == 0, "estimate returns 0");
+            report("exact", &r, trans_err(&r, shifts[i][0], shifts[i][1]), ms, arena);
+            if (shifts[i][0] == 0 && shifts[i][1] == 0) {
+                CHECK(r.dx_milli == 0 && r.dy_milli == 0 && r.rot_microrad == 0,
+                      "identical frames register exactly");
+            } else {
+                /* Tiles touching the edge-clamped border are not exact matches. */
+                CHECK(trans_err(&r, shifts[i][0], shifts[i][1]) <= 0.005,
+                      "integer shift within 0.005 px");
+                CHECK(fabs(rot_err_deg(&r, 0.0)) <= 0.005, "integer shift rotation within 0.005 deg");
+            }
+            img_free(&src);
+        }
+        img_free(&ref);
+    }
+}
+
 static void test_rotation(void) {
     static const double cases[][3] = {
         { 1.0, 6.0, -4.0 }, { -1.5, -9.0, 7.0 }, { 2.0, 12.0, -6.0 }
@@ -675,6 +709,7 @@ int main(int argc, char **argv) {
     }
     printf("== Silver Lantern experimental subpixel registration [HOST] ==\n");
     test_translation();
+    test_exact_match();
     test_rotation();
     test_exposure();
     test_noise();

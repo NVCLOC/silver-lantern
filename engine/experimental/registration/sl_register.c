@@ -218,6 +218,9 @@ static int32_t parabola(int64_t sm, int64_t s0, int64_t sp) {
     int64_t den = sm - 2 * s0 + sp;
     int64_t num = sm - sp;
     int64_t f;
+    /* An exact integer match has no sub-pixel residual; the one-sided SAD
+     * windows would otherwise bias the vertex by up to ~0.03 px. */
+    if (s0 == 0) return 0;
     if (den <= 0) return 0;
     f = (num * FX_ONE) / (2 * den);
     if (f > FX_HALF) f = FX_HALF;

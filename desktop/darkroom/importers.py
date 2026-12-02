@@ -1,8 +1,9 @@
-"""Importer interface and the implemented CR2 importer.
+"""Importer interface: CR2 exposures and Silver Lantern SLN containers.
 
-The upcoming SLN container gets a first-class importer contract here. It is
-registered as unavailable: callers can discover it, describe it and refuse it
-cleanly, but no code path pretends to read a container that does not exist yet.
+An SLN container (engine/experimental/sln) holds 2..64 byte-exact CR2
+exposures with per-entry SHA-256. It is read in place: the container is never
+written, and an entry is only extracted (checksum-verified, to a temporary
+file) when the engine develops it.
 """
 
 from __future__ import annotations
@@ -24,6 +25,21 @@ class ImportedExposure:
     engine: dict = field(default_factory=dict)
     size: int = 0
     mtime_ns: int = 0
+    entry: int | None = None        # SLN entry number; None for a CR2 file
+    name: str = ""                  # original file name of an SLN entry
+    sha256: str = ""                # SLN entry payload checksum
+
+
+class IncompleteContainerError(ValueError):
+    """The container was not committed (torn write); it can be recovered."""
+
+    def __init__(self, path: Path, recoverable: int):
+        super().__init__(
+            f"{path.name} is incomplete (interrupted write); {recoverable} exposure(s) can be recovered "
+            "into a new container"
+        )
+        self.path = path
+        self.recoverable = recoverable
 
 
 class Importer(Protocol):
@@ -38,7 +54,7 @@ class Importer(Protocol):
     def iter_exposures(self, path: Path) -> Iterable[ImportedExposure]:
         """Yield every exposure in a source file or container.
 
-        A single CR2 yields one exposure. A future SLN container may yield many;
+        A single CR2 yields one exposure. An SLN container yields several;
         callers must treat each yielded exposure as read-only.
         """
         ...
@@ -77,26 +93,49 @@ class Cr2Importer:
 
 
 class SlnImporter:
-    """Reserved interface for the upcoming SLN container.
+    """Silver Lantern SLN container: every entry becomes one exposure.
 
-    A future implementation must supply random-access reads of embedded
-    exposures without copying or rewriting the source container. Until that
-    format is specified, this class stays unavailable and every operation
-    fails loudly.
-    """
+    The engine verifies the container (structure and every checksum) before
+    anything is listed. EXIF is parsed in place from each embedded CR2."""
 
     id = "sln"
-    label = "Silver Lantern SLN container (reserved)"
+    label = "Silver Lantern SLN container"
     extensions = (".sln",)
-    availability = Availability.no(
-        "SLN container importer is reserved; the container format is not implemented in this build."
-    )
+    availability = Availability.yes()
+
+    def __init__(self, bridge: engine_mod.Bridge):
+        self.bridge = bridge
 
     def probe(self, path: Path) -> ImportedExposure:
-        raise UnavailableError(self.availability.reason)
+        for imported in self.iter_exposures(path):
+            return imported
+        raise ValueError(f"{path.name} holds no exposures")
 
     def iter_exposures(self, path: Path) -> Iterable[ImportedExposure]:
-        raise UnavailableError(self.availability.reason)
+        path = path.resolve()
+        if not path.is_file():
+            raise FileNotFoundError(str(path))
+        info = self.bridge.sln_info(path)
+        status = info.get("status")
+        if status == "incomplete":
+            raise IncompleteContainerError(path, int(info.get("recoverable", 0)))
+        if status != "complete":
+            raise ValueError(f"{path.name} is not a valid SLN container ({status})")
+        stat = path.stat()
+        out = []
+        for e in info.get("entries", []):
+            out.append(ImportedExposure(
+                path=path,
+                importer_id=self.id,
+                exif=read_exif(path, base=int(e["offset"]), size=int(e["size"])),
+                engine={"model": e.get("model", ""), "container": str(path)},
+                size=int(e["size"]),
+                mtime_ns=stat.st_mtime_ns,
+                entry=int(e["index"]),
+                name=str(e.get("name") or f"exposure-{int(e['index']) + 1}.CR2"),
+                sha256=str(e.get("sha256", "")),
+            ))
+        return out
 
 
 class ImporterRegistry:
@@ -142,7 +181,7 @@ class ImporterRegistry:
 
 
 def default_registry(bridge: engine_mod.Bridge) -> ImporterRegistry:
-    return ImporterRegistry([Cr2Importer(bridge), SlnImporter()])
+    return ImporterRegistry([Cr2Importer(bridge), SlnImporter(bridge)])
 
 
 def expand_input_paths(paths: Iterable[str | Path], extensions: Iterable[str]) -> list[Path]:

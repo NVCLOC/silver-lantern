@@ -2,7 +2,63 @@
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
-## Desktop darkroom `[SRC]` `[HOST]` (2026-12-02)
+## Digital Darkroom integration `[SRC]` `[HOST]`
+
+Branch `integration/photo-darkroom-07`, base `431e33a`. The six topic merges
+end at `3d4a1a8`. The integration composes the experimental host modules and
+the frozen engine through the native bridge.
+
+| Claim | Result |
+|---|---|
+| CR2 and SLN workflow | Verified real EOS 30D JPEG and TIFF development, byte-exact SLN entries with embedded EXIF, late-entry caching, and a nine-exposure SLN round trip. The bridge refused nine loose CR2s for Camera development and recovered nine intact entries from a torn trailer into a new file. A Windows Tk run imported and cached a two-entry SLN, then exported a registered 3596x2360 TIFF with the film recipe and final preview. |
+| Registration | Four known warps on each of two developed CR2 scenes yielded worst-corner source-map errors of 0.13-1.70 px. Dropping the plane scale made the large-shift controls worse by over 2 px. With added noise, the largest centre error across translation-only cases was 0.265 px against a 0.35 px gate on input coordinates. |
+| Denoise | Four warped noisy copies per scene, including one rotated copy, yielded 33.90 and 33.30 dB, gains of 5.72 and 4.34 dB over a single noisy frame. The corresponding unaligned means scored 28.55 and 21.03 dB. |
+| Super-resolution | Native reconstruction scored 38.49 and 35.15 dB against the developed reference, exceeding the 34 dB fidelity floor. Displacing the comparison by one pixel gave 28.25 and 23.41 dB. The lightly noisy single frames scored 38.59 and 39.31 dB. The standalone known-reference suite measured 17.621 dB SR against 16.049 dB bicubic, with detail-band PSNR of 17.031 versus 16.026 dB. |
+| Retry and cancellation | An output-open failure kept 37 verified bands. Retry reused all 37 without re-rendering. A separate worker was killed after fusion began, and a competing worker was refused while the lock was held. The next run reused a verified subset, rendered the remainder, and produced a byte-identical TIFF. |
+| Memory and output | Two genuine CR2 entries produced a 5394x3540 TIFF at 1.5x. The 96 MiB denoise ran at 64.9 MiB peak RSS on Windows and 61.7 MiB on WSL. The 128 MiB SR ran at 62.1 MiB on Windows and 61.7 MiB on WSL. A 16 MiB registered export returned a budget error without an output. |
+| Frozen alpha | All 37 photography hashes matched. The ARM alpha host and emulated runs each passed 83 checks. The build reproduced ELF SHA-256 `dc128f4f993e4832505c22571a16f9067739fa9f2f22a1025b2d6098459350e9` with arm-none-eabi-gcc 13.2.1 and GNU ld 2.42. |
+
+The bridge workflow repeats a genuine CR2 to make decode and export coverage
+deterministic. The numerical suite uses two independent EOS 30D photographs
+with controlled warps and noise. Match quality on an independently captured
+burst remains open, along with calibrated optical detail and device budgets
+(R-62, R-63, R-65, R-66).
+
+### Reproduction
+
+- Desktop on Windows (Python 3.12.10, MSVC 14.44.35207) and Ubuntu WSL
+  (Python 3.12.3, gcc 13.3.0): set `SL_TEST_CR2` and `SL_TEST_CR2_2` to
+  `IMG_8676.CR2` and `IMG_9013.CR2`. Run
+  `python -m unittest discover -s desktop/tests -v`. Each platform passed
+  all 30 tests.
+- WSL sequence adapters: run `make -C desktop/native test` with
+  `SL_TEST_CR2` set to `IMG_8676.CR2`, then to `IMG_9963.CR2`.
+  Both runs passed 36 checks.
+- WSL standalone modules: run `make test` in each of
+  `engine/experimental/{sln,registration,multiframe,superresolution,scratch,sequence}`.
+  Use `SL_TEST_CR2_DIR` for the four SLN fixtures and
+  `SL_TEST_CR2_PAIR=IMG_8676.CR2,IMG_9013.CR2` with full paths for the
+  unrelated-scene registration rejection. Results in that order were 389,
+  108, 85, 61, 427 and 431 passed. `make -C engine/experimental/scratch controls`
+  rejected all three deliberate mutations.
+- Run `python3 desktop/build_bridge.py --force` twice with separate
+  `SL_DARKROOM_BUILD` directories. WSL returned byte-identical executables
+  with SHA-256 `81331c7f42b761dbe1524362d985d961bbc208d042d1c1acca968d00dfd332e1`.
+  The observed Windows executable hash was
+  `835d3a9c5f877a4df374b27921f68ddf5102b21410d233dd166db8cc27cf910a`.
+  The alpha check used `python3 tools/arm_alpha_build.py --no-release-copy`.
+
+### Self-review
+
+| Checklist | Result |
+|---|---|
+| 1-3. Hardware, firmware identities, related models | Host-only change. Camera references are limited to the fixture metadata and the existing alpha test. |
+| 4. Performance and resources | Measured process RSS and numerical fidelity are limited to the exercised jobs. |
+| 5. Persistent camera state | Offline verification only. |
+| 6. Real behavior and negative controls | Real bridge, CR2, SLN and TIFF files plus controlled registration, memory, container, output and journal failure cases. |
+| 7. Evidence tags | `[SRC]` and `[HOST]` for the darkroom integration. |
+
+## Desktop darkroom precursor `[SRC]` `[HOST]` (2026-12-02)
 
 | Claim | How verified | Artifact |
 |---|---|---|

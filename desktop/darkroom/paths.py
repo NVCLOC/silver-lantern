@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import sys
+import time
 from pathlib import Path
 
 APP_NAME = "SilverLanternDarkroom"
@@ -68,9 +70,38 @@ def sessions_dir() -> Path:
     return data_dir() / "sessions"
 
 
+def jobs_dir() -> Path:
+    """Parent of resumable sequence-development job directories."""
+    return data_dir() / "jobs"
+
+
 def ensure_dirs() -> None:
-    for d in (build_dir(), data_dir(), cache_dir(), sessions_dir()):
+    for d in (build_dir(), data_dir(), cache_dir(), sessions_dir(), jobs_dir()):
         d.mkdir(parents=True, exist_ok=True)
+
+
+def prune_jobs(max_age_days: float = 7.0) -> int:
+    """Remove job directories and stray temporaries older than ``max_age_days``.
+
+    A failed or cancelled job keeps its journal so it can resume; one that has
+    not been resumed within the window is discarded."""
+    root = jobs_dir()
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - max_age_days * 86400.0
+    removed = 0
+    for child in root.iterdir():
+        try:
+            if child.stat().st_mtime >= cutoff:
+                continue
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def safe_stem(text: str, limit: int = 48) -> str:
@@ -78,17 +109,19 @@ def safe_stem(text: str, limit: int = 48) -> str:
     return (stem or "darkroom")[:limit]
 
 
-def cache_key(path: Path) -> str:
-    """Stable cache name from an absolute path and its current identity."""
+def cache_key(path: Path, entry: int | None = None) -> str:
+    """Stable cache name from an absolute path (and SLN entry) and its current identity."""
     try:
         stat = path.stat()
         ident = f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
     except OSError:
         ident = str(path.resolve())
+    if entry is not None:
+        ident += f"#{entry}"
     return hashlib.sha256(ident.encode("utf-8", "surrogatepass")).hexdigest()[:24]
 
 
-def ppm_paths_for(path: Path) -> tuple[Path, Path, Path]:
-    key = cache_key(path)
+def ppm_paths_for(path: Path, entry: int | None = None) -> tuple[Path, Path, Path]:
+    key = cache_key(path, entry)
     c = cache_dir()
     return c / f"{key}.cache.ppm", c / f"{key}.thumb.ppm", c / f"{key}.preview.ppm"

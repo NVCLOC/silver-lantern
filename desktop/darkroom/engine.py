@@ -38,10 +38,33 @@ ENGINE_SOURCES = [
     "src/jpeg.c",
     "src/cr2_decode.c",
     "src/raw_dev.c",
+    "src/tile.c",
+    # Experimental host modules (outside the frozen camera alpha).
+    "experimental/sln/sln_format.c",
+    "experimental/sln/sha256.c",
+    "experimental/registration/sl_register.c",
+    "experimental/multiframe/sl_multiframe.c",
+    "experimental/superresolution/sr.c",
+    "experimental/scratch/sl_scratch.c",
+    "experimental/scratch/sl_journal.c",
+    "experimental/scratch/sl_store_file.c",
+    "experimental/sequence/sl_seq_policy.c",
+]
+
+ENGINE_INCLUDES = [
+    "src",
+    "experimental/sln",
+    "experimental/registration",
+    "experimental/multiframe",
+    "experimental/superresolution",
+    "experimental/scratch",
+    "experimental/sequence",
 ]
 
 NATIVE_SOURCES = [
     "desktop/native/bridge.c",
+    "desktop/native/bridge_util.c",
+    "desktop/native/sequence.c",
     "desktop/native/tiff_writer.c",
 ]
 
@@ -49,6 +72,10 @@ NATIVE_SOURCES = [
 def _source_paths() -> list[Path]:
     root = paths.repo_root()
     return [root / s for s in NATIVE_SOURCES] + [paths.engine_dir() / s for s in ENGINE_SOURCES]
+
+
+def _header_paths() -> list[Path]:
+    return sorted(p for d in _include_dirs() for p in d.glob("*.h"))
 
 
 def _vswhere() -> Path | None:
@@ -91,8 +118,12 @@ def _msvc_environment() -> tuple[Path | None, Path | None] | None:
     return (None, Path(cl)) if cl else None
 
 
-def _include_dir() -> Path:
-    return paths.engine_dir() / "src"
+def _include_dirs() -> list[Path]:
+    return [paths.engine_dir() / d for d in ENGINE_INCLUDES] + [paths.desktop_dir() / "native"]
+
+
+def _gcc_includes() -> list[str]:
+    return [arg for d in _include_dirs() for arg in ("-I", str(d))]
 
 
 def _build_command(exe: Path, log: list[str]) -> list[str] | None:
@@ -103,7 +134,7 @@ def _build_command(exe: Path, log: list[str]) -> list[str] | None:
         if gcc:
             return [
                 gcc, "-O2", "-std=c99", "-Wall", "-Wextra", "-Wno-unused-parameter",
-                "-I", str(_include_dir()),
+                *_gcc_includes(),
                 "-o", str(exe), *sources, "-lm",
             ]
         env = _msvc_environment()
@@ -114,7 +145,8 @@ def _build_command(exe: Path, log: list[str]) -> list[str] | None:
         compat = root / "desktop" / "native" / "msvc_compat.h"
         cl_cmd = (
             f'cl /nologo /O2 /std:c11 /W3 /D_CRT_SECURE_NO_WARNINGS '
-            f'/I "{_include_dir()}" /FI "{compat}" '
+            + " ".join(f'/I "{d}"' for d in _include_dirs())
+            + f' /FI "{compat}" '
             f'/Fe:"{exe}" '
             + " ".join(f'"{s}"' for s in sources)
             + ' /link /SUBSYSTEM:CONSOLE'
@@ -122,7 +154,7 @@ def _build_command(exe: Path, log: list[str]) -> list[str] | None:
         if vcvars is None:
             return [
                 str(cl_exe or "cl"), "/nologo", "/O2", "/std:c11", "/W3",
-                "/D_CRT_SECURE_NO_WARNINGS", "/I", str(_include_dir()),
+                "/D_CRT_SECURE_NO_WARNINGS", *[a for d in _include_dirs() for a in ("/I", str(d))],
                 "/FI", str(compat), f"/Fe:{exe}", *sources,
                 "/link", "/SUBSYSTEM:CONSOLE",
             ]
@@ -142,7 +174,7 @@ def _build_command(exe: Path, log: list[str]) -> list[str] | None:
         return None
     return [
         cc, "-O2", "-std=c99", "-Wall", "-Wextra", "-Wno-unused-parameter",
-        "-I", str(_include_dir()),
+        *_gcc_includes(),
         "-o", str(exe), *sources, "-lm",
     ]
 
@@ -160,7 +192,8 @@ class Bridge:
         if not self.exe.exists():
             return True
         built = self.exe.stat().st_mtime
-        return any(p.exists() and p.stat().st_mtime > built for p in _source_paths())
+        return any(p.exists() and p.stat().st_mtime > built
+                   for p in _source_paths() + _header_paths())
 
     def ensure_built(self, force: bool = False) -> Path:
         with self._build_lock:
@@ -261,11 +294,26 @@ class Bridge:
     def thumb(self, source: str | Path, out: str | Path, max_w: int, max_h: int) -> dict:
         return self.collect(["thumb", str(source), str(out), str(max_w), str(max_h)])
 
-    def cache_args(self, source: str | Path, out: str | Path, max_w: int, max_h: int) -> list[str]:
-        return [
-            "cache", "--out", str(out), "--max-w", str(max_w), "--max-h", str(max_h),
-            "--", str(source),
-        ]
+    def policy(self, n: int) -> dict:
+        return self.collect(["policy", str(int(n))])
+
+    def sln_info(self, path: str | Path) -> dict:
+        return self.collect(["sln-info", str(path)])
+
+    def sln_export_args(self, raws: Iterable[str | Path], out: str | Path) -> list[str]:
+        return ["sln-export", "--out", str(out), "--", *[str(p) for p in raws]]
+
+    def sln_recover_args(self, source: str | Path, out: str | Path) -> list[str]:
+        return ["sln-recover", str(source), str(out)]
+
+    def cache_args(
+        self, source: str | Path, out: str | Path, max_w: int, max_h: int,
+        entry: int | None = None,
+    ) -> list[str]:
+        args = ["cache", "--out", str(out), "--max-w", str(max_w), "--max-h", str(max_h)]
+        if entry is not None:
+            return args + ["--sln", str(source), "--entry", str(int(entry)), "--"]
+        return args + ["--", str(source)]
 
     def preview_args(
         self,
@@ -290,7 +338,7 @@ class Bridge:
 
     def develop_args(
         self,
-        raws: Iterable[str | Path],
+        raws: Iterable[str | Path | int],
         out: str | Path,
         fmt: str,
         quality: int,
@@ -302,7 +350,15 @@ class Bridge:
         preview_w: int = 1200,
         preview_h: int = 900,
         overrides: dict[str, float] | None = None,
+        *,
+        fusion: str = "blend",
+        sln: str | Path | None = None,
+        sr_scale: str = "native",
+        reference: int = 0,
+        ram_budget_mb: int = 512,
+        work_root: str | Path | None = None,
     ) -> list[str]:
+        """``raws`` are CR2 paths, or entry numbers of the ``sln`` container."""
         args = [
             "develop", "--out", str(out), "--format", fmt, "--quality", str(quality),
             "--profile", "-" if profile is None else str(profile),
@@ -310,6 +366,15 @@ class Bridge:
             "--preview", "none" if preview_out is None else str(preview_out),
             "--preview-max-w", str(preview_w), "--preview-max-h", str(preview_h),
         ]
+        if fusion != "blend":
+            args += ["--fusion", fusion, "--sr-scale", sr_scale, "--reference", str(int(reference)),
+                     "--ram-budget-mb", str(int(ram_budget_mb))]
+        if fusion == "superres" and sr_scale == "3x":
+            args += ["--allow-3x", "1"]
+        if work_root is not None:
+            args += ["--work-root", str(work_root)]
+        if sln is not None:
+            args += ["--sln", str(sln)]
         args += _override_args(overrides)
         args += ["--", *[str(p) for p in raws]]
         return args

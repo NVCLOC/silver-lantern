@@ -26,22 +26,22 @@ typedef struct {
     void *ctx;
     /* Render output tile `tile` into cache layer 0. The callback must fill the
      * tile with sl_scratch_tile(cache, tile, SL_TILE_WRITE, ...) and release it.
-     * Return SL_OK to commit, SL_ECANCEL when `*cancel` is set or the caller
+     * Return SL_SCR_OK to commit, SL_SCR_ECANCEL when `*cancel` is set or the caller
      * cancels, or another negative status. A failed tile is not journaled. */
     int (*render)(void *ctx, sl_job *job, sl_scratch *cache, int tile,
                   int *cancel);
 } sl_job_ops;
 
 /* Open or resume a job. `signature` fingerprints the job's inputs and settings;
- * a mismatch is reported as SL_ECORRUPT so a different job can never silently
+ * a mismatch is reported as SL_SCR_ECORRUPT so a different job can never silently
  * consume this one's output. `resumed` receives the number of finished tiles.
  */
 int  sl_job_open(sl_store *store, sl_scratch *cache, int job_id,
                  uint64_t signature, const sl_job_ops *ops,
                  sl_job **out, int *resumed);
 
-/* Render all remaining tiles. Returns SL_OK when the job is complete,
- * SL_ECANCEL/another status on a stop. Safe to call again after a stop. */
+/* Render all remaining tiles. Returns SL_SCR_OK when the job is complete,
+ * SL_SCR_ECANCEL/another status on a stop. Safe to call again after a stop. */
 int  sl_job_run(sl_job *job, int *cancel);
 
 /* Read one finished output tile. `cap` must be >= sl_job_tile_bytes(). When

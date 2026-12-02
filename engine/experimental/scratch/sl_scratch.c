@@ -47,16 +47,16 @@ struct sl_scratch {
     uint64_t last_read_end, last_write_end;
 };
 
-const char *sl_status_name(int st) {
+const char *sl_scratch_status_name(int st) {
     switch (st) {
-    case SL_OK:       return "ok";
-    case SL_EINVAL:   return "invalid";
-    case SL_EIO:      return "io";
-    case SL_ENOSPC:   return "no-space";
-    case SL_ENOENT:   return "not-found";
-    case SL_ECANCEL:  return "cancelled";
-    case SL_EBUSY:    return "busy";
-    case SL_ECORRUPT: return "corrupt";
+    case SL_SCR_OK:       return "ok";
+    case SL_SCR_EINVAL:   return "invalid";
+    case SL_SCR_EIO:      return "io";
+    case SL_SCR_ENOSPC:   return "no-space";
+    case SL_SCR_ENOENT:   return "not-found";
+    case SL_SCR_ECANCEL:  return "cancelled";
+    case SL_SCR_EBUSY:    return "busy";
+    case SL_SCR_ECORRUPT: return "corrupt";
     default:          return "unknown";
     }
 }
@@ -122,12 +122,12 @@ static int frame_of_tile(const sl_scratch *c, int idx) {
 }
 
 static void account_error(sl_scratch *c, int st) {
-    if (st == SL_ENOSPC) c->enospc_errors++;
-    else if (st == SL_EBUSY) c->busy_errors++;
+    if (st == SL_SCR_ENOSPC) c->enospc_errors++;
+    else if (st == SL_SCR_EBUSY) c->busy_errors++;
 }
 
 /* Reserve the next free slot in forward (append) order. This is the only
- * allocation order, so the scratch writes stay sequential. Returns SL_EBUSY
+ * allocation order, so the scratch writes stay sequential. Returns SL_SCR_EBUSY
  * when every bounded slot holds a live tile: the caller must drop tiles it has
  * already consumed. */
 static int reserve_slot(sl_scratch *c, int idx) {
@@ -141,11 +141,11 @@ static int reserve_slot(sl_scratch *c, int idx) {
             c->tiles[idx].slot = s;
             c->file_live[f]++;
             c->live_tiles++;
-            return SL_OK;
+            return SL_SCR_OK;
         }
     }
     c->busy_errors++;
-    return SL_EBUSY;
+    return SL_SCR_EBUSY;
 }
 
 /* Write one tile to its slot, assigning a forward slot if needed. A failed
@@ -167,21 +167,21 @@ static int write_tile(sl_scratch *c, int idx) {
     count_write(c, f, off, c->tile_bytes);
     t->dirty = 0;
     c->frames[t->frame].dirty = 0;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int read_tile(sl_scratch *c, int idx, int fi) {
     sl_tile *t = &c->tiles[idx];
     int st, f;
     uint64_t off;
-    if (t->slot < 0) return SL_ENOENT;
+    if (t->slot < 0) return SL_SCR_ENOENT;
     f = file_of_slot(c, t->slot);
     off = offset_of_slot(c, t->slot);
     st = c->store->read(c->store->ctx, c->names[f], off,
                         c->frames[fi].data, c->tile_bytes);
     if (st) { account_error(c, st); return st; }
     count_read(c, f, off, c->tile_bytes);
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 /* Free one unpinned frame, spilling its tile first when dirty. Dirty data is
@@ -193,11 +193,11 @@ static int evict_frame(sl_scratch *c, int *out_fi) {
         if (victim < 0 || c->frames[i].use < c->frames[victim].use)
             victim = i;
     }
-    if (victim < 0) { c->busy_errors++; return SL_EBUSY; }
+    if (victim < 0) { c->busy_errors++; return SL_SCR_EBUSY; }
     if (c->frames[victim].dirty) {
         int idx = c->frames[victim].tile;
         int st;
-        if (idx < 0) return SL_ECORRUPT;
+        if (idx < 0) return SL_SCR_ECORRUPT;
         st = write_tile(c, idx);
         if (st) return st;
         c->evictions_dirty++;
@@ -211,13 +211,13 @@ static int evict_frame(sl_scratch *c, int *out_fi) {
     c->frames[victim].prefetch = 0;
     c->frames[victim].pinned = 0;
     *out_fi = victim;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int make_name(const sl_scratch_cfg *cfg, int index,
                      char *out, size_t cap) {
     int n = snprintf(out, cap, "slc%08x_%d.til", cfg->instance_id, index);
-    return (n > 0 && (size_t)n < cap) ? SL_OK : SL_EINVAL;
+    return (n > 0 && (size_t)n < cap) ? SL_SCR_OK : SL_SCR_EINVAL;
 }
 
 int sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg,
@@ -228,28 +228,28 @@ int sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg,
     int i, frames, slots_per_file, slots_n, layers, st;
     int64_t budget;
 
-    if (!out) return SL_EINVAL;
+    if (!out) return SL_SCR_EINVAL;
     *out = NULL;
     if (!store || !cfg || !store->read || !store->write || !store->truncate ||
         !store->remove_file || !store->file_size)
-        return SL_EINVAL;
+        return SL_SCR_EINVAL;
     if (cfg->image_w <= 0 || cfg->image_h <= 0 ||
         cfg->tile_w <= 0 || cfg->tile_h <= 0)
-        return SL_EINVAL;
-    if (cfg->channels < 1 || cfg->channels > 4) return SL_EINVAL;
+        return SL_SCR_EINVAL;
+    if (cfg->channels < 1 || cfg->channels > 4) return SL_SCR_EINVAL;
     if (cfg->max_files < 1 || cfg->max_files > SL_SCRATCH_MAX_FILES)
-        return SL_EINVAL;
+        return SL_SCR_EINVAL;
     layers = cfg->layers > 0 ? cfg->layers : 1;
-    if (layers > 16) return SL_EINVAL;
+    if (layers > SL_SCRATCH_MAX_LAYERS) return SL_SCR_EINVAL;
 
     tile_bytes = (size_t)cfg->tile_w * (size_t)cfg->tile_h *
                  (size_t)cfg->channels;
     if (tile_bytes == 0 || tile_bytes > (size_t)(64u * 1024u * 1024u))
-        return SL_EINVAL;
-    if (cfg->max_file_bytes < (uint64_t)tile_bytes) return SL_EINVAL;
+        return SL_SCR_EINVAL;
+    if (cfg->max_file_bytes < (uint64_t)tile_bytes) return SL_SCR_EINVAL;
 
     c = (sl_scratch *)calloc(1, sizeof(*c));
-    if (!c) return SL_EINVAL;
+    if (!c) return SL_SCR_EINVAL;
     c->store = store;
     c->cfg = *cfg;
     c->cfg.layers = layers;
@@ -310,7 +310,7 @@ int sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg,
      * different prefix and are deliberately left alone for resumption. */
     for (i = 0; i < cfg->max_files; i++) {
         if (make_name(&c->cfg, i, c->names[i],
-                      sizeof(c->names[i])) != SL_OK)
+                      sizeof(c->names[i])) != SL_SCR_OK)
             goto invalid;
         st = store->truncate(store->ctx, c->names[i], 0);
         if (st) goto failed;
@@ -318,11 +318,11 @@ int sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg,
     c->last_read_file = -1;
     c->last_write_file = -1;
     *out = c;
-    return SL_OK;
+    return SL_SCR_OK;
 
 invalid:
     sl_scratch_close(c, 0);
-    return SL_EINVAL;
+    return SL_SCR_EINVAL;
 failed:
     sl_scratch_close(c, 0);
     return st;
@@ -349,8 +349,8 @@ int sl_scratch_tile(sl_scratch *c, int idx, int mode, uint8_t **pixels) {
     sl_tile *t;
     int fi, st;
     sl_frame *f;
-    if (!c || !pixels || idx < 0 || idx >= c->total_tiles) return SL_EINVAL;
-    if (mode != SL_TILE_READ && mode != SL_TILE_WRITE) return SL_EINVAL;
+    if (!c || !pixels || idx < 0 || idx >= c->total_tiles) return SL_SCR_EINVAL;
+    if (mode != SL_TILE_READ && mode != SL_TILE_WRITE) return SL_SCR_EINVAL;
     t = &c->tiles[idx];
     fi = frame_of_tile(c, idx);
     if (fi >= 0) {
@@ -367,11 +367,11 @@ int sl_scratch_tile(sl_scratch *c, int idx, int mode, uint8_t **pixels) {
         }
         c->load_hits++;
         *pixels = f->data;
-        return SL_OK;
+        return SL_SCR_OK;
     }
     if (mode == SL_TILE_READ && t->slot < 0) {
         c->load_misses++;
-        return SL_ENOENT;
+        return SL_SCR_ENOENT;
     }
     st = evict_frame(c, &fi);
     if (st) return st;
@@ -394,42 +394,42 @@ int sl_scratch_tile(sl_scratch *c, int idx, int mode, uint8_t **pixels) {
     if (mode == SL_TILE_WRITE) t->dirty = 1;
     c->load_misses++;
     *pixels = f->data;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_scratch_release(sl_scratch *c, int idx) {
     int fi;
-    if (!c || idx < 0 || idx >= c->total_tiles) return SL_EINVAL;
+    if (!c || idx < 0 || idx >= c->total_tiles) return SL_SCR_EINVAL;
     fi = frame_of_tile(c, idx);
-    if (fi < 0) return SL_EINVAL;
-    if (c->frames[fi].pinned <= 0) return SL_EINVAL;
+    if (fi < 0) return SL_SCR_EINVAL;
+    if (c->frames[fi].pinned <= 0) return SL_SCR_EINVAL;
     c->frames[fi].pinned--;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_scratch_flush(sl_scratch *c) {
-    int i, st, first = SL_OK;
-    if (!c) return SL_EINVAL;
+    int i, st, first = SL_SCR_OK;
+    if (!c) return SL_SCR_EINVAL;
     c->flush_calls++;
     for (i = 0; i < c->total_tiles; i++) {
         if (!c->tiles[i].dirty) continue;
         st = write_tile(c, i);
         if (st) {
-            if (first == SL_OK) first = st;
+            if (first == SL_SCR_OK) first = st;
         }
     }
-    if (first != SL_OK) c->flush_errors++;
+    if (first != SL_SCR_OK) c->flush_errors++;
     return first;
 }
 
 int sl_scratch_prefetch(sl_scratch *c, int idx) {
     int fi, st;
     sl_frame *f;
-    if (!c || idx < 0 || idx >= c->total_tiles) return SL_EINVAL;
-    if (frame_of_tile(c, idx) >= 0) return SL_OK;
-    if (c->tiles[idx].slot < 0) return SL_OK;
+    if (!c || idx < 0 || idx >= c->total_tiles) return SL_SCR_EINVAL;
+    if (frame_of_tile(c, idx) >= 0) return SL_SCR_OK;
+    if (c->tiles[idx].slot < 0) return SL_SCR_OK;
     st = evict_frame(c, &fi);
-    if (st == SL_EBUSY) return SL_OK;   /* read-ahead is best effort */
+    if (st == SL_SCR_EBUSY) return SL_SCR_OK;   /* read-ahead is best effort */
     if (st) return st;
     st = read_tile(c, idx, fi);
     if (st) return st;
@@ -441,12 +441,12 @@ int sl_scratch_prefetch(sl_scratch *c, int idx) {
     f->use = ++c->clock;
     c->tiles[idx].frame = fi;
     c->prefetch_issued++;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_scratch_prefetch_next(sl_scratch *c, int from, int *issued) {
     int i, n, before;
-    if (!c) return SL_EINVAL;
+    if (!c) return SL_SCR_EINVAL;
     before = (int)c->prefetch_issued;
     n = c->cfg.prefetch_depth;
     if (n < 0) n = 0;
@@ -461,18 +461,18 @@ int sl_scratch_prefetch_next(sl_scratch *c, int from, int *issued) {
         }
     }
     if (issued) *issued = (int)c->prefetch_issued - before;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_scratch_drop(sl_scratch *c, int idx) {
     sl_tile *t;
     int fi, f;
-    if (!c || idx < 0 || idx >= c->total_tiles) return SL_EINVAL;
+    if (!c || idx < 0 || idx >= c->total_tiles) return SL_SCR_EINVAL;
     t = &c->tiles[idx];
     fi = frame_of_tile(c, idx);
     if (fi >= 0 && c->frames[fi].pinned > 0) {
         c->busy_errors++;
-        return SL_EBUSY;
+        return SL_SCR_EBUSY;
     }
     if (fi >= 0) {
         c->frames[fi].tile = -1;
@@ -488,7 +488,7 @@ int sl_scratch_drop(sl_scratch *c, int idx) {
         if (c->live_tiles > 0) c->live_tiles--;
     }
     t->dirty = 0;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 void sl_scratch_get_stats(const sl_scratch *c, sl_scratch_stats *out) {
@@ -554,7 +554,7 @@ int sl_scratch_index(const sl_scratch *c, int layer, int tx, int ty) {
 int sl_scratch_cleanup(sl_store *store, unsigned instance_id) {
     char prefix_c[16], prefix_j[16], *names = NULL, *name;
     int cap = 0, count = 0, i, st;
-    if (!store || !store->list || !store->remove_file) return SL_EINVAL;
+    if (!store || !store->list || !store->remove_file) return SL_SCR_EINVAL;
     snprintf(prefix_c, sizeof(prefix_c), "slc%08x_", instance_id);
     snprintf(prefix_j, sizeof(prefix_j), "slj%08x_", instance_id);
 
@@ -564,22 +564,22 @@ int sl_scratch_cleanup(sl_store *store, unsigned instance_id) {
         if (r == 0) break;
         count++;
     }
-    if (count == 0) return SL_OK;
+    if (count == 0) return SL_SCR_OK;
     names = (char *)malloc((size_t)count * SL_SCRATCH_NAME_MAX);
-    if (!names) return SL_EINVAL;
+    if (!names) return SL_SCR_EINVAL;
     cap = 0;
     for (i = 0; i < count; i++) {
         name = names + (size_t)cap * SL_SCRATCH_NAME_MAX;
         if (store->list(store->ctx, i, name, SL_SCRATCH_NAME_MAX) != 1) break;
         cap++;
     }
-    st = SL_OK;
+    st = SL_SCR_OK;
     for (i = 0; i < cap; i++) {
         name = names + (size_t)i * SL_SCRATCH_NAME_MAX;
         if (strncmp(name, prefix_c, strlen(prefix_c)) == 0 ||
             strncmp(name, prefix_j, strlen(prefix_j)) == 0) {
             int r = store->remove_file(store->ctx, name);
-            if (r && r != SL_ENOENT) { st = r; break; }
+            if (r && r != SL_SCR_ENOENT) { st = r; break; }
         }
     }
     free(names);

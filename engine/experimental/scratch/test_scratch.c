@@ -62,7 +62,7 @@ static sl_scratch *open_cache(sl_store *st, size_t budget, unsigned inst,
     sl_scratch_cfg cfg = mkcfg(budget, inst, layers);
     sl_scratch *c = NULL;
     int rc = sl_scratch_open(st, &cfg, &c);
-    CHECK(rc == SL_OK, "cache opens");
+    CHECK(rc == SL_SCR_OK, "cache opens");
     return c;
 }
 
@@ -74,7 +74,7 @@ static int count_prefix(sl_store *st, const char *prefix, uint64_t *max_size) {
     while (st->list(st->ctx, i, name, sizeof(name)) == 1) {
         if (strncmp(name, prefix, strlen(prefix)) == 0) {
             count++;
-            if (st->file_size(st->ctx, name, &sz) == SL_OK &&
+            if (st->file_size(st->ctx, name, &sz) == SL_SCR_OK &&
                 max_size && sz > *max_size)
                 *max_size = sz;
         }
@@ -86,11 +86,11 @@ static int count_prefix(sl_store *st, const char *prefix, uint64_t *max_size) {
 static void fill_tile(sl_scratch *c, int idx) {
     uint8_t *px = NULL;
     int rc = sl_scratch_tile(c, idx, SL_TILE_WRITE, &px);
-    CHECK(rc == SL_OK && px != NULL, "write tile acquired");
-    if (rc == SL_OK) {
+    CHECK(rc == SL_SCR_OK && px != NULL, "write tile acquired");
+    if (rc == SL_SCR_OK) {
         size_t i;
         for (i = 0; i < TILE_BYTES; i++) px[i] = pat(idx, i);
-        CHECK(sl_scratch_release(c, idx) == SL_OK, "write tile released");
+        CHECK(sl_scratch_release(c, idx) == SL_SCR_OK, "write tile released");
     }
 }
 
@@ -98,7 +98,7 @@ static int check_tile(sl_scratch *c, int idx) {
     uint8_t *px = NULL;
     size_t i;
     int rc = sl_scratch_tile(c, idx, SL_TILE_READ, &px);
-    if (rc != SL_OK) return 0;
+    if (rc != SL_SCR_OK) return 0;
     for (i = 0; i < TILE_BYTES; i++)
         if (px[i] != pat(idx, i)) { sl_scratch_release(c, idx); return 0; }
     sl_scratch_release(c, idx);
@@ -112,25 +112,25 @@ static void test_file_store(const char *dir) {
     uint64_t size = 0;
     char buf[8];
     section("host file store");
-    CHECK(sl_file_store_init(&fs, dir) == SL_OK, "store init");
+    CHECK(sl_file_store_init(&fs, dir) == SL_SCR_OK, "store init");
     st = sl_file_store_ops(&fs);
-    CHECK(st.write(st.ctx, "a.bin", 0, "hello", 5) == SL_OK, "write");
-    CHECK(st.file_size(st.ctx, "a.bin", &size) == SL_OK && size == 5, "size 5");
+    CHECK(st.write(st.ctx, "a.bin", 0, "hello", 5) == SL_SCR_OK, "write");
+    CHECK(st.file_size(st.ctx, "a.bin", &size) == SL_SCR_OK && size == 5, "size 5");
     memset(buf, 0, sizeof(buf));
-    CHECK(st.read(st.ctx, "a.bin", 0, buf, 5) == SL_OK &&
+    CHECK(st.read(st.ctx, "a.bin", 0, buf, 5) == SL_SCR_OK &&
           memcmp(buf, "hello", 5) == 0, "read back");
-    CHECK(st.read(st.ctx, "a.bin", 3, buf, 4) == SL_EIO, "short read rejected");
-    CHECK(st.truncate(st.ctx, "a.bin", 2) == SL_OK, "truncate");
-    CHECK(st.file_size(st.ctx, "a.bin", &size) == SL_OK && size == 2, "size 2");
-    CHECK(st.remove_file(st.ctx, "a.bin") == SL_OK, "remove");
-    CHECK(st.file_size(st.ctx, "a.bin", &size) == SL_ENOENT, "removed");
-    CHECK(st.write(st.ctx, "../evil", 0, "x", 1) == SL_EINVAL, "path rejected");
-    CHECK(st.write(st.ctx, "a/b", 0, "x", 1) == SL_EINVAL, "separator rejected");
-    CHECK(st.write(st.ctx, "one", 0, "1", 1) == SL_OK, "list entry one");
-    CHECK(st.write(st.ctx, "two", 0, "2", 1) == SL_OK, "list entry two");
+    CHECK(st.read(st.ctx, "a.bin", 3, buf, 4) == SL_SCR_EIO, "short read rejected");
+    CHECK(st.truncate(st.ctx, "a.bin", 2) == SL_SCR_OK, "truncate");
+    CHECK(st.file_size(st.ctx, "a.bin", &size) == SL_SCR_OK && size == 2, "size 2");
+    CHECK(st.remove_file(st.ctx, "a.bin") == SL_SCR_OK, "remove");
+    CHECK(st.file_size(st.ctx, "a.bin", &size) == SL_SCR_ENOENT, "removed");
+    CHECK(st.write(st.ctx, "../evil", 0, "x", 1) == SL_SCR_EINVAL, "path rejected");
+    CHECK(st.write(st.ctx, "a/b", 0, "x", 1) == SL_SCR_EINVAL, "separator rejected");
+    CHECK(st.write(st.ctx, "one", 0, "1", 1) == SL_SCR_OK, "list entry one");
+    CHECK(st.write(st.ctx, "two", 0, "2", 1) == SL_SCR_OK, "list entry two");
     CHECK(count_prefix(&st, "", NULL) >= 2, "list sees files");
-    CHECK(st.remove_file(st.ctx, "one") == SL_OK, "remove one");
-    CHECK(st.remove_file(st.ctx, "two") == SL_OK, "remove two");
+    CHECK(st.remove_file(st.ctx, "one") == SL_SCR_OK, "remove one");
+    CHECK(st.remove_file(st.ctx, "two") == SL_SCR_OK, "remove two");
 }
 
 /* ------------------------------------------------------------------- cache */
@@ -145,18 +145,18 @@ static void test_cache_config(const char *dir) {
     st = sl_file_store_ops(&fs);
 
     memset(&cfg, 0, sizeof(cfg));
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_EINVAL, "reject empty cfg");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject empty cfg");
     cfg = mkcfg(64, 0xC0DE0001, 1);
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_EINVAL, "reject tiny budget");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject tiny budget");
     cfg = mkcfg(65536, 0xC0DE0001, 1);
     cfg.max_files = 0;
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_EINVAL, "reject no files");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject no files");
     cfg = mkcfg(65536, 0xC0DE0001, 1);
     cfg.max_file_bytes = TILE_BYTES - 1;
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_EINVAL, "reject file < tile");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject file < tile");
     cfg = mkcfg(65536, 0xC0DE0001, 1);
     cfg.channels = 9;
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_EINVAL, "reject channels");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject channels");
 
     c = open_cache(&st, 4096, 0xC0DE0001, 1);
     if (c) {
@@ -188,7 +188,7 @@ static void test_cache_roundtrip(const char *dir) {
     c = open_cache(&st, 4096, 0xC0DE0002, 1);
     if (!c) return;
     for (i = 0; i < NTILES; i++) fill_tile(c, i);
-    CHECK(sl_scratch_flush(c) == SL_OK, "flush");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "flush");
     sl_scratch_get_stats(c, &stats);
     CHECK(stats.live_tiles == NTILES, "all tiles stored");
     CHECK(stats.bytes_written == (uint64_t)NTILES * TILE_BYTES,
@@ -223,17 +223,17 @@ static void test_cache_update_and_busy(const char *dir) {
     cfg = mkcfg(65536, 0xC0DE0003, 1);
     cfg.max_files = 1;
     cfg.max_file_bytes = TILE_BYTES;
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_OK, "tiny slot cache opens");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_OK, "tiny slot cache opens");
     if (c) {
         fill_tile(c, 0);
-        CHECK(sl_scratch_flush(c) == SL_OK, "tile 0 stored");
+        CHECK(sl_scratch_flush(c) == SL_SCR_OK, "tile 0 stored");
         fill_tile(c, 1);
-        CHECK(sl_scratch_flush(c) == SL_EBUSY, "scratch full reported");
+        CHECK(sl_scratch_flush(c) == SL_SCR_EBUSY, "scratch full reported");
         sl_scratch_get_stats(c, &stats);
         CHECK(stats.busy_errors > 0, "busy counted");
         CHECK(stats.flush_errors > 0, "flush error counted");
-        CHECK(sl_scratch_drop(c, 0) == SL_OK, "consumed tile dropped");
-        CHECK(sl_scratch_flush(c) == SL_OK, "space reused");
+        CHECK(sl_scratch_drop(c, 0) == SL_SCR_OK, "consumed tile dropped");
+        CHECK(sl_scratch_flush(c) == SL_SCR_OK, "space reused");
         CHECK(check_tile(c, 1), "second tile intact");
         sl_scratch_close(c, 1);
     }
@@ -242,16 +242,16 @@ static void test_cache_update_and_busy(const char *dir) {
     c = open_cache(&st, 2048, 0xC0DE0004, 1);
     if (!c) return;
     for (i = 0; i < NTILES; i++) fill_tile(c, i);
-    CHECK(sl_scratch_flush(c) == SL_OK, "seed flush");
-    CHECK(sl_scratch_tile(c, 7, SL_TILE_WRITE, &px) == SL_OK, "update acquired");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "seed flush");
+    CHECK(sl_scratch_tile(c, 7, SL_TILE_WRITE, &px) == SL_SCR_OK, "update acquired");
     for (i = 0; i < 32; i++) px[i] = (uint8_t)(0xEE + i);
-    CHECK(sl_scratch_release(c, 7) == SL_OK, "update released");
-    CHECK(sl_scratch_flush(c) == SL_OK, "update flushed");
-    CHECK(sl_scratch_tile(c, 7, SL_TILE_READ, &px) == SL_OK, "update read");
+    CHECK(sl_scratch_release(c, 7) == SL_SCR_OK, "update released");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "update flushed");
+    CHECK(sl_scratch_tile(c, 7, SL_TILE_READ, &px) == SL_SCR_OK, "update read");
     CHECK(px[0] == 0xEE && px[31] == (uint8_t)(0xEE + 31), "update visible");
     CHECK(px[100] == pat(7, 100), "unmodified bytes preserved");
     sl_scratch_release(c, 7);
-    CHECK(sl_scratch_drop(c, 7) == SL_OK, "drop updated tile");
+    CHECK(sl_scratch_drop(c, 7) == SL_SCR_OK, "drop updated tile");
     sl_scratch_close(c, 1);
 }
 
@@ -272,13 +272,13 @@ static void test_cache_enospc(const char *dir) {
     if (!c) return;
     for (i = 0; i < NTILES; i++) fill_tile(c, i);
     rc = sl_scratch_flush(c);
-    CHECK(rc == SL_ENOSPC, "flush reports no-space");
+    CHECK(rc == SL_SCR_ENOSPC, "flush reports no-space");
     sl_scratch_get_stats(c, &stats);
     CHECK(stats.enospc_errors > 0, "no-space counted");
     CHECK(stats.write_ops < NTILES && stats.write_ops > 0,
           "the wall stopped some writes");
     sl_sim_set_capacity(&sim, 65536);
-    CHECK(sl_scratch_flush(c) == SL_OK, "flush retries after space is freed");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "flush retries after space is freed");
     for (i = 0; i < NTILES; i++)
         CHECK(check_tile(c, i), "every tile intact after exhaustion");
     sl_scratch_close(c, 1);
@@ -300,19 +300,19 @@ static void test_cache_interrupted(const char *dir) {
     c = open_cache(&st, 4096, 0xC0DE0009, 1);
     if (!c) return;
     for (i = 0; i < NTILES; i++) fill_tile(c, i);
-    CHECK(sl_scratch_flush(c) == SL_OK, "initial flush");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "initial flush");
 
-    CHECK(sl_scratch_tile(c, 3, SL_TILE_WRITE, &px) == SL_OK, "update acquired");
+    CHECK(sl_scratch_tile(c, 3, SL_TILE_WRITE, &px) == SL_SCR_OK, "update acquired");
     for (i = 0; i < (int)TILE_BYTES; i++) px[i] = 0xA5;
-    CHECK(sl_scratch_release(c, 3) == SL_OK, "update released");
+    CHECK(sl_scratch_release(c, 3) == SL_SCR_OK, "update released");
 
     /* 50 bytes of the tile reach the device, then the write fails. */
-    sl_sim_fail_next_write(&sim, ".til", SL_EIO, 50);
-    CHECK(sl_scratch_flush(c) == SL_EIO, "torn tile write reported");
+    sl_sim_fail_next_write(&sim, ".til", SL_SCR_EIO, 50);
+    CHECK(sl_scratch_flush(c) == SL_SCR_EIO, "torn tile write reported");
     sl_scratch_get_stats(c, &stats);
     CHECK(stats.flush_errors > 0, "torn flush counted");
-    CHECK(sl_scratch_flush(c) == SL_OK, "retry rewrites the whole tile");
-    CHECK(sl_scratch_tile(c, 3, SL_TILE_READ, &px) == SL_OK, "retry read");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "retry rewrites the whole tile");
+    CHECK(sl_scratch_tile(c, 3, SL_TILE_READ, &px) == SL_SCR_OK, "retry read");
     {
         int intact = 1;
         for (i = 0; i < (int)TILE_BYTES; i++)
@@ -338,10 +338,10 @@ static void test_prefetch(const char *dir) {
     c = open_cache(&st, 2048, 0xC0DE0006, 1);
     if (!c) return;
     for (i = 0; i < NTILES; i++) fill_tile(c, i);
-    CHECK(sl_scratch_flush(c) == SL_OK, "seed flush");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "seed flush");
     /* Only the last few tiles stay resident; the rest are on the device. */
-    CHECK(sl_scratch_prefetch(c, 0) == SL_OK, "prefetch issued");
-    CHECK(sl_scratch_tile(c, 0, SL_TILE_READ, &px) == SL_OK, "prefetched read");
+    CHECK(sl_scratch_prefetch(c, 0) == SL_SCR_OK, "prefetch issued");
+    CHECK(sl_scratch_tile(c, 0, SL_TILE_READ, &px) == SL_SCR_OK, "prefetched read");
     sl_scratch_release(c, 0);
     sl_scratch_get_stats(c, &stats);
     CHECK(stats.prefetch_issued == 1, "one prefetch issued");
@@ -349,12 +349,12 @@ static void test_prefetch(const char *dir) {
     CHECK(stats.load_hits == 1, "prefetch counted as a hit");
 
     /* Control: an ordinary load does not count as a prefetch hit. */
-    CHECK(sl_scratch_tile(c, 1, SL_TILE_READ, &px) == SL_OK, "plain read");
+    CHECK(sl_scratch_tile(c, 1, SL_TILE_READ, &px) == SL_SCR_OK, "plain read");
     sl_scratch_release(c, 1);
     sl_scratch_get_stats(c, &stats);
     CHECK(stats.prefetch_used == 1, "plain load is not a prefetch hit");
 
-    CHECK(sl_scratch_prefetch_next(c, 5, &issued) == SL_OK, "prefetch_next");
+    CHECK(sl_scratch_prefetch_next(c, 5, &issued) == SL_SCR_OK, "prefetch_next");
     CHECK(issued == 2, "lookahead depth honoured");
     sl_scratch_get_stats(c, &stats);
     CHECK(stats.prefetch_issued == 3, "three prefetches total");
@@ -363,10 +363,10 @@ static void test_prefetch(const char *dir) {
     /* Control: depth 0 issues nothing. */
     cfg = mkcfg(4096, 0xC0DE0007, 1);
     cfg.prefetch_depth = 0;
-    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_OK, "depth-0 cache opens");
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_OK, "depth-0 cache opens");
     if (c) {
         issued = -1;
-        CHECK(sl_scratch_prefetch_next(c, 0, &issued) == SL_OK, "no lookahead");
+        CHECK(sl_scratch_prefetch_next(c, 0, &issued) == SL_SCR_OK, "no lookahead");
         CHECK(issued == 0, "depth 0 issues zero");
         sl_scratch_get_stats(c, &stats);
         CHECK(stats.prefetch_issued == 0, "no prefetch at depth 0");
@@ -391,13 +391,25 @@ static void test_layers(const char *dir) {
     CHECK(idx == 2 * NTILES + TILES_X + 3, "layer-major index");
     CHECK(sl_scratch_index(c, 4, 0, 0) == -1, "layer bound");
     CHECK(sl_scratch_index(c, 0, TILES_X, 0) == -1, "x bound");
-    CHECK(sl_scratch_tile(c, idx, SL_TILE_WRITE, &px) == SL_OK, "layer write");
+    CHECK(sl_scratch_tile(c, idx, SL_TILE_WRITE, &px) == SL_SCR_OK, "layer write");
     if (px) { int i; for (i = 0; i < TILE_BYTES; i++) px[i] = (uint8_t)(i + 9); }
-    CHECK(sl_scratch_release(c, idx) == SL_OK, "layer release");
-    CHECK(sl_scratch_flush(c) == SL_OK, "layer flush");
-    CHECK(sl_scratch_tile(c, idx, SL_TILE_READ, &px) == SL_OK, "layer read");
+    CHECK(sl_scratch_release(c, idx) == SL_SCR_OK, "layer release");
+    CHECK(sl_scratch_flush(c) == SL_SCR_OK, "layer flush");
+    CHECK(sl_scratch_tile(c, idx, SL_TILE_READ, &px) == SL_SCR_OK, "layer read");
     CHECK(px && px[0] == 9 && px[10] == 19, "layer data");
     sl_scratch_release(c, idx);
+    {
+        /* One output layer plus the .SLN maximum of 64 frames fits; one more does not. */
+        sl_scratch_cfg big = mkcfg(65536, 0xC0DE0009, SL_SCRATCH_MAX_LAYERS);
+        sl_scratch *cb = NULL;
+        CHECK(SL_SCRATCH_MAX_LAYERS == 65, "layer cap is 1 + 64");
+        CHECK(sl_scratch_open(&st, &big, &cb) == SL_SCR_OK, "65 layers accepted");
+        if (cb) sl_scratch_close(cb, 1);
+        big.layers = SL_SCRATCH_MAX_LAYERS + 1;
+        cb = NULL;
+        CHECK(sl_scratch_open(&st, &big, &cb) == SL_SCR_EINVAL && cb == NULL,
+              "66 layers rejected");
+    }
     sl_scratch_close(c, 1);
 }
 
@@ -418,9 +430,9 @@ static int render_tile(void *vctx, sl_job *job, sl_scratch *cache, int tile,
     uint8_t *dst = NULL;
     int st;
     (void)job;
-    if (cancel && *cancel) return SL_ECANCEL;
+    if (cancel && *cancel) return SL_SCR_ECANCEL;
     if (ctx->cancel_after >= 0 && ctx->calls >= ctx->cancel_after)
-        return SL_ECANCEL;
+        return SL_SCR_ECANCEL;
     st = sl_scratch_tile(cache, tile, SL_TILE_WRITE, &dst);
     if (st) return st;
     for (y = 0; y < ctx->th; y++) {
@@ -437,7 +449,7 @@ static int render_tile(void *vctx, sl_job *job, sl_scratch *cache, int tile,
     }
     sl_scratch_release(cache, tile);
     ctx->calls++;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static uint8_t *make_source(const char *path) {
@@ -541,11 +553,11 @@ static void test_job_complete(const char *dir, const char *src_path,
     ops.render = render_tile;
 
     rc = sl_job_open(&st, c, 1, 0x1122334455667788ULL, &ops, &job, &resumed);
-    CHECK(rc == SL_OK, "job opens");
+    CHECK(rc == SL_SCR_OK, "job opens");
     CHECK(resumed == 0, "new job resumes zero tiles");
     CHECK(job && sl_job_total(job) == NTILES, "job tile total");
     rc = sl_job_run(job, NULL);
-    CHECK(rc == SL_OK, "job completes");
+    CHECK(rc == SL_SCR_OK, "job completes");
     CHECK(sl_job_done(job) == NTILES, "all tiles done");
     CHECK(ctx.calls == NTILES, "every tile rendered once");
     CHECK(output_matches(job, src), "tiled output equals whole-image reference");
@@ -555,10 +567,10 @@ static void test_job_complete(const char *dir, const char *src_path,
     {
         sl_job *again = NULL;
         rc = sl_job_open(&st, c, 1, 0x1122334455667788ULL, &ops, &again, &resumed);
-        CHECK(rc == SL_OK && resumed == NTILES, "reopen sees all tiles done");
+        CHECK(rc == SL_SCR_OK && resumed == NTILES, "reopen sees all tiles done");
         if (again) {
             rc = sl_job_run(again, NULL);
-            CHECK(rc == SL_OK, "run on a complete job is a no-op");
+            CHECK(rc == SL_SCR_OK, "run on a complete job is a no-op");
             CHECK(ctx.calls == NTILES, "no tile rendered twice");
             sl_job_close(again);
         }
@@ -569,7 +581,7 @@ static void test_job_complete(const char *dir, const char *src_path,
         sl_job *other = NULL;
         int r2 = -1;
         rc = sl_job_open(&st, c, 1, 0xDEADBEEFULL, &ops, &other, &r2);
-        CHECK(rc == SL_ECORRUPT, "signature mismatch rejected");
+        CHECK(rc == SL_SCR_ECORRUPT, "signature mismatch rejected");
         if (other) sl_job_close(other);
     }
 
@@ -598,21 +610,21 @@ static void test_job_cancel(const char *dir, const char *src_path,
     ops.ctx = &ctx;
     ops.render = render_tile;
 
-    CHECK(sl_job_open(&st, c, 2, 0xABCDEF01ULL, &ops, &job, &resumed) == SL_OK,
+    CHECK(sl_job_open(&st, c, 2, 0xABCDEF01ULL, &ops, &job, &resumed) == SL_SCR_OK,
           "cancellable job opens");
     rc = sl_job_run(job, NULL);
-    CHECK(rc == SL_ECANCEL, "run reports cancellation");
+    CHECK(rc == SL_SCR_ECANCEL, "run reports cancellation");
     CHECK(sl_job_done(job) == 7, "seven tiles committed before cancel");
     CHECK(ctx.calls == 7, "no extra render");
     sl_job_close(job);
 
     ctx.cancel_after = -1;
     job = NULL;
-    CHECK(sl_job_open(&st, c, 2, 0xABCDEF01ULL, &ops, &job, &resumed) == SL_OK,
+    CHECK(sl_job_open(&st, c, 2, 0xABCDEF01ULL, &ops, &job, &resumed) == SL_SCR_OK,
           "job reopens after cancel");
     CHECK(resumed == 7, "resume starts at the first unfinished tile");
     rc = sl_job_run(job, NULL);
-    CHECK(rc == SL_OK, "resumed job completes");
+    CHECK(rc == SL_SCR_OK, "resumed job completes");
     CHECK(ctx.calls == NTILES, "only unfinished tiles rendered");
     CHECK(output_matches(job, src), "resumed output matches reference");
     CHECK(file_crc(src_path) != 0, "source still readable");
@@ -645,18 +657,18 @@ static void test_job_interrupted(const char *dir, const char *src_path,
     ops.render = render_tile;
 
     CHECK(sl_job_open(&st, c, 3, 0xFEEDFACECAFEBEEFULL, &ops, &job, &resumed)
-              == SL_OK, "job opens");
+              == SL_SCR_OK, "job opens");
     /* Tear the first journal record after seven bytes reach the device. */
-    sl_sim_fail_next_write(&sim, ".jnl", SL_EIO, 7);
+    sl_sim_fail_next_write(&sim, ".jnl", SL_SCR_EIO, 7);
     rc = sl_job_run(job, NULL);
-    CHECK(rc == SL_EIO, "torn journal write reported");
+    CHECK(rc == SL_SCR_EIO, "torn journal write reported");
     CHECK(sl_job_done(job) == 0, "torn record not counted");
     sl_job_close(job);
 
     job = NULL;
     rc = sl_job_open(&st, c, 3, 0xFEEDFACECAFEBEEFULL, &ops, &job, &resumed);
-    CHECK(rc == SL_OK && resumed == 0, "torn tail truncated on resume");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "resume completes");
+    CHECK(rc == SL_SCR_OK && resumed == 0, "torn tail truncated on resume");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "resume completes");
     CHECK(output_matches(job, src), "output intact after torn write");
     sl_job_discard(job);
     sl_scratch_close(c, 1);
@@ -687,10 +699,10 @@ static void test_job_enospc(const char *dir, const char *src_path,
     ops.ctx = &ctx;
     ops.render = render_tile;
 
-    CHECK(sl_job_open(&st, c, 4, 0x0F0F0F0FULL, &ops, &job, &resumed) == SL_OK,
+    CHECK(sl_job_open(&st, c, 4, 0x0F0F0F0FULL, &ops, &job, &resumed) == SL_SCR_OK,
           "job opens");
     rc = sl_job_run(job, NULL);
-    CHECK(rc == SL_ENOSPC, "run stops on no-space");
+    CHECK(rc == SL_SCR_ENOSPC, "run stops on no-space");
     done_at_stop = sl_job_done(job);
     CHECK(done_at_stop > 0 && done_at_stop < NTILES, "partial prefix durable");
     sl_job_close(job);
@@ -701,9 +713,9 @@ static void test_job_enospc(const char *dir, const char *src_path,
     if (!c) return;
     job = NULL;
     rc = sl_job_open(&st, c, 4, 0x0F0F0F0FULL, &ops, &job, &resumed);
-    CHECK(rc == SL_OK && resumed == done_at_stop,
+    CHECK(rc == SL_SCR_OK && resumed == done_at_stop,
           "resume keeps the committed prefix");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "job completes after space returns");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "job completes after space returns");
     CHECK(output_matches(job, src), "output matches after exhaustion");
     CHECK(file_crc(src_path) != 0, "source untouched by exhaustion test");
     sl_job_discard(job);
@@ -731,30 +743,30 @@ static void test_journal_corruption(const char *dir, const uint8_t *src) {
     ops.ctx = &ctx;
     ops.render = render_tile;
 
-    CHECK(sl_job_open(&st, c, 5, 0x5555AAAAULL, &ops, &job, &resumed) == SL_OK,
+    CHECK(sl_job_open(&st, c, 5, 0x5555AAAAULL, &ops, &job, &resumed) == SL_SCR_OK,
           "job opens");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "job completes");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "job completes");
     sl_job_close(job);
 
     /* Damage the last journal record's checksum. */
     CHECK(st.write(st.ctx, "sljc0de0014_j5.jnl",
-                   32u * 20 + 28, &bad, 1) == SL_OK, "journal damaged");
+                   32u * 20 + 28, &bad, 1) == SL_SCR_OK, "journal damaged");
     job = NULL;
     rc = sl_job_open(&st, c, 5, 0x5555AAAAULL, &ops, &job, &resumed);
-    CHECK(rc == SL_OK && resumed == NTILES - 1,
+    CHECK(rc == SL_SCR_OK && resumed == NTILES - 1,
           "damaged record rolls the resume point back one tile");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "damaged tail repaired");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "damaged tail repaired");
     CHECK(output_matches(job, src), "output rebuilt after journal damage");
     sl_job_close(job);
 
     /* Damage an output tile: its journal record must not be trusted. */
     CHECK(st.write(st.ctx, "sljc0de0014_j5.out",
-                   5u * TILE_BYTES + 3, &bad, 1) == SL_OK, "output damaged");
+                   5u * TILE_BYTES + 3, &bad, 1) == SL_SCR_OK, "output damaged");
     job = NULL;
     rc = sl_job_open(&st, c, 5, 0x5555AAAAULL, &ops, &job, &resumed);
-    CHECK(rc == SL_OK && resumed == 5,
+    CHECK(rc == SL_SCR_OK && resumed == 5,
           "output checksum rolls the resume point back");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "job repairs from tile 5");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "job repairs from tile 5");
     CHECK(output_matches(job, src), "repaired output matches reference");
     sl_job_discard(job);
     sl_scratch_close(c, 1);
@@ -772,7 +784,7 @@ static void test_cleanup(const char *dir, const uint8_t *src) {
     section("temporary-file cleanup and bounds");
     sl_file_store_init(&fs, dir);
     st = sl_file_store_ops(&fs);
-    CHECK(st.write(st.ctx, "keep.bin", 0, "keep", 4) == SL_OK, "unrelated file");
+    CHECK(st.write(st.ctx, "keep.bin", 0, "keep", 4) == SL_SCR_OK, "unrelated file");
     a = open_cache(&st, 4096, 0xAAA1, 1);
     b = open_cache(&st, 4096, 0xBBB2, 1);
     if (!a || !b) return;
@@ -782,9 +794,9 @@ static void test_cleanup(const char *dir, const uint8_t *src) {
     ctx.cancel_after = -1;
     ops.ctx = &ctx;
     ops.render = render_tile;
-    CHECK(sl_job_open(&st, a, 9, 0x1234ULL, &ops, &job, &resumed) == SL_OK,
+    CHECK(sl_job_open(&st, a, 9, 0x1234ULL, &ops, &job, &resumed) == SL_SCR_OK,
           "job for cleanup opens");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "job for cleanup completes");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "job for cleanup completes");
 
     CHECK(count_prefix(&st, "slc0000aaa1_", NULL) == 2, "bounded file count");
     CHECK(count_prefix(&st, "slc0000aaa1_", &maxs) == 2, "count with sizes");
@@ -801,7 +813,7 @@ static void test_cleanup(const char *dir, const uint8_t *src) {
     CHECK(count_prefix(&st, "slc0000bbb2_", NULL) == 2,
           "instance B scratch left after a crash");
 
-    CHECK(sl_scratch_cleanup(&st, 0xAAA1) == SL_OK, "cleanup A");
+    CHECK(sl_scratch_cleanup(&st, 0xAAA1) == SL_SCR_OK, "cleanup A");
     CHECK(count_prefix(&st, "slc0000aaa1_", NULL) == 0,
           "A cache files removed");
     CHECK(count_prefix(&st, "slj0000aaa1_", NULL) == 0,
@@ -809,7 +821,7 @@ static void test_cleanup(const char *dir, const uint8_t *src) {
     CHECK(count_prefix(&st, "slc0000bbb2_", NULL) == 2,
           "other instance preserved");
     CHECK(count_prefix(&st, "keep.bin", NULL) == 1, "unrelated file preserved");
-    CHECK(sl_scratch_cleanup(&st, 0xDEAD) == SL_OK, "cleanup of nothing");
+    CHECK(sl_scratch_cleanup(&st, 0xDEAD) == SL_SCR_OK, "cleanup of nothing");
     CHECK(count_prefix(&st, "slc0000bbb2_", NULL) == 2,
           "cleanup of nothing changes nothing");
     CHECK(count_prefix(&st, "slj0000aaa1_", NULL) == 0, "A job files still gone");
@@ -836,15 +848,15 @@ static void test_journal_resume_geometry(const char *dir) {
     ctx.cancel_after = -1;
     ops.ctx = &ctx;
     ops.render = render_tile;
-    CHECK(sl_job_open(&st, c, 6, 0x42ULL, &ops, &job, &resumed) == SL_OK,
+    CHECK(sl_job_open(&st, c, 6, 0x42ULL, &ops, &job, &resumed) == SL_SCR_OK,
           "geometry job opens");
     CHECK(job && sl_job_total(job) == NTILES && sl_job_done(job) == 0,
           "job reports geometry");
-    CHECK(sl_job_read_output(job, 0, src, TILE_BYTES, NULL) == SL_OK,
+    CHECK(sl_job_read_output(job, 0, src, TILE_BYTES, NULL) == SL_SCR_OK,
           "preallocated output is readable");
-    CHECK(sl_job_read_output(job, NTILES, src, TILE_BYTES, NULL) == SL_EINVAL,
+    CHECK(sl_job_read_output(job, NTILES, src, TILE_BYTES, NULL) == SL_SCR_EINVAL,
           "output bound checked");
-    CHECK(sl_job_run(job, NULL) == SL_OK, "geometry job completes");
+    CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "geometry job completes");
     CHECK(sl_job_done(job) == NTILES, "geometry job done");
     sl_job_discard(job);
     sl_scratch_close(c, 1);
@@ -903,7 +915,7 @@ int main(void) {
     snprintf(sub, sizeof(sub), "%s/src", root);
     {
         sl_file_store fs;
-        if (sl_file_store_init(&fs, sub) != SL_OK) return 1;
+        if (sl_file_store_init(&fs, sub) != SL_SCR_OK) return 1;
     }
     snprintf(src_path, sizeof(src_path), "%s/source.ppm", sub);
     src = make_source(src_path);

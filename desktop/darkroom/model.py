@@ -1,7 +1,8 @@
 """Non-destructive darkroom session model and JSON sidecar persistence.
 
 Settings and rejection flags live in a small JSON sidecar under the user data
-directory. Original CR2 files are opened read-only and never rewritten.
+directory. Original CR2 files and SLN containers are opened read-only and never
+rewritten. A session holds CR2 files or the entries of one SLN container.
 """
 
 from __future__ import annotations
@@ -20,6 +21,38 @@ from .profiles import FilmProfile
 BLEND_MODES = ("average", "add", "lighten", "darken", "weighted")
 MODE_SINGLE = "single"
 MODE_SEQUENCE = "sequence"
+
+# Output policy, mirroring engine/experimental/sequence/sl_seq_policy (the
+# bridge enforces it; tests compare this mirror with the bridge's `policy`).
+CAMERA_MAX_EXPOSURES = 8
+SLN_MIN_EXPOSURES = 2
+SLN_MAX_EXPOSURES = 64
+OUTPUT_CAMERA = "camera"            # camera development of CR2 sources
+OUTPUT_SLN = "sln"                  # SLN container export
+OUTPUTS = (OUTPUT_CAMERA, OUTPUT_SLN)
+FUSIONS = ("blend", "denoise", "superres")
+SR_SCALES = ("native", "1.5x", "2x", "3x")
+SOURCE_CR2 = "cr2"
+SOURCE_SLN = "sln"
+
+
+def allowed_outputs(n: int) -> tuple[str, ...]:
+    out = []
+    if 1 <= n <= CAMERA_MAX_EXPOSURES:
+        out.append(OUTPUT_CAMERA)
+    if SLN_MIN_EXPOSURES <= n <= SLN_MAX_EXPOSURES:
+        out.append(OUTPUT_SLN)
+    return tuple(out)
+
+
+def required_output(n: int) -> str | None:
+    """SLN export above the camera limit (while a container can hold it)."""
+    return OUTPUT_SLN if CAMERA_MAX_EXPOSURES < n <= SLN_MAX_EXPOSURES else None
+
+
+def entry_fingerprint(entry: int, sha256: str) -> str:
+    """Content identity of an SLN entry: its verified payload checksum."""
+    return f"sln:{entry}:{sha256[:24]}"
 
 
 def fingerprint(path: Path) -> str:
@@ -46,6 +79,10 @@ class FilmSettings:
     contrast: float = 1.0
     bloom: float = 0.0
     grain_size: float = 1.0
+    output: str = OUTPUT_CAMERA     # CR2 sessions: camera development or SLN export
+    fusion: str = "blend"           # blend | denoise (registered) | superres (SLN only)
+    sr_scale: str = "native"
+    ram_budget_mb: int = 512
 
     @classmethod
     def from_profile(cls, profile: FilmProfile) -> "FilmSettings":
@@ -75,6 +112,10 @@ class FilmSettings:
         s.contrast = _clamp(s.contrast, 0.4, 1.6)
         s.bloom = _clamp(s.bloom, 0.0, 0.6)
         s.grain_size = _clamp(s.grain_size, 0.5, 2.5)
+        s.output = s.output if s.output in OUTPUTS else OUTPUT_CAMERA
+        s.fusion = s.fusion if s.fusion in FUSIONS else "blend"
+        s.sr_scale = s.sr_scale if s.sr_scale in SR_SCALES else "native"
+        s.ram_budget_mb = int(_clamp(s.ram_budget_mb, 64, 16384))
         return s
 
     def overrides(self) -> dict[str, float]:
@@ -103,6 +144,10 @@ class FilmSettings:
             "contrast": self.contrast,
             "bloom": self.bloom,
             "grain_size": self.grain_size,
+            "output": self.output,
+            "fusion": self.fusion,
+            "sr_scale": self.sr_scale,
+            "ram_budget_mb": self.ram_budget_mb,
         }
 
     @classmethod
@@ -135,10 +180,22 @@ class Exposure:
     error: str = ""
     cache_path: str = ""
     thumb_path: str = ""
+    entry: int | None = None         # SLN entry number; None for a CR2 file
+    name: str = ""                   # original file name of an SLN entry
+    sha256: str = ""
+
+    @property
+    def key(self) -> str:
+        """Unique within a session: the CR2 path, or container path#entry."""
+        return str(self.path) if self.entry is None else f"{self.path}#{self.entry}"
+
+    @property
+    def source(self) -> str:
+        return SOURCE_CR2 if self.entry is None else SOURCE_SLN
 
     @property
     def filename(self) -> str:
-        return self.path.name
+        return self.name or self.path.name
 
     @property
     def directory(self) -> str:
@@ -172,17 +229,25 @@ class Exposure:
             "size": self.size,
             "mtime_ns": self.mtime_ns,
             "rejected": self.rejected,
+            "entry": self.entry,
+            "name": self.name,
+            "sha256": self.sha256,
         }
 
     @classmethod
     def from_imported(cls, imported) -> "Exposure":
+        entry = getattr(imported, "entry", None)
+        sha = getattr(imported, "sha256", "")
         return cls(
             path=imported.path,
-            fingerprint=fingerprint(imported.path),
+            fingerprint=entry_fingerprint(entry, sha) if entry is not None else fingerprint(imported.path),
             engine=imported.engine,
             exif=imported.exif.to_dict(),
             size=imported.size,
             mtime_ns=imported.mtime_ns,
+            entry=entry,
+            name=getattr(imported, "name", ""),
+            sha256=sha,
         )
 
     @classmethod
@@ -195,6 +260,9 @@ class Exposure:
             size=int(data.get("size", 0)),
             mtime_ns=int(data.get("mtime_ns", 0)),
             rejected=bool(data.get("rejected", False)),
+            entry=None if data.get("entry") is None else int(data["entry"]),
+            name=str(data.get("name") or ""),
+            sha256=str(data.get("sha256") or ""),
         )
 
 
@@ -207,20 +275,46 @@ class Project:
     sidecar: Path = field(default_factory=lambda: paths.sessions_dir() / "session.json")
 
     # ---- exposure list ---------------------------------------------------
+    @property
+    def source_kind(self) -> str | None:
+        return self.exposures[0].source if self.exposures else None
+
+    @property
+    def container(self) -> Path | None:
+        return self.exposures[0].path if self.source_kind == SOURCE_SLN else None
+
     def add(self, imported) -> Exposure:
-        path = imported.path.resolve()
-        for existing in self.exposures:
-            if existing.path.resolve() == path:
-                existing.engine = imported.engine
-                existing.exif = imported.exif.to_dict()
-                existing.size = imported.size
-                existing.mtime_ns = imported.mtime_ns
-                existing.fingerprint = fingerprint(path)
-                return existing
         e = Exposure.from_imported(imported)
+        e.path = e.path.resolve()
+        if self.exposures:
+            if e.source != self.source_kind:
+                raise ValueError("a session holds CR2 exposures or one SLN container, not both; "
+                                 "start a new sequence")
+            if e.source == SOURCE_SLN and e.path != self.container.resolve():
+                raise ValueError("a session develops one SLN container; start a new sequence")
+        for i, existing in enumerate(self.exposures):
+            if existing.key == e.key:
+                e.rejected, e.status, e.cache_path, e.thumb_path = (
+                    existing.rejected, existing.status, existing.cache_path, existing.thumb_path)
+                self.exposures[i] = e
+                return e
         self.exposures.append(e)
         self.sort()
         return e
+
+    def effective_output(self) -> str | None:
+        """The one output a CR2 session uses: SLN export is mandatory above the
+        camera limit. SLN sessions are developed on the desktop (None)."""
+        if self.source_kind != SOURCE_CR2:
+            return None
+        n = len(self.active())
+        required = required_output(n)
+        if required:
+            return required
+        allowed = allowed_outputs(n)
+        if self.settings.output in allowed:
+            return self.settings.output
+        return allowed[0] if allowed else None
 
     def sort(self) -> None:
         self.exposures.sort(key=lambda e: (e.sort_time, e.filename.lower()))
@@ -259,6 +353,8 @@ class Project:
         material = "|".join(
             [self.settings.profile, self.settings.blend, *[e.fingerprint for e in self.active()]]
         )
+        if self.settings.fusion != "blend":
+            material += "|" + self.settings.fusion
         return zlib.crc32(material.encode("utf-8")) & 0xFFFFFFFF
 
     @property
@@ -303,7 +399,12 @@ class Project:
                 continue
             if not e.path.is_file():
                 continue
-            e.fingerprint = fingerprint(e.path)
+            if e.entry is None:
+                e.fingerprint = fingerprint(e.path)
+            elif e.path.stat().st_mtime_ns != e.mtime_ns:
+                # The container was replaced since import: its entries (and their
+                # checksums) are no longer known; the container must be re-imported.
+                continue
             project.exposures.append(e)
         project.sort()
         if project.selected and project.get(project.selected) is None:
@@ -317,7 +418,9 @@ def new_project(profile: FilmProfile) -> Project:
 
 
 def refresh_exif(exposure: Exposure) -> None:
-    if not exposure.path.is_file():
+    # SLN entries are read in place at import (their offsets come from the
+    # verified container index); only stand-alone CR2 files are re-read here.
+    if exposure.entry is not None or not exposure.path.is_file():
         return
     info: ExifInfo = read_exif(exposure.path)
     exposure.exif = info.to_dict()

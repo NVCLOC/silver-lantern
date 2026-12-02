@@ -20,11 +20,14 @@ from . import engine as engine_mod
 from . import paths
 from . import processing
 from .exif import format_aperture, format_focal, format_shutter
-from .importers import ImporterRegistry, default_registry, expand_input_paths
+from .importers import (
+    ImporterRegistry, IncompleteContainerError, default_registry, expand_input_paths,
+)
 from .jobs import Job, JobManager
 from .model import (
-    BLEND_MODES, MODE_SEQUENCE, MODE_SINGLE, Exposure, FilmSettings, Project,
-    new_project,
+    BLEND_MODES, CAMERA_MAX_EXPOSURES, FUSIONS, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_CAMERA,
+    OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES, Exposure, FilmSettings, Project,
+    allowed_outputs, new_project,
 )
 from .profiles import ProfileCatalog
 
@@ -75,6 +78,10 @@ class DarkroomApp:
         self._buttons: list[ttk.Button] = []
         self.last_output = ""
 
+        try:
+            paths.prune_jobs()
+        except OSError:
+            pass
         self._build_style()
         self._build_ui()
         self._bind_dnd()
@@ -141,7 +148,7 @@ class DarkroomApp:
                         font=("Segoe UI", 8, "bold"))
 
     def _build_ui(self) -> None:
-        self.root.title("Silver Lantern â€” Digital Darkroom")
+        self.root.title("Silver Lantern — Digital Darkroom")
         self.root.geometry("1320x850")
         self.root.minsize(1040, 700)
         self.root.configure(background=BG)
@@ -150,7 +157,7 @@ class DarkroomApp:
         header.pack(fill=tk.X)
         ttk.Label(header, text="SILVER LANTERN", style="Title.TLabel").pack(side=tk.LEFT)
         ttk.Label(header, text="  /  DIGITAL DARKROOM", style="Accent.TLabel").pack(side=tk.LEFT)
-        ttk.Label(header, text="Host-side film development Â· non-destructive Â· engine-backed",
+        ttk.Label(header, text="Host-side film development · non-destructive · engine-backed",
                   style="Subtitle.TLabel").pack(side=tk.LEFT, padx=(18, 0))
         for text, command in (
             ("Add files", self.choose_files),
@@ -269,7 +276,7 @@ class DarkroomApp:
         actions.grid(row=3, column=0, sticky="ew")
         self.preview_button = ttk.Button(actions, text="Preview", command=self.preview)
         self.preview_button.pack(side=tk.LEFT)
-        self.export_button = ttk.Button(actions, text="Develop & Exportâ€¦", style="Accent.TButton",
+        self.export_button = ttk.Button(actions, text="Develop & Export…", style="Accent.TButton",
                                         command=self.export)
         self.export_button.pack(side=tk.LEFT, padx=(8, 0))
         self.cancel_button = ttk.Button(actions, text="Cancel job", style="Danger.TButton",
@@ -382,20 +389,48 @@ class DarkroomApp:
                                         command=self._on_quality)
         self.quality_spin.grid(row=10, column=0, sticky="w")
         self.quality_spin.bind("<FocusOut>", lambda _e: self._on_quality())
+        ttk.Label(seq, text="Output", style="Muted.TLabel").grid(row=11, column=0, sticky="w", pady=(12, 0))
+        self.output_choice_var = tk.StringVar(value=self.project.settings.output)
+        self.camera_radio = ttk.Radiobutton(
+            seq, text=f"Camera development (1-{CAMERA_MAX_EXPOSURES} CR2 exposures)",
+            variable=self.output_choice_var, value=OUTPUT_CAMERA, command=self._on_output)
+        self.camera_radio.grid(row=12, column=0, sticky="w")
+        self.sln_radio = ttk.Radiobutton(
+            seq, text="Export SLN container (2-64, required above 8)",
+            variable=self.output_choice_var, value=OUTPUT_SLN, command=self._on_output)
+        self.sln_radio.grid(row=13, column=0, sticky="w")
+
+        ttk.Label(seq, text="Fusion", style="Muted.TLabel").grid(row=14, column=0, sticky="w", pady=(10, 0))
+        self.fusion_var = tk.StringVar(value=self.project.settings.fusion)
+        self.fusion_box = ttk.Combobox(seq, textvariable=self.fusion_var, values=list(FUSIONS),
+                                       state="readonly")
+        self.fusion_box.grid(row=15, column=0, sticky="ew")
+        self.fusion_box.bind("<<ComboboxSelected>>", lambda _e: self._on_fusion())
+        ttk.Label(seq, text="Super-resolution scale", style="Muted.TLabel").grid(row=16, column=0, sticky="w", pady=(8, 0))
+        self.sr_scale_var = tk.StringVar(value=self.project.settings.sr_scale)
+        self.sr_scale_box = ttk.Combobox(seq, textvariable=self.sr_scale_var, values=list(SR_SCALES),
+                                         state="readonly")
+        self.sr_scale_box.grid(row=17, column=0, sticky="ew")
+        self.sr_scale_box.bind("<<ComboboxSelected>>", lambda _e: self._on_sr_scale())
+        self.policy_var = tk.StringVar(value="")
+        ttk.Label(seq, textvariable=self.policy_var, style="Muted.TLabel", wraplength=300,
+                  justify=tk.LEFT).grid(row=18, column=0, sticky="w", pady=(10, 0))
         ttk.Label(
             seq,
-            text="Blend modes are the engine's existing linear-light exposure compositor. "
-                 "Alignment and fusion are not applied.",
+            text="blend: the engine's linear-light exposure compositor (no registration). "
+                 "denoise: sub-pixel registration + robust multi-frame merge. "
+                 "superres: registration + super-resolution (SLN containers only). "
+                 "The preview is always the unaligned blend; registration and fusion run on export.",
             style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
-        ).grid(row=11, column=0, sticky="w", pady=(12, 0))
+        ).grid(row=19, column=0, sticky="w", pady=(8, 0))
 
         # Modules tab
         mods.columnconfigure(0, weight=1)
         ttk.Label(mods, text="Processing modules", style="Accent.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(
             mods,
-            text="The pipeline exposes contracts for upcoming stages. Unavailable stages are skipped and reported; "
-                 "they are never simulated.",
+            text="Stages run in the native engine bridge. A stage that cannot run for the current "
+                 "session is refused before the job starts; nothing is simulated.",
             style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
         ).grid(row=1, column=0, sticky="w", pady=(4, 8))
         r = 2
@@ -421,7 +456,7 @@ class DarkroomApp:
                      background=BG, foreground=FG, anchor="w",
                      justify=tk.LEFT, wraplength=300).grid(row=r, column=0, sticky="ew")
             r += 1
-            tk.Label(mods, text=state if item["available"] else f"UNAVAILABLE â€” {item['reason']}",
+            tk.Label(mods, text=state if item["available"] else f"UNAVAILABLE — {item['reason']}",
                      background=BG, foreground=color, anchor="w",
                      justify=tk.LEFT, wraplength=300,
                      font=("Segoe UI", 8, "bold")).grid(row=r, column=0, sticky="ew", pady=(0, 6))
@@ -462,8 +497,10 @@ class DarkroomApp:
     # ------------------------------------------------------------- actions
     def choose_files(self) -> None:
         files = filedialog.askopenfilenames(
-            title="Add CR2 exposures",
-            filetypes=(("Canon RAW", "*.CR2 *.cr2"), ("All files", "*.*")),
+            title="Add CR2 exposures or an SLN container",
+            filetypes=(("Canon RAW or SLN container", "*.CR2 *.cr2 *.SLN *.sln"),
+                       ("Canon RAW", "*.CR2 *.cr2"), ("SLN container", "*.SLN *.sln"),
+                       ("All files", "*.*")),
         )
         if files:
             self.import_paths([Path(f) for f in files])
@@ -481,8 +518,14 @@ class DarkroomApp:
             "New sequence", "Clear the current exposure list? Originals and sidecar history are not deleted."
         ):
             return
-        first = self.catalog.first()
-        self.project = new_project(first)
+        self._reset_project()
+        self._show_placeholder("New sequence. Drop CR2 exposures or an SLN container to begin.")
+        self.status_var.set("New sequence ready.")
+
+    def _reset_project(self, settings: FilmSettings | None = None) -> None:
+        self.project = new_project(self.catalog.first())
+        if settings is not None:
+            self.project.settings = settings
         self.project.sidecar = paths.sessions_dir() / "session.json"
         self.project.save()
         self._thumbs.clear()
@@ -491,19 +534,11 @@ class DarkroomApp:
         self._load_settings_controls()
         self._update_summary()
         self._update_info()
-        self._show_placeholder("New sequence. Drop CR2 exposures to begin.")
-        self.status_var.set("New sequence ready.")
 
     def import_paths(self, items: list[Path]) -> None:
-        candidates = expand_input_paths(items, [".cr2", ".CR2"])
-        # Surface reserved-format attempts rather than silently ignoring them.
-        for item in items:
-            if item.is_file() and item.suffix.lower() == ".sln":
-                importer = self.registry.for_path(item)
-                if importer is not None and not importer.availability.available:
-                    messagebox.showinfo("Import unavailable", importer.availability.reason)
+        candidates = expand_input_paths(items, [".cr2", ".sln"])
         if not candidates:
-            self.status_var.set("No CR2 files found in the dropped selection.")
+            self.status_var.set("No CR2 files or SLN containers found in the dropped selection.")
             return
         added = 0
         errors: list[str] = []
@@ -516,17 +551,27 @@ class DarkroomApp:
                 errors.append(f"{path.name}: {importer.availability.reason}")
                 continue
             try:
-                imported = importer.probe(path)
+                found = list(importer.iter_exposures(path))
+            except IncompleteContainerError as exc:
+                self._offer_recovery(exc)
+                continue
             except Exception as exc:  # importer reports a user-facing reason
                 errors.append(f"{path.name}: {exc}")
                 continue
-            self.project.add(imported)
-            added += 1
+            for imported in found:
+                try:
+                    self.project.add(imported)
+                except ValueError as exc:  # mixed sources or a second container
+                    errors.append(f"{path.name}: {exc}")
+                    break
+                added += 1
         self.project.sort()
         if not self.project.selected and self.project.exposures:
             self.project.selected = self.project.exposures[0].fingerprint
         if added and self.project.name == "Untitled sequence":
-            self.project.name = Path(candidates[0]).parent.name or "Sequence"
+            first = Path(candidates[0])
+            self.project.name = (first.stem if self.project.source_kind == SOURCE_SLN
+                                 else first.parent.name) or "Sequence"
         self.project.save()
         self._refresh_tree(self.project.selected)
         self._update_summary()
@@ -536,7 +581,30 @@ class DarkroomApp:
         if errors:
             self.status_var.set(f"Added {added} exposure(s); {len(errors)} skipped. " + errors[0])
         else:
-            self.status_var.set(f"Added {added} exposure(s). Preparing preview cachesâ€¦")
+            self.status_var.set(f"Added {added} exposure(s). Preparing preview caches…")
+
+    def _offer_recovery(self, exc: IncompleteContainerError) -> None:
+        if exc.recoverable < 2 or not messagebox.askyesno(
+            "Incomplete SLN container",
+            f"{exc}.\n\nRecover the intact exposures into a new container? "
+            "The damaged file is kept unchanged.",
+        ):
+            if exc.recoverable < 2:
+                messagebox.showerror("Incomplete SLN container", f"{exc}. Nothing can be recovered.")
+            return
+        target = filedialog.asksaveasfilename(
+            title="Save the recovered container", defaultextension=".sln",
+            initialdir=str(exc.path.parent), initialfile=f"{exc.path.stem}-recovered.sln",
+            filetypes=(("SLN container", "*.sln"),),
+        )
+        if not target:
+            return
+        out = Path(target)
+        job = self.manager.submit("sln-recover", f"Recovering {exc.path.name}",
+                                  self.bridge.sln_recover_args(exc.path, out),
+                                  cleanup=[Path(str(out) + ".part")])
+        self._job_meta[job.id] = {"kind": "sln-recover", "output": str(out)}
+        self._set_busy(True)
 
     def toggle_reject(self) -> None:
         e = self.project.toggle_reject()
@@ -564,9 +632,8 @@ class DarkroomApp:
         self._schedule_preview()
 
     def _exposure_for_iid(self, iid: str) -> Exposure | None:
-        path = iid
         for e in self.project.exposures:
-            if str(e.path) == path:
+            if e.key == iid:
                 return e
         return None
 
@@ -590,6 +657,9 @@ class DarkroomApp:
             self.weight_var.set(s.weight)
             self.format_var.set(s.format.upper())
             self.quality_var.set(int(s.quality))
+            self.output_choice_var.set(s.output)
+            self.fusion_var.set(s.fusion)
+            self.sr_scale_var.set(s.sr_scale)
             self._sync_mode_state()
         finally:
             self._loading_settings = False
@@ -607,6 +677,8 @@ class DarkroomApp:
         new = FilmSettings.from_profile(profile)
         new.mode, new.blend, new.weight = old.mode, old.blend, old.weight
         new.format, new.quality = old.format, old.quality
+        new.output, new.fusion, new.sr_scale = old.output, old.fusion, old.sr_scale
+        new.ram_budget_mb = old.ram_budget_mb
         self.project.settings = new.validate()
         self._load_settings_controls()
         self._save_settings_soon()
@@ -651,6 +723,26 @@ class DarkroomApp:
         if self.project.settings.blend == "weighted":
             self._schedule_preview()
 
+    def _on_output(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.output = self.output_choice_var.get()
+        self._sync_mode_state()
+        self._save_settings_soon()
+
+    def _on_fusion(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.fusion = self.fusion_var.get()
+        self._sync_mode_state()
+        self._save_settings_soon()
+
+    def _on_sr_scale(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.sr_scale = self.sr_scale_var.get()
+        self._save_settings_soon()
+
     def _on_format(self) -> None:
         if self._loading_settings:
             return
@@ -669,9 +761,43 @@ class DarkroomApp:
         self._save_settings_soon()
 
     def _sync_mode_state(self) -> None:
-        sequence = self.project.settings.mode == MODE_SEQUENCE
+        s = self.project.settings
+        sequence = s.mode == MODE_SEQUENCE
         self.blend_box.configure(state="readonly" if sequence else tk.DISABLED)
-        self.weight_scale.configure(state=tk.NORMAL if (sequence and self.project.settings.blend == "weighted") else tk.DISABLED)
+        self.weight_scale.configure(state=tk.NORMAL if (sequence and s.blend == "weighted") else tk.DISABLED)
+        kind = self.project.source_kind
+        n = len(self.project.active())
+        output = self.project.effective_output()
+        # Exactly one output: camera development is not offered above the camera limit.
+        cr2 = kind == SOURCE_CR2
+        allowed = allowed_outputs(n) if cr2 else ()
+        self.camera_radio.configure(state=tk.NORMAL if OUTPUT_CAMERA in allowed else tk.DISABLED)
+        self.sln_radio.configure(state=tk.NORMAL if OUTPUT_SLN in allowed else tk.DISABLED)
+        self.output_choice_var.set(output or "")
+        self.export_button.configure(
+            text="Export SLN container…" if output == OUTPUT_SLN else "Develop & Export…")
+        fusions = list(FUSIONS) if kind == SOURCE_SLN else ["blend", "denoise"]
+        self.fusion_box.configure(values=fusions,
+                                  state="readonly" if (sequence and output != OUTPUT_SLN) else tk.DISABLED)
+        self.sr_scale_box.configure(
+            state="readonly" if (kind == SOURCE_SLN and s.fusion == "superres") else tk.DISABLED)
+        if kind == SOURCE_SLN:
+            note = f"SLN container: {n} exposure(s) developed on the desktop."
+            if s.fusion != "blend" and n < 2:
+                note += " Registration needs at least two accepted exposures."
+        elif kind == SOURCE_CR2 and n > SLN_MAX_EXPOSURES:
+            note = f"{n} exposures: reject or split the sequence to the {SLN_MAX_EXPOSURES}-exposure SLN limit."
+        elif kind == SOURCE_CR2 and output == OUTPUT_SLN:
+            note = (f"{n} exposures: SLN export is required (camera development is limited to "
+                    f"{CAMERA_MAX_EXPOSURES})." if n > CAMERA_MAX_EXPOSURES else
+                    f"{n} exposures will be exported to an SLN container for desktop development.")
+        elif kind == SOURCE_CR2:
+            note = f"{n} exposure(s): camera development."
+            if s.fusion == "superres":
+                note += " Super-resolution is desktop-only: export an SLN container to use it."
+        else:
+            note = ""
+        self.policy_var.set(note)
 
     def _save_settings_soon(self) -> None:
         if self._save_after:
@@ -691,7 +817,7 @@ class DarkroomApp:
 
     # ------------------------------------------------------------- caches
     def _cache_paths(self, e: Exposure) -> tuple[Path, Path, Path]:
-        return paths.ppm_paths_for(e.path)
+        return paths.ppm_paths_for(e.path, e.entry)
 
     def _cache_valid(self, e: Exposure, cache: Path) -> bool:
         try:
@@ -715,8 +841,10 @@ class DarkroomApp:
                 e.status = "pending"
                 job = self.manager.submit(
                     "cache", f"Preparing {e.filename}",
-                    self.bridge.cache_args(e.path, cache, 1200, 900),
-                    cleanup=[Path(str(cache) + ".part")],
+                    self.bridge.cache_args(e.path, cache, 1200, 900, entry=e.entry),
+                    # an SLN entry is extracted to <cache>.part.cr2 while it develops
+                    cleanup=[Path(str(cache) + ".part"), Path(str(cache) + ".part.cr2"),
+                             Path(str(cache) + ".part.cr2.part")],
                 )
                 self._job_meta[job.id] = {"kind": "cache", "fingerprint": e.fingerprint,
                                           "cache": str(cache), "thumb": str(thumb)}
@@ -726,7 +854,7 @@ class DarkroomApp:
         self._update_summary()
         if queued:
             self._set_busy(True)
-            self.status_var.set(f"Preparing {queued} preview cache(s)â€¦")
+            self.status_var.set(f"Preparing {queued} preview cache(s)…")
 
     def _make_thumb(self, e: Exposure) -> None:
         cache, thumb, _ = self._cache_paths(e)
@@ -754,10 +882,13 @@ class DarkroomApp:
         if not n:
             self.summary_var.set("No exposures")
             return
+        where = (f"Container: {self.project.container}" if self.project.source_kind == SOURCE_SLN
+                 else f"Folder: {self.project.exposures[0].path.parent}")
         self.summary_var.set(
-            f"{self.project.name}\n{n} exposure(s) Â· {accepted} accepted Â· "
-            f"{n - accepted} rejected\nFolder: {self.project.exposures[0].path.parent}"
+            f"{self.project.name}\n{n} exposure(s) · {accepted} accepted · "
+            f"{n - accepted} rejected\n{where}"
         )
+        self._sync_mode_state()
 
     def _update_info(self) -> None:
         e = self.project.selected_exposure()
@@ -768,13 +899,16 @@ class DarkroomApp:
         eng = e.engine
         lines = [
             f"{e.filename}   {'REJECTED' if e.rejected else 'accepted'}   [{e.status}]",
-            f"Captured {e.captured_display}   Â·   {format_shutter(x.get('exposure_seconds'))}   Â·   "
-            f"{format_aperture(x.get('fnumber'))}   Â·   ISO {x.get('iso') or '-'}   Â·   "
+            f"Captured {e.captured_display}   ·   {format_shutter(x.get('exposure_seconds'))}   ·   "
+            f"{format_aperture(x.get('fnumber'))}   ·   ISO {x.get('iso') or '-'}   ·   "
             f"{format_focal(x.get('focal_mm'))}",
-            f"Camera {x.get('model') or eng.get('model') or '-'}   Â·   RAW {eng.get('raw_width', '?')}x"
-            f"{eng.get('raw_height', '?')} @ {eng.get('bits', '?')} bit   Â·   "
+            f"Camera {x.get('model') or eng.get('model') or '-'}   ·   RAW {eng.get('raw_width', '?')}x"
+            f"{eng.get('raw_height', '?')} @ {eng.get('bits', '?')} bit   ·   "
             f"developed {eng.get('output_width', '?')}x{eng.get('output_height', '?')}",
         ]
+        if e.entry is not None:
+            lines[2] = (f"Camera {x.get('model') or eng.get('model') or '-'}   ·   SLN entry {e.entry + 1} "
+                        f"of {e.path.name}   ·   sha256 {e.sha256[:16]}…")
         if e.error:
             lines.append(f"Error: {e.error}")
         self.info_var.set("\n".join(lines))
@@ -818,7 +952,7 @@ class DarkroomApp:
         if missing:
             self._ensure_caches()
             self._preview_pending = True
-            self.status_var.set("Waiting for preview cachesâ€¦")
+            self.status_var.set("Waiting for preview caches…")
             return
 
         try:
@@ -841,8 +975,9 @@ class DarkroomApp:
         self._preview_pending = False
         self._set_busy(True)
         self.status_var.set(
-            f"Rendering preview from {len(active)} exposure(s) "
-            f"with {profile.name}."
+            f"Rendering preview from {len(active)} exposure(s) with {profile.name}"
+            + (" (unaligned blend; registration and fusion run on export)."
+               if self.project.settings.fusion != "blend" else ".")
         )
 
     def _show_preview_file(self, path: str | Path) -> None:
@@ -873,6 +1008,22 @@ class DarkroomApp:
             messagebox.showinfo("Develop", "No accepted exposures are selected for development.")
             return
         s = self.project.settings
+        output = self.project.effective_output()
+        if output == OUTPUT_SLN:
+            self.export_sln(active)
+            return
+        sln = self.project.source_kind == SOURCE_SLN
+        if not sln and output is None:
+            messagebox.showerror("Develop & Export", self.policy_var.get())
+            return
+        fusion = s.fusion if s.mode == MODE_SEQUENCE else "blend"
+        try:
+            processing.plan_for(processing.ProcessingRequest(
+                exposures=tuple(e.path for e in active),
+                settings={"source": self.project.source_kind, "fusion": fusion}))
+        except ValueError as exc:
+            messagebox.showerror("Develop & Export", str(exc))
+            return
         ext = ".tif" if s.format == "tiff" else ".jpg"
         first = active[0]
         default = f"{first.path.stem}_{Path(s.profile).stem}{ext}"
@@ -906,10 +1057,16 @@ class DarkroomApp:
         preview_out = paths.cache_dir() / f"output-{job_id}.ppm"
         blend = "single" if s.mode == MODE_SINGLE else s.blend
         pmax_w, pmax_h = self._preview_bounds()
+        selected = self.project.selected_exposure()
+        reference = active.index(selected) if selected in active else len(active) // 2
+        paths.jobs_dir().mkdir(parents=True, exist_ok=True)
         args = self.bridge.develop_args(
-            [e.path for e in active], out, s.format, s.quality, profile.path,
+            [e.entry for e in active] if sln else [e.path for e in active],
+            out, s.format, s.quality, profile.path,
             blend, s.weight, self.project.seed(), preview_out, pmax_w, pmax_h,
             s.overrides(),
+            fusion=fusion, sln=self.project.container if sln else None, sr_scale=s.sr_scale,
+            reference=reference, ram_budget_mb=s.ram_budget_mb, work_root=paths.jobs_dir(),
         )
         job = self.manager.submit(
             "develop", f"Developing {len(active)} exposure(s)", args,
@@ -917,15 +1074,44 @@ class DarkroomApp:
         )
         self._job_meta[job.id] = {
             "kind": "develop", "output": str(out), "preview_out": str(preview_out),
-            "format": s.format, "count": len(active),
+            "format": s.format, "count": len(active), "fusion": fusion,
         }
         self._set_busy(True)
-        self.status_var.set(f"Developing {len(active)} exposure(s) with {profile.name} â†’ {out}")
+        self.status_var.set(f"Developing {len(active)} exposure(s) with {profile.name} → {out}")
         self.stage_var.set("develop")
+
+    def export_sln(self, active: list[Exposure]) -> None:
+        first = active[0]
+        path = filedialog.asksaveasfilename(
+            title="Export SLN container", defaultextension=".sln",
+            initialdir=str(first.path.parent), initialfile=f"{first.path.stem}-x{len(active)}.sln",
+            filetypes=(("SLN container", "*.sln"),),
+        )
+        if not path:
+            return
+        out = Path(path)
+        if out.suffix.lower() != ".sln":
+            out = out.with_suffix(".sln")
+        if out.exists() and not messagebox.askyesno("Overwrite", f"{out.name} already exists. Replace it?"):
+            return
+        job = self.manager.submit(
+            "sln-export", f"Exporting {len(active)} exposure(s) to {out.name}",
+            self.bridge.sln_export_args([e.path for e in active], out),
+            cleanup=[Path(str(out) + ".part")],
+        )
+        self._job_meta[job.id] = {"kind": "sln-export", "output": str(out), "count": len(active)}
+        self._set_busy(True)
+        self.status_var.set(f"Exporting {len(active)} exposure(s) to {out} (originals are copied byte-exact).")
+
+    def _open_container(self, path: Path) -> None:
+        """Replace the session with the container's entries, keeping the film settings."""
+        if self.project.exposures:
+            self._reset_project(settings=self.project.settings)
+        self.import_paths([path])
 
     def cancel_job(self) -> None:
         if self.manager.cancel_current():
-            self.status_var.set("Cancelling job â€” partial output will be removedâ€¦")
+            self.status_var.set("Cancelling job — partial output will be removed…")
             self.stage_var.set("cancelling")
         else:
             self.status_var.set("No active job.")
@@ -1006,17 +1192,44 @@ class DarkroomApp:
                 self.output_var.set(f"Last export: {Path(out).name}")
                 self._show_preview_file(meta.get("preview_out", ""))
                 r = job.result or {}
-                self.status_var.set(
-                    f"Exported {out} ({r.get('width')}x{r.get('height')}, "
-                    f"{r.get('frames')} frame(s), {str(r.get('format', '')).upper()})."
-                )
+                text = (f"Exported {out} ({r.get('width')}x{r.get('height')}, "
+                        f"{r.get('frames')} frame(s), {str(r.get('format', '')).upper()}")
+                if r.get("fusion") in ("denoise", "superres"):
+                    excluded = [f"#{x['source'] + 1}: {x['reason']}" for x in r.get("registration", [])
+                                if not x.get("used") and x.get("reason")]
+                    text += f", {r['fusion']}"
+                    if r["frames_used"] >= 0:
+                        text += f", {r['frames_used']} registered"
+                        if excluded:
+                            text += f", excluded {', '.join(excluded)}"
+                    if r["bands_resumed"]:
+                        text += f", {r['bands_resumed']} band(s) resumed"
+                self.status_var.set(text + ").")
                 self.stage_var.set("exported")
             elif job.status == "failed":
                 self.status_var.set(f"Develop failed: {job.error}")
                 messagebox.showerror("Develop & Export", job.error)
             elif job.status == "cancelled":
-                self.status_var.set("Develop cancelled â€” no output was written.")
+                resumable = meta.get("fusion") in ("denoise", "superres")
+                self.status_var.set("Develop cancelled — no output was written."
+                                    + (" Finished bands are kept; exporting again resumes." if resumable else ""))
                 self.stage_var.set("cancelled")
+        elif kind in ("sln-export", "sln-recover"):
+            out = Path(meta.get("output", ""))
+            if job.status == "done":
+                r = job.result or {}
+                self.status_var.set(f"Wrote {out} ({r.get('count')} exposure(s), verified).")
+                if kind == "sln-recover" or messagebox.askyesno(
+                    "SLN container exported",
+                    f"{out.name} holds {r.get('count')} verified exposure(s).\n\n"
+                    "Open it now for desktop development (registration, denoise, super-resolution)?",
+                ):
+                    self._open_container(out)
+            elif job.status == "failed":
+                self.status_var.set(f"{kind} failed: {job.error}")
+                messagebox.showerror("SLN container", job.error)
+            elif job.status == "cancelled":
+                self.status_var.set("Cancelled — no container was written.")
 
         self._set_busy(self.manager.busy())
         if not self.manager.busy():
@@ -1037,7 +1250,7 @@ class DarkroomApp:
         existing = set(self.tree.get_children(""))
         wanted: set[str] = set()
         for e in self.project.exposures:
-            iid = str(e.path)
+            iid = e.key
             wanted.add(iid)
             tags: tuple[str, ...] = ()
             if e.rejected:
@@ -1070,7 +1283,7 @@ class DarkroomApp:
             target = None
             for e in self.project.exposures:
                 if e.fingerprint == select_fp:
-                    target = str(e.path)
+                    target = e.key
                     break
             if target and target in self.tree.get_children(""):
                 self.tree.selection_set(target)

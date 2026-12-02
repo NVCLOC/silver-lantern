@@ -96,6 +96,11 @@ int sln_extract(const char *path, uint32_t index, const char *out_cr2, const cha
  * Corrupt middle records are skipped; their payloads are never rewritten. */
 int sln_recover(const char *path, const char *out_path);
 
+/* 1 when a and b name the same file (same path, or the same volume/inode).
+ * Callers that write through a temporary name use it to refuse an output that
+ * would replace one of their inputs. */
+int sln_same_file(const char *a, const char *b);
+
 /* Copy one exposure's metadata block into buf as NUL-terminated text. */
 int sln_read_metadata(const char *path, uint32_t index, char *buf, size_t cap);
 

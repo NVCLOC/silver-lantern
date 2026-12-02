@@ -96,6 +96,12 @@ typedef struct {
     /* Working-set budget in bytes for automatic tile selection. 0 = unbounded. */
     size_t ram_budget;
 
+    /* Output row range [y_begin, y_end). 0,0 = the whole image. Output rows do
+     * not depend on the tile grid, so a band is bit-identical to the same rows
+     * of a whole-image run; resumable callers process one band at a time. */
+    int y_begin;
+    int y_end;
+
     sl_mf_policy_t policy;
     sl_mf_mode_t mode;
 

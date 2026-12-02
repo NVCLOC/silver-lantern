@@ -68,12 +68,12 @@ addresses Canon hardware. All persistence is through the abstract `sl_store` cal
 
 | Condition | Result | State left behind |
 |---|---|---|
-| Caller cancels | `SL_ECANCEL` between tiles | journal prefix intact; resume continues |
-| Journal torn write | `SL_EIO` from the append | prefix intact; torn tail truncated on reopen |
-| Output tile write fails | `SL_ENOSPC`/`SL_EIO` | tile not journaled; rewritten on resume |
+| Caller cancels | `SL_SCR_ECANCEL` between tiles | journal prefix intact; resume continues |
+| Journal torn write | `SL_SCR_EIO` from the append | prefix intact; torn tail truncated on reopen |
+| Output tile write fails | `SL_SCR_ENOSPC`/`SL_SCR_EIO` | tile not journaled; rewritten on resume |
 | Cache write fails | error to the caller, tile stays dirty | retry or abandon the transient cache |
-| Storage full | `SL_ENOSPC` | job prefix intact; resumes when space returns |
-| All scratch slots live | `SL_EBUSY` | caller drops consumed tiles; data already stored is intact |
+| Storage full | `SL_SCR_ENOSPC` | job prefix intact; resumes when space returns |
+| All scratch slots live | `SL_SCR_EBUSY` | caller drops consumed tiles; data already stored is intact |
 | Crash | — | `sl_scratch_cleanup(store, instance)` removes only that instance's temp files |
 
 ## Sizing

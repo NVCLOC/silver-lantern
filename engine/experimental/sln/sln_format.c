@@ -1,6 +1,8 @@
 /* sln_format.c — see sln_format.h. GPLv2. Part of Silver Lantern. */
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
+#endif
 #include "sln_format.h"
 #include "sha256.h"
 
@@ -12,7 +14,19 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+/* Windows host build (MSVC / MinGW) for the desktop darkroom. */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <io.h>
+typedef __int64 sln_off_t;
+#define fseeko _fseeki64
+#define ftello _ftelli64
+#else
 #include <unistd.h>
+typedef off_t sln_off_t;
+#endif
 
 #define SLN_HEADER_MAGIC  "SLNEGv1\n"
 #define SLN_RECORD_MAGIC  "SLNEXP1\n"
@@ -123,17 +137,17 @@ static void sha_calc(const void *p, size_t n, uint8_t out[32]) {
 /* ---------------------------------------------------------------- files */
 
 static int read_at(FILE *f, uint64_t off, void *buf, size_t n) {
-    if (fseeko(f, (off_t)off, SEEK_SET) != 0) return -1;
+    if (fseeko(f, (sln_off_t)off, SEEK_SET) != 0) return -1;
     return fread(buf, 1, n, f) == n ? 0 : -1;
 }
 
 static int write_at(FILE *f, uint64_t off, const void *buf, size_t n) {
-    if (fseeko(f, (off_t)off, SEEK_SET) != 0) return -1;
+    if (fseeko(f, (sln_off_t)off, SEEK_SET) != 0) return -1;
     return fwrite(buf, 1, n, f) == n ? 0 : -1;
 }
 
 static int stream_size(FILE *f, uint64_t *out) {
-    off_t end;
+    sln_off_t end;
     if (fseeko(f, 0, SEEK_END) != 0) return -1;
     end = ftello(f);
     if (end < 0) return -1;
@@ -147,7 +161,7 @@ static int copy_or_hash(FILE *src, uint64_t off, uint64_t len, FILE *dst, uint8_
     uint8_t *buf;
     uint64_t left = len;
 
-    if (fseeko(src, (off_t)off, SEEK_SET) != 0) return -1;
+    if (fseeko(src, (sln_off_t)off, SEEK_SET) != 0) return -1;
     buf = (uint8_t *)malloc(SLN_IO_BUFFER);
     if (!buf) return -1;
     sln_sha256_init(&c);
@@ -164,12 +178,37 @@ static int copy_or_hash(FILE *src, uint64_t off, uint64_t len, FILE *dst, uint8_
     return 0;
 }
 
+#ifdef _WIN32
+/* The CRT reports st_ino = 0 on Windows, so identity comes from the volume
+ * serial number and file index instead. */
+static int file_identity(const char *p, BY_HANDLE_FILE_INFORMATION *info) {
+    HANDLE h = CreateFileA(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    BOOL ok;
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    ok = GetFileInformationByHandle(h, info);
+    CloseHandle(h);
+    return ok ? 0 : -1;
+}
+
+static int same_file(const char *a, const char *b) {
+    BY_HANDLE_FILE_INFORMATION ia, ib;
+    if (strcmp(a, b) == 0) return 1;
+    if (file_identity(a, &ia) != 0 || file_identity(b, &ib) != 0) return 0;
+    return ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+           ia.nFileIndexHigh == ib.nFileIndexHigh &&
+           ia.nFileIndexLow == ib.nFileIndexLow;
+}
+#else
 static int same_file(const char *a, const char *b) {
     struct stat sa, sb;
     if (strcmp(a, b) == 0) return 1;
     if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
     return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
+#endif
+
+int sln_same_file(const char *a, const char *b) { return same_file(a, b); }
 
 /* ---------------------------------------------------------------- header */
 
@@ -219,7 +258,7 @@ static int write_header(FILE *f, int complete, uint64_t index_offset,
     if (stream_size(f, &pos) != 0) return -1;
     encode_header(b, complete, index_offset, index_length, count);
     if (write_at(f, 0, b, sizeof b) != 0) return -1;
-    return fseeko(f, (off_t)pos, SEEK_SET) == 0 ? 0 : -1;
+    return fseeko(f, (sln_off_t)pos, SEEK_SET) == 0 ? 0 : -1;
 }
 
 /* ---------------------------------------------------------------- records */
@@ -533,7 +572,7 @@ static int write_record_stream(sln_writer_t *w, uint32_t index,
     if (write_at(w->fp, pos + SLN_RECORD_HEADER, meta, meta_len) != 0) return SLN_IO;
     if (copy_or_hash(src, data_off, data_len, w->fp, sha) != 0) return SLN_IO;
     if (memcmp(sha, sha_data, 32) != 0) return SLN_IO;
-    if (fseeko(w->fp, (off_t)(pos + SLN_RECORD_HEADER + meta_len + data_len), SEEK_SET) != 0)
+    if (fseeko(w->fp, (sln_off_t)(pos + SLN_RECORD_HEADER + meta_len + data_len), SEEK_SET) != 0)
         return SLN_IO;
 
     memset(&w->entries[w->count], 0, sizeof w->entries[w->count]);

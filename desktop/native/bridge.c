@@ -3,20 +3,33 @@
  *
  * The bridge owns no image-processing algorithms. It composes the engine's
  * existing CR2 decoder, streaming RAW developer, linear-light exposure
- * compositor, film renderer, preview downscaler and JPEG encoder, and adds
+ * compositor, film renderer, preview downscaler and JPEG encoder, the
+ * experimental host modules (SLN container, registration, multi-frame denoise,
+ * super-resolution, storage-backed tiles; composed in sequence.c), and adds
  * only the desktop output container (uncompressed TIFF) in tiff_writer.c.
  *
  * Commands:
  *   probe <cr2>
  *   profile <file.film>
  *   thumb <in.ppm> <out.ppm> <max_w> <max_h>
- *   cache --out <ppm> --max-w <w> --max-h <h> -- <cr2>
+ *   policy <n>
+ *   sln-info <file.sln>
+ *   sln-export --out <file.sln> -- <cr2...>
+ *   sln-recover <in.sln> <out.sln>
+ *   cache --out <ppm> --max-w <w> --max-h <h> [--sln <file> --entry <i>] -- [<cr2>]
  *   preview --out <ppm> --max-w <w> --max-h <h> --profile <file|none>
  *           --blend <mode> --weight <0..1> --seed <n> [overrides] -- <ppm...>
  *   develop --out <jpeg|tiff> --format <jpeg|tiff> --quality <1..100>
  *           --profile <file|none> --blend <mode> --weight <0..1> --seed <n>
  *           --preview <ppm|none> --preview-max-w <w> --preview-max-h <h>
- *           [overrides] -- <cr2...>
+ *           [--fusion blend|denoise|superres] [--sr-scale native|1.5x|2x|3x]
+ *           [--allow-3x 1] [--reference <i>] [--ram-budget-mb <n>]
+ *           [--work-root <dir>] [--reg-downsample 1|2|4] [--hot-repair 0|1]
+ *           [--keep-work 1] [--sln <file>] [overrides] -- <cr2...|entry...>
+ *
+ * Output policy (sl_seq_policy): CR2 sources are camera development, at most
+ * 8 exposures; above that the sequence must be exported as an SLN container,
+ * which the desktop then develops (denoise, super-resolution or blend).
  *
  * Progress is one line per update on stdout:  PROGRESS <0..1> <stage>
  * Success is one line:                         OK <json>
@@ -43,6 +56,22 @@
 #include "cr2_meta.h"
 #include "jpeg.h"
 #include "tiff_writer.h"
+#include "bridge_util.h"
+#include "sequence.h"
+#include "sl_scratch.h"
+#include "sl_seq_policy.h"
+#include "sln_format.h"
+
+/* The policy limits must be the module limits (also checked by
+ * engine/experimental/sequence/test_seq_policy). */
+typedef char seq_camera_limit_is_mf_camera_limit
+    [(SL_SEQ_CAMERA_MAX_EXPOSURES == SL_MF_CAMERA_MAX_FRAMES) ? 1 : -1];
+typedef char seq_sln_limits_are_module_limits
+    [(SL_SEQ_SLN_MIN_EXPOSURES == SLN_MIN_EXPOSURES &&
+      SL_SEQ_SLN_MAX_EXPOSURES == SLN_MAX_EXPOSURES &&
+      SL_SEQ_SLN_MAX_EXPOSURES == SL_MF_MAX_FRAMES &&
+      SL_SEQ_SLN_MAX_EXPOSURES == SL_SR_MAX_FRAMES &&
+      SL_SEQ_SLN_MAX_EXPOSURES < SL_SCRATCH_MAX_LAYERS) ? 1 : -1];
 
 static void progress(double p, const char *stage) {
     if (p < 0.0) p = 0.0;
@@ -82,6 +111,7 @@ static void json_string(const char *s) {
 static const char *opt(int argc, char **argv, const char *name) {
     int i;
     for (i = 1; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "--") == 0) break;
         if (strcmp(argv[i], name) == 0) return argv[i + 1];
     }
     return NULL;
@@ -147,64 +177,6 @@ static int load_profile(const char *path, sl_profile_t *out) {
     return sl_profile_load_file(out, path);
 }
 
-static void fit_dims(int sw, int sh, int maxw, int maxh, int *dw, int *dh) {
-    double scale = 1.0;
-    if (sw <= 0 || sh <= 0) { *dw = 1; *dh = 1; return; }
-    if (maxw <= 0 || maxh <= 0) { *dw = sw; *dh = sh; return; }
-    if (sw > maxw) scale = (double)maxw / (double)sw;
-    if (sh * scale > maxh) scale = (double)maxh / (double)sh;
-    *dw = (int)(sw * scale + 0.5);
-    *dh = (int)(sh * scale + 0.5);
-    if (*dw < 1) *dw = 1;
-    if (*dh < 1) *dh = 1;
-    if (*dw > sw) *dw = sw;
-    if (*dh > sh) *dh = sh;
-}
-
-static char *part_path(const char *out) {
-    size_t n = strlen(out);
-    char *p = (char *)malloc(n + 6);
-    if (!p) return NULL;
-    memcpy(p, out, n);
-    memcpy(p + n, ".part", 6);
-    return p;
-}
-
-static int commit_file(const char *part, const char *out) {
-#ifdef _WIN32
-    /* Windows rename does not replace an existing file. Move the old output
-     * aside, replace it, and restore it if the replacement fails. */
-    char *bak;
-    size_t n = strlen(out);
-    int ok;
-    if (rename(part, out) == 0) return 1;
-    bak = (char *)malloc(n + 5);
-    if (!bak) return 0;
-    memcpy(bak, out, n);
-    memcpy(bak + n, ".bak", 5);
-    remove(bak);
-    if (rename(out, bak) != 0) { free(bak); return 0; }
-    ok = rename(part, out) == 0;
-    if (ok) remove(bak);
-    else rename(bak, out);
-    free(bak);
-    return ok;
-#else
-    return rename(part, out) == 0;
-#endif
-}
-
-static int write_ppm_atomic(const sl_image *img, const char *out) {
-    char *part = part_path(out);
-    int ok;
-    if (!part) return -1;
-    if (sl_image_write_ppm(img, part) != 0) { remove(part); free(part); return -1; }
-    ok = commit_file(part, out);
-    if (!ok) remove(part);
-    free(part);
-    return ok ? 0 : -1;
-}
-
 static int cr2_dims(const sl_cr2_meta_t *m, int *w, int *h) {
     int components;
     if (!m || !m->valid || m->width <= 0 || m->height <= 0) return -1;
@@ -212,6 +184,43 @@ static int cr2_dims(const sl_cr2_meta_t *m, int *w, int *h) {
     *w = m->width * components;
     *h = m->height;
     return (*w > 0 && *h > 0) ? 0 : -1;
+}
+
+/* Strict decimal SLN entry number. */
+static int parse_entry(const char *s, uint32_t *out) {
+    char *end = NULL;
+    unsigned long v;
+    if (!s || !*s || *s == '-' || *s == '+') return -1;
+    v = strtoul(s, &end, 10);
+    if (!end || *end || v >= SLN_MAX_EXPOSURES) return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
+/* Refuse both the final path and the staging path when either aliases an input. */
+static int output_aliases_source(const char *out, const char *source) {
+    char *part = bu_part_path(out);
+    int aliases = !part || sln_same_file(out, source) || sln_same_file(part, source);
+    free(part);
+    return aliases;
+}
+
+/* Checksum-verified extraction of one SLN entry to a temporary CR2 that the
+ * engine developer can open. The container itself is only read. */
+static int extract_entry(const char *sln, uint32_t entry, const char *tmp) {
+    remove(tmp);
+    return sln_extract(sln, entry, tmp, NULL) == SLN_OK ? 0 : -1;
+}
+
+static const char *sln_status_text(int st) {
+    switch (st) {
+    case SLN_OK: return "complete";
+    case SLN_INCOMPLETE: return "incomplete";
+    case SLN_INVALID: return "invalid";
+    case SLN_IO: return "unreadable";
+    case SLN_RANGE: return "out of range";
+    default: return "unknown";
+    }
 }
 
 typedef struct {
@@ -334,11 +343,11 @@ static int cmd_thumb(int argc, char **argv) {
     if (argc < 6) return fail("thumb needs <in.ppm> <out.ppm> <max_w> <max_h>");
     src = sl_image_read_ppm(argv[2]);
     if (!src) return fail("cannot read source PPM");
-    fit_dims(src->w, src->h, atoi(argv[4]), atoi(argv[5]), &dw, &dh);
+    bu_fit_dims(src->w, src->h, atoi(argv[4]), atoi(argv[5]), &dw, &dh);
     dst = sl_image_new(dw, dh);
     if (!dst) { sl_image_free(src); return fail("out of memory"); }
     sl_preview_downscale_area(src, dst);
-    if (write_ppm_atomic(dst, argv[3]) != 0) {
+    if (bu_write_ppm_atomic(dst, argv[3]) != 0) {
         sl_image_free(src); sl_image_free(dst); return fail("cannot write thumbnail");
     }
     sl_image_free(src);
@@ -349,27 +358,189 @@ static int cmd_thumb(int argc, char **argv) {
     return 0;
 }
 
+/* ---------- policy ---------- */
+static int cmd_policy(int argc, char **argv) {
+    int n;
+    unsigned allowed, required;
+    if (argc < 3) return fail("policy needs an exposure count");
+    n = atoi(argv[2]);
+    allowed = sl_seq_allowed(n);
+    required = sl_seq_required(n);
+    printf("OK {\"n\":%d,\"camera_max\":%d,\"sln_min\":%d,\"sln_max\":%d,"
+           "\"camera\":%d,\"sln\":%d,\"required\":%s}\n",
+           n, SL_SEQ_CAMERA_MAX_EXPOSURES, SL_SEQ_SLN_MIN_EXPOSURES, SL_SEQ_SLN_MAX_EXPOSURES,
+           (allowed & SL_SEQ_OUT_CAMERA_DEVELOP) ? 1 : 0, (allowed & SL_SEQ_OUT_SLN_EXPORT) ? 1 : 0,
+           required == SL_SEQ_OUT_SLN_EXPORT ? "\"sln\"" : "null");
+    return 0;
+}
+
+/* ---------- sln-info ---------- */
+static void meta_field(const char *meta, const char *key, char *out, size_t cap) {
+    size_t klen = strlen(key);
+    const char *p = meta;
+    out[0] = 0;
+    while (p && *p) {
+        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            size_t i = 0;
+            p += klen + 1;
+            while (p[i] && p[i] != '\n' && i + 1 < cap) { out[i] = p[i]; i++; }
+            out[i] = 0;
+            return;
+        }
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+}
+
+static int cmd_sln_info(int argc, char **argv) {
+    static sln_index_t idx;
+    char meta[SLN_MAX_META_BYTES + 1], name[512], model[128];
+    uint32_t i;
+    int st, k;
+    if (argc < 3) return fail("sln-info needs an .sln path");
+    progress(0.05, "verify");
+    memset(&idx, 0, sizeof idx);
+    st = sln_validate(argv[2], &idx);
+    if (st == SLN_IO) return fail("cannot read the SLN container");
+    printf("OK {\"path\":");
+    json_string(argv[2]);
+    printf(",\"status\":\"%s\",\"count\":%u,\"recoverable\":%u,\"corrupt\":%u,\"entries\":[",
+           sln_status_text(st), st == SLN_OK ? idx.count : 0u, idx.recoverable, idx.corrupt);
+    if (st == SLN_OK) {
+        for (i = 0; i < idx.count; i++) {
+            const sln_entry_t *e = &idx.entries[i];
+            name[0] = model[0] = 0;
+            if (sln_read_metadata(argv[2], e->index, meta, sizeof meta) == SLN_OK) {
+                meta_field(meta, "original_name", name, sizeof name);
+                meta_field(meta, "model", model, sizeof model);
+            }
+            printf("%s{\"index\":%u,\"size\":%llu,\"offset\":%llu,\"sha256\":\"", i ? "," : "",
+                   e->index, (unsigned long long)e->data_len,
+                   (unsigned long long)(e->record_offset + SLN_RECORD_HEADER + e->meta_len));
+            for (k = 0; k < 32; k++) printf("%02x", e->sha_data[k]);
+            printf("\",\"name\":");
+            json_string(name);
+            printf(",\"model\":");
+            json_string(model);
+            printf("}");
+        }
+    }
+    printf("]}\n");
+    return 0;
+}
+
+/* ---------- sln-export ---------- */
+static int cmd_sln_export(int argc, char **argv) {
+    const char *out = opt(argc, argv, "--out");
+    int start = positional_start(argc, argv);
+    int n = argc - start, i, st;
+    static sln_writer_t w;
+    static sln_index_t idx;
+    char *part;
+    char msg[1400];
+
+    if (!out) return fail("sln-export needs --out and the CR2 exposures");
+    st = sl_seq_check(n, SL_SEQ_OUT_SLN_EXPORT);
+    if (st != SL_SEQ_OK) return fail(sl_seq_error_text(st));
+    for (i = 0; i < n; i++) {
+        if (output_aliases_source(out, argv[start + i]))
+            return fail("the SLN container would replace one of its own exposures");
+        if (!sln_is_cr2_file(argv[start + i])) {
+            snprintf(msg, sizeof msg, "not a CR2 file: %s", argv[start + i]);
+            return fail(msg);
+        }
+    }
+    part = bu_part_path(out);
+    if (!part) return fail("out of memory");
+    if (sln_write_begin(&w, part) != SLN_OK) { free(part); return fail("cannot create the SLN container"); }
+    for (i = 0; i < n; i++) {
+        st = sln_write_add(&w, argv[start + i]);
+        if (st != SLN_OK) {
+            sln_write_abort(&w);
+            free(part);
+            snprintf(msg, sizeof msg, "cannot add %s to the container (%s)", argv[start + i],
+                     sln_status_text(st));
+            return fail(msg);
+        }
+        progress(0.02 + 0.80 * (double)(i + 1) / (double)n, "export");
+    }
+    if (sln_write_finalize(&w) != SLN_OK) { remove(part); free(part); return fail("cannot finalize the SLN container"); }
+    progress(0.84, "verify");
+    /* Re-read what reached the disk: every record and payload checksum. */
+    if (sln_validate(part, &idx) != SLN_OK || idx.count != (uint32_t)n) {
+        remove(part); free(part); return fail("the written container failed verification");
+    }
+    if (!bu_commit_file(part, out)) { remove(part); free(part); return fail("cannot replace output file"); }
+    free(part);
+    progress(1.0, "done");
+    printf("OK {\"path\":");
+    json_string(out);
+    printf(",\"count\":%d,\"verified\":1}\n", n);
+    return 0;
+}
+
+/* ---------- sln-recover ---------- */
+static int cmd_sln_recover(int argc, char **argv) {
+    static sln_index_t idx;
+    char *part;
+    int st;
+    if (argc < 4) return fail("sln-recover needs <in.sln> <out.sln>");
+    if (output_aliases_source(argv[3], argv[2])) return fail("recover into a new file; the damaged container is kept");
+    part = bu_part_path(argv[3]);
+    if (!part) return fail("out of memory");
+    progress(0.05, "recover");
+    st = sln_recover(argv[2], part);
+    if (st != SLN_OK) {
+        remove(part); free(part);
+        return fail("nothing recoverable: fewer than two intact exposures, or the container is already complete");
+    }
+    progress(0.70, "verify");
+    if (sln_validate(part, &idx) != SLN_OK) { remove(part); free(part); return fail("the recovered container failed verification"); }
+    if (!bu_commit_file(part, argv[3])) { remove(part); free(part); return fail("cannot replace output file"); }
+    free(part);
+    progress(1.0, "done");
+    printf("OK {\"path\":");
+    json_string(argv[3]);
+    printf(",\"count\":%u}\n", idx.count);
+    return 0;
+}
+
 /* ---------- cache ---------- */
 static int cmd_cache(int argc, char **argv) {
     const char *out = opt(argc, argv, "--out");
+    const char *sln = opt(argc, argv, "--sln");
     const char *path;
     int maxw = opt_int(argc, argv, "--max-w", 0);
     int maxh = opt_int(argc, argv, "--max-h", 0);
     int start = positional_start(argc, argv);
     sl_image *full = NULL, *small = NULL;
-    int dw, dh;
-    if (!out || start >= argc) return fail("cache needs --out and a CR2 path");
-    path = argv[start];
+    char *tmp = NULL;
+    uint32_t entry;
+    int dw, dh, rc;
+    if (!out) return fail("cache needs --out");
     progress(0.01, "open");
-    if (develop_cr2_progress(path, &full, 0.02, 0.90) != 0) return fail("CR2 development failed");
-    fit_dims(full->w, full->h, maxw, maxh, &dw, &dh);
+    if (sln) {
+        if (parse_entry(opt(argc, argv, "--entry"), &entry) != 0) return fail("cache --sln needs --entry <n>");
+        tmp = (char *)malloc(strlen(out) + 10);
+        if (!tmp) return fail("out of memory");
+        sprintf(tmp, "%s.part.cr2", out);
+        if (extract_entry(sln, entry, tmp) != 0) { free(tmp); return fail("SLN entry failed its checksum or could not be extracted"); }
+        path = tmp;
+    } else {
+        if (start >= argc) return fail("cache needs --out and a CR2 path");
+        path = argv[start];
+    }
+    rc = develop_cr2_progress(path, &full, 0.02, 0.90);
+    if (tmp) { remove(tmp); free(tmp); }
+    if (rc != 0) return fail("CR2 development failed");
+    bu_fit_dims(full->w, full->h, maxw, maxh, &dw, &dh);
     small = sl_image_new(dw, dh);
     if (!small) { sl_image_free(full); return fail("out of memory"); }
     progress(0.93, "downscale");
     sl_preview_downscale_area(full, small);
     sl_image_free(full);
     progress(0.97, "write");
-    if (write_ppm_atomic(small, out) != 0) { sl_image_free(small); return fail("cannot write cache"); }
+    if (bu_write_ppm_atomic(small, out) != 0) { sl_image_free(small); return fail("cannot write cache"); }
     sl_image_free(small);
     progress(1.0, "done");
     printf("OK {\"path\":");
@@ -397,7 +568,7 @@ static int cmd_preview(int argc, char **argv) {
     if (!out) return fail("preview needs --out");
     frames = read_ppms(argc, argv, &n);
     if (!frames || n <= 0) return fail("preview needs one or more cached PPM exposures");
-    fit_dims(frames[0]->w, frames[0]->h, maxw, maxh, &dw, &dh);
+    bu_fit_dims(frames[0]->w, frames[0]->h, maxw, maxh, &dw, &dh);
     dst = sl_image_new(dw, dh);
     if (!dst) { free_ppms(frames, n); return fail("out of memory"); }
 
@@ -417,7 +588,7 @@ static int cmd_preview(int argc, char **argv) {
         free_ppms(frames, n); sl_image_free(dst); return fail("preview render failed");
     }
     progress(0.94, "write");
-    if (write_ppm_atomic(dst, out) != 0) {
+    if (bu_write_ppm_atomic(dst, out) != 0) {
         free_ppms(frames, n); sl_image_free(dst); return fail("cannot write preview");
     }
     free_ppms(frames, n);
@@ -429,6 +600,95 @@ static int cmd_preview(int argc, char **argv) {
     return 0;
 }
 
+/* ---------- develop: registered sequence (denoise / super-resolution) ---------- */
+static int parse_scale(const char *s, sl_sr_scale *out) {
+    if (!s || strcmp(s, "native") == 0 || strcmp(s, "1x") == 0) { *out = SL_SR_NATIVE; return 0; }
+    if (strcmp(s, "1.5x") == 0) { *out = SL_SR_1_5X; return 0; }
+    if (strcmp(s, "2x") == 0) { *out = SL_SR_2X; return 0; }
+    if (strcmp(s, "3x") == 0) { *out = SL_SR_3X_EXPERIMENTAL; return 0; }
+    return -1;
+}
+
+static int develop_sequence(int argc, char **argv, const char *sln, char **sources, int n,
+                            seq_fusion_t fusion, const sl_film_t *film, int seed) {
+    const char *out = opt(argc, argv, "--out");
+    const char *format = opt(argc, argv, "--format");
+    const char *preview = opt(argc, argv, "--preview");
+    const char *work_root = opt(argc, argv, "--work-root");
+    seq_job_t job;
+    seq_report_t rep;
+    uint32_t entries[SLN_MAX_EXPOSURES];
+    char err[512];
+    int i, rc;
+
+    memset(&job, 0, sizeof job);
+    if (!work_root) return fail("sequence development needs --work-root");
+    if (parse_scale(opt(argc, argv, "--sr-scale"), &job.scale) != 0) return fail("unknown --sr-scale");
+    if (sln) {
+        for (i = 0; i < n; i++)
+            if (parse_entry(sources[i], &entries[i]) != 0) return fail("SLN sources are entry numbers");
+        job.sln_path = sln;
+        job.sln_entries = entries;
+    } else {
+        job.cr2_paths = (const char *const *)sources;
+        job.camera = 1;
+    }
+    job.n = n;
+    job.reference = opt_int(argc, argv, "--reference", 0);
+    job.fusion = fusion;
+    job.allow_3x = opt_int(argc, argv, "--allow-3x", 0) == 1;
+    job.mf_hot_repair = opt_int(argc, argv, "--hot-repair", 1) != 0;
+    job.ram_budget = (size_t)clampd(opt_double(argc, argv, "--ram-budget-mb", 512.0), 16.0, 65536.0) * 1024u * 1024u;
+    job.reg_downsample = opt_int(argc, argv, "--reg-downsample", 2);
+    job.work_root = work_root;
+    job.keep_work = opt_int(argc, argv, "--keep-work", 0) == 1;
+    job.film = film;
+    job.seed = (uint32_t)seed;
+    job.out_path = out;
+    job.format = format;
+    job.quality = (int)clampd(opt_int(argc, argv, "--quality", 90), 1, 100);
+    job.preview_path = (preview && strcmp(preview, "none") != 0) ? preview : NULL;
+    job.preview_w = opt_int(argc, argv, "--preview-max-w", 0);
+    job.preview_h = opt_int(argc, argv, "--preview-max-h", 0);
+    job.progress = progress;
+
+    rc = seq_run(&job, &rep, err, sizeof err);
+    if (rc != 0) {
+        seq_report_free(&rep);
+        return fail(err[0] ? err : "sequence development failed");
+    }
+    progress(1.0, "done");
+    printf("OK {\"path\":");
+    json_string(out);
+    printf(",\"width\":%d,\"height\":%d,\"input_width\":%d,\"input_height\":%d,\"frames\":%d,"
+           "\"frames_used\":%d,\"format\":", rep.out_w, rep.out_h, rep.width, rep.height, n,
+           rep.frames_used);
+    json_string(format);
+    printf(",\"fusion\":\"%s\",\"bands\":%d,\"bands_resumed\":%d,\"bands_rendered\":%d,"
+           "\"signature\":\"%016llx\",\"noise_sigma\":%.6f,\"memory\":{\"budget\":%llu,"
+           "\"frame_window\":%llu,\"registration\":%llu,\"fusion\":%llu,\"output_window\":%llu,"
+           "\"film\":%llu,\"develop_peak\":%llu,\"peak_rss\":%llu},\"registration\":[",
+           fusion == SEQ_FUSION_DENOISE ? "denoise" : "superres", rep.bands_total,
+           rep.bands_resumed, rep.bands_rendered, (unsigned long long)rep.signature,
+           rep.mf_noise_sigma, (unsigned long long)job.ram_budget,
+           (unsigned long long)rep.mem_frame_window, (unsigned long long)rep.mem_registration,
+           (unsigned long long)rep.mem_fusion, (unsigned long long)rep.mem_output_window,
+           (unsigned long long)rep.mem_film, (unsigned long long)rep.mem_develop_peak,
+           (unsigned long long)rep.peak_rss);
+    for (i = 0; i < rep.nregs; i++) {
+        const seq_frame_reg_t *r = &rep.regs[i];
+        printf("%s{\"source\":%d,\"used\":%d,\"reference\":%d,\"dx\":%.4f,\"dy\":%.4f,"
+               "\"rotation_deg\":%.5f,\"confidence\":%d,\"motion\":%d,\"warp\":%d,\"reason\":",
+               i ? "," : "", i, r->used, r->is_reference, r->tx, r->ty,
+               r->theta * 180.0 / 3.14159265358979323846, r->confidence, r->motion_milli, r->warp);
+        if (r->reason) json_string(r->reason); else printf("null");
+        printf("}");
+    }
+    printf("]}\n");
+    seq_report_free(&rep);
+    return 0;
+}
+
 /* ---------- develop ---------- */
 static int cmd_develop(int argc, char **argv) {
     const char *out = opt(argc, argv, "--out");
@@ -436,6 +696,9 @@ static int cmd_develop(int argc, char **argv) {
     const char *profile = opt(argc, argv, "--profile");
     const char *blend = opt(argc, argv, "--blend");
     const char *preview = opt(argc, argv, "--preview");
+    const char *fusion = opt(argc, argv, "--fusion");
+    const char *sln = opt(argc, argv, "--sln");
+    const char *work_root = opt(argc, argv, "--work-root");
     int quality = opt_int(argc, argv, "--quality", 90);
     int seed = opt_int(argc, argv, "--seed", 1);
     int preview_w = opt_int(argc, argv, "--preview-max-w", 0);
@@ -443,7 +706,7 @@ static int cmd_develop(int argc, char **argv) {
     double weight = opt_double(argc, argv, "--weight", 1.0);
     int start = positional_start(argc, argv);
     int nraw = argc - start;
-    int i;
+    int i, st;
     sl_image *first = NULL, *result = NULL;
     fx_t *acc = NULL, *buf = NULL;
     sl_expo_t expo;
@@ -452,25 +715,74 @@ static int cmd_develop(int argc, char **argv) {
     sl_film_t film;
     int have_film = 0;
     char *tmp = NULL;
+    char src_tmp[1200];
     int ok = 0;
 
-    if (!out || !format || nraw <= 0) return fail("develop needs --out, --format and at least one CR2");
+    if (!out || !format || nraw <= 0) return fail("develop needs --out, --format and at least one source");
     if (strcmp(format, "jpeg") != 0 && strcmp(format, "tiff") != 0)
         return fail("format must be jpeg or tiff");
     if (quality < 1) quality = 1;
     if (quality > 100) quality = 100;
+    if (!sln) {
+        /* CR2 sources are camera development: at most 8 exposures. */
+        st = sl_seq_check(nraw, SL_SEQ_OUT_CAMERA_DEVELOP);
+        if (st != SL_SEQ_OK) return fail(sl_seq_error_text(st));
+    } else if (nraw > SLN_MAX_EXPOSURES) {
+        return fail("too many SLN entries");
+    }
+
+    for (i = 0; i < (sln ? 1 : nraw); i++) {
+        const char *src = sln ? sln : argv[start + i];
+        if (output_aliases_source(out, src) ||
+            (preview && strcmp(preview, "none") != 0 && output_aliases_source(preview, src)))
+            return fail("an output would replace one of its own sources");
+    }
+
+    if (!profile_is_none(profile)) {
+        if (load_profile(profile, &p) != 0) return fail("cannot load film profile");
+        apply_overrides(&p, argc, argv);
+        sl_film_compile(&film, &p);
+        have_film = 1;
+    }
+
+    if (fusion && strcmp(fusion, "denoise") == 0)
+        return develop_sequence(argc, argv, sln, argv + start, nraw, SEQ_FUSION_DENOISE,
+                                have_film ? &film : NULL, seed);
+    if (fusion && strcmp(fusion, "superres") == 0)
+        return develop_sequence(argc, argv, sln, argv + start, nraw, SEQ_FUSION_SUPERRES,
+                                have_film ? &film : NULL, seed);
+    if (fusion && strcmp(fusion, "blend") != 0) return fail("fusion must be blend, denoise or superres");
+    if (sln && !work_root) return fail("developing SLN entries needs --work-root");
 
     progress(0.01, "develop");
     for (i = 0; i < nraw; i++) {
         sl_image *img = NULL;
+        const char *src = argv[start + i];
         double lo = 0.02 + 0.50 * ((double)i / (double)nraw);
         double hi = 0.02 + 0.50 * ((double)(i + 1) / (double)nraw);
-        if (develop_cr2_progress(argv[start + i], &img, lo, hi) != 0) {
+        int rc;
+        if (sln) {
+            uint32_t entry;
+            if (parse_entry(src, &entry) != 0) rc = -2;
+            else {
+                snprintf(src_tmp, sizeof src_tmp, "%s/blend-src-%u.cr2", work_root, entry);
+                rc = extract_entry(sln, entry, src_tmp) != 0 ? -2 : 0;
+                src = src_tmp;
+            }
+            if (rc == 0) {
+                rc = develop_cr2_progress(src, &img, lo, hi);
+                remove(src_tmp);
+            }
+        } else {
+            rc = develop_cr2_progress(src, &img, lo, hi);
+        }
+        if (rc != 0) {
             if (first) sl_image_free(first);
             if (acc) free(acc);
             if (buf) free(buf);
             if (result) sl_image_free(result);
-            return fail("CR2 development failed");
+            return fail(rc == -2 ? "SLN entry failed its checksum or could not be extracted"
+                                 : "CR2 development failed");
         }
         if (i == 0) {
             first = img;
@@ -518,13 +830,6 @@ static int cmd_develop(int argc, char **argv) {
     }
     progress(0.56, "composite");
 
-    if (!profile_is_none(profile)) {
-        if (load_profile(profile, &p) != 0) { sl_image_free(result); return fail("cannot load film profile"); }
-        apply_overrides(&p, argc, argv);
-        sl_film_compile(&film, &p);
-        have_film = 1;
-    }
-
     if (have_film) {
         progress(0.62, "film");
         sl_film_render_image(&film, result, (uint32_t)seed);
@@ -533,20 +838,20 @@ static int cmd_develop(int argc, char **argv) {
 
     if (preview && strcmp(preview, "none") != 0) {
         int dw, dh;
-        fit_dims(result->w, result->h, preview_w, preview_h, &dw, &dh);
+        bu_fit_dims(result->w, result->h, preview_w, preview_h, &dw, &dh);
         {
             sl_image *small = sl_image_new(dw, dh);
             if (!small) { sl_image_free(result); return fail("out of memory for output preview"); }
             progress(0.82, "preview");
             sl_preview_downscale_area(result, small);
-            if (write_ppm_atomic(small, preview) != 0) {
+            if (bu_write_ppm_atomic(small, preview) != 0) {
                 sl_image_free(small); sl_image_free(result); return fail("cannot write output preview");
             }
             sl_image_free(small);
         }
     }
 
-    tmp = part_path(out);
+    tmp = bu_part_path(out);
     if (!tmp) { sl_image_free(result); return fail("out of memory"); }
 
     if (strcmp(format, "jpeg") == 0) {
@@ -577,14 +882,15 @@ static int cmd_develop(int argc, char **argv) {
         if (!ok) { remove(tmp); free(tmp); sl_image_free(result); return fail("TIFF encode failed"); }
     }
 
-    if (!commit_file(tmp, out)) {
+    if (!bu_commit_file(tmp, out)) {
         remove(tmp); free(tmp); sl_image_free(result); return fail("cannot replace output file");
     }
     free(tmp);
     progress(1.0, "done");
     printf("OK {\"path\":");
     json_string(out);
-    printf(",\"width\":%d,\"height\":%d,\"frames\":%d,\"format\":", result->w, result->h, nraw);
+    printf(",\"width\":%d,\"height\":%d,\"frames\":%d,\"fusion\":\"blend\",\"format\":",
+           result->w, result->h, nraw);
     json_string(format);
     printf("}\n");
     sl_image_free(result);
@@ -593,10 +899,15 @@ static int cmd_develop(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     sl_color_init();
-    if (argc < 2) return fail("usage: darkroom_bridge <probe|profile|thumb|cache|preview|develop> ...");
+    if (argc < 2) return fail("usage: darkroom_bridge <probe|profile|thumb|policy|sln-info|sln-export|"
+                              "sln-recover|cache|preview|develop> ...");
     if (strcmp(argv[1], "probe") == 0) return cmd_probe(argc, argv);
     if (strcmp(argv[1], "profile") == 0) return cmd_profile(argc, argv);
     if (strcmp(argv[1], "thumb") == 0) return cmd_thumb(argc, argv);
+    if (strcmp(argv[1], "policy") == 0) return cmd_policy(argc, argv);
+    if (strcmp(argv[1], "sln-info") == 0) return cmd_sln_info(argc, argv);
+    if (strcmp(argv[1], "sln-export") == 0) return cmd_sln_export(argc, argv);
+    if (strcmp(argv[1], "sln-recover") == 0) return cmd_sln_recover(argc, argv);
     if (strcmp(argv[1], "cache") == 0) return cmd_cache(argc, argv);
     if (strcmp(argv[1], "preview") == 0) return cmd_preview(argc, argv);
     if (strcmp(argv[1], "develop") == 0) return cmd_develop(argc, argv);

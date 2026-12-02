@@ -36,7 +36,8 @@
 extern "C" {
 #endif
 
-#define SL_SR_MAX_FRAMES 32
+/* Matches the .SLN container and multi-frame denoise limits (64 exposures). */
+#define SL_SR_MAX_FRAMES 64
 
 typedef enum {
     SL_SR_NATIVE = 0,          /* 1x: same grid, multi-frame fusion only */
@@ -61,12 +62,28 @@ typedef struct {
     double c, d, ty;
 } sl_sr_transform;
 
+/* Streaming frame input, used when sl_sr_frame.image is NULL, so frames need
+ * not be resident (the caller may keep them in storage-backed tiles).
+ * read_row copies `count` pixels of row y starting at x0: count*3 sRGB8 bytes
+ * into rgb and, when conf is non-NULL (only if has_confidence is set), count
+ * confidence bytes (0 = untrusted .. 255 = trusted) into conf. Return 0, or
+ * non-zero to abort; sl_sr_reconstruct then returns -1. */
 typedef struct {
-    const sl_image *image;      /* low-resolution sRGB8 frame, all frames equal size */
+    void *user;
+    int w, h;
+    int has_confidence;
+    int (*read_row)(void *user, int y, int x0, int count, uint8_t *rgb,
+                    uint8_t *conf);
+} sl_sr_reader;
+
+typedef struct {
+    const sl_image *image;      /* low-resolution sRGB8 frame, all frames equal size;
+                                   NULL => read through `reader` */
     sl_sr_transform to_ref;     /* frame grid -> reference grid (caller supplied) */
     const uint8_t *confidence;  /* optional w*h mask, 0=untrusted, 255=fully trusted */
     float gain;                 /* linear gain applied before fusion; <=0 => 1.0 */
     float noise_sigma;          /* linear-light noise std; <=0 => estimated from frame */
+    const sl_sr_reader *reader; /* consulted only when image is NULL */
 } sl_sr_frame;
 
 typedef struct {
@@ -78,6 +95,10 @@ typedef struct {
     float relaxation;           /* back-projection step, 0.05..1.5; 0 => 0.7 */
     int allow_3x;               /* must be 1 for SL_SR_3X_EXPERIMENTAL */
     size_t ram_budget;          /* target working-set bytes; 0 => 16 MiB */
+    int out_y0, out_y1;         /* output row band [y0,y1); 0,0 => whole image.
+                                   Both must fall on the tile grid (y1 may be the
+                                   image height), so a band reproduces exactly the
+                                   same rows of a whole-image run. */
 } sl_sr_opts;
 
 typedef struct {
@@ -110,6 +131,17 @@ sl_sr_transform sl_sr_transform_translation(double dx, double dy);
 int sl_sr_transform_compose(const sl_sr_transform *a, const sl_sr_transform *b,
                             sl_sr_transform *out);
 int sl_sr_transform_invert(const sl_sr_transform *in, sl_sr_transform *out);
+
+/* The output tile grid sl_sr_reconstruct uses for these inputs: explicit
+ * opts->tile_w/tile_h, else the RAM-budget choice. Band callers align
+ * out_y0/out_y1 to *tile_h. Returns 0, or -1 for invalid sizes. */
+int sl_sr_tile_plan(int lw, int lh, int nframes, sl_sr_scale scale,
+                    const sl_sr_opts *opts, int *tile_w, int *tile_h);
+
+/* Robust linear-light noise sigma of one frame (the estimate used when
+ * noise_sigma <= 0). Callers that reconstruct in bands estimate once and pass
+ * the value in noise_sigma. Returns a value > 0, or -1 on a read failure. */
+float sl_sr_frame_noise(const sl_sr_frame *frame);
 
 /* Reconstruct and deliver tiles.  Returns 0 on success, -1 on invalid input or
  * allocation failure, -2 if the tile callback aborted. */

@@ -478,6 +478,146 @@ static void test_3x(void) {
     sr_eval_scene_free(ref);
 }
 
+/* ---- integration surface: streaming reader, bands, noise, frame cap ---- */
+
+typedef struct {
+    const sl_image *img;
+    const uint8_t *conf;
+    int fail_row;               /* row whose read fails, or -1 */
+    unsigned long reads;
+} reader_ctx;
+
+static int reader_row(void *user, int y, int x0, int count, uint8_t *rgb, uint8_t *conf) {
+    reader_ctx *r = (reader_ctx *)user;
+    size_t off = (size_t)y * (size_t)r->img->w + (size_t)x0;
+    r->reads++;
+    if (y == r->fail_row) return -1;
+    if (y < 0 || y >= r->img->h || x0 < 0 || x0 + count > r->img->w) return -1;
+    memcpy(rgb, r->img->data + off * 3, (size_t)count * 3);
+    if (conf && r->conf) memcpy(conf, r->conf + off, (size_t)count);
+    return 0;
+}
+
+typedef struct { sl_image *img; } band_sink;
+
+static int band_cb(void *user, int x, int y, int w, int h, const uint8_t *rgb) {
+    band_sink *b = (band_sink *)user;
+    int row;
+    for (row = 0; row < h; row++)
+        memcpy(b->img->data + ((size_t)(y + row) * (size_t)b->img->w + (size_t)x) * 3,
+               rgb + (size_t)row * (size_t)w * 3, (size_t)w * 3);
+    return 0;
+}
+
+static void test_streaming_reader(void) {
+    enum { N = 4, W = 80, H = 60 };
+    sl_image *imgs[N];
+    uint8_t *conf = NULL;
+    sl_sr_frame res[N], str[N];
+    sl_sr_reader rd[N];
+    reader_ctx rc[N];
+    sl_sr_opts o;
+    sl_sr_stats st;
+    sl_image *a, *b, *bands;
+    int k, i, ow, oh, y;
+    printf("streaming reader, bands and frame cap\n");
+    conf = (uint8_t *)malloc((size_t)W * H);
+    for (i = 0; i < W * H; i++) conf[i] = (uint8_t)((i % 7 == 0) ? 0 : 255);
+    for (k = 0; k < N; k++) {
+        imgs[k] = make_texture(W, H, 777u + (uint32_t)k * 31u);
+        res[k].image = imgs[k];
+        res[k].to_ref = sl_sr_transform_translation(0.27 * k, -0.19 * k);
+        res[k].confidence = k == 2 ? conf : NULL;
+        res[k].gain = 1.0f;
+        res[k].noise_sigma = 0.0f;
+        res[k].reader = NULL;
+        rc[k].img = imgs[k];
+        rc[k].conf = k == 2 ? conf : NULL;
+        rc[k].fail_row = -1;
+        rc[k].reads = 0;
+        rd[k].user = &rc[k];
+        rd[k].w = W;
+        rd[k].h = H;
+        rd[k].has_confidence = k == 2;
+        rd[k].read_row = reader_row;
+        str[k] = res[k];
+        str[k].image = NULL;
+        str[k].confidence = NULL;
+        str[k].reader = &rd[k];
+    }
+    sl_sr_defaults(&o);
+    o.iterations = 2;
+    o.tile_w = 48; o.tile_h = 24;
+    a = sl_sr_reconstruct_image(res, N, SL_SR_2X, &o, &st);
+    b = sl_sr_reconstruct_image(str, N, SL_SR_2X, &o, &st);
+    CHECK(a && b && max_abs_diff(a, b) == 0,
+          "streaming reader reproduces the resident-image result bit-exactly");
+    CHECK(rc[0].reads > 0 && rc[2].reads > 0, "frames were read through the reader");
+
+    for (k = 0; k < N; k++) {
+        float s1 = sl_sr_frame_noise(&res[k]), s2 = sl_sr_frame_noise(&str[k]);
+        CHECK(s1 > 0.0f && s1 == s2, "frame noise estimate identical for both inputs");
+        str[k].noise_sigma = s2;
+    }
+    sl_sr_out_size(W, H, SL_SR_2X, &ow, &oh);
+    bands = sl_image_new(ow, oh);
+    for (y = 0; y < oh; y += 48) {
+        band_sink sink;
+        sl_sr_opts ob = o;
+        sink.img = bands;
+        ob.out_y0 = y;
+        ob.out_y1 = y + 48 < oh ? y + 48 : oh;
+        CHECK(sl_sr_reconstruct(str, N, SL_SR_2X, &ob, band_cb, &sink, NULL) == 0,
+              "band reconstruct succeeds");
+    }
+    CHECK(a && bands && max_abs_diff(a, bands) == 0,
+          "per-band reconstruction (precomputed noise) equals the whole image");
+    {
+        sl_sr_opts ob = o;
+        band_sink sink;
+        sink.img = bands;
+        ob.out_y0 = 10; ob.out_y1 = 48;
+        CHECK(sl_sr_reconstruct(str, N, SL_SR_2X, &ob, band_cb, &sink, NULL) == -1,
+              "band start off the tile grid is rejected");
+        ob.out_y0 = 0; ob.out_y1 = oh + 1;
+        CHECK(sl_sr_reconstruct(str, N, SL_SR_2X, &ob, band_cb, &sink, NULL) == -1,
+              "band past the image is rejected");
+        rc[1].fail_row = H / 2;
+        CHECK(sl_sr_reconstruct(str, N, SL_SR_2X, &o, band_cb, &sink, NULL) == -1,
+              "a failing reader aborts the reconstruction");
+        rc[1].fail_row = -1;
+    }
+    sl_image_free(a);
+    sl_image_free(b);
+    sl_image_free(bands);
+    for (k = 0; k < N; k++) sl_image_free(imgs[k]);
+
+    {
+        /* Frame cap: the .SLN maximum of 64 is accepted, 65 is not. */
+        static sl_sr_frame many[SL_SR_MAX_FRAMES + 1];
+        sl_image *flat = make_texture(16, 12, 5u);
+        sl_image *out;
+        CHECK(SL_SR_MAX_FRAMES == 64, "frame cap equals the SLN/multiframe maximum");
+        for (k = 0; k <= SL_SR_MAX_FRAMES; k++) {
+            many[k].image = flat;
+            many[k].to_ref = sl_sr_transform_translation(0.01 * k, 0.0);
+            many[k].confidence = NULL;
+            many[k].gain = 1.0f;
+            many[k].noise_sigma = 0.01f;
+            many[k].reader = NULL;
+        }
+        sl_sr_defaults(&o);
+        o.iterations = 0;
+        out = sl_sr_reconstruct_image(many, SL_SR_MAX_FRAMES, SL_SR_NATIVE, &o, NULL);
+        CHECK(out != NULL, "64 frames accepted");
+        sl_image_free(out);
+        out = sl_sr_reconstruct_image(many, SL_SR_MAX_FRAMES + 1, SL_SR_NATIVE, &o, NULL);
+        CHECK(out == NULL, "65 frames rejected");
+        sl_image_free(flat);
+    }
+    free(conf);
+}
+
 int main(void) {
     printf("== super-resolution experimental tests ==\n");
     test_sizes_and_gating();
@@ -488,6 +628,7 @@ int main(void) {
     test_detail_gain();
     test_confidence();
     test_3x();
+    test_streaming_reader();
     printf("== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

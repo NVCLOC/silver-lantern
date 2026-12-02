@@ -727,6 +727,60 @@ static void test_tile_invariance(void)
     free(a); free(b);
 }
 
+/* Bands [y_begin, y_end) reproduce the whole-image rows bit-exactly, which is
+ * what lets the darkroom journal and resume a merge one band at a time. */
+static void test_row_bands(void)
+{
+    enum { N = 6 };
+    synth_t s;
+    sl_mf_frame_t frames[N];
+    sl_mf_config_t cfg;
+    capture_t cap;
+    sl_mf_source_t src;
+    sl_mf_sink_t sink;
+    fx_t *whole = NULL;
+    size_t bytes;
+    int f, y, ok = 1;
+
+    printf("row bands match the whole-image merge\n");
+    memset(&s, 0, sizeof(s));
+    s.w = 37; s.h = 29; s.n = N; s.scene = SC_TEXTURE; s.base = 0.4;
+    s.tex_amp = 0.05;
+    s.noise_amp = D2FX(0.02);
+    s.seed = 4242u;
+    s.hot = 1; s.hot_x = 7; s.hot_y = 12; s.hot_value = 1.0;
+    frames_init(frames, N);
+    for (f = 0; f < N; f++) {
+        frames[f].dx = D2FX(0.25 * (double)((f % 3) - 1));
+        frames[f].dy = D2FX(0.5 * (double)(((f / 3) % 2)));
+    }
+    s.frames = frames;
+    sl_mf_config_init(&cfg, s.w, s.h, N);
+    cfg.tile_height = 6;
+    CHECK(run_case(&cfg, frames, &s, &whole) == SL_MF_OK, "whole image");
+
+    bytes = (size_t)s.w * s.h * 3 * sizeof(fx_t);
+    cap.w = s.w; cap.h = s.h;
+    cap.out = (fx_t *)calloc(1, bytes);
+    src.ctx = &s; src.read_row = synth_read_row;
+    sink.ctx = &cap; sink.write_row = capture_row;
+    for (y = 0; y < s.h; y += 7) {
+        cfg.y_begin = y;
+        cfg.y_end = y + 7 < s.h ? y + 7 : s.h;
+        if (sl_mf_process(&cfg, frames, &src, &sink) != SL_MF_OK) ok = 0;
+    }
+    CHECK(ok, "every band merges");
+    CHECK(whole && cap.out && memcmp(whole, cap.out, bytes) == 0,
+          "bands of 7 rows reproduce the 6-row-tile whole image bit-exactly");
+
+    cfg.y_begin = 5; cfg.y_end = 5;
+    CHECK(sl_mf_process(&cfg, frames, &src, &sink) == SL_MF_ERR_ARG, "empty band rejected");
+    cfg.y_begin = 0; cfg.y_end = s.h + 1;
+    CHECK(sl_mf_process(&cfg, frames, &src, &sink) == SL_MF_ERR_ARG, "band past the image rejected");
+    free(whole);
+    free(cap.out);
+}
+
 static void test_working_set(void)
 {
     size_t ws16, ws32, budget = 4u * 1024u * 1024u;
@@ -879,6 +933,7 @@ int main(void)
     test_highlight();
     test_weights_gain();
     test_tile_invariance();
+    test_row_bands();
     test_working_set();
     test_metrics();
     test_io_errors();

@@ -62,9 +62,9 @@ static int rec_parse(const uint8_t *buf, sl_rec *r) {
     r->sig_lo = get32(buf + 20);
     r->sig_hi = get32(buf + 24);
     r->rec_crc = get32(buf + 28);
-    if (r->magic != SL_JOB_MAGIC) return SL_ECORRUPT;
-    if (sl_crc32(buf, SL_JOB_REC - 4) != r->rec_crc) return SL_ECORRUPT;
-    return SL_OK;
+    if (r->magic != SL_JOB_MAGIC) return SL_SCR_ECORRUPT;
+    if (sl_crc32(buf, SL_JOB_REC - 4) != r->rec_crc) return SL_SCR_ECORRUPT;
+    return SL_SCR_OK;
 }
 
 static uint64_t rec_signature(const sl_rec *r) {
@@ -79,7 +79,7 @@ static int job_append(sl_job *j, uint32_t seq, uint32_t tile, uint32_t crc) {
                          rec, SL_JOB_REC);
     if (st) return st;
     j->journal_len += SL_JOB_REC;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 /* Write the finished cache tile to the output file, then journal it. Ordering
@@ -101,11 +101,11 @@ static int job_commit(sl_job *j, int tile) {
 static int make_names(sl_job *j) {
     int n = snprintf(j->out_name, sizeof(j->out_name), "slj%08x_j%d.out",
                      j->instance, j->job_id);
-    if (n <= 0 || (size_t)n >= sizeof(j->out_name)) return SL_EINVAL;
+    if (n <= 0 || (size_t)n >= sizeof(j->out_name)) return SL_SCR_EINVAL;
     n = snprintf(j->jnl_name, sizeof(j->jnl_name), "slj%08x_j%d.jnl",
                  j->instance, j->job_id);
-    if (n <= 0 || (size_t)n >= sizeof(j->jnl_name)) return SL_EINVAL;
-    return SL_OK;
+    if (n <= 0 || (size_t)n >= sizeof(j->jnl_name)) return SL_SCR_EINVAL;
+    return SL_SCR_OK;
 }
 
 static int recover(sl_job *j, int *resumed) {
@@ -113,7 +113,7 @@ static int recover(sl_job *j, int *resumed) {
     int st, header_seen = 0, expected = 0;
 
     st = j->store->file_size(j->store->ctx, j->out_name, &size);
-    if (st == SL_ENOENT) {
+    if (st == SL_SCR_ENOENT) {
         st = j->store->truncate(j->store->ctx, j->out_name, total);
         if (st) return st;
     } else if (st) {
@@ -124,7 +124,7 @@ static int recover(sl_job *j, int *resumed) {
     }
 
     st = j->store->file_size(j->store->ctx, j->jnl_name, &size);
-    if (st == SL_ENOENT) {
+    if (st == SL_SCR_ENOENT) {
         st = j->store->truncate(j->store->ctx, j->jnl_name, 0);
         if (st) return st;
         size = 0;
@@ -137,10 +137,10 @@ static int recover(sl_job *j, int *resumed) {
         sl_rec r;
         st = j->store->read(j->store->ctx, j->jnl_name, pos, buf, SL_JOB_REC);
         if (st) return st;
-        if (rec_parse(buf, &r) != SL_OK) break;
+        if (rec_parse(buf, &r) != SL_SCR_OK) break;
         if (rec_signature(&r) != j->signature) {
             /* A valid record from another job: never overwrite its state. */
-            return SL_ECORRUPT;
+            return SL_SCR_ECORRUPT;
         }
         if (r.len != (uint32_t)j->tile_bytes) break;
         if (r.seq == 0) {
@@ -173,7 +173,7 @@ static int recover(sl_job *j, int *resumed) {
         if (st) return st;
     }
     *resumed = expected;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_job_open(sl_store *store, sl_scratch *cache, int job_id,
@@ -181,16 +181,16 @@ int sl_job_open(sl_store *store, sl_scratch *cache, int job_id,
                 sl_job **out, int *resumed) {
     sl_job *j;
     int st, done = 0;
-    if (!out) return SL_EINVAL;
+    if (!out) return SL_SCR_EINVAL;
     *out = NULL;
     if (resumed) *resumed = 0;
-    if (!store || !cache || !ops || !ops->render || job_id < 0) return SL_EINVAL;
+    if (!store || !cache || !ops || !ops->render || job_id < 0) return SL_SCR_EINVAL;
     if (!store->read || !store->write || !store->truncate || !store->remove_file ||
         !store->file_size)
-        return SL_EINVAL;
+        return SL_SCR_EINVAL;
 
     j = (sl_job *)calloc(1, sizeof(*j));
-    if (!j) return SL_EINVAL;
+    if (!j) return SL_SCR_EINVAL;
     j->store = store;
     j->cache = cache;
     j->ops = *ops;
@@ -200,7 +200,7 @@ int sl_job_open(sl_store *store, sl_scratch *cache, int job_id,
     j->n_tiles = sl_scratch_tile_count(cache);
     j->tile_bytes = sl_scratch_tile_bytes(cache);
     if (j->n_tiles <= 0 || j->tile_bytes == 0) goto invalid;
-    if (make_names(j) != SL_OK) goto invalid;
+    if (make_names(j) != SL_SCR_OK) goto invalid;
     j->verify = (uint8_t *)malloc(j->tile_bytes);
     if (!j->verify) goto invalid;
 
@@ -211,18 +211,18 @@ int sl_job_open(sl_store *store, sl_scratch *cache, int job_id,
     }
     if (resumed) *resumed = done;
     *out = j;
-    return SL_OK;
+    return SL_SCR_OK;
 
 invalid:
     sl_job_close(j);
-    return SL_EINVAL;
+    return SL_SCR_EINVAL;
 }
 
 int sl_job_run(sl_job *j, int *cancel) {
     int i, st;
-    if (!j) return SL_EINVAL;
+    if (!j) return SL_SCR_EINVAL;
     for (i = j->done; i < j->n_tiles; i++) {
-        if (cancel && *cancel) return SL_ECANCEL;
+        if (cancel && *cancel) return SL_SCR_ECANCEL;
         st = j->ops.render(j->ops.ctx, j, j->cache, i, cancel);
         if (st) return st;
         st = job_commit(j, i);
@@ -233,7 +233,7 @@ int sl_job_run(sl_job *j, int *cancel) {
         st = sl_scratch_drop(j->cache, i);
         if (st) return st;
     }
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_job_read_output(sl_job *j, int tile, void *buf, size_t cap,
@@ -242,15 +242,15 @@ int sl_job_read_output(sl_job *j, int tile, void *buf, size_t cap,
     int st;
     if (!j || !buf || tile < 0 || tile >= j->n_tiles ||
         cap < j->tile_bytes)
-        return SL_EINVAL;
+        return SL_SCR_EINVAL;
     st = j->store->file_size(j->store->ctx, j->out_name, &size);
     if (st) return st;
     off = (uint64_t)tile * (uint64_t)j->tile_bytes;
-    if (size < off + j->tile_bytes) return SL_ECORRUPT;
+    if (size < off + j->tile_bytes) return SL_SCR_ECORRUPT;
     st = j->store->read(j->store->ctx, j->out_name, off, buf, j->tile_bytes);
     if (st) return st;
     if (crc) *crc = sl_crc32(buf, j->tile_bytes);
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 int sl_job_done(const sl_job *j) { return j ? j->done : 0; }
@@ -264,12 +264,12 @@ void sl_job_close(sl_job *j) {
 }
 
 int sl_job_discard(sl_job *j) {
-    int st = SL_OK, r;
-    if (!j) return SL_EINVAL;
+    int st = SL_SCR_OK, r;
+    if (!j) return SL_SCR_EINVAL;
     r = j->store->remove_file(j->store->ctx, j->out_name);
-    if (r && r != SL_ENOENT) st = r;
+    if (r && r != SL_SCR_ENOENT) st = r;
     r = j->store->remove_file(j->store->ctx, j->jnl_name);
-    if (r && r != SL_ENOENT) st = r;
+    if (r && r != SL_SCR_ENOENT) st = r;
     j->done = 0;
     j->journal_len = 0;
     sl_job_close(j);

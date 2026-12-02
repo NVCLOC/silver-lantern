@@ -591,3 +591,28 @@ decrypted 1.0.6 FIR. Items marked D are asserted on every run of `tools/bootcap_
   LUT hardware for Phase 3 instead of a pure software pipeline.
 - Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).
 - Establish an instruction-side install path for a cached hook, or keep it withdrawn.
+
+
+## 6. Darkroom registration and fusion [HOST]
+
+The integration tests use two kinds of evidence. Bridge tests decode genuine
+Canon EOS 30D CR2s, including repeated bytes as a deterministic input for
+registered exports. Numerical tests develop a genuine image, then apply known
+bilinear translations and rotations plus deterministic RGB noise to create four
+frames with ground-truth transforms. The two fixtures are independent scenes.
+
+The half-resolution registration plane places its first sample at the centre
+of the source block. The adapter scales translation and the rotation centre
+back to input pixels, then inverts the affine map for super-resolution. Native
+tests detect a missing scale factor, a reversed rotation and a missing
+pixel-centre offset. The no-rotation gate for noisy translated inputs is
+0.35 input px (0.175 plane px). The worst measured error across the two scenes
+was 0.265 input px.
+
+SR's back-projection uses a 0.55 px blur kernel and can amplify residual noise
+in an already-developed input. The genuine-image native-scale test sets a
+34 dB fidelity floor against the developed reference and requires a 1 px
+displaced comparison to fail that floor and lose over 6 dB. A separate
+known-truth, simulated sampling test measures recovered detail against bicubic.
+An independently captured matched burst and measured optical ground truth
+remain open. See the integration entry in `VERIFICATION.md`.

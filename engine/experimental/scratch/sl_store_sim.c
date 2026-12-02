@@ -39,7 +39,7 @@ static int sim_read(void *ctx, const char *name, uint64_t off,
     sl_sim_store *s = (sl_sim_store *)ctx;
     sl_sim_file *f = find_file(s, name, 0);
     int st;
-    if (!f) return SL_ENOENT;
+    if (!f) return SL_SCR_ENOENT;
     if (s->pending_read_status && ends_with(name, s->pending_read_suffix)) {
         st = s->pending_read_status;
         s->pending_read_status = 0;
@@ -49,7 +49,7 @@ static int sim_read(void *ctx, const char *name, uint64_t off,
     st = s->base->read(s->base->ctx, name, off, buf, len);
     if (st) return st;
     note_bytes(s, len, 0);
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int sim_write(void *ctx, const char *name, uint64_t off,
@@ -58,12 +58,12 @@ static int sim_write(void *ctx, const char *name, uint64_t off,
     sl_sim_file *f = find_file(s, name, 1);
     uint64_t end, old, delta;
     int st;
-    if (!f) return SL_EINVAL;
+    if (!f) return SL_SCR_EINVAL;
     end = off + len;
-    if (end < off) return SL_EINVAL;
+    if (end < off) return SL_SCR_EINVAL;
     old = f->size;
     delta = end > old ? end - old : 0;
-    if (s->capacity && s->used + delta > s->capacity) return SL_ENOSPC;
+    if (s->capacity && s->used + delta > s->capacity) return SL_SCR_ENOSPC;
 
     if (s->pending_write_status && ends_with(name, s->pending_write_suffix)) {
         int status = s->pending_write_status;
@@ -96,23 +96,23 @@ static int sim_write(void *ctx, const char *name, uint64_t off,
         f->size = end;
     }
     note_bytes(s, len, 1);
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int sim_truncate(void *ctx, const char *name, uint64_t size) {
     sl_sim_store *s = (sl_sim_store *)ctx;
     sl_sim_file *f = find_file(s, name, 1);
     int st;
-    if (!f) return SL_EINVAL;
+    if (!f) return SL_SCR_EINVAL;
     if (size > f->size && s->capacity &&
         s->used + (size - f->size) > s->capacity)
-        return SL_ENOSPC;
+        return SL_SCR_ENOSPC;
     st = s->base->truncate(s->base->ctx, name, size);
     if (st) return st;
     if (size >= f->size) s->used += size - f->size;
     else s->used -= f->size - size;
     f->size = size;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int sim_remove(void *ctx, const char *name) {
@@ -126,20 +126,20 @@ static int sim_remove(void *ctx, const char *name) {
             break;
         }
     }
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int sim_size(void *ctx, const char *name, uint64_t *size) {
     sl_sim_store *s = (sl_sim_store *)ctx;
     sl_sim_file *f = find_file(s, name, 0);
-    if (!f) return SL_ENOENT;
+    if (!f) return SL_SCR_ENOENT;
     *size = f->size;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int sim_list(void *ctx, int index, char *name, size_t cap) {
     sl_sim_store *s = (sl_sim_store *)ctx;
-    if (!s->base->list) return SL_EINVAL;
+    if (!s->base->list) return SL_SCR_EINVAL;
     return s->base->list(s->base->ctx, index, name, cap);
 }
 

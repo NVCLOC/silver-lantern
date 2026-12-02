@@ -1,4 +1,4 @@
-/* sl_store_file.h — host-directory implementation of sl_store (POSIX).
+/* sl_store_file.h — host-directory implementation of sl_store (POSIX or the Windows CRT).
  * EXPERIMENTAL, host-only. GPLv2. Part of Silver Lantern. */
 #ifndef SL_STORE_FILE_H
 #define SL_STORE_FILE_H

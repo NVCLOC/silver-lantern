@@ -22,25 +22,27 @@
 
 #define SL_SCRATCH_MAX_FILES 8
 #define SL_SCRATCH_NAME_MAX  64
+/* One output layer plus the .SLN container maximum of 64 exposures. */
+#define SL_SCRATCH_MAX_LAYERS 65
 
 /* All status codes are <= 0, so `if (st) ...` is always an error. */
 enum {
-    SL_OK        =  0,
-    SL_EINVAL    = -1,   /* bad argument or configuration */
-    SL_EIO       = -2,   /* storage reported an I/O failure */
-    SL_ENOSPC    = -3,   /* storage is full */
-    SL_ENOENT    = -4,   /* tile/file does not exist */
-    SL_ECANCEL   = -5,   /* caller cancelled the operation */
-    SL_EBUSY     = -6,   /* all bounded scratch slots are occupied */
-    SL_ECORRUPT  = -7    /* journal or stored record failed its checks */
+    SL_SCR_OK        =  0,
+    SL_SCR_EINVAL    = -1,   /* bad argument or configuration */
+    SL_SCR_EIO       = -2,   /* storage reported an I/O failure */
+    SL_SCR_ENOSPC    = -3,   /* storage is full */
+    SL_SCR_ENOENT    = -4,   /* tile/file does not exist */
+    SL_SCR_ECANCEL   = -5,   /* caller cancelled the operation */
+    SL_SCR_EBUSY     = -6,   /* all bounded scratch slots are occupied */
+    SL_SCR_ECORRUPT  = -7    /* journal or stored record failed its checks */
 };
 
-const char *sl_status_name(int st);
+const char *sl_scratch_status_name(int st);
 
 /* ------------------------------------------------------------------ storage */
 /* A flat, named byte store. Names are single path components ("a.til"); the
  * store chooses the directory and rejects path separators. Offsets are
- * absolute. Callbacks return SL_OK or a negative status. `capacity_bytes` is
+ * absolute. Callbacks return SL_SCR_OK or a negative status. `capacity_bytes` is
  * 0 when the store does not report one. `list` is optional (needed only for
  * crash cleanup): it returns 1 and fills `name` for entry `index`, 0 at the
  * end, or a negative status.
@@ -62,7 +64,7 @@ typedef struct {
     int image_w, image_h;     /* pixels */
     int tile_w, tile_h;       /* pixels; edge tiles are zero-padded to full size */
     int channels;             /* 1..4, normally 3 (RGB) */
-    int layers;               /* 1..16 aligned layers (frames); 0 means 1.
+    int layers;               /* 1..SL_SCRATCH_MAX_LAYERS aligned layers; 0 means 1.
                                * Layer 0 is the job output layer. */
     size_t ram_budget_bytes;  /* metadata + tile frames; at least two frames */
     int max_files;            /* bounded scratch files, 1..SL_SCRATCH_MAX_FILES */
@@ -100,7 +102,7 @@ int  sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg, sl_scratch **ou
  * Dirty tiles are not written on close: the cache is transient. */
 void sl_scratch_close(sl_scratch *c, int cleanup_files);
 
-/* Pin a tile for the caller. READ requires a resident or stored tile (SL_ENOENT
+/* Pin a tile for the caller. READ requires a resident or stored tile (SL_SCR_ENOENT
  * otherwise). WRITE creates a zeroed tile when absent, or loads the stored tile
  * so it can be updated in place, and marks it dirty. Pair every success with
  * one sl_scratch_release(). No pointer stays valid across a release that leaves
@@ -113,7 +115,7 @@ int  sl_scratch_release(sl_scratch *c, int tile_index);
 int  sl_scratch_flush(sl_scratch *c);
 
 /* Best-effort read-ahead of one stored tile into an evictable frame. Returns
- * SL_OK when issued or skipped because the tile is already resident or absent. */
+ * SL_SCR_OK when issued or skipped because the tile is already resident or absent. */
 int  sl_scratch_prefetch(sl_scratch *c, int tile_index);
 
 /* Prefetch up to cfg.prefetch_depth tiles starting at `from` (ascending, so the
@@ -121,7 +123,7 @@ int  sl_scratch_prefetch(sl_scratch *c, int tile_index);
 int  sl_scratch_prefetch_next(sl_scratch *c, int from, int *issued);
 
 /* Forget a tile and free its slot for reuse. A dirty tile is dropped, not
- * written: callers drop tiles only after consuming them. Fails SL_EBUSY while
+ * written: callers drop tiles only after consuming them. Fails SL_SCR_EBUSY while
  * the tile is pinned. */
 int  sl_scratch_drop(sl_scratch *c, int tile_index);
 

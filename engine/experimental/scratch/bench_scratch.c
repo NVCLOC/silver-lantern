@@ -53,14 +53,14 @@ static bs_file *bs_find(bench_store *s, const char *name, int create) {
 static int bs_read(void *ctx, const char *name, uint64_t off, void *buf,
                    size_t len) {
     bench_store *s = (bench_store *)ctx;
-    if (!bs_find(s, name, 0)) return SL_ENOENT;
-    if (off + len > bs_find(s, name, 0)->size) return SL_EIO;
+    if (!bs_find(s, name, 0)) return SL_SCR_ENOENT;
+    if (off + len > bs_find(s, name, 0)->size) return SL_SCR_EIO;
     /* Uniform content is enough: the kernel cost, not the pixel values, is
      * what this benchmark measures. */
     memset(buf, (int)((off / (len ? len : 1)) & 0xFFu), len);
     s->reads++;
     s->bytes_read += len;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int bs_write(void *ctx, const char *name, uint64_t off,
@@ -69,27 +69,27 @@ static int bs_write(void *ctx, const char *name, uint64_t off,
     bs_file *f = bs_find(s, name, 1);
     uint64_t end = off + len, delta;
     (void)buf;
-    if (!f) return SL_EINVAL;
+    if (!f) return SL_SCR_EINVAL;
     delta = end > f->size ? end - f->size : 0;
-    if (s->capacity && s->used + delta > s->capacity) return SL_ENOSPC;
+    if (s->capacity && s->used + delta > s->capacity) return SL_SCR_ENOSPC;
     s->used += delta;
     f->size = end;
     s->writes++;
     s->bytes_written += len;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int bs_truncate(void *ctx, const char *name, uint64_t size) {
     bench_store *s = (bench_store *)ctx;
     bs_file *f = bs_find(s, name, 1);
-    if (!f) return SL_EINVAL;
+    if (!f) return SL_SCR_EINVAL;
     if (size > f->size && s->capacity &&
         s->used + size - f->size > s->capacity)
-        return SL_ENOSPC;
+        return SL_SCR_ENOSPC;
     if (size >= f->size) s->used += size - f->size;
     else s->used -= f->size - size;
     f->size = size;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 static int bs_remove(void *ctx, const char *name) {
@@ -99,18 +99,18 @@ static int bs_remove(void *ctx, const char *name) {
         if (strcmp(s->files[i].name, name) == 0) {
             s->used -= s->files[i].size;
             s->files[i] = s->files[--s->nfiles];
-            return SL_OK;
+            return SL_SCR_OK;
         }
     }
-    return SL_ENOENT;
+    return SL_SCR_ENOENT;
 }
 
 static int bs_size(void *ctx, const char *name, uint64_t *size) {
     bench_store *s = (bench_store *)ctx;
     bs_file *f = bs_find(s, name, 0);
-    if (!f) return SL_ENOENT;
+    if (!f) return SL_SCR_ENOENT;
     *size = f->size;
-    return SL_OK;
+    return SL_SCR_OK;
 }
 
 typedef struct {
@@ -173,7 +173,7 @@ static int run_single(size_t budget, bench_result *r) {
 
     cfg = bench_cfg(budget, 2);
     rc = sl_scratch_open(&store, &cfg, &c);
-    if (rc) { printf("open failed %s\n", sl_status_name(rc)); return 0; }
+    if (rc) { printf("open failed %s\n", sl_scratch_status_name(rc)); return 0; }
 
     t0 = now_s();
     /* Stage: the decoder writes one full frame into scratch (layer 0). */
@@ -251,7 +251,7 @@ static int run_composite(size_t budget, bench_result *r) {
 
     cfg = bench_cfg(budget, 5);   /* 4 input layers + 1 output layer */
     rc = sl_scratch_open(&store, &cfg, &c);
-    if (rc) { printf("open failed %s\n", sl_status_name(rc)); return 0; }
+    if (rc) { printf("open failed %s\n", sl_scratch_status_name(rc)); return 0; }
 
     t0 = now_s();
     for (t = 0; t < NTILES; t++) {

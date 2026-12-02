@@ -14,8 +14,8 @@ deterministic. Nothing here ran on an EOS 30D and no camera media was touched.
   channel count);
 - spill and dirty-tile eviction with one write per tile, forward write order, full content
   round-trip, RAM within budget;
-- in-place update of a spilled tile; bounded-slot exhaustion (`SL_EBUSY`), drop and reuse;
-- cache storage exhaustion (`SL_ENOSPC`), retry after capacity returns, all tiles intact;
+- in-place update of a spilled tile; bounded-slot exhaustion (`SL_SCR_EBUSY`), drop and reuse;
+- cache storage exhaustion (`SL_SCR_ENOSPC`), retry after capacity returns, all tiles intact;
 - torn cache-tile write: 50 bytes reach the device, the write reports failure, the tile
   stays dirty, and the retry rewrites the whole tile with no torn bytes left;
 - prefetch issue/use, lookahead depth, and the controls *plain load is not a prefetch hit*
@@ -23,7 +23,7 @@ deterministic. Nothing here ran on an EOS 30D and no camera media was touched.
 - multi-layer addressing and bounds;
 - job completion, whole-image reference equality for a non-multiple 37x29 image with
   clipped edges, source-file CRC unchanged, reopen as a no-op, job-signature mismatch
-  rejected (`SL_ECORRUPT`);
+  rejected (`SL_SCR_ECORRUPT`);
 - cancellation after 7 of 20 tiles, resume at 7, only unfinished tiles re-rendered;
 - torn journal write (7 bytes reach the device), tail truncated, job recomputed;
 - storage exhaustion after a partial prefix, resume with exactly that prefix, final output

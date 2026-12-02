@@ -32,7 +32,7 @@ MUTATIONS = [
         """        st = write_tile(c, idx);
         if (st) return st;
         c->evictions_dirty++;""",
-        """        st = SL_OK; /* MUTATION: dirty data dropped */
+        """        st = SL_SCR_OK; /* MUTATION: dirty data dropped */
         c->tiles[idx].dirty = 0;
         c->evictions_dirty++;""",
     ),

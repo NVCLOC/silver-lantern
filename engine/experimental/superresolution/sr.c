@@ -50,6 +50,7 @@ typedef struct {
     float kernel_sigma;         /* stage-A reconstruction kernel, HR pixels */
     unsigned char used[SL_SR_MAX_FRAMES];
     unsigned long long samples;
+    int io_error;               /* a streaming reader failed */
     sr_mem mem;
 } sr_ctx;
 
@@ -203,25 +204,61 @@ static void sr_sample_psf(const float *buf, int w, int h, float x, float y,
     for (k = 0; k < 3; k++) out[k] += 0.15f * (a[k] + b[k]);
 }
 
-/* Direct sRGB bicubic sample from an sl_image (only used as a last resort when
+/* ---- frame access (resident image or streaming reader) ------------------ */
+
+static int sr_frame_w(const sl_sr_frame *fr) {
+    return fr->image ? fr->image->w : (fr->reader ? fr->reader->w : 0);
+}
+
+static int sr_frame_h(const sl_sr_frame *fr) {
+    return fr->image ? fr->image->h : (fr->reader ? fr->reader->h : 0);
+}
+
+static int sr_frame_has_conf(const sl_sr_frame *fr) {
+    return fr->image ? fr->confidence != NULL
+                     : (fr->reader && fr->reader->has_confidence);
+}
+
+/* `count` RGB pixels of row y from x0 (and confidence when conf_out is
+ * non-NULL). A resident frame returns pointers into its own memory; a
+ * streaming frame fills rgb_buf/conf_buf. NULL on a read failure. */
+static const uint8_t *sr_frame_row(const sl_sr_frame *fr, int y, int x0, int count,
+                                   uint8_t *rgb_buf, uint8_t *conf_buf,
+                                   const uint8_t **conf_out) {
+    if (fr->image) {
+        size_t off = (size_t)y * (size_t)fr->image->w + (size_t)x0;
+        if (conf_out) *conf_out = fr->confidence ? fr->confidence + off : NULL;
+        return fr->image->data + off * 3;
+    }
+    if (!fr->reader || !fr->reader->read_row) return NULL;
+    if (fr->reader->read_row(fr->reader->user, y, x0, count, rgb_buf,
+                             (conf_out && fr->reader->has_confidence) ? conf_buf : NULL) != 0)
+        return NULL;
+    if (conf_out) *conf_out = fr->reader->has_confidence ? conf_buf : NULL;
+    return rgb_buf;
+}
+
+/* Direct sRGB bicubic sample from a frame (only used as a last resort when
  * every confidence mask rejects a pixel). */
-static void sr_sample_image(const sl_image *img, float gain, float x, float y,
-                            float out[3]) {
+static void sr_sample_image(const sl_sr_frame *fr, float gain, float x, float y,
+                            float out[3], int *io_error) {
     float sx = x - 0.5f, sy = y - 0.5f;
     int ix = (int)floorf(sx), iy = (int)floorf(sy);
     float fx = sx - (float)ix, fy = sy - (float)iy;
     float wx[4], wy[4];
     int j, i, c;
+    int fw = sr_frame_w(fr), fh = sr_frame_h(fr);
+    uint8_t px[3];
     for (i = 0; i < 4; i++) wx[i] = cubic_weight(fx - (float)(i - 1));
     for (j = 0; j < 4; j++) wy[j] = cubic_weight(fy - (float)(j - 1));
     out[0] = out[1] = out[2] = 0.0f;
     for (j = 0; j < 4; j++) {
-        int yy = clampi(iy - 1 + j, 0, img->h - 1);
+        int yy = clampi(iy - 1 + j, 0, fh - 1);
         for (i = 0; i < 4; i++) {
-            int xx = clampi(ix - 1 + i, 0, img->w - 1);
+            int xx = clampi(ix - 1 + i, 0, fw - 1);
             float wgt = wx[i] * wy[j];
-            const uint8_t *p = img->data + ((size_t)yy * (size_t)img->w +
-                                            (size_t)xx) * 3;
+            const uint8_t *p = sr_frame_row(fr, yy, xx, 1, px, NULL, NULL);
+            if (!p) { *io_error = 1; return; }
             for (c = 0; c < 3; c++) {
                 float lin = (float)sl_srgb8_to_linear(p[c]) / (float)FX_ONE;
                 out[c] += wgt * gain * lin;
@@ -239,8 +276,8 @@ static int cmp_float(const void *pa, const void *pb) {
 
 /* Robust per-frame noise sigma from the median absolute high-pass response.
  * For r = p - mean(4 neighbours), median(|r|) = 0.6745 * sqrt(1.25) * sigma. */
-static float sr_estimate_noise(const sl_image *img, float gain, sr_mem *mem) {
-    int w = img->w, h = img->h;
+static float sr_estimate_noise(const sl_sr_frame *fr, float gain, sr_mem *mem) {
+    int w = sr_frame_w(fr), h = sr_frame_h(fr);
     size_t total = (size_t)w * (size_t)h;
     size_t want = total < 4096 ? total : 4096;
     int stride = 1;
@@ -248,17 +285,38 @@ static float sr_estimate_noise(const sl_image *img, float gain, sr_mem *mem) {
     size_t n = 0, k;
     int x, y;
     float sigma;
+    uint8_t *rows = NULL;
+    size_t row_bytes = (size_t)w * 3;
     while ((size_t)stride * (size_t)stride * want < total) stride++;
     vals = (float *)sr_alloc(mem, (want ? want : 1) * sizeof(float));
     if (!vals) return 0.01f;
+    if (!fr->image) {
+        rows = (uint8_t *)sr_alloc(mem, 3 * row_bytes);
+        if (!rows) { sr_free(mem, vals, (want ? want : 1) * sizeof(float)); return 0.01f; }
+    }
     for (y = 1; y + 1 < h; y += stride) {
+        const uint8_t *ru, *rc, *rd;
+        if (fr->image) {
+            rc = fr->image->data + (size_t)y * row_bytes;
+            ru = rc - row_bytes;
+            rd = rc + row_bytes;
+        } else {
+            ru = sr_frame_row(fr, y - 1, 0, w, rows, NULL, NULL);
+            rc = ru ? sr_frame_row(fr, y, 0, w, rows + row_bytes, NULL, NULL) : NULL;
+            rd = rc ? sr_frame_row(fr, y + 1, 0, w, rows + 2 * row_bytes, NULL, NULL) : NULL;
+            if (!rd) {
+                sr_free(mem, rows, 3 * row_bytes);
+                sr_free(mem, vals, (want ? want : 1) * sizeof(float));
+                return -1.0f;
+            }
+        }
         for (x = 1; x + 1 < w; x += stride) {
             int i;
-            const uint8_t *p = img->data + ((size_t)y * (size_t)w + (size_t)x) * 3;
+            const uint8_t *p = rc + (size_t)x * 3;
             const uint8_t *l = p - 3;
             const uint8_t *r = p + 3;
-            const uint8_t *u = p - (size_t)w * 3;
-            const uint8_t *d = p + (size_t)w * 3;
+            const uint8_t *u = ru + (size_t)x * 3;
+            const uint8_t *d = rd + (size_t)x * 3;
             float lum[5];
             const uint8_t *srcs[5];
             srcs[0] = p; srcs[1] = l; srcs[2] = r; srcs[3] = u; srcs[4] = d;
@@ -273,6 +331,7 @@ static float sr_estimate_noise(const sl_image *img, float gain, sr_mem *mem) {
         }
         if (n >= want) break;
     }
+    if (rows) sr_free(mem, rows, 3 * row_bytes);
     if (n == 0) {
         sr_free(mem, vals, (want ? want : 1) * sizeof(float));
         return 0.01f;
@@ -326,9 +385,14 @@ static int sr_src_region(const sr_ctx *c, const sl_sr_frame *fr,
     return 0;
 }
 
+static void sr_src_free(sr_ctx *c, sr_src *s);
+
+/* 0: extracted; -1: the frame does not cover this tile; -2: allocation or
+ * reader failure (the reconstruction must stop). */
 static int sr_src_extract(sr_ctx *c, const sl_sr_frame *fr, sr_src *s,
                           int px0, int py0, int px1, int py1) {
     int x0, y0, bw, bh, x, y, ch;
+    uint8_t *rowbuf = NULL;
     int extra = 2 + (int)ceilf(2.5f * c->kernel_sigma / (float)c->scale);
     size_t npix, bytes;
     memset(s, 0, sizeof(*s));
@@ -337,33 +401,45 @@ static int sr_src_extract(sr_ctx *c, const sl_sr_frame *fr, sr_src *s,
     npix = (size_t)bw * (size_t)bh;
     bytes = npix * 3 * sizeof(float);
     s->lin = (float *)sr_alloc(&c->mem, bytes);
-    if (!s->lin) return -1;
-    if (fr->confidence) {
+    if (!s->lin) return -2;
+    if (sr_frame_has_conf(fr)) {
         size_t cb = npix * sizeof(float);
         s->conf = (float *)sr_alloc(&c->mem, cb);
-        if (!s->conf) { sr_free(&c->mem, s->lin, bytes); s->lin = NULL; return -1; }
+        if (!s->conf) { sr_free(&c->mem, s->lin, bytes); s->lin = NULL; return -2; }
     }
     s->x0 = x0; s->y0 = y0; s->bw = bw; s->bh = bh;
     s->gain = fr->gain > 0.0f ? fr->gain : 1.0f;
     s->noise_w = 1.0f / (c->frame_noise[(int)(fr - c->frames)] *
                          c->frame_noise[(int)(fr - c->frames)] + SR_FRAME_EPS);
     sr_inverse_coeffs(&fr->to_ref, &s->ia, &s->ib, &s->itx, &s->ic, &s->id, &s->ity);
+    if (!fr->image) {
+        rowbuf = (uint8_t *)sr_alloc(&c->mem, (size_t)bw * 4);
+        if (!rowbuf) { sr_src_free(c, s); return -2; }
+    }
     for (y = 0; y < bh; y++) {
+        const uint8_t *conf_row = NULL;
+        const uint8_t *rgb = sr_frame_row(fr, y + y0, x0, bw, rowbuf,
+                                          rowbuf ? rowbuf + (size_t)bw * 3 : NULL,
+                                          s->conf ? &conf_row : NULL);
+        if (!rgb) {
+            if (rowbuf) sr_free(&c->mem, rowbuf, (size_t)bw * 4);
+            sr_src_free(c, s);
+            c->io_error = 1;
+            return -2;
+        }
         for (x = 0; x < bw; x++) {
             size_t di = ((size_t)y * (size_t)bw + (size_t)x) * 3;
-            size_t si = ((size_t)(y + y0) * (size_t)c->lw + (size_t)(x + x0)) * 3;
             for (ch = 0; ch < 3; ch++) {
                 s->lin[di + ch] = s->gain *
-                    (float)sl_srgb8_to_linear(fr->image->data[si + ch]) /
+                    (float)sl_srgb8_to_linear(rgb[(size_t)x * 3 + ch]) /
                     (float)FX_ONE;
             }
             if (s->conf) {
-                s->conf[(size_t)y * (size_t)bw + (size_t)x] =
-                    fr->confidence[((size_t)(y + y0) * (size_t)c->lw +
-                                    (size_t)(x + x0))] / 255.0f;
+                s->conf[(size_t)y * (size_t)bw + (size_t)x] = conf_row[x] / 255.0f;
             }
         }
     }
+    if (rowbuf) sr_free(&c->mem, rowbuf, (size_t)bw * 4);
     s->active = 1;
     return 0;
 }
@@ -377,7 +453,7 @@ static void sr_src_free(sr_ctx *c, sr_src *s) {
 
 /* ---- stage A: noise- and confidence-weighted non-uniform interpolation -- */
 
-static void sr_fuse_pixel(const sr_ctx *c, sr_src *srcs, int n,
+static void sr_fuse_pixel(sr_ctx *c, sr_src *srcs, int n,
                           float u, float v, float out[3]) {
     float acc[3] = {0.0f, 0.0f, 0.0f};
     float sumw = 0.0f;
@@ -405,9 +481,9 @@ static void sr_fuse_pixel(const sr_ctx *c, sr_src *srcs, int n,
         out[1] = acc[1] / sumw;
         out[2] = acc[2] / sumw;
     } else {
-        sr_sample_image(c->frames[0].image,
+        sr_sample_image(&c->frames[0],
                         c->frames[0].gain > 0.0f ? c->frames[0].gain : 1.0f,
-                        u, v, out);
+                        u, v, out, &c->io_error);
     }
 }
 
@@ -473,14 +549,15 @@ static int sr_process_tile(sr_ctx *c, int tx, int ty, int tw, int th,
     bpw = (float *)sr_alloc(&c->mem, wbytes);
     tmp = (float *)sr_alloc(&c->mem, hbytes);
     srcs = (sr_src *)sr_alloc(&c->mem, (size_t)c->nframes * sizeof(sr_src));
+    if (srcs) memset(srcs, 0, (size_t)c->nframes * sizeof(sr_src));
     if (!xbuf || !bp || !bpw || !tmp || !srcs) { ok = 0; goto done; }
 
     /* Extract each frame's low-resolution support for this tile once. */
     for (k = 0; k < c->nframes; k++) {
         memset(&srcs[k], 0, sizeof(sr_src));
-        if (sr_src_extract(c, &c->frames[k], &srcs[k], px0, py0, px1, py1) == 0) {
-            c->used[k] = 1;
-        }
+        int er = sr_src_extract(c, &c->frames[k], &srcs[k], px0, py0, px1, py1);
+        if (er == 0) c->used[k] = 1;
+        else if (er == -2) { ok = 0; goto done; }
     }
 
     /* Stage A: genuine shift-and-add.  Each measured low-resolution sample is
@@ -734,6 +811,8 @@ void sl_sr_defaults(sl_sr_opts *opts) {
     opts->relaxation = 1.1f;
     opts->allow_3x = 0;
     opts->ram_budget = 16u * 1024u * 1024u;
+    opts->out_y0 = 0;
+    opts->out_y1 = 0;
 }
 
 const char *sl_sr_scale_name(sl_sr_scale scale) {
@@ -782,14 +861,11 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
         if (!opts || !opts->allow_3x) return -1;
     }
     for (k = 0; k < nframes; k++) {
-        if (!frames[k].image || frames[k].image->w <= 0 || frames[k].image->h <= 0)
-            return -1;
-        if (frames[k].image->w <= 0 || frames[k].image->h <= 0) return -1;
-        if (k > 0 && (frames[k].image->w != frames[0].image->w ||
-                      frames[k].image->h != frames[0].image->h)) return -1;
-        if (frames[k].confidence &&
-            (frames[k].image->w != frames[0].image->w ||
-             frames[k].image->h != frames[0].image->h)) return -1;
+        if (!frames[k].image &&
+            (!frames[k].reader || !frames[k].reader->read_row)) return -1;
+        if (sr_frame_w(&frames[k]) <= 0 || sr_frame_h(&frames[k]) <= 0) return -1;
+        if (k > 0 && (sr_frame_w(&frames[k]) != sr_frame_w(&frames[0]) ||
+                      sr_frame_h(&frames[k]) != sr_frame_h(&frames[0]))) return -1;
         {
             sl_sr_transform inv;
             const sl_sr_transform *t = &frames[k].to_ref;
@@ -811,8 +887,8 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     memset(&c, 0, sizeof(c));
     c.frames = frames;
     c.nframes = nframes;
-    c.lw = frames[0].image->w;
-    c.lh = frames[0].image->h;
+    c.lw = sr_frame_w(&frames[0]);
+    c.lh = sr_frame_h(&frames[0]);
     c.num = num; c.den = den;
     c.scale = (double)num / (double)den;
     c.kernel_sigma = 0.35f * (float)c.scale / sqrtf((float)nframes);
@@ -831,15 +907,17 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     if (o.relaxation > 1.5f) o.relaxation = 1.5f;
     c.opt = o;
     if (sl_sr_out_size(c.lw, c.lh, scale, &c.out_w, &c.out_h) != 0) return -1;
-    if (o.tile_w > 0 && o.tile_h > 0) {
-        c.tile_w = o.tile_w < c.out_w ? o.tile_w : c.out_w;
-        c.tile_h = o.tile_h < c.out_h ? o.tile_h : c.out_h;
+    if (sl_sr_tile_plan(c.lw, c.lh, nframes, scale, &o, &c.tile_w, &c.tile_h) != 0)
+        return -1;
+    if (o.out_y0 != 0 || o.out_y1 != 0) {
+        if (o.out_y0 < 0 || o.out_y1 <= o.out_y0 || o.out_y1 > c.out_h) return -1;
+        if (o.out_y0 % c.tile_h != 0) return -1;
+        if (o.out_y1 != c.out_h && o.out_y1 % c.tile_h != 0) return -1;
     } else {
-        sr_choose_tiles(c.out_w, c.out_h, nframes, c.scale, o.psf_sigma,
-                        o.ram_budget, &c.tile_w, &c.tile_h);
+        o.out_y0 = 0;
+        o.out_y1 = c.out_h;
     }
-    if (c.tile_w < 1) c.tile_w = 1;
-    if (c.tile_h < 1) c.tile_h = 1;
+    c.opt = o;
 
     sl_color_init();
     c.frame_noise = (float *)sr_alloc(&c.mem, (size_t)nframes * sizeof(float));
@@ -847,7 +925,11 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     for (k = 0; k < nframes; k++) {
         float sigma = frames[k].noise_sigma;
         float gain = frames[k].gain > 0.0f ? frames[k].gain : 1.0f;
-        if (sigma <= 0.0f) sigma = sr_estimate_noise(frames[k].image, gain, &c.mem);
+        if (sigma <= 0.0f) sigma = sr_estimate_noise(&frames[k], gain, &c.mem);
+        if (sigma < 0.0f) {
+            sr_free(&c.mem, c.frame_noise, (size_t)nframes * sizeof(float));
+            return -1;
+        }
         if (sigma < 1e-4f) sigma = 1e-4f;
         c.frame_noise[k] = sigma;
         c.mean_noise += sigma;
@@ -860,11 +942,14 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     if (!tilebuf) { sr_free(&c.mem, c.frame_noise, (size_t)nframes * sizeof(float)); return -1; }
 
     t0 = clock();
-    for (ty = 0; ty < c.out_h && rc == 0; ty += c.tile_h) {
+    for (ty = o.out_y0; ty < o.out_y1 && rc == 0; ty += c.tile_h) {
         int th = (ty + c.tile_h > c.out_h) ? (c.out_h - ty) : c.tile_h;
         for (tx = 0; tx < c.out_w; tx += c.tile_w) {
             int tw = (tx + c.tile_w > c.out_w) ? (c.out_w - tx) : c.tile_w;
-            if (sr_process_tile(&c, tx, ty, tw, th, tilebuf) != 0) { rc = -1; break; }
+            if (sr_process_tile(&c, tx, ty, tw, th, tilebuf) != 0 || c.io_error) {
+                rc = -1;
+                break;
+            }
             if (cb(user, tx, ty, tw, th, tilebuf) != 0) { rc = -2; break; }
         }
     }
@@ -885,6 +970,41 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     sr_free(&c.mem, tilebuf, tile_bytes);
     sr_free(&c.mem, c.frame_noise, (size_t)nframes * sizeof(float));
     return rc;
+}
+
+int sl_sr_tile_plan(int lw, int lh, int nframes, sl_sr_scale scale,
+                    const sl_sr_opts *opts, int *tile_w, int *tile_h) {
+    sl_sr_opts o;
+    int out_w, out_h, num, den, tw, th;
+    float psf;
+    if (!tile_w || !tile_h || nframes < 1) return -1;
+    if (sr_scale_ratio(scale, &num, &den) != 0) return -1;
+    if (sl_sr_out_size(lw, lh, scale, &out_w, &out_h) != 0) return -1;
+    if (opts) o = *opts;
+    else sl_sr_defaults(&o);
+    psf = o.psf_sigma < 0.0f ? 0.0f : (o.psf_sigma > 2.0f ? 2.0f : o.psf_sigma);
+    if (o.tile_w > 0 && o.tile_h > 0) {
+        tw = o.tile_w < out_w ? o.tile_w : out_w;
+        th = o.tile_h < out_h ? o.tile_h : out_h;
+    } else {
+        sr_choose_tiles(out_w, out_h, nframes, (double)num / (double)den, psf,
+                        o.ram_budget, &tw, &th);
+    }
+    *tile_w = tw < 1 ? 1 : tw;
+    *tile_h = th < 1 ? 1 : th;
+    return 0;
+}
+
+float sl_sr_frame_noise(const sl_sr_frame *frame) {
+    sr_mem mem;
+    float gain;
+    if (!frame || (!frame->image && (!frame->reader || !frame->reader->read_row)))
+        return -1.0f;
+    if (sr_frame_w(frame) <= 0 || sr_frame_h(frame) <= 0) return -1.0f;
+    sl_color_init();
+    memset(&mem, 0, sizeof(mem));
+    gain = frame->gain > 0.0f ? frame->gain : 1.0f;
+    return sr_estimate_noise(frame, gain, &mem);
 }
 
 typedef struct {
@@ -913,8 +1033,9 @@ sl_image *sl_sr_reconstruct_image(const sl_sr_frame *frames, int nframes,
     sl_image *img;
     sr_image_sink sink;
     int ow, oh;
-    if (!frames || nframes < 1 || !frames[0].image) return NULL;
-    if (sl_sr_out_size(frames[0].image->w, frames[0].image->h, scale, &ow, &oh) != 0)
+    if (!frames || nframes < 1) return NULL;
+    if (sl_sr_out_size(sr_frame_w(&frames[0]), sr_frame_h(&frames[0]), scale,
+                       &ow, &oh) != 0)
         return NULL;
     img = sl_image_new(ow, oh);
     if (!img) return NULL;

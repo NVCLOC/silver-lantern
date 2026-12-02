@@ -1,11 +1,11 @@
 ﻿# Silver Lantern Digital Darkroom (desktop)
 
-A host-side desktop darkroom for Canon EOS 30D CR2 exposure sequences. It is an
+A host-side desktop darkroom for Canon EOS 30D CR2 and Silver Lantern Negative (SLN) exposure sequences. It is an
 offline companion to the portable Silver Lantern photography engine: the same
 `engine/src` RAW decoder, streaming developer, linear-light exposure compositor,
 film renderer and JPEG encoder produce the previews and final files.
 
-**Status:** `[SRC]` `[HOST]` â€” host only. This is not a camera payload and is not
+**Status:** `[SRC]` `[HOST]` — host only. This is not a camera payload and is not
 evidence of on-camera behaviour.
 
 ## What it does
@@ -30,9 +30,12 @@ evidence of on-camera behaviour.
 - **Output preview and export**: full-resolution development writes JPEG (baseline
   engine encoder) or uncompressed 8-bit RGB TIFF (a new desktop output container),
   then shows a preview of the final developed pixels.
-- **Interface stubs**, explicitly unavailable: the upcoming SLN container importer
-  and the alignment, denoise and fusion processing modules. They are visible in
-  the Modules tab with their reasons, but they are never applied or simulated.
+- **SLN import, export and recovery**: keep 2-64 original CR2 payloads byte for
+  byte in one checksummed container. An interrupted container with at least two
+  intact entries can be recovered into a new file.
+- **Registered development**: subpixel translation and rotation registration,
+  robust multi-frame denoise, and SLN super-resolution at native, 1.5x, 2x or
+  experimental 3x. Registration and fusion run during final export.
 
 ## Run
 
@@ -64,18 +67,20 @@ does.
 
 ## Workflow
 
-1. Drop CR2 files or a folder, or use **Add files** / **Add folder**.
-2. The app probes every exposure with the engine metadata parser and reads standard
-   EXIF fields for inspection. Preview caches are prepared one at a time.
-3. Select a row to inspect it. Press **Reject / restore** (or `Delete`) to exclude or
-   restore a frame.
-4. Choose a film profile and adjust the recipe. Choose **Selected exposure only** or
-   **All accepted exposures**, and an existing blend mode for sequences.
-5. **Preview** renders through the engine from the prepared caches.
-6. **Develop & Exportâ€¦** picks a destination and develops the accepted frames at
-   full resolution. JPEG quality is adjustable; TIFF is uncompressed RGB.
-7. **Cancel job** stops the current bridge process. The export is written to a
-   temporary `.part` and renamed only after a complete encode.
+1. Add CR2 files or open one SLN container. Inspect their EXIF and reject any
+   exposures you want to exclude.
+2. Choose a film recipe and select either one exposure or all accepted
+   exposures. A CR2 job chooses one output. One exposure uses Camera
+   development. For 2-8 exposures choose Camera development or SLN export.
+   For 9-64 exposures export an SLN. Open that container to develop it on the
+   desktop. Split larger sequences into containers of at most 64.
+3. Choose **blend** for the linear-light compositor, **denoise** for registered
+   noise reduction or **superres** for registered SLN reconstruction. The
+   recipe preview uses the unaligned blend. The final preview shows the
+   developed output.
+4. Export JPEG or TIFF, or save the selected CR2 sequence as an SLN. When
+   registered export is interrupted, retry with the same inputs, reference and
+   fusion settings to reuse verified output bands.
 
 ## Non-destructive data
 
@@ -85,8 +90,8 @@ does.
   - Windows: `%LOCALAPPDATA%\SilverLanternDarkroom\`
   - Linux: `$XDG_STATE_HOME/silver-lantern/darkroom/` (or
     `~/.local/state/silver-lantern/darkroom/`)
-- Preview caches and the native build are also outside the repository by default.
-  Override with `SL_DARKROOM_HOME` and `SL_DARKROOM_BUILD`.
+- Preview caches and resumable jobs live in the user data directory. The native
+  build defaults to the ignored `desktop/build` directory. Override with `SL_DARKROOM_HOME` and `SL_DARKROOM_BUILD`.
 - The sidecar is written with a temporary file plus `os.replace`; the original
   files are never rewritten.
 
@@ -98,37 +103,36 @@ desktop/
     app.py             entry point, TkDND root
     ui.py              window, drag-drop, exposure list, settings, progress
     model.py           project sidecar, rejection, non-destructive settings
-    importers.py       Importer protocol, CR2 importer, reserved SLN importer
-    processing.py      reserved alignment / denoise / fusion module contracts
+    importers.py       CR2 and SLN importers with entry metadata
+    processing.py      registration and fusion availability and plan validation
     engine.py          bridge build and subprocess driver
     jobs.py            single-worker job queue, progress, cancellation
     exif.py            read-only TIFF/EXIF inspection
     profiles.py        engine .film catalog
   native/
-    bridge.c           CLI: probe, profile, thumb, cache, preview, develop
+    bridge.c           CLI: import, recovery, output policy, previews and export
+    sequence.c/h       registration, storage-backed fusion and resumable export
     tiff_writer.c/h    8-bit uncompressed RGB TIFF output
     msvc_compat.h      MSVC-only include shim for the unmodified engine
   vendor/tkinterdnd2/  TkDND runtime (TkDND permissive / wrapper MIT), win-x64/arm64 and linux-x64/arm64
   tests/               unit + real-engine integration tests
 ```
 
-The bridge links the frozen engine sources; no engine file is edited or duplicated.
-Preview rendering uses `sl_preview_render`; full development uses
-`sl_raw_develop_stream`, `sl_expo_*`, `sl_film_render_image` and `sl_jpeg_*`.
-The only new image code is the TIFF container writer, which writes bytes already
-produced by the engine.
-
-The Python side never reimplements RAW decoding, demosaicing, white balance, the
-film pipeline, exposure blending or JPEG encoding.
+The bridge links the frozen `engine/src` pipeline and the host modules under
+`engine/experimental`. Registered export develops one CR2 at a time into
+storage-backed tiles. Fusion streams its output into a band journal and the
+encoder reads completed bands through the film renderer. Python handles the
+session, EXIF display and subprocesses.
 
 ## Explicit limitations
 
 - The engine profiles are uncalibrated approximations; this is not a `[PHOTO]`
   claim.
 - The desktop app is host-side only. It does not prove camera behaviour.
-- Alignment, separate denoise and fusion are **not implemented** in this build.
-  They are exposed as unavailable interfaces and are skipped, not faked.
-- The SLN container is not implemented; only the importer contract exists.
+- Super-resolution quality depends on subpixel diversity, scene motion and the
+  assumed blur model. Genuine handheld burst quality remains unverified.
+- The configured RAM budget applies to registered development. The ordinary
+  blend follows the existing full-frame compositor.
 - The TIFF writer emits uncompressed 8-bit RGB (no 16-bit, compression or metadata
   beyond the standard required tags).
 - Multi-slice CR2 files are rejected by the engine (R-61 in the engine notes).
@@ -147,10 +151,9 @@ With a CR2 fixture:
 SL_TEST_CR2=/path/to/IMG_0001.CR2 python -m unittest discover -s desktop/tests -v
 ```
 
-The suite covers EXIF parsing, sidecar round-trips, rejection semantics, importer
-contracts, explicitly unavailable modules, job progress/cancellation, the frozen
-photography hashes, and (with a fixture) the real bridge's probe/cache/preview/JPEG/
-TIFF paths on Windows and Linux.
+The desktop suite covers the output policy, genuine SLN and CR2 flows,
+registered export and retry, and the frozen-file hashes. For the WSL numerical
+suite, run `SL_TEST_CR2=/path/to/IMG_0001.CR2 make -C desktop/native test`.
 
 ## Frozen alpha
 

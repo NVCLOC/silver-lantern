@@ -506,6 +506,10 @@ static int validate(const sl_mf_config_t *cfg,
     if (!src->read_row || !sink->write_row) return SL_MF_ERR_ARG;
     if (cfg->width <= 0 || cfg->height <= 0) return SL_MF_ERR_ARG;
     if (cfg->tile_height < 0) return SL_MF_ERR_ARG;
+    if (cfg->y_begin != 0 || cfg->y_end != 0) {
+        if (cfg->y_begin < 0 || cfg->y_end <= cfg->y_begin || cfg->y_end > cfg->height)
+            return SL_MF_ERR_ARG;
+    }
     if ((size_t)cfg->width > SIZE_MAX / (size_t)cfg->height) return SL_MF_ERR_ARG;
     if (cfg->frames < SL_MF_MIN_FRAMES || cfg->frames > SL_MF_MAX_FRAMES)
         return SL_MF_ERR_FRAMES;
@@ -548,7 +552,7 @@ int sl_mf_process(const sl_mf_config_t *cfg,
                   const sl_mf_source_t *src,
                   const sl_mf_sink_t *sink)
 {
-    int rc, f, th, max_bw = 1, ty;
+    int rc, f, th, max_bw = 1, ty, y0, y1;
     int *bxs = NULL, *bws = NULL;
     fx_t *block = NULL, *win = NULL, *row = NULL;
 
@@ -577,8 +581,10 @@ int sl_mf_process(const sl_mf_config_t *cfg,
     row = (fx_t *)malloc((size_t)cfg->width * 3 * sizeof(fx_t));
     if (!block || !win || !row) { rc = SL_MF_ERR_MEMORY; goto done; }
 
-    for (ty = 0; ty < cfg->height; ty += th) {
-        int rows = imin(th, cfg->height - ty);
+    y0 = cfg->y_end > 0 ? cfg->y_begin : 0;
+    y1 = cfg->y_end > 0 ? cfg->y_end : cfg->height;
+    for (ty = y0; ty < y1; ty += th) {
+        int rows = imin(th, y1 - ty);
         if (cfg->mode == SL_MF_MODE_AVERAGE)
             rc = process_tile_avg(cfg, frames, src, sink, ty, rows,
                                   bxs, bws, block, win, row);

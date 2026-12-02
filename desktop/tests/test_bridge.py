@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import shutil
 import struct
 import tempfile
 import unittest
@@ -8,6 +10,7 @@ from pathlib import Path
 
 from desktop.darkroom import paths
 from desktop.darkroom.engine import Bridge, EngineError
+from desktop.darkroom.importers import IncompleteContainerError, SlnImporter
 
 
 def _fixture() -> Path | None:
@@ -128,3 +131,125 @@ class BridgeIntegrationTests(unittest.TestCase):
                 self.profile, "average", 1.0, 11, None))
             self.assertEqual(result["frames"], 2)
             self.assertTrue(out.read_bytes().startswith(b"\xff\xd8"))
+
+    def test_sln_import_and_recovery_at_nine_exposures(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            archive = root / "nine.sln"
+            raws = [self.fixture] * 9
+            with self.assertRaisesRegex(EngineError, "more than 8 exposures"):
+                self.bridge.collect(self.bridge.develop_args(
+                    raws, root / "refused.tif", "tiff", 90, None, "average", 1, 1, None))
+            self.assertFalse((root / "refused.tif").exists())
+
+            expected_sha = hashlib.sha256(self.fixture.read_bytes()).hexdigest()
+            self.assertEqual(self.bridge.collect(self.bridge.sln_export_args(raws, archive))["count"], 9)
+            importer = SlnImporter(self.bridge)
+            exposures = list(importer.iter_exposures(archive))
+            self.assertEqual([e.entry for e in exposures], list(range(9)))
+            self.assertEqual({e.sha256 for e in exposures}, {expected_sha})
+            self.assertTrue(all(e.exif.model == "Canon EOS 30D" for e in exposures))
+
+            cache = root / "cache.ppm"
+            cache_meta = self.bridge.collect(self.bridge.cache_args(archive, cache, 320, 240, entry=8))
+            self.assertEqual(_ppm_size(cache), (cache_meta["width"], cache_meta["height"]))
+            self.assertFalse((root / "cache.ppm.part.cr2").exists())
+
+            torn = root / "torn.sln"
+            shutil.copyfile(archive, torn)
+            with torn.open("r+b") as f:
+                f.truncate(f.seek(0, os.SEEK_END) - 1)
+            before = torn.stat().st_size
+            with self.assertRaises(IncompleteContainerError) as info:
+                list(importer.iter_exposures(torn))
+            self.assertEqual(info.exception.recoverable, 9)
+            recovered = root / "recovered.sln"
+            self.assertEqual(self.bridge.collect(self.bridge.sln_recover_args(torn, recovered))["count"], 9)
+            self.assertEqual([e.sha256 for e in importer.iter_exposures(recovered)], [expected_sha] * 9)
+            self.assertEqual(torn.stat().st_size, before)
+            self.assertFalse(list(root.glob("*.part")))
+
+    def test_real_raw_denoise_budget_and_resume(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work = root / "jobs"
+            out = root / "result.tif"
+            preview = root / "preview.ppm"
+            budget = 96
+            sources = [self.fixture] * 2
+
+            def args(output, ram=budget, preview_out=preview):
+                return self.bridge.develop_args(
+                    sources, output, "tiff", 90, None, "average", 1, 1, preview_out, 320, 240,
+                    fusion="denoise", work_root=work, ram_budget_mb=ram)
+
+            with self.assertRaisesRegex(EngineError, "RAM budget"):
+                self.bridge.collect(args(out, ram=16))
+            self.assertFalse(out.exists())
+            with self.assertRaisesRegex(EngineError, "cannot open TIFF output"):
+                self.bridge.collect(args(root / "missing" / "out.tif"))
+            self.assertFalse(list(root.rglob("*.part")))
+
+            resumed = self.bridge.collect(args(out))
+            self.assertGreater(resumed["bands"], 0)
+            self.assertEqual(resumed["bands_resumed"], resumed["bands"])
+            self.assertEqual(resumed["bands_rendered"], 0)
+            fresh = root / "fresh.tif"
+            proc = self.bridge.start(args(fresh))
+            try:
+                for line in proc.stdout:
+                    if "denoise band 2/" in line:
+                        break
+                else:
+                    self.fail("the running job never reached its second band")
+                with self.assertRaisesRegex(EngineError, "work directory is busy"):
+                    self.bridge.collect(args(root / "concurrent.tif"))
+            finally:
+                proc.kill()
+                proc.wait(timeout=15)
+                proc.stdout.close()
+            self.assertFalse(fresh.exists())
+            report = self.bridge.collect(args(fresh))
+            self.assertEqual(report["frames_used"], 2)
+            self.assertTrue(all(r["used"] for r in report["registration"]))
+            self.assertGreater(report["bands_resumed"], 0)
+            self.assertGreater(report["bands_rendered"], 0)
+            self.assertEqual(report["bands_rendered"] + report["bands_resumed"], report["bands"])
+            self.assertEqual(_tiff_size(out), (report["input_width"], report["input_height"]))
+            self.assertEqual(hashlib.sha256(out.read_bytes()).digest(),
+                             hashlib.sha256(fresh.read_bytes()).digest())
+            self.assertLessEqual(max(_ppm_size(preview)), 320)
+            self.assertGreater(report["memory"]["develop_peak"], 0)
+            self.assertGreater(report["memory"]["peak_rss"], 0)
+            self.assertLess(report["memory"]["peak_rss"], budget * (1 << 20))
+            print(f" [96 MiB denoise: {report['memory']['peak_rss']} B peak RSS, "
+                  f"{resumed['bands_resumed']} bands resumed]", end="", flush=True)
+
+    def test_sln_superresolution_develops_actual_entries_at_150_percent(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            archive = root / "input.sln"
+            self.bridge.collect(self.bridge.sln_export_args([self.fixture] * 2, archive))
+            out = root / "sr.tif"
+            report = self.bridge.collect(self.bridge.develop_args(
+                [0, 1], out, "tiff", 90, None, "average", 1, 1, None,
+                fusion="superres", sln=archive, sr_scale="1.5x",
+                work_root=root / "jobs", ram_budget_mb=128))
+            self.assertEqual(report["frames_used"], 2)
+            self.assertEqual(_tiff_size(out), (report["input_width"] * 3 // 2,
+                                              report["input_height"] * 3 // 2))
+            self.assertGreater(report["memory"]["peak_rss"], 0)
+            self.assertLess(report["memory"]["peak_rss"], 128 * (1 << 20))
+            print(f" [128 MiB SR: {report['memory']['peak_rss']} B peak RSS, "
+                  f"{report['width']}x{report['height']}]", end="", flush=True)
+            self.assertFalse(list(root.rglob("*.part")))
+
+    def test_develop_refuses_to_replace_its_raw_input(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "copy.CR2"
+            shutil.copyfile(self.fixture, source)
+            before = hashlib.sha256(source.read_bytes()).digest()
+            with self.assertRaisesRegex(EngineError, "would replace one of its own sources"):
+                self.bridge.collect(self.bridge.develop_args(
+                    [source], source, "tiff", 90, None, "single", 1, 1, None))
+            self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), before)
