@@ -103,7 +103,12 @@ Improve Silver Lantern Digital Darkroom's desktop usability and workflow complet
 - [x] Real fixture verification and synthetic screenshots.
 - [x] Docs: `desktop/README.md`, `docs/DESKTOP_LIBRARY_BATCH.md`, `VERIFICATION.md`,
       `PROJECT_STATE.md`.
-- [ ] Final self-review and commit/push.
+- [x] Final full suite with real fixtures: 103 tests, 9 skipped, 75.030 s, OK; no-fixture
+      suite: 103 tests, 21 skipped, 22.237 s, OK.
+- [x] Commit `7fe3c32` (`desktop: add recipe/LUT library and persistent batch queue`) pushed to
+      `origin/photo/desktop-library-batch` and verified by `git ls-remote`.
+- [ ] Optional follow-up: record the final docs commit SHA (the implementation commit is
+      already recorded in `VERIFICATION.md`).
 
 ## Verification commands and latest results
 
@@ -161,8 +166,8 @@ script so only the Silver Lantern windows were read; no desktop pixels were capt
 
 ## Immediate next actions
 
-1. Run one final full suite (with and/or without fixtures) after the last doc/UI edits.
-2. `git diff --check`; inspect staged files; ensure no scratch or private photo is staged.
-3. Stage only desktop/darkroom, desktop/tests, desktop/README.md, docs/DESKTOP_LIBRARY_BATCH.md,
-   docs/screenshots/desktop-library-batch/, HANDOFF.md, VERIFICATION.md, PROJECT_STATE.md.
-4. Commit, push, verify remote SHA; record the SHA in this file and in the completion report.
+1. The assignment is complete on `photo/desktop-library-batch` at implementation commit
+   `7fe3c32`. Optional: record this HANDOFF documentation commit in the completion report.
+2. If a reviewer requests another frontend/host pass, use the commands above; do not rewrite
+   the native bridge or engine to satisfy a UI request.
+3. Do not merge or force-push; hand the branch to the integrator.

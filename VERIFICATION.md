@@ -60,7 +60,7 @@ burst remains open, along with calibrated optical detail and device budgets
 
 ## Desktop recipe library and persistent batch queue `[SRC]` `[HOST]` (2026-12-02)
 
-Branch `photo/desktop-library-batch`, base `e25c033`. The desktop gains a
+Branch `photo/desktop-library-batch` (implementation commit `7fe3c32`), base `e25c033`. The desktop gains a
 recipe/LUT library, portable recipe import/export, a persistent per-job batch
 queue, batch output naming and classified bridge errors. The native bridge,
 frozen `engine/` sources, `.film` profiles and SLN container format are

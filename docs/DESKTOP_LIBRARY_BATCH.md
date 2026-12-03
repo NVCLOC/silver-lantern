@@ -3,7 +3,7 @@
 Status: `[SRC]` `[HOST]`. Host-side desktop workflow only; this is not camera
 payload evidence and makes no `[PHOTO]` claim.
 
-Branch: `photo/desktop-library-batch`, based on `e25c033`. The native bridge
+Branch: `photo/desktop-library-batch` (implementation commit `7fe3c32`), based on `e25c033`. The native bridge
 (`desktop/native`), the frozen `engine/` sources, the `.film` profiles and the
 SLN container format are unchanged.
 
