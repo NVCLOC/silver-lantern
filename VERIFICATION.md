@@ -77,7 +77,7 @@ unchanged. This is host-only; no camera or `[PHOTO]` claim is made.
 | Real registered resume | A duplicate-frame denoise job was cancelled after progress 0.5546 (`denoise band 9/37`). No output and no `.part` remained; the native journal and tiles were kept. Retry used identical arguments and completed with `bands_resumed: 9`, `bands_rendered: 28`, output 24,535,148 bytes; the source SHA-256 was unchanged. |
 | Progress, cancellation and errors | Per-job progress/stage and overall queue progress are displayed. Cancelling one job leaves the others alone and cleans partial output. Failure details retain the raw `ERR` line, add an actionable hint and expose the bridge log tail. |
 | UI identity and screenshots | A programmatic charcoal/amber darkroom identity, aperture mark and existing Silver Lantern window icon. Screenshots of the Library window and running/completed queue are in `docs/screenshots/desktop-library-batch/`; the demo workspace uses a synthetic test chart and identity LUT, not a user photograph. |
-| Regression suite | `python -m unittest discover -s desktop/tests -v` on Windows with `SL_TEST_CR2=IMG_8676.CR2` and `SL_TEST_CR2_2=IMG_9013.CR2`: **103 tests, 9 skipped, 75.030 s, OK**. Without fixtures: 103 tests, 21 skipped, 22.237 s, OK. The 37-file photography freeze remains unchanged. |
+| Regression suite | `python -m unittest discover -s desktop/tests -v` on Windows with `SL_TEST_CR2=IMG_8676.CR2` and `SL_TEST_CR2_2=IMG_9013.CR2`: **104 tests, 9 skipped, 72.093 s, OK**. Without fixtures: 104 tests, 21 skipped, 20.000 s, OK. The 37-file photography freeze remains unchanged. |
 
 Reproduction (PowerShell):
 

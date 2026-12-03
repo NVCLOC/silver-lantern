@@ -57,7 +57,7 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   unchanged.
 - The desktop path accepts 1..64 exposures per job; the camera's 8-exposure policy is still
   separate. Real cancellation at denoise band 9/37 left no output, then retry resumed 9 bands;
-  CR2 and SLN SHA-256 hashes were unchanged. 103 desktop tests passed (9 skipped) with genuine
+  CR2 and SLN SHA-256 hashes were unchanged. 104 desktop tests passed (9 skipped) with genuine
   fixtures. Details: `docs/DESKTOP_LIBRARY_BATCH.md`; evidence: `VERIFICATION.md`.
 
 **2026-12-02, experimental HDR reconstruction `[SRC]` `[HOST]`, offline; no camera claim.**

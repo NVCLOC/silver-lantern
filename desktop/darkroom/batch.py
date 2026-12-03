@@ -625,15 +625,18 @@ class BatchRunner:
     def add(self, jobs: Sequence[BatchJob], start: bool = True) -> list[BatchJob]:
         added = self.store.add(jobs)
         if start:
-            self.resume()
+            self.resume([j.id for j in added])
         return added
 
-    def resume(self) -> int:
-        """Submit every restored or newly queued job; returns submitted count."""
+    def resume(self, job_ids: Sequence[str] | None = None) -> int:
+        """Submit queued/restored jobs; optionally only the named entries."""
         if self._closing:
             return 0
+        wanted = set(job_ids) if job_ids is not None else None
         submitted = 0
         for job in list(self.store.jobs):
+            if wanted is not None and job.id not in wanted:
+                continue
             if job.status not in (QUEUED, INTERRUPTED):
                 continue
             if self._manager_id(job.id) is not None:
@@ -699,7 +702,7 @@ class BatchRunner:
         if job.status == DONE:
             clone = job.copy_for_requeue(self.bridge)
             self.store.add([clone])
-            self.resume()
+            self.resume([clone.id])
             return clone
         if job.status not in (FAILED, CANCELLED, INTERRUPTED, QUEUED):
             raise QueueError(f"{job.status_label} jobs cannot be retried")
@@ -716,7 +719,7 @@ class BatchRunner:
         job.finished = None
         job.note = ""
         self.store.save()
-        self.resume()
+        self.resume([job.id])
         return job
 
     def remove(self, job_id: str) -> bool:

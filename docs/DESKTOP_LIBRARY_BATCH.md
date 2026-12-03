@@ -119,7 +119,8 @@ Statuses are `queued`, `running`, `done`, `failed`, `cancelled` and
   shown but is not started automatically.
 - `Resume queue` submits queued and interrupted jobs. `Retry` requeues a
   failed/cancelled job; retrying a completed job creates a new entry with a
-  fresh output name.
+  fresh output name. Adding a new batch starts only the newly added entries;
+  restored interrupted work waits for an explicit Resume.
 - Closing the application marks an in-flight job interrupted unless its final
   output already exists, in which case it is marked done.
 - A corrupt queue document is preserved as `queue.corrupt-<timestamp>.json`
@@ -197,7 +198,7 @@ test chart, not a user photograph.
 See the "Desktop library and batch queue" section in `VERIFICATION.md`.
 Summary on Windows (Python 3.12.10, MSVC bridge):
 
-- 103 desktop tests, 9 skipped, all pass with `SL_TEST_CR2` set.
+- 104 desktop tests, 9 skipped, all pass with `SL_TEST_CR2` set.
 - Real batch: two genuine CR2 inputs produced a 3504x2334 JPEG; original
   SHA-256 unchanged.
 - Real SLN: two entries developed; container SHA-256 unchanged.

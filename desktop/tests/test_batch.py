@@ -239,6 +239,20 @@ class QueueTests(unittest.TestCase):
         self.assertIn("output folder", store.get(job.id).error_hint.casefold())
         self.assertFalse(Path(job.output).exists())
 
+    def test_adding_jobs_does_not_resume_restored_interrupted_work(self):
+        fake = FakeBatchBridge("ok")
+        manager, runner, store = self._runner(fake)
+        old = self._jobs()[0]
+        old.status = INTERRUPTED
+        old.stage = "interrupted"
+        old.output = str(self.root / "old-interrupted.jpg")
+        store.add([old])
+        new = self._jobs()[0]
+        runner.add([new])
+        self.assertTrue(_wait(lambda: store.get(new.id).status == DONE))
+        self.assertEqual(store.get(old.id).status, INTERRUPTED)
+        self.assertEqual(len(fake.starts), 1)
+
     def test_cancel_removes_partial_and_keeps_the_queue(self):
         fake = FakeBatchBridge("slow")
         manager, runner, store = self._runner(fake)

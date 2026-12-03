@@ -122,8 +122,8 @@ $env:SL_TEST_CR2_2="C:\Users\Ari\.t3\projects\silver-lantern\artifacts\fixtures\
 python -m unittest discover -s desktop/tests -v
 ```
 
-Latest result: **103 tests, 9 skipped, 75.030 s, OK** (Windows, Python 3.12.10, MSVC bridge).
-Without `SL_TEST_CR2`, the same suite runs 103 tests with 21 skipped in 22.237 s, OK.
+Latest result: **104 tests, 9 skipped, 72.093 s, OK** (Windows, Python 3.12.10, MSVC bridge).
+Without `SL_TEST_CR2`, the same suite runs 104 tests with 21 skipped in 20.000 s, OK.
 The 37 frozen photography hashes pass. The initial Tk `after`-script noise from destroyed
 test roots was fixed by tracking/cancelling callbacks and a `_closing` guard.
 
