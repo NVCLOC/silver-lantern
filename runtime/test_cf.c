@@ -618,6 +618,7 @@ static void test_raw_over_cf(const char *host_cr2) {
     SlArena mem;
     sl_file_t fd;
     size_t hdr_len = 0, need, n = 0;
+    int produced = 0;
     uint8_t block[64];
 
     card_new(24576);                                  /* 12 MB: the largest fixture fits */
@@ -629,24 +630,36 @@ static void test_raw_over_cf(const char *host_cr2) {
     CHECK(fd >= 0);
     CHECK(sl_cr2src_probe(&src, &pf, fd, hdr, sizeof(hdr), &hdr_len) == SL_OK);
     CHECK(src.width > 0 && src.height > 0);
-    need = sl_cr2src_footprint(src.width) + 64;
+    need = sl_cr2src_footprint(&src);
     CHECK(pf.arena_init(pf.ctx, &mem, need, SL_ALLOC_CLASS_ARENA) == SL_OK);
     CHECK(sl_cr2src_start(&src, &mem, hdr, hdr_len) == SL_OK);
 
     memset(&r, 0, sizeof(r));
     r.row = ref;
-    CHECK(sl_raw_develop_stream(host_cr2, ref_first_row, &r) == 0 && r.seen);
+    if (src.slice_width) {
+        const char *path = getenv("SL_TEST_CR2_RGB");
+        FILE *f = path ? fopen(path, "rb") : NULL;
+        r.w = src.width;
+        r.seen = f && fread(ref, 3u, (size_t)r.w, f) == (size_t)r.w;
+        if (f) fclose(f);
+        CHECK(r.seen);
+    } else {
+        CHECK(sl_raw_develop_stream(host_cr2, ref_first_row, &r) == 0 && r.seen);
+    }
     CHECK(r.w == src.width);
-    CHECK(sl_cr2src_row(&src, row) == SL_OK);
-    CHECK(memcmp(row, ref, (size_t)src.width * 3u) == 0);   /* the engine's row 0, via the card */
-    for (int i = 1; i < 8; i++) CHECK(sl_cr2src_row(&src, row) == SL_OK);
+    sl_status_t st = SL_OK;
+    for (int i = 0; i <= src.meta.height + src.crop_y && !produced && st == SL_OK; i++)
+        st = sl_cr2src_row(&src, row, &produced);
+    CHECK(st == SL_OK && produced);
+    CHECK(memcmp(row, ref, (size_t)src.width * 3u) == 0);
+    for (int i = 1; i < 8; i++) CHECK(sl_cr2src_row(&src, row, &produced) == SL_OK && produced);
     CHECK(cf.max_chunk > 0 && cf.max_chunk <= SL_FIO_MAX_IO);   /* 4 KB windows, never the file */
 
     /* random access over the card: the CR2 is addressed at offsets, not streamed */
     CHECK(pf.file_read_at(pf.ctx, fd, 0, block, sizeof(block), &n) == SL_OK && n == sizeof(block));
     CHECK(block[0] == 'I' && block[1] == 'I');
 
-    CHECK(sl_cr2src_row(&src, row) == SL_OK);           /* still decoding after the read_at */
+    CHECK(sl_cr2src_row(&src, row, &produced) == SL_OK && produced);
     CHECK(pf.file_close(pf.ctx, fd) == SL_OK);
     pf.arena_release(pf.ctx, &mem);
     CHECK(sl_30d_shutdown(&ad) == SL_OK);

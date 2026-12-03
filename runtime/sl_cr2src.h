@@ -1,14 +1,11 @@
 /* sl_cr2src.h -- genuine Canon CR2 RAW as a resumable row source over Platform Contract v0.2.
  *
  * Each sl_cr2src_row call returns the next developed sRGB row (width * 3 bytes) of a CR2
- * (lossless JPEG, predictor 1). It reuses the engine's TIFF/maker-note parser (cr2_meta),
- * LJ92 header/Huffman decoder (lj92) and demosaic/WB (raw_dev), so its rows equal
- * sl_raw_develop_stream's. Unlike that stdio path it:
- *   - reads the file only through the contract's file_read_at, the compressed data in
- *     SL_CR2SRC_WINDOW-byte windows;
- *   - keeps all state in caller memory (sl_cr2src_footprint bytes from an arena);
- *   - stops after any row, so the runtime can interleave rows with input and display.
- * Restart intervals and multi-slice CR2 are refused (SL_ERR_UNSUPPORTED), as in the engine.
+ * (lossless JPEG, predictor 1), or advances by one span of preparation. For a
+ * two-slice EOS 30D the rows cover the CFA-aligned SensorInfo active area. The
+ * stored sensor samples are also available in raster order via sl_cr2src_raw_row.
+ * Input is read through file_read_at using one bounded window per entropy cursor.
+ * Restart intervals and other multi-slice layouts are unsupported.
  * Status: [SRC][HOST]. GPLv2. Part of Silver Lantern.
  */
 #ifndef SL_CR2SRC_H
@@ -22,21 +19,24 @@
 #define SL_CR2SRC_WINDOW 1024u   /* compressed-input window, bytes (>= REFILL_AT + 64) */
 #define SL_CR2SRC_HEADER 2048u   /* bytes of the raw segment read to find the LJ92 header */
 
+struct sl_cr2_cursor;
+
 typedef struct {
     const sl_platform_t *pf;
     sl_file_t fd;
     sl_status_t io;              /* first file_read_at error seen while parsing */
     sl_cr2_meta_t meta;
-    int width, height;           /* width in samples: LJ92 width * components */
+    int width, height;           /* developed output */
+    int stored_width;            /* full sensor row in samples */
+    int crop_x, crop_y;           /* even sensor coordinates of the output origin */
+    int slice_width;             /* one of two equal sensor slices, or zero for raster */
     int black, white;
     sl_raw_dev_opts_t opts;      /* WB from the maker note, identity CCM */
     sl_lj92_decoder_t *dec;
-    sl_lj92_bitstream_t bs;      /* memory mode over win */
-    uint8_t *win;
-    uint64_t next_off, end_off;  /* compressed bytes not yet read into win */
-    uint16_t *ring[3];           /* raw rows y-1, y, y+1 for the demosaic */
-    int vpred[4];
-    int decoded, y;              /* raw rows decoded; next output row */
+    struct sl_cr2_cursor *cursor;
+    uint64_t end_off;            /* exclusive end of the compressed RAW strip */
+    uint16_t *ring[3];           /* stored rows y-1, y, y+1 for the demosaic */
+    int primed, decoded, y;      /* spans skipped by right cursor, stored rows, output rows */
 } sl_cr2src_t;
 
 /* Parse the metadata and LJ92 header of an open CR2 (needs file_read_at). The start of the
@@ -45,13 +45,17 @@ typedef struct {
 sl_status_t sl_cr2src_probe(sl_cr2src_t *s, const sl_platform_t *pf, sl_file_t fd,
                             uint8_t *hdr, size_t cap, size_t *hdr_len);
 
-/* Arena bytes sl_cr2src_start takes for a raw width (excluding alignment slack). */
-size_t sl_cr2src_footprint(int width);
+/* Arena bytes sl_cr2src_start takes after probe (assuming an 8-aligned start). */
+size_t sl_cr2src_footprint(const sl_cr2src_t *s);
 
 /* Carve decoder memory from mem and prepare to decode. SL_ERR_NOMEM if mem is too small. */
 sl_status_t sl_cr2src_start(sl_cr2src_t *s, SlArena *mem, const uint8_t *hdr, size_t hdr_len);
 
-/* Develop the next row into rgb. SL_ERR_CORRUPT for bad or truncated data. */
-sl_status_t sl_cr2src_row(sl_cr2src_t *s, uint8_t *rgb);
+/* After start, select one row consumer until the next start. A successful call
+ * either emits the next row (produced=1), or advances without output (produced=0).
+ * Stop on error. The RAW consumer exposes the full sensor raster, including borders.
+ * Its caller provides stored_width samples, or NULL to skip a row. */
+sl_status_t sl_cr2src_raw_row(sl_cr2src_t *s, uint16_t *row, int *produced);
+sl_status_t sl_cr2src_row(sl_cr2src_t *s, uint8_t *rgb, int *produced);
 
 #endif /* SL_CR2SRC_H */

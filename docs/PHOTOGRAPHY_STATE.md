@@ -19,6 +19,12 @@
 > `docs/PHOTOGRAPHY_FREEZE.sha256` (37 files); the rationale is in `VERIFICATION.md` and
 > `docs/EMBEDDED_ARCHITECTURE.md` §7.
 
+## Proposed replacement awaiting coordinator approval
+
+The [EOS 30D portable CR2 proposal](CR2_30D_PORTABLE_PROPOSAL.md) corrects the two-slice
+layout on a separate branch. It carries offline evidence and a bounded decoder workspace.
+The gate rejects the proposed drift under R-38 until the coordinator authorizes re-freezing.
+
 ## Status (2026-11-30, photography/integration eb3c5c8 + config backend)
 - Portable film engine: 13 profiles, host regression suite **112 passed, 0 failed** (`[HOST]`).
 - JPEG streaming encoder tests: **587 passed, 0 failed** (`[HOST]`).

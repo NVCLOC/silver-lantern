@@ -71,16 +71,18 @@ static void print_session(void) {
     printf("session_platform_peak=%lu\n", (unsigned long)sim.arena_peak);
 }
 
-static void print_components(const char *label, int w) {
+static void print_components(const char *label) {
+    int w = rt.job.w, h = rt.job.h;
     printf("component.%s.jpeg=%lu\n", label, (unsigned long)sl_jpeg_footprint(w));
     printf("component.%s.nr=%lu\n", label,
-           (unsigned long)sl_denoise_stream_workspace(w, PROBE_HEIGHT, rt.cfg.hot_pixel,
+           (unsigned long)sl_denoise_stream_workspace(w, h, rt.cfg.hot_pixel,
                                                       sl_config_chroma_nr(&rt.cfg),
                                                       sl_config_luma_nr(&rt.cfg)));
     printf("component.%s.film_stream=%lu\n", label,
            (unsigned long)(rt.job.film
-               ? sl_film_stream_footprint(w, PROBE_HEIGHT, rt.job.film) : 0));
-    printf("component.%s.cr2src=%lu\n", label, (unsigned long)sl_cr2src_footprint(w));
+               ? sl_film_stream_footprint(w, h, rt.job.film) : 0));
+    printf("component.%s.cr2src=%lu\n", label, (unsigned long)(rt.job.is_cr2
+               ? sl_cr2src_footprint(&rt.job.cr2) : 0));
     printf("component.%s.row=%lu\n", label, (unsigned long)((size_t)w * 3u));
     printf("component.%s.profile_text=%u\n", label, (unsigned)SL_RT_PROFILE_MAX + 1u);
 }
@@ -102,8 +104,10 @@ static void measure_job(const char *name, const char *label) {
     printf("job.%s.w=%d\n", label, rt.job.w);
     printf("job.%s.h=%d\n", label, rt.job.h);
     printf("job.%s.is_cr2=%d\n", label, rt.job.is_cr2);
+    if (rt.job.is_cr2 && rt.job.cr2.slice_width)
+        printf("job.%s.slice_work_units=%d\n", label, 2 * rt.job.cr2.meta.height);
     printf("job.%s.rows_done=%d\n", label, rt.job.y);
-    if (rt.job.w > 0) print_components(label, rt.job.w);
+    if (rt.job.w > 0) print_components(label);
     sl_rt_shutdown(&rt);   /* aborts the in-flight job and returns every arena */
 }
 
@@ -161,6 +165,10 @@ int main(int argc, char **argv) {
     if (stage_fixture(dir, fixture)) {
         init_runtime(dir, 4u * 1024u * 1024u);
         measure_job("SAMPLE.CR2", "cr2");
+        init_runtime(dir, 4u * 1024u * 1024u);
+        rt.cfg.halation = 1;
+        rt.cfg.bloom = 1;
+        measure_job("SAMPLE.CR2", "cr2spatial");
         printf("cr2.measured=1\n");
     } else {
         printf("cr2.measured=0\n");

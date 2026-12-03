@@ -77,6 +77,10 @@ ARM_LDFLAGS := --specs=rdimon.specs -no-pie -Wl,--gc-sections -Wl,--build-id=non
 
 all: arm
 
+# Keep the slice proposal within the existing ARM text budget.
+$(BUILD)/sl_runtime.o $(BUILD)/sl_cr2src.o: ARM_CFLAGS += -Os
+$(BUILD)/sl_runtime.o $(BUILD)/sl_cr2src.o: Makefile
+
 $(BUILD) $(HOSTBUILD):
 	mkdir -p $@
 

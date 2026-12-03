@@ -515,7 +515,7 @@ static sl_status_t job_start(sl_runtime_t *rt) {
     dn_bytes = sl_denoise_stream_workspace(w, h, nr_hp, nr_ch, nr_lu);
     need = ALIGN8(enc_bytes) + ALIGN8(sizeof(sl_film_t)) + ALIGN8(sizeof(sl_profile_t)) +
            ALIGN8((size_t)w * 3u) + ALIGN8(SL_RT_PROFILE_MAX + 1) + ALIGN8(dn_bytes) +
-           (job->is_cr2 ? sl_cr2src_footprint(w) : 0) + ARENA_SLACK;
+           (job->is_cr2 ? sl_cr2src_footprint(&job->cr2) : 0) + ARENA_SLACK;
     if ((st = pf->arena_init(pf->ctx, &rt->job_mem, need, SL_ALLOC_CLASS_ARENA)) != SL_OK) {
         logf_(rt, "job %d needs %lu bytes: refused (%d)", job->req.id, (unsigned long)need, (int)st);
         return st;
@@ -578,8 +578,11 @@ static void job_step(sl_runtime_t *rt) {
     }
     for (int k = 0; k < SL_RT_ROWS_PER_STEP && job->y < job->h; k++) {
         uint8_t *p = job->row;
-        st = job->is_cr2 ? sl_cr2src_row(&job->cr2, p) : read_full(rt, job->in, p, (size_t)job->w * 3u);
+        int produced = 1;
+        st = job->is_cr2 ? sl_cr2src_row(&job->cr2, p, &produced)
+                         : read_full(rt, job->in, p, (size_t)job->w * 3u);
         if (st != SL_OK) break;
+        if (!produced) continue;
         /* Raw row -> optional streaming NR -> streaming film/effects/grain -> JPEG.
          * Both streams may delay rows, so they are finished in pipeline order below. */
         if (job->dn) {

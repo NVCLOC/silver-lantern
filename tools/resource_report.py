@@ -404,7 +404,7 @@ def verify_job_composition(facts: dict, slack: int = 64) -> list:
     problems = []
     film_sz = facts["sizeof.sl_film_t"]
     profile_sz = facts["sizeof.sl_profile_t"]
-    for label in ("ppm3504", "ppm3596", "ppm8192", "cr2"):
+    for label in ("ppm3504", "ppm3596", "ppm8192", "cr2", "cr2spatial"):
         if f"job.{label}.peak" not in facts:
             continue
         w = facts[f"job.{label}.w"]
@@ -552,7 +552,7 @@ def main() -> int:
         print(f"{obj[:-2]:22} {s['code']:9,} {s['static']:8,}  {', '.join(used) or '-'}")
 
     print("\nConfigurations (source-boundary call graph: analysis build, -fno-inline)")
-    print("  Production -O2 code for comparison: archive "
+    print("  Production code for comparison: archive "
           f"{groups['portable-runtime']['code']:,} B; the linked product closure is measured "
           "by tools/arm_alpha_build.py (docs/EMBEDDED_ARCHITECTURE.md section 4).")
     for name, c in configs.items():
@@ -584,7 +584,8 @@ def main() -> int:
     for label, title in (("ppm3504", "PPM job, w=3504 (sensor nominal)"),
                          ("ppm3596", "PPM job, w=3596 (CR2 sample width)"),
                          ("ppm8192", "PPM job, w=8192 (largest accepted width)"),
-                         ("cr2", "CR2 job (measured fixture)")):
+                         ("cr2", "CR2 job (measured fixture)"),
+                         ("cr2spatial", "CR2 with halation and bloom")):
         if f"job.{label}.peak" not in facts:
             continue
         print(f"  {title}: job arena+stream {facts[f'job.{label}.peak']:,} B; "
@@ -593,17 +594,19 @@ def main() -> int:
                  if k.startswith(f"component.{label}.")}
         print("    parts: " + ", ".join(f"{k} {v:,}" for k, v in sorted(parts.items())))
     if not facts.get("cr2.measured"):
-        print("  CR2: not measured (no SL_TEST_CR2 fixture); its share is the cr2src "
-              "footprint above, added to the PPM job at the same width")
+        print("  CR2: not measured (no SL_TEST_CR2 fixture)")
     if composition_problems:
         print("  COMPOSITION MISMATCH: " + "; ".join(composition_problems))
 
     print("\nCooperative step bounds (SL-020 offline portion)")
     rows = facts["rt.rows_per_step"]
-    print(f"  per step: <= {facts['rt.events_per_step']} input events and <= {rows} image rows; "
+    print(f"  per step: <= {facts['rt.events_per_step']} input events and <= {rows} row-source calls; "
           f"queue {facts['rt.queue']}; largest accepted side {facts['rt.max_dim']}")
-    print(f"  a 30D-height job (2336 rows) completes in {((2336 + rows - 1) // rows)} steps at "
-          "most; one step's worst row batch is 16 rows at the image width")
+    print(f"  2336-row PPM: {(2336 + rows - 1) // rows} processing steps")
+    units = facts.get("job.cr2.slice_work_units")
+    if units:
+        print(f"  two-slice 30D: {(units + rows - 1) // rows} processing steps "
+              f"for {units} source calls, including priming and masked rows")
     print("  step period, blocking time and scheduler cost on a camera: NOT measured")
 
     print("\nSimulator and harness memory (not a product requirement)")

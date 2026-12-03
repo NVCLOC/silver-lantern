@@ -360,7 +360,6 @@ static void test_budget_boundary(const char *root) {
     CHECK(develop("WIDE8.PPM", "WIDE8.JPG") == SL_OK);
     CHECK(rt.job_bytes_peak == ppm_job_want);
     CHECK(sim.arena_peak == total_want);          /* session and job live together */
-    CHECK(sl_cr2src_footprint(3596) == 24528 && total_want + 24528 == 305496);
     CHECK(sl_rt_shutdown(&rt) == SL_OK && all_released());
 
     new_sim(g_dir, NULL, 0);
@@ -847,8 +846,8 @@ static void reference_denoise(sl_image *img, const sl_profile_t *p, int hot_pixe
 /* The engine's own stdio pipeline: sl_raw_develop_stream (captured) -> [NR] ->
  * sl_film_stream (film + grain) -> memory JPEG, with the profile file plus the cfg
  * settings (apply 0: the bare profile, without the config's NR). */
-static unsigned char *reference_jpeg(const char *cr2, int profile, const sl_config_t *cfg, int apply, size_t *len) {
-    sl_cr2_meta_t m;
+static unsigned char *reference_jpeg(const char *cr2, const char *rgb, int w, int h,
+                                     int profile, const sl_config_t *cfg, int apply, size_t *len) {
     sl_profile_t base, eff;
     sl_film_t film;
     sl_jpeg_encoder_t *enc = NULL;
@@ -857,28 +856,34 @@ static unsigned char *reference_jpeg(const char *cr2, int profile, const sl_conf
     ref_cap_t cap;
     char p[512];
     const unsigned char *d;
-    int w, y;
-    if (sl_cr2_parse_metadata(cr2, &m) != 0) return NULL;
-    w = m.width * m.ljpeg.components;
+    int y, loaded;
     snprintf(p, sizeof(p), "%s/%s", PROFILE_DIR, sl_rt_profile_file(profile));
     if (sl_profile_load_file(&base, p) != 0) return NULL;
     if (apply) sl_config_build_effective_profile(cfg, &base, &eff); else eff = base;
     sl_film_compile(&film, &eff);
-    full = (unsigned char *)malloc((size_t)w * (size_t)m.height * 3u);
+    size_t bytes = (size_t)w * (size_t)h * 3u;
+    full = (unsigned char *)malloc(bytes);
     if (!full) return NULL;
-    cap.buf = full; cap.w = w; cap.h = m.height;
-    if (sl_raw_develop_stream(cr2, ref_capture, &cap) == 0) {
+    cap.buf = full; cap.w = w; cap.h = h;
+    if (rgb) {
+        FILE *f = fopen(rgb, "rb");
+        loaded = f && fread(full, 1, bytes, f) == bytes && fgetc(f) == EOF;
+        if (f) fclose(f);
+    } else {
+        loaded = sl_raw_develop_stream(cr2, ref_capture, &cap) == 0;
+    }
+    if (loaded) {
         if (apply) {
             sl_image img;
-            img.w = w; img.h = m.height; img.data = full;
+            img.w = w; img.h = h; img.data = full;
             reference_denoise(&img, &eff, cfg->hot_pixel);
         }
-        enc = sl_jpeg_begin(NULL, w, m.height, SL_RT_JPEG_QUALITY, NULL);
-        fs = sl_film_stream_new(w, m.height, &film, SL_RT_GRAIN_SEED, ref_emit, enc);
+        enc = sl_jpeg_begin(NULL, w, h, SL_RT_JPEG_QUALITY, NULL);
+        fs = sl_film_stream_new(w, h, &film, SL_RT_GRAIN_SEED, ref_emit, enc);
         if (enc && fs) {
-            for (y = 0; y < m.height; y++)
+            for (y = 0; y < h; y++)
                 if (sl_film_stream_push(fs, y, full + (size_t)y * w * 3, w) != 0) break;
-            if (y == m.height && sl_film_stream_finish(fs) == 0 && sl_jpeg_end(enc) &&
+            if (y == h && sl_film_stream_finish(fs) == 0 && sl_jpeg_end(enc) &&
                 (d = sl_jpeg_data(enc, len)) && (copy = malloc(*len)))
                 memcpy(copy, d, *len);
         }
@@ -926,6 +931,14 @@ static void test_cr2(const char *root, const char *cr2) {
     const size_t budget = 512u * 1024u;   /* SIMULATED: above the unmeasured 64 KB target (R-24) */
 
     CHECK(sl_cr2_parse_metadata(cr2, &m) == 0 && m.width > 0);
+    int sliced = m.slices[0] == 1 && strcmp(m.model, "Canon EOS 30D") == 0;
+    int w = sliced ? 3504 : m.width * m.ljpeg.components;
+    int h = sliced ? 2334 : m.height;
+    const char *rgb = sliced ? getenv("SL_TEST_CR2_RGB") : NULL;
+    if (sliced && (!rgb || !*rgb)) {
+        CHECK(0 && "SL_TEST_CR2_RGB must point to the independent desktop RGB reference");
+        return;
+    }
     printf("CR2 %s: %s, %dx%d x%d comps, %d bits\n", cr2, m.model, m.width, m.height,
            m.ljpeg.components, m.ljpeg.bits);
     fresh_dir(root, "cr2");
@@ -944,15 +957,16 @@ static void test_cr2(const char *root, const char *cr2) {
     f0 = rt.gui->home_focus;
     sl_simpf_key(&sim, 0xAA, 0x01);                  /* input arrives while the job runs */
     CHECK(id > 0 && sl_rt_step(&rt) == SL_OK && rt.job.active && rt.job.is_cr2);
-    CHECK(rt.job.y == SL_RT_ROWS_PER_STEP && rt.gui->home_focus == f0 + 1);   /* cooperative */
-    CHECK(rt.job.w == m.width * m.ljpeg.components && rt.job.h == m.height);
+    CHECK(rt.job.y == (sliced ? 0 : SL_RT_ROWS_PER_STEP) && rt.gui->home_focus == f0 + 1);
+    if (sliced) CHECK(rt.job.cr2.primed == SL_RT_ROWS_PER_STEP);
+    CHECK(rt.job.w == w && rt.job.h == h);
     CHECK(run_idle() >= 0 && rt.last_job_id == id && rt.last_job_status == SL_OK);
     printf("CR2 job: arena %lu B, platform peak %lu B of %lu, %lu steps\n", (unsigned long)rt.job_bytes_peak,
            (unsigned long)sim.arena_peak, (unsigned long)budget, rt.steps);
     printf("CR2 streaming NR workspace: %lu B\n",
-           (unsigned long)sl_denoise_stream_workspace(m.width * m.ljpeg.components, m.height,
+           (unsigned long)sl_denoise_stream_workspace(w, h,
                rt.cfg.hot_pixel, sl_config_chroma_nr(&rt.cfg), sl_config_luma_nr(&rt.cfg)));
-    CHECK(sl_jpeg_footprint(m.width * m.ljpeg.components) <= 110000);
+    CHECK(sl_jpeg_footprint(w) <= 110000);
     /* Combined memory gate: planar JPEG band (<=110 KB) + streaming NR workspace
      * (~147.6 KB) + film stream (~11.3 KB) in the two per-job arenas. Measured 295832 B
      * on host; the parts are additive, so a regression in any stage trips this. */
@@ -961,8 +975,8 @@ static void test_cr2(const char *root, const char *cr2) {
     sl_rt_shutdown(&rt);
 
     sl_config_defaults(&cfg);
-    ref = reference_jpeg(cr2, 0, &cfg, 1, &ref_len);
-    bare = reference_jpeg(cr2, 0, &cfg, 0, &bare_len);
+    ref = reference_jpeg(cr2, rgb, w, h, 0, &cfg, 1, &ref_len);
+    bare = reference_jpeg(cr2, rgb, w, h, 0, &cfg, 0, &bare_len);
     CHECK(ref && file_equals("RAW1.JPG", ref, ref_len));       /* == the engine's stdio pipeline */
     CHECK(bare && !file_equals("RAW1.JPG", bare, bare_len));   /* control: the settings matter */
     free(ref);
@@ -979,7 +993,7 @@ static void test_cr2(const char *root, const char *cr2) {
     sim.ram_budget = budget;
     CHECK(sl_rt_init(&rt, &pf) == SL_OK && develop("SAMPLE.CR2", "RAW2.JPG") == SL_OK);
     cfg = rt.cfg;
-    ref = reference_jpeg(cr2, 1, &cfg, 1, &ref_len);
+    ref = reference_jpeg(cr2, rgb, w, h, 1, &cfg, 1, &ref_len);
     CHECK(ref && file_equals("RAW2.JPG", ref, ref_len));
     CHECK(!same_files("RAW1.JPG", "RAW2.JPG"));
     free(ref);
@@ -1002,7 +1016,7 @@ static void test_cr2(const char *root, const char *cr2) {
     CHECK(develop("CUT.CR2", "CUT.JPG") == SL_ERR_CORRUPT && !exists("CUT.JPG"));   /* truncated RAW */
     CHECK(sim.arenas_live == 1 && sl_simpf_open_files(&sim) == 0);
     sl_rt_shutdown(&rt);
-    ref = reference_jpeg(cr2, 0, &cfg, 1, &ref_len);
+    ref = reference_jpeg(cr2, rgb, w, h, 0, &cfg, 1, &ref_len);
     CHECK(ref && file_equals("RAWSPAT.JPG", ref, ref_len));   /* == engine streaming pipeline */
     CHECK(!same_files("RAWSPAT.JPG", "RAW1.JPG"));           /* control: effects change output */
     free(ref);

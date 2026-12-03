@@ -2,6 +2,29 @@
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
+## EOS 30D portable CR2 slice proposal `[SRC] [HOST] [EMU]`
+
+This evidence applies to `photo/30d-cr2-slice-proposal-68b4` from `96176b6`. Four genuine
+EOS 30D files agree with dcraw and LibRaw at every stored sample, and the developed RGB
+agrees byte for byte with the validated desktop correction at `e25c033`. The raw,
+developed RGB and end-to-end JPEG outputs on the emulated ARM path agree with the host
+on IMG_8676. Malformed input, ordering and CFA controls fail as intended. Separate ARM
+builds have identical ELF hashes. The CR2 source takes 25,800 B of ARM job arena, and the
+default full job and session request 297,784 B before adapter pool overhead.
+
+The [proposal evidence](docs/CR2_30D_PORTABLE_PROPOSAL.md) has the geometry, comparisons,
+memory accounting and review gate. The seven self-review items are recorded below.
+
+| AGENTS.md check | Result |
+|---|---|
+| 1. Camera-specific evidence | Pass for the offline format path. All four files confirm slice layout, scan, CFA and geometry. |
+| 2. Firmware identities and addresses | No new firmware addresses or function identities. |
+| 3. Related models | No sibling-model evidence used for this path. |
+| 4. Performance | Toolchain, stream sizes, stack estimates, exact arena requests and scheduler work units recorded. Physical performance remains open under R-23, R-24 and R-28. |
+| 5. Persistent state | Offline proposal. The freeze and release artifacts are preserved. No camera or card deployment. |
+| 6. Real files and negative controls | Genuine 30D captures, independent decoder outputs, existing runtime regression and decoder mutants exercised. |
+| 7. Evidence tags | Source, host and emulated ARM evidence only. R-38 approval is pending. |
+
 ## Reverse-engineering `[RE]`
 
 | Claim | How verified | Artifact |
