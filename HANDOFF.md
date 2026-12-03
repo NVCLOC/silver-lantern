@@ -157,8 +157,9 @@ script so only the Silver Lantern windows were read; no desktop pixels were capt
 - Batch development writes images only; SLN export stays a single-session action.
 - A cancelled unregistered blend restarts on retry; only registered fusion resumes bands.
 - Queue JSON is version 1; a future schema must add a migration rather than overwrite.
-- `git push` is complete: `origin/photo/desktop-library-batch` was verified at `841e3c4`
-  (implementation commit `7fe3c32` plus the verification/handoff documentation commit).
+- `git push` is complete. `origin/photo/desktop-library-batch` contains the implementation
+  commit `7fe3c32` and the subsequent verification/handoff documentation commits. Verify the
+  tip with `git ls-remote origin refs/heads/photo/desktop-library-batch`.
 - Optional extra confidence: run the same suite under WSL if WSL tooling is available; the
   Windows/MSVC bridge and real-fixture results above are the recorded evidence.
 - The screenshot capture script and demo script live only under `%TEMP%` (not repository
@@ -166,9 +167,8 @@ script so only the Silver Lantern windows were read; no desktop pixels were capt
 
 ## Immediate next actions
 
-1. The assignment is complete on `photo/desktop-library-batch`; the remote tip was
-   `841e3c4` (implementation `7fe3c32`). This HANDOFF update is the final documentation
-   commit.
+1. The assignment is complete on `photo/desktop-library-batch`; the implementation commit is
+   `7fe3c32`, followed by documentation commits on the same branch.
 2. If a reviewer requests another frontend/host pass, use the commands above; do not rewrite
    the native bridge or engine to satisfy a UI request.
 3. Do not merge or force-push; hand the branch to the integrator.
