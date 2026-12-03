@@ -41,7 +41,8 @@ import tempfile
 
 SECTOR = 512
 PART_START = 2048            # 1 MiB alignment
-SECTORS_PER_CLUSTER = 32     # 16 KiB clusters
+SECTORS_PER_CLUSTER = 32     # 16 KiB clusters (D-FLAGS-0 legacy; build_image auto-selects strict FAT16)
+MIN_FAT16_CLUSTERS = 4085    # Microsoft FAT spec: < 4085 is FAT12, 4085..65524 is FAT16 (R-82)
 RESERVED = 1
 FATS = 2
 ROOT_ENTRIES = 512
@@ -63,18 +64,27 @@ def _chs(lba: int, spt: int = 32, heads: int = 64) -> bytes:
     return bytes([h & 0xFF, (s & 0x3F) | ((c >> 2) & 0xC0), c & 0xFF])
 
 
-def _fat16_geometry(part_sectors: int):
+def _fat16_geometry(part_sectors: int, spc: int = SECTORS_PER_CLUSTER):
     fat_sectors = 1
     for _ in range(32):
         data = part_sectors - RESERVED - FATS * fat_sectors - ROOT_SECTORS
         if data <= 0:
             raise CardError("card too small")
-        clusters = data // SECTORS_PER_CLUSTER
+        clusters = data // spc
         need = ((clusters + 2) * 2 + SECTOR - 1) // SECTOR
         if need == fat_sectors:
             return fat_sectors, clusters
         fat_sectors = need
     raise CardError("FAT16 geometry did not converge")
+
+
+def _choose_fat16_geometry(part_sectors: int):
+    """Choose the largest power-of-2 cluster size (<= 32) that stays strictly FAT16 (4085..65524)."""
+    for spc in (32, 16, 8, 4, 2, 1):
+        fat_sectors, clusters = _fat16_geometry(part_sectors, spc)
+        if MIN_FAT16_CLUSTERS <= clusters < 0xFFF5:
+            return spc, fat_sectors, clusters
+    raise CardError("no strict FAT16 geometry for %d sectors" % part_sectors)
 
 
 def _dirent(first_cluster: int, size: int, date: int = 0x0021) -> bytes:
@@ -103,10 +113,10 @@ def build_image(payload: bytes, size_mb: int = 64) -> bytes:
     part_sectors = total - PART_START
     if part_sectors <= 0:
         raise CardError("card too small for the 1 MiB partition start")
-    fat_sectors, clusters = _fat16_geometry(part_sectors)
-    if clusters >= 0xFFF5:
+    spc, fat_sectors, clusters = _choose_fat16_geometry(part_sectors)
+    if clusters < MIN_FAT16_CLUSTERS or clusters >= 0xFFF5:
         raise CardError("cluster count %d is not FAT16" % clusters)
-    cluster_bytes = SECTORS_PER_CLUSTER * SECTOR
+    cluster_bytes = spc * SECTOR
     file_clusters = (len(payload) + cluster_bytes - 1) // cluster_bytes
     if file_clusters == 0 or file_clusters > clusters - 2:
         raise CardError("payload needs %d clusters, card has %d" %
@@ -127,7 +137,7 @@ def build_image(payload: bytes, size_mb: int = 64) -> bytes:
     vbr[0:3] = b"\xEB\x3C\x90"
     vbr[3:11] = b"MSDOS5.0"
     struct.pack_into("<H", vbr, 0x0B, SECTOR)
-    vbr[0x0D] = SECTORS_PER_CLUSTER
+    vbr[0x0D] = spc
     struct.pack_into("<H", vbr, 0x0E, RESERVED)
     vbr[0x10] = FATS
     struct.pack_into("<H", vbr, 0x11, ROOT_ENTRIES)
@@ -303,6 +313,9 @@ def verify_image(img: bytes, payload: bytes):
         vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)])
     if spc == 0 or fat_sectors == 0:
         return checks
+    data_sectors = part_sectors - RESERVED - FATS * fat_sectors - ROOT_SECTORS
+    clusters = data_sectors // spc if data_sectors > 0 else 0
+    chk("vbr-fat16-clusters", MIN_FAT16_CLUSTERS <= clusters < 0xFFF5, "%d clusters" % clusters)
 
     cluster_bytes = spc * SECTOR
     fat_off = (PART_START + RESERVED) * SECTOR
@@ -466,6 +479,11 @@ def self_test(payload, size_mb=64):
     mut("mbr-signature", 510, b"\x00\x00")
     mut("vbr-bytes-per-sector", vbr + 0x0B, b"\x00\x04")
     mut("vbr-fstype", vbr + 0x36, b"FAT32   ")
+    # R-82 negative control: double sectors/cluster so cluster count drops below 4085 (FAT12).
+    bad_spc = min(128, img[vbr + 0x0D] * 2)
+    while bad_spc < 128 and ((len(img) // SECTOR - PART_START - RESERVED - FATS * _u16(bytes(img[vbr:vbr + SECTOR]), 0x16) - ROOT_SECTORS) // bad_spc) >= MIN_FAT16_CLUSTERS:
+        bad_spc *= 2
+    mut("vbr-fat12-cluster-count", vbr + 0x0D, bytes([bad_spc]))
     root_off = (PART_START + RESERVED + FATS * _u16(bytes(img[vbr:vbr + SECTOR]), 0x16)) * SECTOR
     fat_off = (PART_START + RESERVED) * SECTOR
     mut("dirent-name", root_off, b"SILVER  BIN")

@@ -26,6 +26,8 @@ enum {
     RELEASE_CONTEXT = 0xFF929288u,
     PEEK_FLAG = 0xFFB151B8u,
     DRAW_BACKGROUND = 0xFF825D18u,
+    REQUEST_LCD_ON = 0xFF8497BCu,
+    REQUEST_LCD_OFF = 0xFF8497E4u,
     GUI_MODE = 0x1E90,
     GUI_BACKGROUND = 0x1EA0,
     GUI_LIVE_CONTEXT = 0x5C34,
@@ -38,12 +40,14 @@ enum {
     GUI_HALF_HEIGHT = 0x5C2C,
     GUI_SUSPENDED = 0x5C74,
     LCD_ON = 0x8D68,
-    LCD_REQUESTED = 0x8E78,
+    LCD_DISABLED = 0x8E78,
+    DISPLAY_POWER_FLAG = 0x1175C,
     LIVE_YUV_PALETTE = 0x1B908,
     MAIN_STATE = 0x27160,
     CAPTURE_FLAG = 0x286E0,
     SHOOT_SHUTDOWN = 0x2CA20,
     JUMP = 0x810,
+    LCD_WAKE_POLLS = 15,
     PANEL_X = 64,
     PANEL_Y = 84,
     LCD_W = 320,
@@ -70,7 +74,9 @@ enum {
     W0_PEEK_FLAG = 0xE92D4070u,
     W0_MM_ALLOC = 0xE52DE004u,
     W0_MM_FREE = 0xE52DE004u,
-    W0_DRAW_BACKGROUND = 0xE92D4010u
+    W0_DRAW_BACKGROUND = 0xE92D4010u,
+    W0_REQUEST_LCD_ON = 0xE92D4010u,
+    W0_REQUEST_LCD_OFF = 0xE92D4010u
 };
 
 typedef int (*prefilter_t)(unsigned command, unsigned argument);
@@ -101,6 +107,9 @@ static volatile uint32_t window_request;
 static volatile int retired;
 static uint32_t window_magic;
 static uint32_t window_lock;
+static uint32_t wake_request;
+static uint8_t woke_lcd;
+static uint8_t lcd_wait;
 static uint8_t panel_row[SL_GUI_R78_PANEL_WIDTH];
 
 static void draw_panel(uintptr_t, unsigned, int, int, int, int);
@@ -121,7 +130,9 @@ static int r78_rom_verified(void) {
            WORD(PEEK_FLAG) == W0_PEEK_FLAG &&
            WORD(SL_MM_FN_ALLOC) == W0_MM_ALLOC &&
            WORD(SL_MM_FN_FREE) == W0_MM_FREE &&
-           WORD(DRAW_BACKGROUND) == W0_DRAW_BACKGROUND;
+           WORD(DRAW_BACKGROUND) == W0_DRAW_BACKGROUND &&
+           WORD(REQUEST_LCD_ON) == W0_REQUEST_LCD_ON &&
+           WORD(REQUEST_LCD_OFF) == W0_REQUEST_LCD_OFF;
 }
 
 static int app_heap_object(uintptr_t addr, unsigned bytes) {
@@ -157,12 +168,23 @@ static int powering_off(void) {
     return (WORD(MAIN_STATE) & 0x4040u) || WORD(SHOOT_SHUTDOWN);
 }
 
+/* CaptureEventFlag (0x286E0) is created at 0xFF816A08 with 0x10C (bits 3|2 idle).
+ * 0xFF816B70 sets bit 0 / clears bit 1 (0x10D = capture active, wakes SCap_Power
+ * WaitEventFlag(0x01) at 0xFF8164B0). 0xFF816B98 clears bit 0 / sets bit 1
+ * (0x10E = capture finished, satisfies SCap_Power WaitEventFlag(0x0E)).
+ * Checking (bits & 0x0D) == 0x0C accepts both cold-boot idle (0x10C) and
+ * post-capture idle (0x10E) while rejecting active capture (0x10D) and any
+ * running capture worker (bit 2 or 3 cleared). */
 static int capture_idle(void) {
     uintptr_t flag = WORD(CAPTURE_FLAG);
     uint32_t bits = 0;
     return ram_object(flag, 0x14) &&
            ROM(PEEK_FLAG, flag_peek_t)(flag, &bits) == 0 &&
-           (bits & 0x0Fu) == 0x0Du;
+           (bits & 0x0Du) == 0x0Cu;
+}
+
+static int lcd_is_on(void) {
+    return WORD(LCD_ON) == 1 && WORD(LCD_DISABLED) == 0;
 }
 
 static int manager_alive(void) {
@@ -190,8 +212,14 @@ static int eligible_stack(void) {
     uintptr_t background = WORD(GUI_WINDOW_TAIL);
     uintptr_t owned = window;
     uint32_t token = window_request;
+    /* In EOS 30D IDLE shooting mode (GUI_MODE == 0), Canon keeps the rear LCD
+     * asleep (LCD_ON == 0) while LCD_DISABLED (0x8E78, set by DisableTurnOnDisplay
+     * 0xFF8496F4 and cleared by EnableTurnOnDisplay 0xFF849740) is 0. Allow
+     * IDLE observer install and JUMP requests while LCD_DISABLED == 0; sl_task
+     * wakes the LCD via REQUEST_LCD_ON before open_panel(), and may_draw() still
+     * requires lcd_is_on() (LCD_ON == 1 && LCD_DISABLED == 0). */
     if (retired || powering_off() || WORD(GUI_MODE) != 0 ||
-        WORD(LCD_ON) != 1 || WORD(LCD_REQUESTED) != 1 ||
+        WORD(LCD_DISABLED) != 0 ||
         WORD(GUI_SUSPENDED) != 0 || WORD(GUI_HALF_HEIGHT) != 0 ||
         *(volatile uint8_t *)CTRL_COMMAND_HOLD != 0 ||
         !manager_alive() || !shooting_background(background))
@@ -278,7 +306,7 @@ static int may_draw(uint32_t pending, uintptr_t owned) {
            WORD(GUI_WINDOW_HEAD) == owned &&
            app_heap_object(owned, sizeof(native_window)) &&
            WORD(owned + 4) == 1 && WORD(owned + 8) == 0 &&
-           stock_allows_panel() && capture_idle();
+           stock_allows_panel() && lcd_is_on() && capture_idle();
 }
 
 static void draw_panel(uintptr_t owned, unsigned user, int x, int y, int w, int h) {
@@ -347,7 +375,7 @@ static int open_panel(uint32_t pending) {
     native_window *record = 0;
     if (lock == expected_lock && pending == request &&
         WORD(CTRL_PREFILTER) == (uintptr_t)observe_command &&
-        stock_allows_panel() && WORD(GUI_WINDOW_HEAD) == background &&
+        stock_allows_panel() && lcd_is_on() && WORD(GUI_WINDOW_HEAD) == background &&
         WORD(background + 0x28) == 0 && WORD(background + 0x2c) == 0 && capture_idle()) {
         record = ROM(SL_MM_FN_ALLOC, native_window *(*)(unsigned))(sizeof *record);
         if (record) {
@@ -356,7 +384,8 @@ static int open_panel(uint32_t pending) {
             if (!app_heap_object((uintptr_t)record, sizeof *record) ||
                 (uintptr_t)record == background) {
                 record = 0;
-            } else if (pending != request || !stock_allows_panel() || !capture_idle() ||
+            } else if (pending != request || !stock_allows_panel() || !lcd_is_on() ||
+                       !capture_idle() ||
                        WORD(CTRL_PREFILTER) != (uintptr_t)observe_command ||
                        WORD(GUI_WINDOW_HEAD) != background ||
                        WORD(GUI_WINDOW_TAIL) != background ||
@@ -460,12 +489,29 @@ static int destroy_panel(void) {
     return 0;
 }
 
+static void clear_lcd_wake(void) {
+    woke_lcd = 0;
+    wake_request = 0;
+    lcd_wait = 0;
+}
+
+/* Return the rear LCD to sleep only if sl_task woke it and Canon is still in
+ * plain idle shooting mode (not MENU/INFO/PLAY/modal/capture/shutdown). */
+static void sleep_lcd_if_woke(void) {
+    if (!woke_lcd) return;
+    clear_lcd_wake();
+    if (!retired && !powering_off() && stock_allows_panel() && capture_idle() &&
+        ram_object(WORD(DISPLAY_POWER_FLAG), 0x14))
+        ROM(REQUEST_LCD_OFF, void (*)(void))();
+}
+
 /* One pass from the private low-priority task. A negative result parks the task
  * for the remainder of this boot. Canon owns teardown once shutdown begins. */
 static int sl_r78_30d_step(void) {
     uint32_t pending;
     if (powering_off()) {
         retired = 1;
+        clear_lcd_wake();
         return -1;
     }
     if (!window_lock) {
@@ -493,15 +539,25 @@ static int sl_r78_30d_step(void) {
 
     if (!retired && (!manager_alive() || WORD(CTRL_PREFILTER) != (uintptr_t)observe_command)) {
         retired = 1;
+        clear_lcd_wake();
         replace_prefilter(observe_command, ROM(CTRL_PASS, prefilter_t), 0);
     }
 
     pending = request;
-    if ((pending & 1u) && (pending == blocked_draw || !stock_allows_panel() || !capture_idle()))
-        dismissed = pending;
+    if ((pending & 1u) || woke_lcd) {
+        int stock_ok = stock_allows_panel();
+        int cap_ok = capture_idle();
+        /* If Canon left IDLE or entered capture, Canon now owns the display; do not
+         * later issue REQUEST_LCD_OFF when our window is reclaimed. */
+        if (!stock_ok || !cap_ok) clear_lcd_wake();
+        if ((pending & 1u) && (pending == blocked_draw || !stock_ok || !cap_ok ||
+                               (window && !lcd_is_on())))
+            dismissed = pending;
+    }
     if (window) {
         if (!owns_linked_window()) {
             retired = 1;
+            clear_lcd_wake();
             if (!powering_off()) replace_prefilter(observe_command, ROM(CTRL_PASS, prefilter_t), 0);
             return -1;
         }
@@ -509,21 +565,59 @@ static int sl_r78_30d_step(void) {
             return 0;
         /* Loss revokes the callback immediately. Defer resource calls until Canon's
          * capture path is idle. A busy lock retains the handle for the next pass. */
-        if (destroy_panel() < 0) return -1;
+        int rc = destroy_panel();
+        if (rc < 0) {
+            clear_lcd_wake();
+            return -1;
+        }
+        if (rc > 0) sleep_lcd_if_woke();
         return 0;
     }
-    if (retired) return -1;
-    if (!(pending & 1u) || pending == dismissed) return 0;
+    if (retired) {
+        clear_lcd_wake();
+        return -1;
+    }
+    if (!(pending & 1u) || pending == dismissed) {
+        sleep_lcd_if_woke();
+        return 0;
+    }
+
+    /* EOS 30D IDLE keeps the rear LCD off (LCD_ON == 0, LCD_DISABLED == 0).
+     * Wake it asynchronously through TurnDisplayTask (0xFF8497BC) and wait with
+     * a bounded poll timeout before allocating and painting the guest window. */
+    if (!lcd_is_on()) {
+        if (wake_request != pending) {
+            if (!ram_object(WORD(DISPLAY_POWER_FLAG), 0x14)) {
+                dismissed = pending;
+                return 0;
+            }
+            ROM(REQUEST_LCD_ON, void (*)(void))();
+            wake_request = pending;
+            woke_lcd = 1;
+            lcd_wait = LCD_WAKE_POLLS;
+            return 0;
+        }
+        if (lcd_wait > 0) {
+            --lcd_wait;
+            return 0;
+        }
+        dismissed = pending;
+        sleep_lcd_if_woke();
+        return 0;
+    }
+    wake_request = 0;
+    lcd_wait = 0;
 
     /* A new event may arrive inside creation or repaint. The callback rechecks
      * the request, owner and stock state before writing any pixels. */
     if (open_panel(pending)) {
         if (pending != request || pending == blocked_draw ||
-            !stock_allows_panel() || !capture_idle())
+            !stock_allows_panel() || !capture_idle() || !lcd_is_on())
             dismissed = pending;
         return 0;
     }
     dismissed = pending;
+    sleep_lcd_if_woke();
     return 0;
 }
 

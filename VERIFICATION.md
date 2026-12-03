@@ -4181,3 +4181,46 @@ Rebuilt and verified `payload/r78/build.sh` on `platform/q2-bootflag-fir-c4e1` (
 | 5 | Reversibility and brick safety (M4) | **Pass.** Q2's single bootflag write succeeded cleanly under operator authorization and remains reversible with 0 erases via `C_clear_bootflag.img`. Q1, Q3, Q4, and Q5 write zero flash; card-less stock boot was confirmed after every stage. |
 | 6 | Real behaviour and negative controls | **Pass.** Physical hardware execution with real read-backs (`check-dflags0-card`, `card_readback_check`) and real Pillow JPEG decoding of captured frames (9/9 on Q3, 6/6 on Q4). Offline Q5 verification rejected 20/20 R-78 and 17/17 loader-contract controls. |
 | 7 | Evidence tags and scope | **Pass.** `[EXEC]`/`[FEAT]` scoped strictly to S0/Q1–Q4 observations; Q5 stays `[SRC]`/`[RE]`/`[EMU]`/`[HOST]` until physical run; operator photos/videos are retained locally (not committed); both release gates stay `WITHHELD`. |
+
+## 2026-12-03 — Q5 hardware observation, ROM root-cause fix (`Q5b`), and R-82 strict-FAT16 fix (`platform/q2-bootflag-fir-c4e1`) `[EXEC]` (initial Q5 no-crash) / `[SRC]` `[RE]` `[EMU]` `[HOST]` (Q5b & R-82)
+
+### Initial Q5 physical observation (`r78.bin` `e345096c…cec9`)
+- Flashed `Q5_r78_72m_fat16.img` (`e2400508…774e`, 4,541 clusters strict FAT16); pre-run read-back `Q5_readback.img` (`32dcc1bf…f774`) passed `card_readback_check` (`OK`, `FS_ONLY`, clean 16-bit FAT16 entries).
+- On the physical EOS 30D (fw 1.0.6): camera booted cleanly through `AUTOEXEC.BIN`, menus, shooting, playback, and vanilla Canon MENU `JUMP` all worked with zero crashes or freezes (`[EXEC]` no-crash), **but pressing `JUMP` never opened the Silver Lantern status panel**.
+
+### ROM-proven root cause (`RESEARCH.md` §4z, `[RE]`) and Q5b fixes (`runtime/sl_r78_30d.c`, `tools/r78_check.py`)
+1. **`0x8E78` polarity inverted:** `0xFF8496F4` (`[DISPPOW] DisableTurnOnDisplay`) sets `[0x8E78] = 1` (forces LCD off during capture); `0xFF849740` (`[DISPPOW] EnableTurnOnDisplay`) sets `[0x8E78] = 0`. Q5 checked `WORD(0x8E78) == 1 && WORD(0x8D68) == 1` (mutually exclusive). Q5b checks `WORD(LCD_DISABLED) == 0`.
+2. **`CaptureEventFlag` (`0x286E0`) polarity inverted:** `0xFF816A08` creates it as `0x10C`; `SCap_Power` (`0xFF8164B0`) waits on `0x01` (start) then `0x0E` (end); `0xFF816B70` sets `0x10D` (**capture active**); `0xFF816B98` sets `0x10E` (**capture idle**). Q5 required `(bits & 0x0F) == 0x0D`. Q5b checks `(bits & 0x0D) == 0x0C` (accepts `0x10C` and `0x10E`; rejects `0x10D` and active workers).
+3. **Rear LCD asleep in EOS 30D IDLE (`GUI_MODE == 0`):** `start IDLE mode` (`0xFF824D64`) calls `RequestTurnOffDisplay` (`0xFF8497E4`), leaving `LCD_ON (0x8D68) == 0` while `LCD_DISABLED (0x8E78) == 0` (and `GOT_TOP_OF_CONTROL` `0xFF824BAC` clears `0x5C74` and `0x5C6C` so `REPAINT_HELPER` blits `[0x5C34]` to `[0x5C30]`). Q5b expands `r78_rom_verified()` to 18 entries (adding `REQUEST_LCD_ON` `0xFF8497BC` and `REQUEST_LCD_OFF` `0xFF8497E4`, both `0xE92D4010`), allows IDLE observer install and `JUMP` with `LCD_ON == 0 && LCD_DISABLED == 0`, wakes the rear LCD from `sl_task` via `0xFF8497BC` (guarded by `ram_object(WORD(0x1175C), 0x14)`) with a 15-poll (1.5 s) timeout before `open_panel()`/`may_draw()` (which still require `LCD_ON == 1 && LCD_DISABLED == 0`), and sleeps it back via `0xFF8497E4` only on clean IDLE close (never after MENU/INFO/PLAY/capture/shutdown or an already-on LCD).
+
+### R-82 permanent strict-FAT16 fix (`tools/autoload_card.py`)
+- Added `MIN_FAT16_CLUSTERS = 4085` and `_choose_fat16_geometry()` selecting the largest power-of-2 `sectors_per_cluster <= 32` yielding `4085 <= clusters < 0xFFF5` (64 MiB → `spc=16`, **8,057 clusters**; 72 MiB → `spc=32`, **4,541 clusters**).
+- Added `vbr-fat16-clusters` to `verify_image()` (33 checks) and `vbr-fat12-cluster-count` negative control to `self_test()` (15/15 controls rejected). `build-dflags0` keeps `spc=32` so the pinned Q1 hash (`22d5f55c…1669`) and `q1_readiness_check.py` remain byte-identical.
+
+### Offline verification & reproducible build results (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7.
+
+| Check | Result |
+|---|---|
+| `payload/r78/build.sh` (×2 independent out dirs) | Byte-identical: `r78.bin` **6,872 B** SHA-256 `25ffc1460e9352267c668d860c29850dfed0e1805fdeeedb28e544d429dc6e8b`; `r78.elf` **13,740 B** SHA-256 `0c949bd5d48564a89c956b87edd43d14a777a49f994292aa517aaa52dc714e9d`; load + BSS **7,360 B / 8,192 B** reserve (832 B spare); worst static frame `64 B` (`draw_panel` 64 B, `sl_task` 32 B, `observe_command` 16 B) |
+| `tools/r78_check.py` | **PASS 16 scenario groups, 24 controls rejected** (incl. `idle_lcd_wake_and_sleep` + controls `q5_capture_polarity_inverted`, `q5_lcd_disabled_inverted`, `missing_lcd_wake`, `spurious_lcd_off_after_capture`); dynamic stack peaks: `sl_task` **284 B / 4,084 B** (3,800 B / 93.0% headroom), `ctrl_observer` **72 B**, `gui_draw` **128 B** |
+| `tools/loader_contract_check.py` (on Q5b `r78.bin`) | **PASS LC1–LC8, 17/17 controls rejected** (223 D-cache lines cleaned, 2 I-cache invalidates) |
+| `tools/autoload_card.py self-test` (on Q5b `r78.bin` & `sl_autoload.bin`) | **PASS 33/33 checks, 15/15 controls rejected** (incl. `vbr-fat12-cluster-count`) |
+| `tools/autoload_card.py self-test-dflags0` & `self-test-readback` | **PASS 24/24 + 9/9 controls**; **7 positives + 10/10 controls** |
+| `tools/bootloader_check.py` | **PASS BL1–BL12, 12/12 controls rejected** |
+| `tools/recovery_payloads_check.py` | **PASS RP1–RP6, 17/17 controls rejected** |
+| `tools/q1_readiness_check.py --quick` | **PASS QR1–QR5, 8/8 controls** (pinned Q1 hash `22d5f55c…1669` preserved) |
+| `tools/normal_input_check.py` & `tools/verify_native_gui.py` | **PASS 10/10 + 9/9 controls**; **PASS 19/19 + 11/11 controls** |
+| Staged local Q5b card image (outside Git) | `D:\SilverLantern_Qual_014cfbf\card\Q5b_r78_fat16.img` (**67,108,864 B**, `spc=16`, **8,057 clusters** strict FAT16, SHA-256 `7e214a2df9d219f6013c5dfa19cad784d20391283c29f217d8d251d5951c9f1c`, `verify`: 33/33 PASS, `card_readback_check`: `IDENTICAL` / `OK`) |
+
+### Self-review (AGENTS.md 7-item checklist, M1 prep for Q5b & R-82)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** All three Q5b fixes (`0x8E78`, `CaptureEventFlag`, `TurnDisplayTask`/`0xFF8497BC`/`0xFF8497E4`, `0x5C74`/`0x5C6C`) are disassembled directly from EOS 30D 1.0.6 `item1_MAIN_FIRMWARE.bin`; R-82 was observed on real Q3/Q4 hardware. |
+| 2 | Addresses traced | **Pass.** Every address and instruction trace is recorded in `RESEARCH.md` §4z and checked by `r78_rom_verified()` (18 ROM words). |
+| 3 | No related-model carry-over | **Pass.** All addresses and semantics are 30D 1.0.6 specific. |
+| 4 | Performance measured or labelled | **Pass.** 15-poll (1.5 s) LCD wake timeout is a conservative poll count; actual rear-LCD turn-on latency on hardware is unmeasured until Q5b physical run. |
+| 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, or MPU writes; reversible by removing the CF card. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real Canon 1.0.6 code executes in Unicorn for startup, JUMP dispatch, window manager, compositor, flags, and heap; `TurnDisplayTask` transitions and LCD hardware are modelled. 24/24 R-78 controls, 17/17 loader controls, 15/15 card controls rejected. |
+| 7 | Evidence tags and scope | **Pass.** Initial Q5 no-crash is `[EXEC]`; new Q5b binary and R-82 code fix carry `[SRC]` `[RE]` `[EMU]` `[HOST]` only (no `[EXEC]`/`[FEAT]`/`[PHOTO]` until Q5b runs on hardware). Both release gates remain `WITHHELD`. |

@@ -131,7 +131,7 @@ def _track_callback_stack(uc, entry_addr, limit_bytes, peak_key):
 class Fixture:
     """Run Canon window/dispatch/flag code; stand in for kernel and display device I/O."""
 
-    def __init__(self, rom, built):
+    def __init__(self, rom, built, lcd_on=True):
         code, _, self.symbols, self.su = built
         uc, self.task_entry = boot(rom, built)
         m = self.m = gui.base_machine(rom, uc=uc)
@@ -189,23 +189,40 @@ class Fixture:
         m.wr(0x5C50, 0x1234)
         m.wr(0x5C64, 0xFF928770)
         m.wr(CTRL_SLOT, CTRL_DEFAULT)
-        m.wr(0x8D68, 1)
         m.wr(0x1175C, DISPLAY_POWER)
         m.wr(DISPLAY_POWER, 5)
+        m.wr(DISPLAY_POWER + 8, 0x20)      # TurnDisplayTask display-ready bit 5
         m.wr(DISPLAY_POWER + 0x10, DISPLAY_POWER + 0xC)
-        m.call(0xFF8496F4)                 # stock display power request
-        assert m.rd(0x8E78) == 1 and m.rd(DISPLAY_POWER + 8) == 2
+        m.call(0xFF849740)                 # [DISPPOW] EnableTurnOnDisplay -> [0x8E78]=0, bit 2 set
+        assert m.rd(0x8E78) == 0 and (m.rd(DISPLAY_POWER + 8) & 0x24) == 0x24
+        if lcd_on:
+            m.call(0xFF8497BC)             # RequestTurnOnDisplay -> sets bit 0, clears bit 1
+            m.wr(0x8D68, 1)
+        else:
+            m.call(0xFF8497E4)             # RequestTurnOffDisplay (real 30D IDLE state)
+            m.wr(0x8D68, 0)
         m.wr(0x286E0, CAPTURE)
         m.wr(CAPTURE, 5)
-        m.wr(CAPTURE + 8, 0x10C)
+        m.wr(CAPTURE + 8, 0x10C)           # CaptureEventFlag cold-boot idle (0xFF816A08)
         m.wr(CAPTURE + 0x10, CAPTURE + 0xC)
-        m.call(0xFF81168C)                 # stock capture reset calls 0xFF816B70
-        assert m.rd(CAPTURE + 8) == 0x10D
         self.bg_window = m.call(CREATE, (0, 0, 320, 240), (BACKGROUND_DRAW, 0))
         assert self.bg_window == WINDOW
         m.wr(0x1EA0, self.bg_window)
         assert m.call(SHOW, (self.bg_window,)) == 0
         self.stock.clear()
+
+    def service_display_task(self):
+        """Model Canon's TurnDisplayTask (0xFF8498A4) transitions on [0x1175C]."""
+        flags = self.m.rd(DISPLAY_POWER + 8)
+        if self.m.rd(0x8D68) == 0:
+            if (flags & 0x25) == 0x25 and self.m.rd(0x8E78) == 0:
+                self.m.wr(0x8D68, 1)
+                return "on"
+        else:
+            if flags & 0x12:
+                self.m.wr(0x8D68, 0)
+                return "off"
+        return None
 
     def _watch_head(self, uc, _access, _addr, _size, value, _data):
         pc = uc.reg_read(UC_ARM_REG_PC)
@@ -452,14 +469,15 @@ def capture(rom, built):
     f = Fixture(rom, built)
     f.install()
     guest = f.open()
-    f.m.call(0xFF816B98)                 # Canon clears bit 1 and sets bit 2
-    assert f.m.rd(CAPTURE + 8) == 0x10E
+    f.m.call(0xFF816B70)                 # Canon capture start: clears bit 1, sets bit 0 -> 0x10D
+    assert f.m.rd(CAPTURE + 8) == 0x10D
     f.m.u.mem_write(gui.FB, BG)
     f.redraw(guest)
     assert f.frame() == BG, "draw while capture flag was active"
     f.step()
-    assert not f.freed and f.m.rd(CAPTURE + 8) == 0x10E, "capture object changed"
-    f.m.call(0xFF816B70)
+    assert not f.freed and f.m.rd(CAPTURE + 8) == 0x10D, "capture object changed"
+    f.m.call(0xFF816B98)                 # Canon capture end: clears bit 0, sets bit 1 -> 0x10E
+    assert f.m.rd(CAPTURE + 8) == 0x10E
     f.step()
     assert f.freed == [guest], "window did not retire after capture"
     f.step()
@@ -477,14 +495,14 @@ def draw_preemption(rom, built):
     def start_capture(_uc, _access, _addr, _size, _value, _data):
         # Interrupt the draw at the end of its first row. The stock flag transition
         # itself is executed in capture(); here this is a scheduler seam.
-        f.wr(CAPTURE + 8, 0x10E)
+        f.wr(CAPTURE + 8, 0x10D)
 
     hook = f.m.u.hook_add(UC_HOOK_MEM_WRITE, start_capture, begin=row_end, end=row_end)
     f.redraw(guest)
     f.m.u.hook_del(hook)
     assert f.frame()[row_end - gui.FB] == 0xFF
     assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], "later rows drew after capture"
-    f.m.call(0xFF816B70)
+    f.m.call(0xFF816B98)
     f.step()
     assert f.freed == [guest], "a capture observed only during draw did not dismiss the panel"
     assert f.frame() == BG
@@ -521,7 +539,8 @@ def guards_and_ownership(rom, built):
     assert f.step() == 100 and f.m.rd(CTRL_SLOT) == 0xFF8249E8, "foreign prefilter overwritten"
     f.wr(CTRL_SLOT, CTRL_DEFAULT)
     f.install()
-    for addr, value in ((0x8D68, 0), (0x8E78, 0), (0x5C74, 1), (0x5C2C, 1), (0x597C, 1),
+    for addr, value in ((0x8E78, 1), (CAPTURE + 8, 0x10D), (CAPTURE + 8, 0x104),
+                        (0x5C74, 1), (0x5C2C, 1), (0x597C, 1),
                         (0x286E0, 7), (GUI_MODE, 2)):
         canon = f.m.rd(addr)
         f.wr(addr, value)
@@ -667,7 +686,7 @@ def native_session(rom, built):
     row_end = gui.FB + PANEL_Y * COLS + (PANEL_X + PANEL_W) // 2 - 1
 
     def trigger_capture_once(*_):
-        f.wr(CAPTURE + 8, 0x10E)
+        f.wr(CAPTURE + 8, 0x10D)
 
     cap_hook = m.u.hook_add(UC_HOOK_MEM_WRITE, trigger_capture_once, begin=row_end, end=row_end)
     f.press_jump()
@@ -676,7 +695,7 @@ def native_session(rom, built):
     assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], \
         "open_panel kept drawing after mid-repaint capture"
     assert m.rd(heap + 0x20) == baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
-    m.call(0xFF816B70)
+    m.call(0xFF816B98)
     f.step()
     assert m.rd(heap + 0x20) == baseline, "mid-repaint dismissal leaked native window"
     assert m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window and f.frame() == BG
@@ -704,11 +723,12 @@ def native_session(rom, built):
             assert f.frame() != BG
         prior = guest, token
         if cycle % 2:
-            m.call(0xFF816B98)
-            assert m.rd(CAPTURE + 8) == 0x10E
+            m.call(0xFF816B70)
+            assert m.rd(CAPTURE + 8) == 0x10D
             f.step()
             assert m.rd(WINDOW_HEAD) == guest
-            m.call(0xFF816B70)
+            m.call(0xFF816B98)
+            assert m.rd(CAPTURE + 8) == 0x10E
         else:
             f.press_jump()
         f.step()
@@ -827,6 +847,96 @@ def stack_headroom_audit(rom, built):
         f"gui_draw peak {STACK_PEAKS['gui_draw']}"
 
 
+def idle_lcd_wake_and_sleep(rom, built):
+    """Exercise the real EOS 30D cold-boot IDLE state (rear LCD off, [0x8D68]=0,
+    [0x8E78]=0, CaptureEventFlag=0x10C): install observer while dark, wake rear
+    LCD via 0xFF8497BC on JUMP, sleep back via 0xFF8497E4 only on clean IDLE
+    close, leave LCD alone on MENU/capture takeover, and time out cleanly."""
+    f = Fixture(rom, built, lcd_on=False)
+    m = f.m
+    assert m.rd(0x8D68) == 0 and m.rd(0x8E78) == 0 and m.rd(CAPTURE + 8) == 0x10C
+    # Observer must install in cold-boot IDLE even when rear LCD is off.
+    f.install()
+
+    # A) JUMP in dark IDLE wakes LCD asynchronously, then opens & draws once LCD_ON==1.
+    f.press_jump()
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, \
+        "opened or drew while LCD was still off"
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1, "did not call RequestTurnOnDisplay (0xFF8497BC)"
+    assert f.service_display_task() == "on" and m.rd(0x8D68) == 1
+    f.step()
+    guest = m.rd(WINDOW_HEAD)
+    assert guest != f.bg_window and f.frame() != BG, "panel failed to open after LCD woke"
+
+    # Closing via second JUMP in IDLE frees window and sleeps rear LCD back off.
+    f.press_jump()
+    f.step()
+    assert f.freed == [guest] and m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 2, "did not call RequestTurnOffDisplay (0xFF8497E4)"
+    assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
+
+    # B) Opening from dark IDLE then entering MENU must NOT sleep Canon's LCD.
+    f.press_jump()
+    f.step()
+    assert f.service_display_task() == "on"
+    f.step()
+    guest2 = m.rd(WINDOW_HEAD)
+    assert guest2 != f.bg_window
+    f.wr(GUI_MODE, 2)
+    f.send(0x802)
+    f.step()
+    assert f.freed == [guest, guest2]
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1 and m.rd(0x8D68) == 1, \
+        "slept Canon LCD during MENU transition"
+    # Return to dark IDLE as Canon's changeMode(0) does.
+    f.wr(GUI_MODE, 0)
+    m.call(0xFF8497E4)
+    assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
+
+    # C) Opening from dark IDLE then taking a photo must NOT sleep Canon's LCD
+    #    after capture ends and returns to IDLE (0x10E).
+    f.press_jump()
+    f.step()
+    assert f.service_display_task() == "on"
+    f.step()
+    guest3 = m.rd(WINDOW_HEAD)
+    assert guest3 != f.bg_window
+    m.call(0xFF816B70)
+    assert m.rd(CAPTURE + 8) == 0x10D
+    f.step()
+    assert len(f.freed) == 2, "destroyed window during active capture"
+    m.call(0xFF816B98)
+    assert m.rd(CAPTURE + 8) == 0x10E
+    f.step()
+    assert f.freed == [guest, guest2, guest3]
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1 and m.rd(0x8D68) == 1, \
+        "slept Canon LCD after capture takeover"
+
+    # D) When LCD is already ON before JUMP, closing via JUMP must NOT sleep it.
+    guest4 = f.open()
+    f.press_jump()
+    f.step()
+    assert f.freed == [guest, guest2, guest3, guest4]
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1 and m.rd(0x8D68) == 1, \
+        "slept an LCD that Canon already had on"
+
+    # E) Bounded wake timeout: if LCD refuses to turn on (0x8D68 stays 0),
+    #    guest cancels cleanly after 15 polls with zero allocation.
+    m.call(0xFF8497E4)
+    assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
+    alloc_before = f.next_alloc
+    f.press_jump()
+    f.step()
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1
+    for _ in range(15):
+        f.step()
+        assert (m.rd(DISPLAY_POWER + 8) & 3) == 1
+    f.step()
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 2, "LCD wake timeout did not cancel request"
+    assert f.next_alloc == alloc_before and m.rd(WINDOW_HEAD) == f.bg_window
+
+
 def failed_start(rom, built):
     for result in (0, 3, 5):
         _, entry = boot(rom, built, result)
@@ -867,7 +977,8 @@ def main():
         cases = (jump_and_restore, playback, capture, draw_preemption, shutdown,
                  guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
-                 framebuffer_and_rom_guards, failed_start, stack_headroom_audit)
+                 framebuffer_and_rom_guards, idle_lcd_wake_and_sleep, failed_start,
+                 stack_headroom_audit)
         controls = [
             ("recycled_handle_token", native_session, ("user != pending", "((void)user, 0)")),
             ("fatal_allocator", native_session,
@@ -893,7 +1004,15 @@ def main():
               "                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;\n"
               "                window_request = pending;\n                window = (uintptr_t)record;")),
             ("playback", playback, ("return 1;\n}", "return 0;\n}")),
-            ("capture", capture, ("(bits & 0x0Fu) == 0x0Du", "(bits & 0x0Fu) != 0")),
+            ("capture", capture, ("(bits & 0x0Du) == 0x0Cu", "(bits & 0x0Du) != 0")),
+            ("q5_capture_polarity_inverted", idle_lcd_wake_and_sleep,
+             ("(bits & 0x0Du) == 0x0Cu", "(bits & 0x0Fu) == 0x0Du")),
+            ("q5_lcd_disabled_inverted", idle_lcd_wake_and_sleep,
+             ("WORD(LCD_DISABLED) != 0", "WORD(LCD_DISABLED) != 1")),
+            ("missing_lcd_wake", idle_lcd_wake_and_sleep,
+             ("ROM(REQUEST_LCD_ON, void (*)(void))();", "(void)0;")),
+            ("spurious_lcd_off_after_capture", idle_lcd_wake_and_sleep,
+             ("if (!stock_ok || !cap_ok) clear_lcd_wake();", "(void)0;")),
             ("draw_preemption", draw_preemption, ("if (!may_draw(pending, owned)) {", "if (0) {")),
             ("shutdown", shutdown, ("0x4040u", "0u")),
             ("guards_and_ownership", guards_and_ownership,
@@ -908,7 +1027,8 @@ def main():
               "           WORD(background + 0x28) == head && WORD(background + 0x2C) == 0;",
               "return head != 0 && (owned || token || 1);")),
             ("interleaving", interleaving,
-             ("pending != request || !stock_allows_panel() || !capture_idle() ||",
+             ("pending != request || !stock_allows_panel() || !lcd_is_on() ||\n"
+              "                       !capture_idle() ||",
               "pending != request || !capture_idle() ||")),
         ]
         dirs = [directory / f"build{i}" for i in range(len(controls) + 3)]

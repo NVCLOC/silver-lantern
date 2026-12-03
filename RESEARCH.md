@@ -1028,6 +1028,49 @@ with a control. Design and results: `docs/Q2_BOOTFLAG_ENABLER_30D.md`.
 - **Stack.** On the message task's own 4 KB stack, as created by Canon's `CreateTask`, the
   write peaks at 332 B. The blob adds 40 B over Canon's case-2 call depth (`[EMU]`).
 
+### 4z. Q5 JUMP-panel no-open root cause: `0x8E78`, `CaptureEventFlag`, and IDLE rear-LCD power `[RE]` `[EMU]` (2026-12-03)
+
+Traced from `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`) after the Q5 hardware run (`r78.bin`
+`e345096c…cec9`) booted cleanly and ran all stock functions (including MENU JUMP) without ever
+opening the Silver Lantern status panel:
+
+1. **Inverted `0x8E78` polarity (`[DISPPOW] DisableTurnOnDisplay` / `EnableTurnOnDisplay`):**
+   - `0xFF8496F4` logs `"[DISPPOW] DisableTurnOnDisplay"`, calls `0xFFA14C14` (`[0x8E78] = 1`),
+     clears bits 2 and 0 (`4`, `1`) and sets bit 1 (`2`) on `TurnDisplayEventFlag` (`[0x1175C]`),
+     forcing the rear LCD off during capture.
+   - `0xFF849740` logs `"[DISPPOW] EnableTurnOnDisplay"`, calls `0xFFA14C30` (`[0x8E78] = 0`),
+     clears bit 1 (`2`) and sets bit 2 (`4`) on `[0x1175C]`, re-enabling the rear LCD.
+   - Q5 checked `WORD(0x8E78) == 1 && WORD(0x8D68) == 1`, which are mutually exclusive in normal
+     operation. Q5b checks `WORD(0x8E78) == 0` (`LCD_DISABLED == 0`).
+2. **Inverted `CaptureEventFlag` (`0x286E0`) polarity (`SCap_Power` `0xFF8164B0`):**
+   - `0xFF816A08` creates `CaptureEventFlag` with initial bits `0x10C` (bits 3|2 idle, bits 1|0 clear).
+   - `SCap_Power` (`0xFF8164B0`) calls `WaitEventFlag(0x01)` (bit 0 = capture start → sensor ON
+     via `0xFFB0ECEC`), then `WaitEventFlag(0x0E)` (bits 3|2|1 = capture finished → sensor OFF
+     via `0xFFB0ED0C`).
+   - `0xFF816B70` (called via `0xFF81168C` on MPU `0x82`, exposure start) clears bit 1 and sets
+     bit 0 (`0x10D` = **capture active**).
+   - `0xFF816B98` (capture end at `0xFF81230C`/`0xFF822164`/`0xFF822488`) clears bit 0 and sets
+     bit 1 (`0x10E` = **capture idle**).
+   - Q5 required `(bits & 0x0F) == 0x0D` (active capture only). Q5b checks `(bits & 0x0D) == 0x0C`,
+     matching both cold-boot idle (`0x10C`) and post-capture idle (`0x10E`) while rejecting active
+     capture (`0x10D`) and active workers (bits 2/3 cleared).
+3. **Rear LCD asleep in IDLE shooting mode (`GUI_MODE == 0`):**
+   - `start IDLE mode` (`0xFF824D64`) and `changeMode(0)` (`0xFF825A24`) call `RequestTurnOffDisplay`
+     (`0xFF8497E4`, first word `0xE92D4010`: clears bit 0, sets bit 1 on `[0x1175C]` → `TurnDisplayTask`
+     at `0xFF8498A4` runs `0xFFA14200` → `[0x8D68] = 0`).
+   - `start MENU mode` (`0xFF824DAC`) and `start INFO mode` (`0xFF824DE8`) call `RequestTurnOnDisplay`
+     (`0xFF8497BC`, first word `0xE92D4010`: clears bit 1, sets bit 0 on `[0x1175C]` → `TurnDisplayTask`
+     waits on `0x25 = 0x20|0x04|0x01` → runs `TurnOnDisplay_impl` `0xFFA13FDC` → `[0x8D68] = 1`).
+   - Verified `0x5C74` (`GUI_SUSPENDED`) and `0x5C6C` (blit-suspend checked by `REPAINT_HELPER` at
+     `0xFF92F9E8` before calling `[0x5C64]` to flush backbuffer `[0x5C34]` to frontbuffer `[0x5C30]`):
+     `changeMode` sets both to `1` on mode exit (`0xFF8259B0`/`0xFF8259B4`), and `IDLEHandler`
+     `GOT_TOP_OF_CONTROL` (`0xFF824BAC`) clears both back to `0` (`0xFF824BDC` `0xFF9307F8`,
+     `0xFF824BE0` `0xFF93075C`), so `REPAINT_HELPER` blits to the visible LCD once `LCD_ON == 1`.
+   - Q5b allows IDLE observer install and JUMP while `LCD_ON == 0 && LCD_DISABLED == 0`, wakes the
+     rear LCD from `sl_task` via `0xFF8497BC` with a 15-poll (1.5 s) timeout before `open_panel()`,
+     still requires `LCD_ON == 1 && LCD_DISABLED == 0` in `open_panel()` and `may_draw()`, and
+     returns the LCD to sleep via `0xFF8497E4` only on clean IDLE close (never after MENU/INFO/PLAY/capture).
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
