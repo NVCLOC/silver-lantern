@@ -1,0 +1,11 @@
+--- a/engine/src/fixed.h
++++ b/engine/src/fixed.h
+@@ -19 +19 @@
+-static inline fx_t fx_from_int(int32_t v)      { return v << FX_SHIFT; }
++static inline fx_t fx_from_int(int32_t v)      { return (fx_t)((int64_t)v * FX_ONE); }
+@@ -22 +22 @@
+-static inline fx_t fx_from_num_den(int32_t n, int32_t d) { return (fx_t)(((int64_t)n << FX_SHIFT) / d); }
++static inline fx_t fx_from_num_den(int32_t n, int32_t d) { return (fx_t)(((int64_t)n * FX_ONE) / d); }
+@@ -25 +25 @@
+-static inline fx_t fx_div(fx_t a, fx_t b)      { return b ? (fx_t)(((int64_t)a << FX_SHIFT) / b) : 0; }
++static inline fx_t fx_div(fx_t a, fx_t b)      { return b ? (fx_t)(((int64_t)a * FX_ONE) / b) : 0; }

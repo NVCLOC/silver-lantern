@@ -13,8 +13,9 @@ gates. Camera work is out of scope.
 - Worktree `C:/Users/Ari/.t3/worktrees/silver-lantern/cf-storage-offline-0bb2`
 - Owned paths `runtime/sl_cf_policy.c`, `runtime/sl_cf_policy.h`,
   `runtime/test_cf_policy.c`, `runtime/controls_cf_policy.sh`, `runtime/Makefile`,
-  `docs/CF_STORAGE_POLICY_30D.md`, `PROJECT_STATE.md`, `RESEARCH.md`,
-  `RISK_REGISTER.md`, `ROADMAP.md`, `VERIFICATION.md`, `HANDOFF.md`.
+  `docs/CF_STORAGE_POLICY_30D.md`, `docs/proposals/fixed-shift-ub/`,
+  `PROJECT_STATE.md`, `RESEARCH.md`, `RISK_REGISTER.md`, `ROADMAP.md`,
+  `VERIFICATION.md`, `HANDOFF.md`.
 
 ## Findings and implementation
 
@@ -40,7 +41,13 @@ gates. Camera work is out of scope.
   selection and replacement.
 - Host harness and six source mutation controls are available standalone and
   through the existing runtime Makefile test targets. The policy and ledgers
-  record host evidence and retain all physical capability gates.
+  record host evidence and retain all physical capability gates. The four
+  pre-existing RAW-path runtime controls, which `runtime/controls.sh` gates on
+  `SL_TEST_CR2`, were executed with the genuine fixture in the follow-up below.
+- A separate, unapplied correction proposal for the frozen
+  `engine/src/fixed.h` negative signed shift lives in
+  `docs/proposals/fixed-shift-ub/`. It has its own A/B check, changes no build
+  target and leaves the photography baseline byte-identical.
 
 ## Exact verification
 
@@ -65,6 +72,8 @@ CF_POLICY_CR2="$fixture" SL_TEST_CR2="$fixture" timeout 180 make -j4 -C runtime 
 sha256sum "$fixture"
 timeout 120 make -C runtime storage-policy-controls
 timeout 180 make -C runtime controls
+SL_TEST_CR2="$fixture" CF_POLICY_CR2="$fixture" timeout 2400 make -j4 -C runtime controls
+CF_POLICY_CR2="$fixture" timeout 600 bash docs/proposals/fixed-shift-ub/check.sh
 timeout 90 python3 -I tools/cf_readonly_check.py \
   /mnt/c/Users/Ari/.t3/projects/silver-lantern/artifacts/recovered_scratchpad/fw_dl/30d106
 
@@ -117,13 +126,34 @@ sha256sum "$check/work-image/r78.bin" "$check/work-image/r78.elf"
   export with the five current runtime files overlaid. It rejected all 105
   legacy mutants and six new ones. One deliberately broken JUMP mutant
   terminated and was counted as rejected by the existing harness. The four
-  optional RAW-path mutants were skipped in the control run. The genuine RAW
+  optional RAW-path mutants were skipped in that control run; the genuine RAW
   fixture ran in the positive runtime regression.
+- Follow-up control run: the same target in the Windows-mounted worktree with
+  `SL_TEST_CR2` set completed. It rejected 115/115 mutants: 6 CF policy, 22
+  runtime (the four RAW-path controls now included: `read_at` cap, CR2 input
+  refill, demosaic row below and maker-note WB), 15 adapter, 34 CF adapter,
+  7 input, 13 integrated, 6 lifecycle and 12 GUI. There was no `FAIL` or
+  harness error and no `skip RAW-path controls` line. A retention rerun of
+  only the four RAW mutants showed them failing on the intended checks:
+  `test_runtime.c:1015` (no read capability, no output file), the CR2
+  job/step checks at `:946`–`:1006`, and the three RAW output byte
+  comparisons at `:966`, `:983`, `:1006`. The fixture SHA-256 stayed
+  `faf0a01ba670f7f8eb987da053d70df543ca0c7d69b9fb2474f908deda9c9609`.
+- Fixed-point UB: the unmodified strict UBSan build stops at
+  `engine/src/fixed.h:19:59` (`left shift of negative value -4`) from
+  `validate_recipe()` at `engine/src/config.c:108`, reached by
+  `sl_cf_settings_save()`. `docs/proposals/fixed-shift-ub/check.sh` proves the
+  finding on the frozen header, applies the patch only to a temporary copy,
+  passes all 24,088 policy assertions there, and gets byte-identical
+  equivalence output from both headers over 3,173,049 cases (digest
+  `7b33129d`). The baseline and fixture hashes are unchanged. The proposal is
+  not applied.
 - The existing CF/ROM checker passed against the local 1.0.6 main firmware
   and updater, with 6/6 negative controls rejected.
 - Host GCC 13.3.0 passed strict warnings and ASan/UBSan with shift-base turned
   off. The unrestricted UBSan run flagged the existing frozen
-  `engine/src/fixed.h:19` negative signed shift.
+  `engine/src/fixed.h:19` negative signed shift; that finding now has a
+  separately reviewable, unapplied proposal with A/B evidence.
 - ARM GCC 13.2.1 compiled the isolated policy twice to identical objects.
   Text was 5,782 B with no static data/BSS. Largest isolated static frame was
   368 B. No camera stack or throughput claim is made. R-78 BIN and ELF were
@@ -135,6 +165,13 @@ The implementation checkpoint `f174c14958290364246e75a9917301b09af5121e`
 was committed and verified on the assigned remote branch. This follow-up
 records the completed broader control run. Resolve its commit with
 `git rev-parse HEAD` and compare it with the remote ref above.
+
+The four previously skipped RAW-path controls are complete; no further
+raw-control action remains on this branch. The fixed-point correction is a
+proposal only. A reviewer must decide whether to take it as an explicit
+photography re-freeze; it must not be applied to the qualification image, and
+the two latent 32-bit positive-shift sites in `profile_io.c` and `raw_dev.c`
+remain separate work.
 
 The physical R-29 and Q5 gates still require interlock and shutdown evidence,
 stable original selection, mount and fd identity, Canon status mapping,
