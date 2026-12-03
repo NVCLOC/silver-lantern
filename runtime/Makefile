@@ -2,6 +2,7 @@
 #   make test      host regression tests (SIMULATED platform + 30D adapter over emulated
 #                  services); SL_TEST_CR2=<30D .CR2> adds RAW jobs
 #   make controls  negative controls: runtime and adapter mutants that `test` must reject
+#   make storage-policy  standalone host CF policy with real files and modelled stock exclusion
 #   make arm       armv5te soft-float build: libslruntime.a (portable runtime), the adapter,
 #                  file adapter and arbiter objects, and the stack and libc gates
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
@@ -161,7 +162,7 @@ interleave-repro:
 	bash repro_4b97028.sh
 
 test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
-      $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30
+      $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30 storage-policy
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
 	./$(HOST)/test_cf
@@ -170,11 +171,26 @@ test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_3
 	./$(HOST)/test_lifecycle
 	./$(HOST)/test_gui_d30
 
+# Independent storage policy. Keep it out of PORTABLE and all camera targets.
+$(HOST)/test_cf_policy: test_cf_policy.c sl_cf_policy.c sl_cf_policy.h sl_fio.h sl_contract.h \
+                        $(ENGINE)/config.c $(ENGINE)/config.h $(ENGINE)/film.c | $(HOST)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	      -o $@ $(filter %.c,$^) -lm
+
+storage-policy: $(HOST)/test_cf_policy
+	@set -e; scratch=$$(mktemp -d); trap 'rm -rf -- "$$scratch"' EXIT; \
+	    ./$(HOST)/test_cf_policy "$$scratch"
+
+storage-policy-controls: $(HOST)/test_cf_policy
+	CC="$(CC)" bash controls_cf_policy.sh
+
+.PHONY: storage-policy storage-policy-controls
+
 integrated: $(HOST)/test_integrated
 	./$(HOST)/test_integrated
 
 controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
-          $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30
+          $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30 storage-policy-controls
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh

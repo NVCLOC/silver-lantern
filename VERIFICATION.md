@@ -3843,3 +3843,37 @@ Every image was exported without `.git`/artifacts to two independent source path
 | 5 | Reversibility & brick safety | **Pass (offline boundary enforced).** Zero hardware runs, zero persistent writes, zero card deployment. Both release gates stay `WITHHELD`. `repair_ramexec` and `clear_bootflag` are explicitly classified **M4** (withheld from hardware execution without user authorization), fail closed with 0 flash writes on precondition or stage-2 fingerprint mismatch, and `clear_bootflag` uses 0 sector erases. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]` / `[HOST]`.** Real compiled ARM binaries execute alongside real Canon 1.0.6 ROM and bootloader code in Unicorn against real Canon heap routines and a controller-gated AMD/JEDEC NOR flash model. Every check is backed by demonstrated failing negative controls (20 R-78 + 17 LC + 12 RP + 10 lifecycle + 9 D-FLAGS-0 + 14 card + existing suites). Kernel scheduler, CF DMA, and analogue NOR voltage transients remain labelled emulation boundaries. |
 | 7 | Evidence tags & definitive verdict | **Pass.** Strictly `[SRC]` `[RE]` `[EMU]` `[HOST]` (`[DOC]` for NOR/ARM946 rules); zero new `[EXEC]`/`[FEAT]`/`[PHOTO]` claims. **Definitive verdict:** offline qualification COMPLETE; physical deployment NOT READY / WITHHELD at the Q1–Q5 + B-R2 physical boundary. |
+
+## Standalone CF policy at `96176b6` (2026-12-02)
+
+**Evidence** [SRC] [HOST]. The [policy and physical capability gates](docs/CF_STORAGE_POLICY_30D.md)
+cover an independently compiled storage component. R-29 remains withheld in
+camera code. The real-file tests hold a model grant for each backend call.
+They exercise path restrictions, short transfers, uncertain media, recording and
+shutdown refusal, capacity limits, cancellation, retained handles, no-clobber
+publication, and recovery from interrupted settings writes.
+
+| Verification | Result |
+|---|---|
+| `make -C runtime storage-policy` | 1,584 assertions with a synthetic original. |
+| `CF_POLICY_CR2="$fixture" SL_TEST_CR2="$fixture" make -j4 -C runtime test` | 24,088 standalone assertions with local EOS 30D fixture `IMG_9955.CR2`. All existing runtime suites passed, including 483 runtime, 502 adapter, 567 CF adapter, 1,508 integration, 84 lifecycle and 204 GUI checks, plus the input suite. The fixture hash before and after was `faf0a01ba670f7f8eb987da053d70df543ca0c7d69b9fb2474f908deda9c9609`. |
+| `make -C runtime storage-policy-controls` | Six source mutations rejected covering grant enforcement, staging extension, sync, cancellation, retained closes and alternate-slot selection. |
+| `python3 -I tools/cf_readonly_check.py <local 1.0.6 firmware directory>` | Existing main firmware and updater evidence checks passed, with 6/6 negative controls rejected. |
+| Strict warning, ASan and UBSan build | 24,088 assertions with the genuine fixture. The first run identified an existing negative-value left shift at `engine/src/fixed.h:19`. The passing rerun disabled UBSan shift-base checking and kept the frozen engine source intact. |
+| Standalone ARM compile | ARM GCC 13.2.1, two matching objects with 5,782 B text and zero data/BSS. Largest individual static frame in the object 368 B (`recover_settings`), excluding callers and backend frames. Object SHA-256 `0556d880d0113f783a49d958e29c2e9fa3032c4e9a82b31593c24b3ca6e07bd1`. |
+| R-78 comparison | `payload/r78/build.sh` built from a clean `git.exe archive 96176b6` and this tree. `cmp` matched both BIN and ELF. SHA-256 stayed `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9` and `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89` respectively. The symbol table contains none of the standalone policy entry points. |
+
+Host compiler was GCC 13.3.0. Exact reproduction commands are in
+[HANDOFF.md](HANDOFF.md).
+
+### Self-review
+
+| Check | Result |
+|---|---|
+| 30D hardware assumptions | **Deferred for camera storage.** The policy requires a real grant and stable source selection. R-78's sampled capture flag cannot grant either. R-29/R-30/R-32/R-44 remain open. |
+| Firmware addresses and status meanings | **Pass, scoped.** The reviewed sites are recorded in RESEARCH §4i and the R-78 capture/shutdown section. The policy supplies no ROM addresses or Canon status mapping. |
+| Related models | **Pass.** No compatibility transfer. |
+| Performance and resource bounds | **Pass, scoped.** Transfer/handle/workspace bounds and standalone ARM per-frame stack are recorded. Live backend latency, available memory and complete stack depth are deferred to Q5/R-24/R-28/R-35. |
+| Reversibility | **Pass.** File tests use disposable host directories. No camera or card procedure was performed. |
+| Real behavior and negative controls | **Pass [HOST].** Real file bytes, publication and configuration parsing with a model grant provider. Six policy mutants failed by their expected assertion. Actual media behavior and publication durability remain R-46/R-47 gates. |
+| Evidence tags and promotion | **Pass.** Host/source evidence only. The minimal R-78 runtime, photography freeze, startup and recovery paths and release gates retain their existing qualification. |
