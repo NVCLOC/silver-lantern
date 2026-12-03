@@ -25,7 +25,7 @@ This overview tracks the latest **published branch evidence**, not just code on 
 | Development line | Pinned evidence | Status |
 | --- | --- | --- |
 | Physical camera platform | [1758512](https://github.com/NVCLOC/silver-lantern/commit/17585124cd2e1e87412bc8ca71c4da56772208c3) | Q1-Q6b physical observations |
-| Functional alpha integration | [a57eda5](https://github.com/NVCLOC/silver-lantern/commit/a57eda551f5aad4a153a699a7522d68be6631613) | Host GUI connected to real development jobs; independent R-78 variant |
+| Functional alpha integration | [a57eda5](https://github.com/NVCLOC/silver-lantern/commit/a57eda551f5aad4a153a699a7522d68be6631613) | Host GUI connected to real development jobs; desktop consolidation and decoder re-freeze; independent R-78 variant |
 | Photographic architecture | [d9c735d](https://github.com/NVCLOC/silver-lantern/commit/d9c735d) | CF policy bridge, resource requirements and RAW re-freeze recommendation |
 | Portable 30D RAW correction | [3f7c210](https://github.com/NVCLOC/silver-lantern/commit/3f7c210) | Host/ARM-emulator verified proposal |
 | Expanded six-tile interface | [4fcb0f9](https://github.com/NVCLOC/silver-lantern/commit/4fcb0f9) | Host simulator, not Q6b firmware |
@@ -36,7 +36,7 @@ This overview tracks the latest **published branch evidence**, not just code on 
 | Recipe/LUT library and batch | [8da2207](https://github.com/NVCLOC/silver-lantern/commit/8da2207) | Desktop library, queue and resume workflows |
 | Film Lab | [7a5cce6](https://github.com/NVCLOC/silver-lantern/tree/7a5cce6/.agents/skills/silver-lantern-film-lab) | Agent-assisted LUT and recipe toolkit |
 
-The functional-alpha branch is not a substitute for the hardware-tested Q6b baseline. At this snapshot it diverges by 13 commits ahead / 10 behind the hardware branch, with merge base `87a235c`. Consolidation must retain the observed camera behavior and resolve overlapping desktop changes. No combined hardware/desktop release is asserted.
+The functional-alpha branch is not a substitute for the hardware-tested Q6b baseline. At this snapshot it diverges by 13 commits ahead / 10 behind the hardware branch, with merge base `87a235c`. The orchestrator contains the consolidated HDR/film, Vulkan and library/batch source and records a three-file RAW re-freeze. Retain the observed Q6b camera behavior when reconciling; no combined hardware/desktop release is asserted. The cross-feature desktop regression results are not established by the latest commit alone.
 
 ## Camera: what actually works
 
@@ -71,9 +71,9 @@ Free heap is a snapshot, not a guaranteed contiguous allocation or a measurement
 
 ## Photography and Digital Darkroom
 
-The portable C engine supports streaming RAW development, white balance, demosaicing, color processing, JPEG encoding, film recipes and computational imaging foundations. The corrected desktop path reconstructs the EOS 30D's two vertical CR2 slices at the correct sensor coordinates. Four genuine fixtures match independent decoding exactly. The camera-side two-cursor correction is a verified proposal, not a physical-camera result.
+The portable C engine supports streaming RAW development, white balance, demosaicing, color processing, JPEG encoding, film recipes and computational imaging foundations. The corrected desktop path reconstructs the EOS 30D's two vertical CR2 slices at the correct sensor coordinates. Four genuine fixtures match independent decoding exactly. The camera-side two-cursor correction was verified offline and adopted with a three-file re-freeze on the functional-alpha branch. It is not a physical-camera result or merged into master.
 
-The Windows/Linux Digital Darkroom supports read-only CR2 and SLN inputs, registered previews, multiple-exposure blends, denoising, super-resolution, custom LUTs, film recipes, JPEG/TIFF exports and experimental linear DNG. Separate branches add registered HDR, genuine 16-bit advanced-film processing, Vulkan acceleration and persistent recipe/batch workflows. See [FEATURES.md](FEATURES.md) for the capability matrix and exact limits.
+The Windows/Linux Digital Darkroom supports read-only CR2 and SLN inputs, registered previews, multiple-exposure blends, denoising, super-resolution, custom LUTs, film recipes, JPEG/TIFF exports and experimental linear DNG. Separate branches added registered HDR, genuine 16-bit advanced-film processing, Vulkan acceleration and persistent recipe/batch workflows; the functional-alpha branch consolidates these sources. See [FEATURES.md](FEATURES.md) for the capability matrix and exact limits.
 
 ### Reported full-resolution GPU benchmark
 
@@ -106,10 +106,10 @@ The camera startup and native menu are demonstrated. The camera development engi
 ## Next milestones
 
 1. Reconcile the hardware-tested Q6b platform with offline photographic work, keeping physical evidence tied to the exact tested binary.
-2. Review and approve the bounded RAW correction and explicit photography re-freeze. Address fixed-point UB and executable-size constraints.
+2. Preserve and verify the orchestrator's recorded three-file RAW re-freeze during camera-branch reconciliation. Address fixed-point UB and executable-size constraints.
 3. Qualify engine placement, heap/stack lifetime and safe CF interlocks. Establish Q7 using genuine camera CR2 input and separate JPEG output.
 4. Connect film recipes, settings, sequence operations and progressively qualified computational features.
-5. Consolidate HDR/film, Vulkan and library/batch changes into a coherent desktop alpha and verify their interaction. Genuine matched bursts and bracketed captures remain needed.
+5. Verify the already consolidated desktop HDR/film, Vulkan and library/batch changes together on Windows/Linux, including cross-feature interactions. Genuine matched bursts and bracketed captures remain needed.
 6. Research Live View only as a separate evidence-gated feature.
 
 ## Development and evidence
