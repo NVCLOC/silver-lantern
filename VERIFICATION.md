@@ -4062,6 +4062,10 @@ venv with tifffile/numpy/exifread. Design and contract: `docs/DESKTOP_PIPELINE.m
 | Film Lab skill tests (pytest) | 26 passed: 24 in WSL, plus the 2 tests that call WSL from Windows (C-engine cross-verification, end to end) run from Windows Python |
 | Photography freeze (`sha256sum -c docs/PHOTOGRAPHY_FREEZE.sha256`) | 37/37 |
 
+These are the counts at the desktop-photography checkpoint. The later HDR/film integration
+section at the top records the current counts (785 HDR core, 489 film, 109 native bridge,
+70 desktop tests).
+
 **Reproducible build.** The bridge built twice into fresh `SL_DARKROOM_BUILD` directories gives
 the same binary, SHA-256 `3c14216a65f0e732df2a8dcf39ce009df876be0f0fc286a051647a049d796fcf`
 (gcc 13.3.0, Ubuntu 13.3.0-6ubuntu2~24.04.1, WSL Ubuntu 24.04, Python 3.12.3). `test_cr2_frame`
@@ -4120,10 +4124,11 @@ of 4). All four CR2 SHA-256 values were unchanged after every run.
 
 ### Not integrated (remaining work)
 
-HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film engine (R-73) and 16-bit
-film/fusion (R-68) are tested standalone but have no bridge path; the 2x super-resolution row
-above is CPU. No HDR or GPU desktop benchmark is claimed. The frozen decoder and
-`runtime/sl_cr2src.c` still carry R-72.
+The Vulkan SR backend (R-75) remains standalone; the 2x super-resolution row above is CPU.
+The frozen decoder and `runtime/sl_cr2src.c` still carry R-72. HDR, the advanced film engine
+and the 16-bit film/fusion path were integrated after this earlier benchmark table; see the
+"HDR + advanced film desktop integration" section at the top for their evidence. Denoise and
+super-resolution remain 8-bit by design (R-68).
 
 ### Self-review: desktop photography integration
 

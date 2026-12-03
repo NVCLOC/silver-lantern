@@ -69,8 +69,9 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   Deghosting compares each sample with a single best-exposed reference radiance and
   adds registration moving-tile rejection. Output is high-precision double radiance
   with an optional adjustable-tone-mapped 16-bit display callback.
-- Host regression: **528 passed, 0 failed** (`make test`), **528 passed** under
-  ASan/UBSan (`make asan`). Known step-wedge radiance 0.002–32 within 4% per band;
+- Host regression: **785 passed, 0 failed** (`make test`), **785 passed** under
+  ASan/UBSan (`make asan`; the standalone branch recorded 528 before the integration
+  additions). Known step-wedge radiance 0.002–32 within 4% per band;
   image log2 RMSE < 0.05. Controls cover wrong exposure normalisation, saturation,
   shadow/noise weighting, alignment, deghosting, motion tiles, tiling, band output,
   memory, callbacks and frame policy.
