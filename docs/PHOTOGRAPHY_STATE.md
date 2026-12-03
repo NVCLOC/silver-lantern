@@ -1,5 +1,20 @@
 # Photography State — Silver Lantern (Thread B)
 
+## Current photography snapshot (2026-12-03)
+
+- [Q6b hardware evidence](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) establishes native interactive UI and a 2.06 MiB free-heap observation, not photographic processing.
+- [Corrected portable 30D decoder](https://github.com/NVCLOC/silver-lantern/blob/3f7c210/docs/CR2_30D_PORTABLE_PROPOSAL.md): two bounded entropy cursors, 25,800 B ARM workspace, four genuine fixtures match dcraw/LibRaw. The [functional-alpha branch](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md) records the three-file re-freeze; the old master and hardware baseline are not updated by this document.
+- [Functional-alpha](https://github.com/NVCLOC/silver-lantern/commit/a57eda5) connects the offline GUI to real host develop jobs. Reconcile with the hardware-tested Q6b, not its older R-78 variant.
+- [CF bridge](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md) and [storage policy](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md) are host evidence; the physical backend remains the Q7 dependency.
+- [Digital Darkroom consolidated pipeline](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md) includes HDR, advanced 8/16-bit film, Vulkan SR, recipes and batch workflow. Denoise/SR remain 8-bit; DNG is scene-linear and ungraded. Genuine matched captures remain outstanding.
+- Q7 acceptance requires actual camera CR2 development with independent verification of output and untouched original; no [PHOTO] promotion yet.
+
+Historical pre-freeze results below remain for provenance. See [feature specification](../FEATURES.md) for current product scope.
+
+
+---
+
+
 ## Status (2026-11-30, photography/integration eb3c5c8 + config backend)
 - Portable film engine: 13 profiles, host regression suite **112 passed, 0 failed** (`[HOST]`).
 - JPEG streaming encoder tests: **587 passed, 0 failed** (`[HOST]`).
