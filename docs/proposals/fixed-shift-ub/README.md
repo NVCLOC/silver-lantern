@@ -91,8 +91,9 @@ They are deliberately **not** in this patch; each needs its own decision.
 
 These two 32-bit positive-overflow sites are latent, not observed by the current
 UBSan run because `profile_io.c` and `raw_dev.c` are not linked into the
-standalone policy test. They should be tracked separately rather than folded
-into a numeric-helper correction.
+standalone policy test. ARM GCC 13.2.1 reports `__SIZEOF_LONG__` as 4 for this
+target, so both shifts are evaluated as signed 32-bit. They should be tracked
+separately rather than folded into a numeric-helper correction.
 
 ## Verification
 
