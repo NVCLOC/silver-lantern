@@ -50,6 +50,18 @@ evidence of on-camera behaviour.
 - **Registered development**: subpixel translation and rotation registration,
   robust multi-frame denoise, and SLN super-resolution at native, 1.5x, 2x or
   experimental 3x. Registration and fusion run during final export.
+- **Recipe and LUT library**: engine profiles plus user recipes with portable
+  JSON import/export, search, tags and read-only built-ins. `.cube` / `.sl3d`
+  LUTs are validated, copied into a managed library and identified by SHA-256;
+  a recipe references the LUT checksum and warns clearly when it is missing.
+- **Persistent batch development**: queue whole sequences, each frame or
+  groups of up to 64 exposures. Every entry keeps its own recipe, format,
+  output folder, naming pattern and exact bridge command. The queue survives a
+  restart, reports per-job and overall progress, cancels one job without
+  disturbing the others, and retries registered fusion from its native journal.
+- **Output naming and errors**: tokenised names (`{name}`, `{recipe}`,
+  `{date}`, `{index}`, …) with collision-safe paths, plus plain-language error
+  summaries, actionable hints and the full bridge log in the queue details.
 
 ## Run
 
@@ -102,6 +114,14 @@ does.
    (no film render and no registered fusion). When registered export is
    interrupted, retry with the same inputs, reference and fusion settings to
    reuse verified output bands.
+5. Open **Library…** to browse engine and user recipes, save the current look,
+   import/export a recipe JSON, and manage LUT copies. Use the development
+   queue at the bottom to plan the current sequence, each frame or groups of up
+   to 64 exposures. Choose the recipe, format, output folder and naming pattern
+   per batch; the queue keeps each snapshot independently. **Resume queue**
+   continues jobs after a restart, **Details** shows the recipe snapshot,
+   output path, error hint and bridge log, and **Retry** resumes registered
+   development from its saved bands.
 
 ## Non-destructive data
 
@@ -113,8 +133,12 @@ does.
     `~/.local/state/silver-lantern/darkroom/`)
 - Preview caches and resumable jobs live in the user data directory. The native
   build defaults to the ignored `desktop/build` directory. Override with `SL_DARKROOM_HOME` and `SL_DARKROOM_BUILD`.
+- Recipes, managed LUT copies and the persistent batch queue also live under
+  `library/` and `batch/` in the user data directory. Batch output defaults to
+  `exports/`; originals are never written beside automatically.
 - The sidecar is written with a temporary file plus `os.replace`; the original
-  files are never rewritten.
+  files are never rewritten. The batch queue uses the same atomic pattern and
+  preserves a corrupt queue as `queue.corrupt-<timestamp>.json`.
 
 ## Architecture
 
@@ -123,6 +147,14 @@ desktop/
   darkroom/            Python desktop application (Tkinter)
     app.py             entry point, TkDND root
     ui.py              window, drag-drop, exposure list, settings, progress
+    ui_library.py      recipe / LUT library window
+    ui_batch.py        persistent development-queue dock and details
+    library.py         recipe schema/store, managed LUT library
+    naming.py          output-name tokens and collision handling
+    develop.py         shared development validation and bridge arguments
+    batch.py           persistent queue, interruption recovery, runner
+    errors.py          bridge error summaries and actionable hints
+    theme.py           programmatic palette, styles and aperture mark
     model.py           project sidecar, rejection, non-destructive settings
     importers.py       CR2 and SLN importers with entry metadata
     processing.py      registration and fusion availability and plan validation
@@ -168,6 +200,11 @@ session, EXIF display and subprocesses.
   registered fusion, uses the engine's identity CCM (so the DNG declares sRGB
   primaries rather than a measured camera matrix), and does not compress.
   Details and measurements: `docs/HIGH_PRECISION_EXPORT.md`.
+- A recipe export carries a LUT checksum, not the LUT binary. Import the LUT
+  into the library on the target machine; the recipe reports it as missing
+  until then. Batch development writes images; SLN export remains a
+  single-session action. A cancelled unregistered blend restarts on retry,
+  while registered denoise/super-resolution resumes from its native journal.
 - CR2 files are reconstructed in sensor order from their slice table by
   `desktop/native/cr2_frame.c`; on the four 30D fixtures this equals
   `dcraw -E -4 -t 0` sample for sample. The frozen engine decoder is unchanged
@@ -188,11 +225,20 @@ SL_TEST_CR2=/path/to/IMG_0001.CR2 python -m unittest discover -s desktop/tests -
 ```
 
 The desktop suite covers the output policy, genuine SLN and CR2 flows,
-registered export and retry, and the frozen-file hashes. The high-precision
+registered export and retry, the persistent queue's interruption/resume path,
+recipe/LUT round-trips, output naming, and the frozen-file hashes. The high-precision
 tests additionally use `tifffile`/`numpy`, `exifread`, Pillow `ImageCms` and
 `dcraw` as independent readers and skip each check when its reader is absent.
 For the WSL numerical suite, run
 `SL_TEST_CR2=/path/to/IMG_0001.CR2 make -C desktop/native test`.
+
+`desktop/tests/test_batch_real.py` is gated by `SL_TEST_CR2`: it develops a
+genuine CR2 sequence, writes and develops an SLN container, and cancels a
+registered denoise job after band 9/37 to prove that retry resumes its journal
+and leaves the originals byte-identical.
+
+Screenshots and the library/queue design are documented in
+`docs/DESKTOP_LIBRARY_BATCH.md`.
 
 ## Frozen alpha
 

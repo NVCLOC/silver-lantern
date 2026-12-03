@@ -58,6 +58,53 @@ burst remains open, along with calibrated optical detail and device budgets
 | 6. Real behavior and negative controls | Real bridge, CR2, SLN and TIFF files plus controlled registration, memory, container, output and journal failure cases. |
 | 7. Evidence tags | `[SRC]` and `[HOST]` for the darkroom integration. |
 
+## Desktop recipe library and persistent batch queue `[SRC]` `[HOST]` (2026-12-02)
+
+Branch `photo/desktop-library-batch`, base `e25c033`. The desktop gains a
+recipe/LUT library, portable recipe import/export, a persistent per-job batch
+queue, batch output naming and classified bridge errors. The native bridge,
+frozen `engine/` sources, `.film` profiles and SLN container format are
+unchanged. This is host-only; no camera or `[PHOTO]` claim is made.
+
+| Claim | Result |
+|---|---|
+| Recipe library and portability | A session with a managed LUT saved as a user recipe, round-tripped through JSON export/import, re-applied after importing the LUT, and preserved the session's sensor calibration. Duplicate names receive a suffix instead of replacing a file. Built-in engine recipes are read-only. A missing LUT imports with a warning and is not silently replaced. |
+| LUT validation | A generated 2³ `.cube` was accepted, copied once and de-duplicated by SHA-256. A cube without `LUT_3D_SIZE`, a wrong-size `.sl3d`, and an oversized/out-of-range declaration were refused. Removing a managed copy never deletes the original. |
+| Batch planning and the desktop limit | 130 synthetic exposures split into 64/64/2 jobs; 64 exposures passed bridge validation and 65 were refused. Per-frame mode produced single-exposure jobs. No batch path used the camera's eight-exposure constant. Outputs taken by already queued jobs were avoided. |
+| Queue persistence and interruption | The queue JSON round-tripped per-job settings, arguments, output paths and work roots. A stored `running` job restored as `interrupted`; a corrupt document was preserved as `queue.corrupt-*.json`. Simulated close/interruption then resume re-submitted identical arguments and completed. The startup-cancel race in `JobManager` was fixed with a regression test. |
+| Real CR2 batch | Two genuine `IMG_8676.CR2` inputs produced a 3504x2334 JPEG (482,323 bytes for the check run) through the real bridge; the source SHA-256 was unchanged. |
+| Real SLN interoperability | `sln-export` wrote a two-entry container; a batch job addressed entries 0 and 1 through `--sln`, produced a 3504x2334 JPEG, and left the container SHA-256 unchanged. |
+| Real registered resume | A duplicate-frame denoise job was cancelled after progress 0.5546 (`denoise band 9/37`). No output and no `.part` remained; the native journal and tiles were kept. Retry used identical arguments and completed with `bands_resumed: 9`, `bands_rendered: 28`, output 24,535,148 bytes; the source SHA-256 was unchanged. |
+| Progress, cancellation and errors | Per-job progress/stage and overall queue progress are displayed. Cancelling one job leaves the others alone and cleans partial output. Failure details retain the raw `ERR` line, add an actionable hint and expose the bridge log tail. |
+| UI identity and screenshots | A programmatic charcoal/amber darkroom identity, aperture mark and existing Silver Lantern window icon. Screenshots of the Library window and running/completed queue are in `docs/screenshots/desktop-library-batch/`; the demo workspace uses a synthetic test chart and identity LUT, not a user photograph. |
+| Regression suite | `python -m unittest discover -s desktop/tests -v` on Windows with `SL_TEST_CR2=IMG_8676.CR2` and `SL_TEST_CR2_2=IMG_9013.CR2`: **103 tests, 9 skipped, 75.030 s, OK**. Without fixtures: 103 tests, 21 skipped, 22.237 s, OK. The 37-file photography freeze remains unchanged. |
+
+Reproduction (PowerShell):
+
+```powershell
+$env:SL_DARKROOM_HOME="$env:TEMP\sl-full-home"
+$env:SL_DARKROOM_BUILD="$env:TEMP\sl-darkroom-build"
+$env:SL_TEST_CR2="C:\path\to\IMG_8676.CR2"
+$env:SL_TEST_CR2_2="C:\path\to\IMG_9013.CR2"
+python -m unittest discover -s desktop/tests -v
+```
+
+The targeted real-fixture batch tests are
+`desktop/tests/test_batch_real.py`; the unit suites are `test_library.py`,
+`test_naming.py`, `test_develop.py`, `test_batch.py`, `test_jobs.py` and
+`test_ui_workflow.py`. The library/queue design is in
+`docs/DESKTOP_LIBRARY_BATCH.md`.
+
+### Self-review
+
+| Checklist | Result |
+|---|---|
+| 1-3. Hardware, firmware identities, related models | No hardware or firmware claim. Host-only desktop workflow; the camera's policy is mirrored only in existing model code. |
+| 4. Performance and resources | The real denoise job reported 74.9 MiB peak RSS in the retry run; batch itself adds no image processing. Queue persistence is one JSON file. |
+| 5. Persistent camera state | No camera writes, flashing or bootflag changes. Originals are hashed before/after. |
+| 6. Real behaviour and negative controls | Real bridge, CR2, SLN, cancellation/resume and hash checks; negative tests refuse invalid recipes/LUTs, duplicate output paths, 65 exposures, unknown naming tokens, output/source aliases and missing LUTs. |
+| 7. Evidence tags | `[SRC]` `[HOST]` only. Screenshots are presentation evidence, not behavioural evidence. |
+
 ## Registered recipe preview `[SRC]` `[HOST]` (2026-12-02)
 
 Branch `photo/registered-preview-09`, base `5c81b25` (carrying

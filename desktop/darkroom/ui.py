@@ -22,26 +22,33 @@ from . import engine as engine_mod
 from . import paths
 from . import preview as preview_mod
 from . import processing
+from . import theme
+from .batch import BatchRunner, BatchStore
 from .exif import format_aperture, format_focal, format_shutter
+from .engine import EngineError
+from .errors import explain
 from .importers import (
     ImporterRegistry, IncompleteContainerError, default_registry, expand_input_paths,
 )
 from .jobs import Job, JobManager
+from .library import LibraryError, LutAsset, LutLibrary, Recipe, RecipeStore
 from .model import (
     BLEND_MODES, DESKTOP_MAX_EXPOSURES, FORMATS, FUSIONS, HIGH_PRECISION_FORMATS, MODE_SEQUENCE,
     MODE_SINGLE, OUTPUT_DEVELOP, OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES,
     Exposure, FilmSettings, Project, desktop_outputs, new_project,
 )
 from .profiles import ProfileCatalog
+from .ui_batch import BatchPanel
+from .ui_library import LibraryPanel
 
-BG = "#161616"
-PANEL = "#1f1f1f"
-PANEL_2 = "#252525"
-FG = "#d8d8d8"
-MUTED = "#8d8d8d"
-ACCENT = "#e0a84a"
-DANGER = "#d06a5a"
-OK = "#8fbf7f"
+BG = theme.BG
+PANEL = theme.PANEL
+PANEL_2 = theme.PANEL_2
+FG = theme.FG
+MUTED = theme.MUTED
+ACCENT = theme.ACCENT
+DANGER = theme.DANGER
+OK = theme.OK
 
 FORMAT_LABELS = {
     "jpeg": "JPEG",
@@ -77,6 +84,8 @@ class DarkroomApp:
         self.dnd = dnd
         self.catalog = ProfileCatalog(bridge)
         self.registry: ImporterRegistry = default_registry(bridge)
+        self.lut_library = LutLibrary()
+        self.recipe_store = RecipeStore(self.catalog, self.lut_library)
         self.project: Project = Project.load()
         if not self.project.settings.profile:
             self.project.settings = FilmSettings.from_profile(self.catalog.first())
@@ -84,6 +93,12 @@ class DarkroomApp:
 
         self._events: queue.Queue = queue.Queue()
         self.manager = JobManager(bridge, on_event=self._job_event)
+        self.batch_store = BatchStore()
+        self.batch_runner = BatchRunner(bridge, self.manager, self.batch_store,
+                                        on_change=self._batch_changed)
+        self.batch_panel: BatchPanel | None = None
+        self.library_panel: LibraryPanel | None = None
+        self._library_window: tk.Toplevel | None = None
         self._job_meta: dict[str, dict[str, Any]] = {}
         self._queued_cache: set[str] = set()
         self._thumbs: dict[str, tk.PhotoImage] = {}
@@ -114,6 +129,11 @@ class DarkroomApp:
         self._loading_settings = False
         self._buttons: list[ttk.Button] = []
         self.last_output = ""
+        self._closing = False
+        self._drain_after: str | None = None
+        self._cache_after: str | None = None
+        self._sashes_after: str | None = None
+        self._notice_after: str | None = None
 
         try:
             paths.prune_jobs()
@@ -127,71 +147,35 @@ class DarkroomApp:
         self._update_summary()
         self._update_info()
         self._set_busy(False)
-        self.root.after(100, self._drain_events)
-        self.root.after(250, self._ensure_caches)
+        self._drain_after = self.root.after(100, self._drain_events)
+        self._cache_after = self.root.after(250, self._ensure_caches)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     # ------------------------------------------------------------------ UI
     def _build_style(self) -> None:
-        style = ttk.Style(self.root)
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
-        style.configure(".", background=BG, foreground=FG, fieldbackground=PANEL_2,
-                        troughcolor=PANEL, bordercolor="#3a3a3a", lightcolor=PANEL,
-                        darkcolor=PANEL)
-        style.configure("TFrame", background=BG)
-        style.configure("Panel.TFrame", background=PANEL)
-        style.configure("TLabel", background=BG, foreground=FG)
-        style.configure("Muted.TLabel", background=BG, foreground=MUTED)
-        style.configure("Panel.TLabel", background=PANEL, foreground=FG)
-        style.configure("Accent.TLabel", background=BG, foreground=ACCENT,
-                        font=("Segoe UI", 10, "bold"))
-        style.configure("Title.TLabel", background=BG, foreground=FG,
-                        font=("Segoe UI", 16, "bold"))
-        style.configure("Subtitle.TLabel", background=BG, foreground=MUTED,
-                        font=("Segoe UI", 9))
-        style.configure("TButton", background=PANEL_2, foreground=FG, padding=(10, 5))
-        style.map("TButton", background=[("active", "#333333"), ("disabled", PANEL)],
-                  foreground=[("disabled", "#666666")])
-        style.configure("Accent.TButton", background="#5a4320", foreground="#ffe2b0",
-                        padding=(12, 6), font=("Segoe UI", 9, "bold"))
-        style.map("Accent.TButton", background=[("active", "#75582a"), ("disabled", "#333333")])
-        style.configure("Danger.TButton", background="#4a2723", foreground="#f0c0b8")
-        style.map("Danger.TButton", background=[("active", "#5e332e")])
-        style.configure("Treeview", background="#111111", fieldbackground="#111111",
-                        foreground=FG, rowheight=44, borderwidth=0)
-        style.map("Treeview", background=[("selected", "#3b3325")],
-                  foreground=[("selected", "#ffe2b0")])
-        style.configure("Treeview.Heading", background=PANEL_2, foreground=MUTED,
-                        font=("Segoe UI", 8, "bold"))
-        style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED,
-                        padding=(12, 6))
-        style.map("TNotebook.Tab", background=[("selected", PANEL_2)],
-                  foreground=[("selected", ACCENT)])
-        style.configure("TProgressbar", background=ACCENT, troughcolor=PANEL,
-                        bordercolor=PANEL, lightcolor=ACCENT, darkcolor=ACCENT)
-        style.configure("TCheckbutton", background=BG, foreground=FG)
-        style.configure("TRadiobutton", background=BG, foreground=FG)
-        style.configure("TCombobox", fieldbackground=PANEL_2, background=PANEL_2,
-                        foreground=FG, arrowcolor=FG)
-        style.configure("TEntry", fieldbackground=PANEL_2, foreground=FG)
-        style.configure("TSpinbox", fieldbackground=PANEL_2, foreground=FG)
-        style.configure("TLabelframe", background=BG, foreground=MUTED,
-                        bordercolor="#333333")
-        style.configure("TLabelframe.Label", background=BG, foreground=MUTED,
-                        font=("Segoe UI", 8, "bold"))
+        theme.configure_styles(self.root)
 
     def _build_ui(self) -> None:
         self.root.title("Silver Lantern — Digital Darkroom")
         self.root.geometry("1320x850")
         self.root.minsize(1040, 700)
         self.root.configure(background=BG)
+        self.status_var = tk.StringVar(value="Drop CR2 files or folders to begin.")
+        self.stage_var = tk.StringVar(value="idle")
+        try:
+            icon_path = paths.repo_root() / "assets" / "branding" / "sl-icon-v3-shutter-lantern-32.png"
+            if icon_path.is_file():
+                self._window_icon = tk.PhotoImage(file=str(icon_path))
+                self.root.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
 
         header = ttk.Frame(self.root, padding=(14, 10, 14, 6))
         header.pack(fill=tk.X)
+        mark = tk.Canvas(header, width=26, height=26, background=BG,
+                         highlightthickness=0)
+        theme.draw_aperture(mark, 13, 13, 10)
+        mark.pack(side=tk.LEFT, padx=(0, 7))
         ttk.Label(header, text="SILVER LANTERN", style="Title.TLabel").pack(side=tk.LEFT)
         ttk.Label(header, text="  /  DIGITAL DARKROOM", style="Accent.TLabel").pack(side=tk.LEFT)
         ttk.Label(header, text="Host-side film development · non-destructive · engine-backed",
@@ -204,10 +188,21 @@ class DarkroomApp:
             b = ttk.Button(header, text=text, command=command)
             b.pack(side=tk.RIGHT, padx=(6, 0))
             self._buttons.append(b)
+        library_button = ttk.Button(header, text="Library…", command=self.show_library)
+        library_button.pack(side=tk.RIGHT, padx=(6, 0))
 
         paned = ttk.Panedwindow(self.root, orient=tk.HORIZONTAL)
-        paned.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 6))
         self.paned = paned
+
+        footer = ttk.Frame(self.root, padding=(14, 4, 14, 8))
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel").pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(footer, textvariable=self.stage_var, style="Muted.TLabel").pack(side=tk.RIGHT)
+
+        self.batch_panel = BatchPanel(self.root, self)
+        self.batch_panel.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 2))
+
+        paned.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 6))
 
         left = ttk.Frame(paned, padding=(0, 0, 8, 0))
         center = ttk.Frame(paned, padding=0)
@@ -220,13 +215,23 @@ class DarkroomApp:
         self._build_center(center)
         self._build_right(right)
 
-        footer = ttk.Frame(self.root, padding=(14, 4, 14, 8))
-        footer.pack(fill=tk.X)
-        self.status_var = tk.StringVar(value="Drop CR2 files or folders to begin.")
-        self.stage_var = tk.StringVar(value="idle")
-        ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel").pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Label(footer, textvariable=self.stage_var, style="Muted.TLabel").pack(side=tk.RIGHT)
-        self.root.after(80, self._place_sashes)
+        self._sashes_after = self.root.after(80, self._place_sashes)
+        self._notice_after = self.root.after(120, self._restored_queue_notice)
+
+    def _restored_queue_notice(self) -> None:
+        try:
+            interrupted = [j for j in self.batch_store.jobs if j.status == "interrupted"]
+            if interrupted:
+                self.status_var.set(
+                    f"Restored {len(interrupted)} interrupted development job(s). "
+                    "Press Resume queue to continue from the saved bands.")
+            elif self.batch_store.warnings:
+                self.status_var.set(self.batch_store.warnings[0])
+            elif self.batch_store.jobs:
+                self.status_var.set(
+                    f"Development queue restored: {len(self.batch_store.jobs)} job(s).")
+        except Exception:
+            pass
 
     def _place_sashes(self) -> None:
         try:
@@ -337,6 +342,7 @@ class DarkroomApp:
         parent.rowconfigure(0, weight=1)
         nb = ttk.Notebook(parent)
         nb.grid(row=0, column=0, sticky="nsew")
+        self.right_notebook = nb
 
         film = ttk.Frame(nb, padding=10)
         seq = ttk.Frame(nb, padding=10)
@@ -647,6 +653,8 @@ class DarkroomApp:
         if self.project.selected:
             self._on_select()
         self._ensure_caches()
+        if getattr(self, "batch_panel", None) is not None:
+            self.batch_panel._update_preview()
         if errors:
             self.status_var.set(f"Added {added} exposure(s); {len(errors)} skipped. " + errors[0])
         else:
@@ -733,6 +741,8 @@ class DarkroomApp:
             self._sync_mode_state()
         finally:
             self._loading_settings = False
+        if getattr(self, "batch_panel", None) is not None:
+            self.batch_panel._update_preview()
 
     def _apply_profile(self) -> None:
         filename = self._profile_label_to_file.get(self.profile_var.get())
@@ -801,12 +811,13 @@ class DarkroomApp:
 
     def _choose_lut(self) -> None:
         path = filedialog.askopenfilename(
-            title="Choose a 3D LUT", filetypes=[("3D LUT", "*.cube *.sl3d"), ("All files", "*.*")])
-        if path:
-            self.project.settings.lut = path
-            self._sync_look_labels()
-            self._save_settings_soon()
-            self._request_preview(False)
+            title="Import a 3D LUT into the library",
+            filetypes=[("3D LUT", "*.cube *.sl3d"), ("All files", "*.*")])
+        if not path:
+            return
+        asset = self.import_lut(Path(path))
+        if asset is not None:
+            self.use_lut(asset)
 
     def _clear_lut(self) -> None:
         self.project.settings.lut = ""
@@ -853,6 +864,195 @@ class DarkroomApp:
         except calibration_mod.CalibrationError as exc:
             self.status_var.set(f"Sensor calibration not applied: {exc}")
             return []
+
+    def calibration_args(self, exposures: list[Exposure]) -> list[str]:
+        """Public wrapper used by the batch planner."""
+        return self._calibration_args(exposures)
+
+    def profile_path_for(self, settings: FilmSettings) -> Path:
+        return paths.profiles_dir() / settings.profile
+
+    def default_batch_output_dir(self) -> Path:
+        target = paths.exports_dir()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return target
+
+    # ------------------------------------------------------------ library
+    def show_library(self) -> tk.Toplevel | None:
+        """Open or focus the recipe/LUT library window."""
+        if self._library_window is not None:
+            try:
+                if self._library_window.winfo_exists():
+                    self._library_window.deiconify()
+                    self._library_window.lift()
+                    return self._library_window
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self.root)
+        win.title("Silver Lantern - Recipe & LUT Library")
+        win.configure(background=BG)
+        win.geometry("440x720+120+80")
+        win.minsize(390, 600)
+        try:
+            if getattr(self, "_window_icon", None) is not None:
+                win.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
+        panel = LibraryPanel(win, self)
+        panel.pack(fill=tk.BOTH, expand=True)
+        self._library_window = win
+        self.library_panel = panel
+        win.protocol("WM_DELETE_WINDOW", self._close_library)
+
+        def _gone(_event=None):
+            # Keep the application-level reference truthful if the window is
+            # closed through the window manager or a child destroy.
+            if self._library_window is win:
+                self._library_window = None
+                self.library_panel = None
+        win.bind("<Destroy>", _gone, add="+")
+        win.after(60, lambda: panel.recipe_tree.focus_set())
+        return win
+
+    def _close_library(self) -> None:
+        if self._library_window is not None:
+            try:
+                self._library_window.destroy()
+            except tk.TclError:
+                pass
+        self._library_window = None
+        self.library_panel = None
+
+    def _refresh_library(self) -> None:
+        panel = self.library_panel
+        if panel is None:
+            return
+        try:
+            if panel.winfo_exists():
+                panel.refresh()
+        except tk.TclError:
+            self.library_panel = None
+
+    def apply_recipe(self, recipe: Recipe) -> None:
+        try:
+            settings, warnings = self.recipe_store.apply(recipe, self.project.settings)
+        except (LibraryError, ValueError) as exc:
+            messagebox.showerror("Recipe library", str(exc))
+            return
+        self.project.settings = settings.validate()
+        self._load_settings_controls()
+        self._sync_look_labels()
+        self._save_settings()
+        self._schedule_preview()
+        self.status_var.set(f"Applied recipe “{recipe.name}”.")
+        if warnings:
+            self.status_var.set(f"Applied recipe “{recipe.name}” — {warnings[0]}")
+        self._refresh_library()
+
+    def settings_for_recipe(self, key: str) -> tuple[FilmSettings, list[str]]:
+        if not key:
+            return FilmSettings.from_dict(self.project.settings.to_dict()), []
+        recipe = self.recipe_store.get(key)
+        if recipe is None:
+            raise LibraryError("that recipe is no longer in the library; refresh the library")
+        return self.recipe_store.apply(recipe, self.project.settings)
+
+    def save_current_recipe(self, name: str, *, description: str = "",
+                            tags: list[str] | None = None) -> Recipe | None:
+        try:
+            recipe = self.recipe_store.save(
+                name, self.project.settings, description=description, tags=tags or ())
+        except (LibraryError, ValueError) as exc:
+            messagebox.showerror("Recipe library", str(exc))
+            return None
+        self.status_var.set(f"Saved recipe “{recipe.name}” in the recipe library.")
+        self._refresh_library()
+        return recipe
+
+    def import_recipe_files(self, files: list[Path]) -> int:
+        added = 0
+        warnings: list[str] = []
+        errors: list[str] = []
+        for path in files:
+            try:
+                recipe, notes = self.recipe_store.import_file(path)
+            except (LibraryError, ValueError) as exc:
+                errors.append(f"{path.name}: {exc}")
+                continue
+            added += 1
+            warnings.extend(notes)
+        self._refresh_library()
+        if errors:
+            self.status_var.set(f"Imported {added} recipe(s); {len(errors)} failed: {errors[0]}")
+            messagebox.showerror("Recipe import", "\n".join(errors[:8]))
+        elif warnings:
+            self.status_var.set(f"Imported {added} recipe(s). {warnings[0]}")
+        else:
+            self.status_var.set(f"Imported {added} recipe(s) into the library.")
+        return added
+
+    def export_recipe(self, recipe: Recipe, path: Path) -> Path | None:
+        try:
+            out = self.recipe_store.export(recipe, path)
+        except LibraryError as exc:
+            messagebox.showerror("Recipe export", str(exc))
+            return None
+        self.status_var.set(f"Exported “{recipe.name}” to {out}.")
+        return out
+
+    def delete_recipe(self, recipe: Recipe) -> bool:
+        try:
+            removed = self.recipe_store.delete(recipe)
+        except LibraryError as exc:
+            messagebox.showerror("Recipe library", str(exc))
+            return False
+        if removed:
+            self.status_var.set(f"Deleted recipe “{recipe.name}”.")
+        return removed
+
+    def import_lut(self, path: Path) -> LutAsset | None:
+        try:
+            asset = self.lut_library.import_file(path)
+        except LibraryError as exc:
+            messagebox.showerror("LUT library", str(exc))
+            return None
+        self.status_var.set(f"Imported LUT “{asset.label}” into the managed library.")
+        self._refresh_library()
+        return asset
+
+    def use_lut(self, asset: LutAsset) -> None:
+        self.project.settings.lut = str(asset.path)
+        self._sync_look_labels()
+        self._save_settings_soon()
+        self._request_preview(False)
+        self.status_var.set(f"Using LUT “{asset.label}” before the film recipe.")
+
+    def remove_lut(self, asset: LutAsset) -> bool:
+        try:
+            removed = self.lut_library.remove(asset)
+        except LibraryError as exc:
+            messagebox.showerror("LUT library", str(exc))
+            return False
+        if removed:
+            if self.project.settings.lut and Path(self.project.settings.lut) == asset.path:
+                self.project.settings.lut = ""
+                self._sync_look_labels()
+                self._save_settings_soon()
+                self._request_preview(False)
+            self.status_var.set(f"Removed the managed LUT “{asset.label}”.")
+        self._refresh_library()
+        return removed
+
+    def _batch_changed(self) -> None:
+        panel = getattr(self, "batch_panel", None)
+        if panel is not None:
+            try:
+                panel.refresh()
+            except tk.TclError:
+                pass
 
     def _on_output(self) -> None:
         if self._loading_settings:
@@ -1498,15 +1698,43 @@ class DarkroomApp:
         self._events.put(job)
 
     def _drain_events(self) -> None:
+        if self._closing:
+            return
         try:
             while True:
                 job = self._events.get_nowait()
                 self._handle_job(job)
         except queue.Empty:
             pass
-        self.root.after(100, self._drain_events)
+        self._drain_after = self.root.after(100, self._drain_events)
 
     def _handle_job(self, job: Job) -> None:
+        if self.batch_runner.handle_event(job):
+            batch_job = self.batch_runner.batch_for(job.id)
+            cancelling = (job.status == "cancelled" and batch_job is not None
+                          and batch_job.status == RUNNING)
+            self.progress["value"] = max(0.0, min(1.0, job.progress)) * 100.0
+            self.progress_label.configure(
+                text=f"{job.progress * 100:0.0f}%  {job.stage or ''}".rstrip())
+            self.stage_var.set(job.stage or "batch")
+            if job.status == "done":
+                self.status_var.set(
+                    f"Batch job complete: {job.label} ({job.result.get('width', '?')}x"
+                    f"{job.result.get('height', '?')})" if job.result else
+                    f"Batch job complete: {job.label}")
+                self.progress["value"] = 100.0
+                self.progress_label.configure(text="done")
+            elif job.status == "failed":
+                self.status_var.set(f"Batch job failed: {job.label} — press Details in the queue.")
+            elif job.status == "cancelled" and not cancelling:
+                self.status_var.set(f"Batch job cancelled: {job.label}.")
+            elif cancelling:
+                self.status_var.set(f"Cancelling {job.label} — removing partial output…")
+            self._set_busy(self.manager.busy())
+            if not self.manager.busy():
+                self.stage_var.set("idle")
+                self._update_info()
+            return
         if job.status == "running":
             self.progress["value"] = job.progress * 100.0
             self.progress_label.configure(text=f"{job.progress * 100:0.0f}%  {job.stage}")
@@ -1542,7 +1770,9 @@ class DarkroomApp:
                 e.error = job.error
                 self._pending_inspect = None
                 self._refresh_tree(self.project.selected)
-                self.status_var.set(f"Cache failed for {e.filename}: {job.error}")
+                hint = getattr(job, "error_hint", "")
+                self.status_var.set(f"Cache failed for {e.filename}: {job.error}"
+                                    + (f" — {hint}" if hint else ""))
             elif job.status == "cancelled" and e is not None:
                 e.status = "pending"
         elif kind == "preview":
@@ -1570,8 +1800,9 @@ class DarkroomApp:
                 self.status_var.set(text)
             elif job.status == "failed" and current:
                 if self._pending_inspect is None:
+                    hint = getattr(job, "error_hint", "")
                     self.status_var.set(f"Preview failed: {job.error}")
-                    messagebox.showerror("Preview", job.error)
+                    messagebox.showerror("Preview", job.error + (f"\n\n{hint}" if hint else ""))
             elif job.status == "cancelled" and current:
                 if self._pending_inspect is None:
                     self.status_var.set("Preview cancelled.")
@@ -1609,7 +1840,9 @@ class DarkroomApp:
                 self.stage_var.set("exported")
             elif job.status == "failed":
                 self.status_var.set(f"Develop failed: {job.error}")
-                messagebox.showerror("Develop & Export", job.error)
+                hint = getattr(job, "error_hint", "")
+                messagebox.showerror("Develop & Export",
+                                     job.error + (f"\n\n{hint}" if hint else ""))
             elif job.status == "cancelled":
                 resumable = meta.get("fusion") in ("denoise", "superres")
                 self.status_var.set("Develop cancelled — no output was written."
@@ -1691,10 +1924,32 @@ class DarkroomApp:
                 self.tree.see(target)
 
     def close(self) -> None:
+        self._closing = True
+        for attr in ("_drain_after", "_cache_after", "_sashes_after", "_notice_after",
+                     "_save_after", "_preview_after", "_resize_after"):
+            after_id = getattr(self, attr, None)
+            if after_id:
+                try:
+                    self.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
         try:
             self._save_settings()
         except Exception:
             pass
+        try:
+            self._close_library()
+        except Exception:
+            pass
+        try:
+            self.batch_runner.begin_close()
+        except Exception:
+            pass
         self.manager.shutdown(timeout=5.0)
+        try:
+            self.batch_runner.close()
+        except Exception:
+            pass
         self.root.destroy()
 
