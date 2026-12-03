@@ -1,5 +1,12 @@
 # HARDWARE_MAP — Canon EOS 30D (DIGIC II)
 
+## Physical observations update (2026-12-03)
+
+See [Q1-Q6b physical verification](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) and the [hardware branch map](https://github.com/NVCLOC/silver-lantern/blob/1758512/HARDWARE_MAP.md). Canon EOS 30D 1.0.6 native CF startup and normal-context menu are now recorded on the development body. Q6b observed 2,160,404 B free application heap, native display geometry and palette behavior, and physical dial/SET editing in Canon MENU context. These observations do not grant application memory during capture or establish CF interlocks. The map below describes the older master baseline; use the pinned newer branch for current reverse-engineering details. No hardware addresses are changed by this documentation update.
+
+---
+
+
 All firmware facts below are tagged `[RE]` (derived from the decrypted 30D 1.0.6 update,
 `30d00106.fir`, which the user legally owns) or `[DOC]` (vendor documentation). Addresses
 are facts; no Canon code is reproduced in this repository. Reproduce any address with
