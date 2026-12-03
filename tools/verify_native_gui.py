@@ -299,19 +299,19 @@ STRUCTURAL = [("S1", "GCTX check: magic/lock", s1_gctx),
 # --------------------------------------------------------------------------- emulation
 
 class Machine:
-    def __init__(self, img, guard_after_fb=False):
+    def __init__(self, img, guard_after_fb=False, uc=None):
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
         from unicorn.arm_const import UC_CPU_ARM_946
-        self.u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-        self.u.ctl_set_cpu_model(UC_CPU_ARM_946)
-        self.u.mem_map(LOW_RAM_BASE, LOW_RAM_SIZE)   # includes the stack at the top
-        size = (max(len(img), 0x400000) + 0xFFF) & ~0xFFF
-        self.u.mem_map(ROM, size)
-        self.u.mem_write(ROM, img)
-        # A guard page follows the framebuffer mapping: one page in the fault test,
-        # 64 KB (well past the 38 400 B LCD) for the ordinary checks.
         self.fb_size = 0x1000 if guard_after_fb else 0x10000
-        self.u.mem_map(FB, self.fb_size)
+        self.u = uc
+        if self.u is None:
+            self.u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            self.u.ctl_set_cpu_model(UC_CPU_ARM_946)
+            self.u.mem_map(LOW_RAM_BASE, LOW_RAM_SIZE)
+            size = (max(len(img), 0x400000) + 0xFFF) & ~0xFFF
+            self.u.mem_map(ROM, size)
+            self.u.mem_write(ROM, img)
+            self.u.mem_map(FB, self.fb_size)
         self.stubs = {}
         self.seen = []
         self.executed = set()

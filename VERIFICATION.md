@@ -1,4 +1,4 @@
-﻿# VERIFICATION
+# VERIFICATION
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
@@ -64,6 +64,90 @@ hardware, firmware, flash or persistent change; tags `[SRC]` `[HOST]` only. Deta
 
 > `[EMU]` only covers up to the hand-off to Canon's `usrInit`. Whether a warm restart brings the
 > camera up normally is confirmed only by test A on hardware.
+## Normal-startup lifecycle on Canon's real code `[SRC]` `[EMU]`
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| The normal-startup payload's cold-start replay executes and applies the 8 KB reserve | Unicorn runs the built ARM image from the FIR-observed layout `0x00800030`; real relocation to `0x0017E000`; Canon's real `.data` copy; cloned `usrInit` reaches `kernelInit` with `memPoolEnd = 0x0017E000`, root `sl_root`, pool `[0x2CE70,0x17E000)` | `payload/startup/`, `tools/startup_lifecycle_emu.py` |
+| Canon's own `usrRoot` creates its first task unchanged | Real path `0xFF810A10 -> 0xFF810B40 -> 0xFF8104B0 -> 0xFF8112E4`; Canon's instructions call `CreateTask("Startup", 25, 0x2000, 0xFF810F9C)`; the only stubs are the named driver/library init calls | same |
+| SL is created below the shooting/GUI/watchdog set | Payload's real `CreateTask("SilverLantern", 30, 0x1000, sl_task)` at priority 30; Canon's real `CreateTask` (`0xFFB171C0 -> 0xFFB21A10`) accepts it and rejects priority 0/33 and entry 0 | same |
+| Stock shooting task creation is preserved | Canon's real `Startup` body (`0xFF810F9C`) reaches its wrappers and its own instructions call `CreateTask("ShootMain", 21, ...)` and `CreateTask("MainCtrl", 21, 0x4000, ...)`; the trace is identical before and after the payload ran | same |
+| The first policy step is `WAIT_CANON` with no platform call | Real `sl_cx_init`/`sl_cx_iterate` from `runtime/sl_coexist.c`; state 0, `sl_start_pf_calls == 0`, delay 100 ms; a liveness probe moves the counter by one | same |
+| The payload writes no ROM or flash | Unicorn write hook over `0xF0000000+` and the ROM image: 0 writes | same |
+| Negative controls reject the failure modes | 7/7: SL priority 20, Startup priority 24, corrupted root literal (gate refuses), removed 8 KB reserve, wrong SL name, NOP'd Canon first-task call, branch-to-self payload entry | same |
+
+Results 2026-12-01: `RESULT: PASS (14 positive checks, 7/7 controls rejected)`. Payload
+footprint 4,636 B of the 8,192 B reserve; `sl_startup.bin` sha256
+`8f675f08...a22e7b`; input `item1_MAIN_FIRMWARE.bin` sha256 `0eb3bf7f...88488e3`;
+arm-none-eabi-gcc 13.2.1, Unicorn 2.1.4, Capstone 5.0.7. Existing suites rerun: `runtime`
+`make test` 224 + 188, `make controls` 23/23, `make arm` gates, `make coexist` host and ARM,
+`tools/coexist_check.py` 8/8 + 12/12, `tools/cf_startup_check.py`, `tools/recovery_check.py`,
+`tools/lifecycle_check.py`, `payload/runtime/build.sh`.
+
+> `[EMU]` only. The driver init, the VxWorks scheduler, the `CreateTask` tail and the imaging
+> runtime behind `sl_rt_*` are stubbed and named. Nothing here loads the payload at normal
+> power-on: the bootloader is not in any image the project holds, the bootflag write is behind
+> M4, and the normal-context adapter and runtime size/RAM remain open (R-23, R-24, R-26).
+**Self-review 2026-12-01 (AGENTS.md checklist, M1-prep):**
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | Pass, scoped: the executed hook/startup addresses are Canon 1.0.6; the loader is explicitly unknown, not assumed |
+| 2 | Addresses traced | Pass: every executed address is a Canon address or a payload symbol; input and payload hashes recorded |
+| 3 | Related-model carry-over labelled | Pass: the cache-fake mechanism is labelled sibling and is not the loader; the `0x800000`+`0x30` base is labelled the FIR layout, not the `AUTOEXEC.BIN` base |
+| 4 | Performance estimates measured or labelled | Pass, labelled: no timing claimed; scheduler and task costs are not modelled |
+| 5 | Reversibility / brick safety | Pass: offline only; no flash, NVRAM, bootflag, card or camera write; the payload writes no ROM/flash |
+| 6 | Real behaviour, not only mocks | Pass, scoped: real payload, `CreateTask`, `usrRoot`, `Startup` body and shooting wrappers; named stubs keep the result at `[EMU]` |
+| 7 | Evidence tags | Pass: `[SRC]` `[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
+Findings that remain open are `RISK_REGISTER.md` R-36 (and R-21/R-23/R-24/R-26).
+
+## Autoload artifact for route B `[SRC]` `[HOST]` `[EMU]` (2026-12-01)
+
+Method and scope: `payload/autoload/`, `tools/autoload_card.py`, `tools/autoload_check.py`,
+`docs/AUTOLOAD_PATH.md`. Offline only: no camera, CF card, flash, NVRAM or MPU was touched,
+and `tools/autoload_check.py` records zero writes to ROM/flash. The gate stays withheld; no
+release claim follows.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| The autoload image is linked in the 8 KB reserve and carries harmless entry points at 0x00/0x30/0x40 | Build guard: `_start = 0x0017E000`, first word `0xEA00000E` (`b sl_entry`), footprint 5,704 B of 8,192 B | `payload/autoload/build.sh` |
+| The image is load-base independent | The real image + Canon's real 1.0.6 startup path execute at `0x00800000`, `0x00100000`, `0x0017C000`, `0x0017DE00`, `0x0017E000`, `0x00180000`; 14/14 checks at each base, including the Canon first task, SL priority 30, unchanged `ShootMain`/`MainCtrl` trace, and the 8 KB reserve | `tools/autoload_check.py` |
+| The relocation handles an overlapping load | The `0x0017C000` and `0x0017DE00` bases exercise the backward copy (the latter overlaps the destination); `0x00180000` exercises the forward copy; all reach the same task trace | same |
+| Failure modes are rejected at every base | 6 payload mutations (branch-to-self entry, no reserve, SL priority 20, wrong task name, corrupted `usrInit` literal, NOP'd Canon first task) x 6 bases, all rejected | same |
+| The host-built card is a valid MBR/FAT16 bootable image with the sibling markers | 32 checks: MBR signature/type/start/size, VBR signature/BPB, `EOS_DEVELOP` at 0x2B, `BOOTDISK` at 0x40, `AUTOEXEC.BIN` dirent, FAT chain, payload byte-for-byte, entry words | `tools/autoload_card.py` |
+| Card mutations are rejected | 14/14: both markers, FAT32 partition type, MBR signature, bytes/sector, fs type, dirent name, first cluster, dirent size, FAT cycle, payload byte, entry word, and two bad payload entry points | same |
+| The bootflag routines are registered by name, not called by the image | `"EnableBootDisk"` at `0xFF937358`, `"DisableBootDisk"` at `0xFF937368`; one pointer hit each (`0xFF93739C`, `0xFF9373A4`) passed to the registration call `0xFFB1195C`; no menu string names them. The consumer of the flag is still the bootloader. | `[RE]`, `docs/AUTOLOAD_PATH.md` §5 |
+| The loading gate remains closed and is not hardcoded false | `WITHHELD`; seven missing prerequisites; 7/7 gate controls, including a synthetic all-`[EXEC]` route that passes, a sibling-evidence route that fails, a missing citation that fails, an updater relabelled as normal boot that fails, an empty prerequisite list that fails, and a non-power-on route that fails | `tools/autoload_check.py`, `release/autoload/v0.1.0-alpha/GATE.json` |
+
+Result 2026-12-01 (WSL, `arm-none-eabi-gcc` 13.2.1, Python 3.12.3, Unicorn 2.1.4, Capstone
+5.0.7; input `item1_MAIN_FIRMWARE.bin` sha256 `0eb3bf7f...88488e3`): `RESULT: PASS
+(artifact deployable: False)`; 6 bases x 14 checks, 6/6 payload controls per base, 2/2 ROM
+controls per base, card 32/32 with 14/14 mutations, gate 7/7 controls. The built payload is
+3,932 B (`sl_autoload.bin`); the card image is 64 MiB. The generated record is
+`release/autoload/v0.1.0-alpha/GATE.json`.
+
+Existing checkers rerun on the same inputs: `tools/cf_startup_check.py` `positive: PASS` +
+4/4 controls; `tools/loader_check.py` `RESULT: PASS` (13 facts) + 12/12 controls;
+`tools/lifecycle_check.py` `positive: PASS` + 5/5 controls.
+
+> `[EMU]`/`[HOST]` only. The 30D bootloader remains absent, so nothing here shows that the
+> camera loads the image. The bootflag write is behind M4/R-01/R-18, recovery is R-22, and the
+> normal-context adapter and RAM grant are R-23/R-24/R-26/R-28/R-30. The marker offsets and the
+> `0x00800000` base are `[SIBLING]`, not 30D `[RE]`.
+
+**Self-review: autoload artifact (AGENTS.md checklist).**
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | Pass, scoped: Canon's task/startup path is 30D `[RE]`/`[EMU]`; the bootloader, load base and markers are labelled `[SIBLING]`/`UNKNOWN` |
+| 2 | Firmware identities/addresses traced | Pass: the executed Canon addresses are re-derived; the image hash and input hash are recorded; the bootloader is explicitly missing |
+| 3 | Related-model carry-over labelled | Pass: the `0x00800000` base and FAT16 marker offsets are marked sibling; the `0x00800030` FIR layout is not reused |
+| 4 | Performance estimates measured or labelled | Pass: footprint measured; no timing claimed; the normal-operation RAM grant is labelled unmeasured |
+| 5 | Reversibility / brick safety | Pass: no flash/card/camera/MPU write; the artifact is inert without the M4 step; the gate is not weakened |
+| 6 | Real behaviour, not only mocks | Pass, scoped: real payload, Canon `usrRoot`, `CreateTask`, `Startup`, shooting wrappers; scheduler/imaging runtime stubbed and named, so `[EMU]` |
+| 7 | Evidence tags | Pass: `[SRC]` `[HOST]` `[EMU]` + existing `[RE]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
 ## Camera execution `[EXEC]`
 
 | Claim | How verified | Artifact |
@@ -886,7 +970,9 @@ Open items:
 
 - Halation, bloom and NR in jobs need arena-backed multi-row buffers.
 - Camera fit: a RAW job needs about 232 KB against the unmeasured 64 KB target, and the
-  library is ~103 KB of text (R-24).
+  library is ~103 KB of text (R-24). *(Superseded 2026-12-01 by the measured banded-encoder
+  figures: 195,456 B job and 205,120 B peak at the 3596-sample width, plus 5,136 B bss;
+  `docs/MEMORY_ARCHITECTURE.md`, R-24/R-28.)*
 - Camera storage (R-23).
 
 ## JPEG band and spatial-effect memory profile (2026-12-01, master): host
@@ -990,6 +1076,212 @@ Open items:
 - Camera-fit remains unmeasured (R-24). This change lowers the JPEG band but does not
   establish an on-camera memory budget.
 
+## Planar JPEG, streaming NR and film effects in the runtime (2026-12-01, 9fed738): host + emulation
+
+Merged from `integration/jpeg-runtime-consolidate` (9fed738). That branch updated the claims of
+"One portable runtime" in place; the earlier entries above are kept as recorded and its
+superseding claims, results and hashes are recorded here instead. Figures below are the
+branch's own run; the consolidated rerun is in "Embedded alpha architecture" at the end.
+
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| A genuine EOS 30D CR2 is developed through the contract table only. The job's JPEG is byte-identical to the engine's reference pipeline (streamed RAW -> the engine's full-image NR filters in the runtime's gated order -> `sl_film_stream` -> JPEG) with the same profile and settings, for the default settings and for Velvia 50 + contrast +2 + Filmic chosen in the GUI and persisted. Control: the bare profile without settings differs. | `[HOST]` | `make test` with `SL_TEST_CR2`: 473 checks pass for each of `IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963` (all `Canon EOS 30D`, 1798x2360 x2 components, 12 bits) |
+| RAW jobs stay cooperative and bounded. The first step develops exactly 16 rows and handles a dial event arriving during the job. The 30D frame takes 148 steps. | `[HOST]` | test_runtime `test_cr2` |
+| RAW memory comes from two platform arenas. For a 3596-wide 30D job with default settings the base arena is 284528 B (planar JPEG band ~100.6 KB + 147584 B streaming NR workspace + RAW ring + rows) and the film-stream arena is 11304 B: 295832 B job / 305496 B platform peak on host. With halation+bloom the stream arena is 173144 B: 457672 B job / 467336 B peak on host, and the ARM demo measured 457472 B / 465256 B. Under the 64 KB target the job is refused with `SL_ERR_NOMEM` and the UI keeps running. Tests and the demo grant a SIMULATED 512 KB. | `[HOST]` `[EMU]` | test_runtime `test_cr2` (memory gates 304000/466000), demo report |
+| Streaming NR (hot pixel -> chroma -> luma) uses 147584 B of the base arena at 3596 wide. It is `O(width)` (a few rows), independent of height, and its rows are byte-identical to the engine's full-image filters for every gating combination (63 cases, 3 sizes x 3 strengths). | `[HOST]` | `test_denoise_equivalence`, `test_cr2` |
+| A PPM job with halation and bloom enabled is byte-identical to the host engine's full-image render (`sl_film_render_image`) with the same effective profile, including the default Low Light trio. A genuine 30D CR2 with both enabled is byte-identical to the engine reference pipeline. Controls: enabling the effects changes the JPEG; disabling them changes it back. | `[HOST]` `[EMU]` | `test_spatial_output`, `test_cr2`; `make arm-run` compares the ARM RAW spatial JPEG byte-for-byte with the host's |
+| Without `SL_CAP_FILE_READ_AT`, RAW jobs return `SL_ERR_UNSUPPORTED` with no output, and PPM jobs still work. A CR2 cut mid-raw fails with `SL_ERR_CORRUPT`, no output, and everything released. | `[HOST]` | test_runtime `test_cr2` |
+| Each of the 14 settings matches its GUI option labels. Each survives GUI -> config -> storage -> restart -> GUI. Loading does not mark the config dirty. Control: GUI edits without a sync event save nothing. | `[HOST]` | `test_settings_table`, `test_settings_persist` |
+| These settings each change the developed JPEG: contrast, saturation, WB preset, tone curve, push/pull, EV compensation, highlight tone, grain, halation and bloom; the Low Light trio (NR strength, chroma NR, hot pixel) changes it too. Control: identical settings give identical bytes. | `[HOST]` | `test_settings_output`, `test_nr_output` |
+| 30D MPU key messages (Quick Control Dial 0xAA, SET 0xA6) drive the GUI through the hardware-tested decoder, and the LCD equals a render of the model after each event. Control: an unrelayed code does nothing. | `[HOST]` | `test_keys` |
+| Negative controls: 22 of 22 runtime mutants are rejected (plus 12/12 adapter mutants). Eighteen are in the portable runtime: events/step, rows/step, job arena release, stream arena release, partial output, overwrite, live config slot, storage without caps, settings not shown, settings not saved, develop settings ignored, grain, halation/bloom, streaming NR, hot-pixel toggle, chroma NR, streaming hot-pixel threshold, streaming luma edge. Four are on the RAW path: read_at cap unchecked, input window not refilled, demosaic row below, maker-note WB. | `[HOST]` | `make controls` (18/18 without `SL_TEST_CR2`) |
+| armv5te soft-float build. No frame exceeds 1 KB of stack (worst: 920 B, GUI detail screen). `sl_runtime.o` and `sl_cr2src.o` reference no libc file I/O or allocator. Under qemu-arm the demo's three JPEGs, including the RAW one, are byte-identical to the host demo's. | `[EMU]` | `make arm`, `make arm-run`. Controls: `STACK_LIMIT=512` fails; a mutant with `fopen`/`fclose` is flagged by the libc filter |
+
+**Host verification.** Run in the isolated worktree `integration/jpeg-runtime-consolidate`,
+based on `master` `604b605`, consolidating the planar JPEG band (a66be46), streaming
+halation/bloom (8ae9f5e) and streaming NR (c2c869c) with the master runtime adapter and
+coexistence work. The main checkout's uncommitted work was excluded. Results:
+
+- engine: `tests/run` 158, `test_jpeg_stream` 654, `test_film_stream` 392, `test_film_jpeg`
+  154 and `test_jpeg_golden` 16 passed, 0 failed;
+- GUI: 636 passed;
+- runtime: 442 passed (473 with each of the 4 CR2s); `test_30d` 188 passed;
+- controls: 22/22 runtime mutants (18/18 without `SL_TEST_CR2`) and 12/12 adapter mutants;
+- coexist: 26/26 host and 26/26 armv5te under qemu-arm;
+- `make arm`: stack gate OK (worst 920 B, GUI detail screen), libc gate OK.
+
+Fixtures: `IMG_{8676,9013,9955,9963}.CR2`, kept outside Git under `artifacts/`.
+
+**Build/toolchain (reproducible):** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+under WSL (Ubuntu 24.04). `make arm`:
+
+- `libslruntime.a` `1a715d321d074daf6867f1b97042b9d18fa5bb989eb42ba9411c83a9c82d4445`
+  (text 110649 B);
+- `runtime_demo.elf` `eb2882ddf1eaba5e3fd305c7da3f00d87df6a520402286bc5b282cbc2fed8995`
+  (text 164468 B);
+- `build/arm/test_coexist.elf` `0600b850b1bdebaf2078b6c6bf112ef3af14f7dacac8cd8acc8524fae689e013`.
+
+### Self-review: imaging consolidation (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim is made. The CR2 facts (30D model tag, 1798x2360x2, 12 bits) come from the files themselves. The key decoder's dial/SET mapping is the existing hardware-tested one. The simulator's other control mapping stays labelled as a proposal. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses are used in the runtime. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Byte figures are measured on host and ARM. Step counts are counted. No timing claim is made. The 64 KB budget is the unmeasured target (R-24). |
+| 5 | Reversibility/brick safety | **Pass.** No firmware change, bootflag/NVRAM write or deployment. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Tests use real engine code, four genuine 30D CR2s, real files and real ARM binaries under qemu. The platform is a labelled simulation, so nothing goes above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags match evidence | **Pass.** Only `[SRC]`/`[HOST]`/`[EMU]` claims are made. |
+
+### Streaming halation and bloom in the runtime (2026-12-01)
+
+**Scope.** Three streaming stages now share one job path: bounded NR/hot-pixel
+(`sl_denoise_stream`), then the engine's `sl_film_stream` (per-pixel film -> halation -> bloom ->
+grain), then the planar JPEG band. No effect was reimplemented and no photography feature was
+added.
+
+- **Engine.** `sl_film_stream_footprint()` reports the exact bytes; `sl_film_stream_init()`
+  carves the stream, row scratch and both radius rings from caller memory. `sl_film_stream_new()`
+  is a heap wrapper over the same initializer, so host and runtime run one implementation. A
+  reused arena is zeroed, so output does not depend on a previous job.
+- **Runtime.** A job uses two platform arenas: the base arena (planar JPEG band, profile, film,
+  input row, CR2 decoder, NR workspace) and a stream arena of exactly
+  `sl_film_stream_footprint()`. Raw rows enter the optional NR stage; its emitted rows enter the
+  film stream; the film stream emits JPEG rows after its radius delay. Finish runs in pipeline
+  order (NR tail, film tail, `sl_jpeg_end`). `sl_rt_step` still processes at most 16 input rows
+  per step.
+- **Configuration.** The GUI -> config -> `sl_config_build_effective_profile()` path is
+  unchanged. All configured effects are rendered; the former "saved but not rendered" log line
+  is gone because no setting is in that state.
+
+**Memory requirements (measured).**
+
+| Workload | Base arena | Stream arena | Job total | Platform peak |
+|---|---:|---:|---:|---:|
+| 30D CR2 3596x2360, default settings, host | 284528 B | 11304 B | 295832 B | 305496 B |
+| 30D CR2 3596x2360, default settings, ARM (derived) | 284448 B | 11224 B | 295672 B | 303376 B |
+| 30D CR2 3596x2360, halation+bloom (default 3 px radius), host | 284528 B | 173144 B | 457672 B | 467336 B |
+| 30D CR2 3596x2360, halation+bloom (default 3 px radius), ARM | 284408 B | 173064 B | 457472 B | 465256 B |
+
+The base arena is additive: 136944 B for the planar JPEG band/RAW path (a66be46) +
+147584 B streaming NR workspace (c2c869c) = 284528 B. The stream arena is
+`align(struct) + align(3*width) + sum(stage)`; a stage is
+`align((r+1)*3*width) + align((2r+1)*width) + align(width)`. It is independent of height, so a
+full 30D frame costs the same as a strip of the same width. A 512 KB simulated budget holds the
+spatial job; the documented 64 KB target still refuses it (R-24). The ARM default row is derived
+from the measured ARM effect row (465256 - (467336 - 305496)) and is labelled as derived.
+
+**Parity.** The runtime's PPM job with halation+bloom is byte-identical to
+`sl_film_render_image` (the engine's full-image render) for the same effective profile. The
+runtime's 30D CR2 job with both effects is byte-identical to the engine's
+`sl_raw_develop_stream -> sl_film_stream -> JPEG` pipeline. Under `qemu-arm`, `RAW_S2.JPG`
+(with halation+bloom) is byte-identical to the host demo's file. The engine test additionally
+checks heap-vs-arena equality and rejects a short or unaligned arena.
+
+**Self-review: streaming halation/bloom (2026-12-01)**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware claim. The 3596x2360 dimensions come from the genuine CR2 fixtures. |
+| 2 | Addresses/registers traced | **Pass.** No firmware addresses touched. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass, scoped.** Arena sizes are measured on host and ARM; no throughput claim. |
+| 5 | Reversibility/brick safety | **Pass.** Host/emulator only; no firmware, bootflag or persistent change. |
+| 6 | Tests exercise real behaviour; mocks labelled | **Pass, scoped.** Real engine code, four genuine 30D CR2s, real files, ARM binary under qemu; platform is a labelled simulation, so `[HOST]`/`[EMU]` only. |
+| 7 | Evidence tags match evidence | **Pass.** `[SRC]` `[HOST]` `[EMU]` only. |
+
+Open items:
+
+- Camera fit: a RAW job needs about 296 KB (458 KB with halation+bloom) against the unmeasured
+  64 KB target, and the library is ~111 KB of ARM text (R-24).
+- Camera storage (R-23).
+
+### RAW-to-JPEG memory reduction (2026-12-01, `perf/raw-jpeg-memory-232k`)
+
+**Scope.** One job arena, full-resolution 3596x2360 output from genuine EOS 30D CR2s. The
+target was the unmeasured 64 KB platform budget (R-24). The JPEG change is memory-only; the
+JPEG stream is byte-identical. This section measures the component in isolation; the
+consolidated job with NR and the film stream is in the table above (296 KB default,
+458 KB with halation+bloom).
+
+**What changed.**
+
+- `engine/src/jpeg.c`: the 16-row interleaved RGB band (`16 * width * 3`) became a planar
+  4:2:0 band: `Y[16*mcu_w]` + `Cb[8*cw]` + `Cr[8*cw]` as `uint8_t` with a +127 bias, plus a
+  `mcu_w*3` even-row RGB scratch, where `mcu_w = (width+15)&~15` and `cw = mcu_w/2`.
+  Total `27*mcu_w` bytes. The 8 KB output buffer became 1 KB. The chroma arithmetic, DCT,
+  quantization and Huffman path are unchanged; the bias is removed in `process_band` before
+  the DCT, so the encoded bytes are unchanged.
+- `runtime/sl_cr2src.h`: the compressed-input window is 1 KB (was 4 KB). `REFILL_AT` is 16 B
+  and one sample needs at most 8 stuffed bytes plus lookahead, so the smaller window is safe;
+  the four fixtures decode identically.
+- `runtime/sl_runtime.h`: the profile text cap is 512 B (was 2 KB); every shipped profile is
+  under 400 B.
+- `runtime/test_runtime.c`: regression gates lock the result in: `sl_jpeg_footprint(3596)` <=
+  110000 B, and after the streaming consolidation the whole 30D job <= 304000 B
+  (<= 466000 B with halation+bloom). The footprint gate fails against the old 48*width band.
+
+**Measured on genuine EOS 30D fixtures** (`[HOST]`, gcc 13.3.0 `-O2`, 64-bit):
+
+| Fixture | Job arena before | Job arena after | Platform peak before | Platform peak after |
+|---|---:|---:|---:|---:|
+| IMG_8676.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9013.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9955.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+| IMG_9963.CR2 | 224112 B | 136944 B | 233776 B | 146608 B |
+
+ARM armv5te soft-float under qemu-arm: job arena 224032 B -> 136864 B, platform peak
+231816 B -> 144648 B. The ARM demo's three JPEGs are byte-identical to the host demo's.
+
+Breakdown of the 87,168 B reduction: band 75,408 B (172608 -> 97200), encoder header
+7,152 B (10576 -> 3424), CR2 window 3,072 B, profile text 1,536 B.
+
+**Output parity.** Before the change, the demo's `RAW_S2.JPG` for each fixture was hashed;
+after the change, the same profiles/settings produced the same bytes:
+
+| Fixture | `RAW_S2.JPG` SHA-256 (before = after) |
+|---|---|
+| IMG_8676.CR2 | `6e3b3233ec35ded6166c9013227662f7ad48251a4192762912f0918eed29ad01` |
+| IMG_9013.CR2 | `103d2d4b17ef48dbc272ecf9aa126d5437e68df21f1bcc89dbc3e364136fc42e` |
+| IMG_9955.CR2 | `5a86503fd881dafa869656db07c8da51ceaab0de6d2cc5c4c0354e10545d1e3c` |
+| IMG_9963.CR2 | `a9b6f052119a2f59888ab3c98334ee85113056d4d889c112e7ef9f6a5657a595` |
+
+A standalone old-vs-new encoder harness also produced identical JPEG files for widths
+1, 16, 17, 37, 64, 100 and 3596 with heights 1, 8, 16, 17, 21, 24, 48 and 2360, including
+the non-multiple-of-16 right edge and partial final bands. In the consolidated runtime
+`test_runtime` compares the job JPEG with the engine reference pipeline for all four
+fixtures and reports 473 checks, 0 failed (442 without a fixture). `engine/tests/test_jpeg_stream`
+is 654 passed and `test_jpeg_golden` 16/16 (odd width/height and padded MCU cases).
+
+**Why 64 KB is not reached.** Baseline JPEG with 4:2:0 needs the full 16x16 MCU in raster
+order. The byte-identical planar band alone is `24*mcu_w` = 86,400 B for Y+Cb+Cr at
+mcu_w=3600, before the even-row scratch, the 3-row 12-bit RAW ring (21,576 B), the encoder
+state (~3.4 KB), one developed RGB row (10,792 B) and the profile state. The practical
+in-memory floor for this stream is therefore about 125 KB. Reaching 64 KB requires a
+different JPEG stream (4:2:2 or multiple scans, which changes the bytes) or a
+storage-backed band; neither is part of this change. This is recorded as the R-24 floor.
+
+**Build/reproducibility.** gcc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009 and qemu-arm
+8.2.2 under WSL (Ubuntu 24.04). Two clean `make arm` runs produced:
+
+- `libslruntime.a` `1a715d321d074daf6867f1b97042b9d18fa5bb989eb42ba9411c83a9c82d4445`
+  (text 110649 B, data 4 B, bss 5136 B);
+- `runtime_demo.elf` `eb2882ddf1eaba5e3fd305c7da3f00d87df6a520402286bc5b282cbc2fed8995`
+  (text 164468 B, data 2016 B, bss 237964 B).
+
+**Self-review (this change).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim; the fixture dimensions and bit depth come from the files. |
+| 2 | Function identities/addresses traced | **Pass.** No firmware address or register is used. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass.** Byte figures are measured on host and qemu-arm; no timing claim. The 64 KB target remains unmeasured on the camera. |
+| 5 | Reversibility/brick safety | **Pass.** No firmware, bootflag or persistent change. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Four genuine 30D CR2s, the engine pipeline, the real ARM binary under qemu-arm, and an old-vs-new encoder harness. The platform is still labelled SIMULATED. |
+| 7 | Evidence tags match evidence | **Pass.** `[HOST]`/`[EMU]` only. |
+
 ## Normal-boot architecture feasibility (2026-12-01, master): offline
 
 Method and evidence: `docs/NORMAL_BOOT_FEASIBILITY.md`. No camera access, no deployment, no
@@ -1085,42 +1377,52 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 Open: R-24 (no measured camera RAM/code/stack context), R-26 (nibble-to-colour mapping and
 GUI context lifetime unproven), R-23 (no storage), R-17 (MENU code unknown).
 
-## Coexistence with Canon's 30D tasks (2026-12-01): architecture and lifecycle emulation
+## Coexistence with Canon's 30D tasks (2026-12-01, audited): architecture and lifecycle emulation
 
-Method and scope: untime/sl_coexist.[ch] implements the guest policy of
-docs/COEXISTENCE_ARCHITECTURE.md over the portable runtime;
-untime/test_coexist.c runs that policy next to a model of Canon's task set in a 1 ms
-priority-preemptive scheduler; 	ools/coexist_check.py re-derives every constant from Canon's
-1.0.6 MAIN_FIRMWARE. No camera access, no firmware change, no deployment, no write of any
-kind. Everything below is [RE], [SRC], [HOST] and, for the ARM run, [EMU].
+Method and scope: `runtime/sl_coexist.[ch]` implements the guest policy of
+`docs/COEXISTENCE_ARCHITECTURE.md` over the portable runtime; `runtime/test_coexist.c` runs
+that policy next to a model of Canon's task set in a 1 ms priority-preemptive scheduler;
+`tools/coexist_check.py` re-derives every constant from Canon's 1.0.6 `MAIN_FIRMWARE`. No
+camera access, no firmware change, no deployment, no write of any kind. Everything below is
+`[RE]`, `[SRC]`, `[HOST]` and, for the ARM run, `[EMU]`.
+
+The audit added three facts the earlier policy assumed without evidence: the power-switch path
+(K8/K9), capture as an event flag rather than an MPU key (K10), and the absence of a
+file-level interlock with `SRec_Cf` (R-29). It removed the unsupported shutter-key capture
+path, made power cleanup synchronous inside Canon's `0x5C` handler, split display presents per
+row with a revocation epoch, and withheld storage in concurrent mode.
 
 | Claim | How verified | Tag |
 |---|---|---|
-| Start-up order, task priorities, queue depth, watchdog period, key path and GUI queue used by the policy are facts of the 1.0.6 image, and the header matches them | 	ools/coexist_check.py: 8/8 facts (K1–K7, P) and 12/12 one-word controls rejected, RESULT: PASS | [RE] |
-| SL touches no platform service before Canon's start-up finished, and no display, file or runtime step while Canon exposes, develops or records | 	est_coexist V1/V2: early_calls == 0, shoot_io == 0, shoot_steps == 0 | [SRC] [HOST] |
-| Canon never draws while SL owns the LCD and SL never draws after Canon took it back; the display gate is checked per call and refuses otherwise | V3: ad_draws == 0, canon_drew_over_sl == 0, present_calls > 0; policy unit check that a refused present touches nothing | [SRC] [HOST] |
-| Every shutter key reaches Canon and MainMessQueue never overflows | V4: 8 keys passed to Canon, sserts == 0; a full 16-key SL ring drops 4 keys without touching Canon's queue | [SRC] [HOST] |
-| Photography is not delayed: 4 shots complete at the baseline times with SL resident | V5 same_shots(guest, base); the priority-20 control changes Canon's timing, so the comparison can fail | [SRC] [HOST] |
-| The watchdog and PowerMgr are not delayed beyond one SL step | V6: watchdog gap 1216 ms both runs; PowerMgr 1336 ms with SL against 1347 ms baseline | [SRC] [HOST] |
-| Power-off ends SL in bounded time with no arena, no open file and no card write while Canon records | V7: stopped 223 ms after the switch (deadline 300), renas_live == 0, open_files == 0; the 4th shot completes, then SL exits from YIELD | [SRC] [HOST] |
-| The lifecycle visits the expected states and settings survive a session | V8: 10-state trace equal to the expected list; SLCFG.A written, SLCFG.B (the live slot) untouched | [SRC] [HOST] |
-| The same lifecycle test passes built for the target | make coexist-arm-run: armv5te soft-float, 26/26 checks, identical trace, under qemu-arm | [EMU] |
+| Start-up order, task priorities, queue depth, watchdog period, key path, GUI queue, power dispatch, capture event flag and capture-trigger poll used by the policy are facts of the 1.0.6 image, and the header matches them | `tools/coexist_check.py`: 11/11 facts (K1–K10, P) and 19/19 one-word controls rejected, `RESULT: PASS` | `[RE]` |
+| SL touches no platform service before its task exists / Canon's start-up finished, and no display, file or runtime step while Canon exposes, develops or records | `test_coexist` V1/V2: `early_calls == 0`, `shoot_io == 0`, `shoot_steps == 0`; SL's task is created only at `CANON_READY` | `[SRC]` `[HOST]` |
+| Canon never draws while SL owns the LCD and SL never draws after Canon took it back; a multi-row present is split and re-checked per row/epoch | V3: `bad_draws == 0`, `canon_drew_over_sl == 0`, `present_calls > 0`; a unit check revokes the display after row 2 of 3 and gets `SL_ERR_BUSY` with exactly two base calls | `[SRC]` `[HOST]` |
+| Every shutter press reaches Canon and `MainMessQueue` never overflows; capture starts from Canon's task, not a key | V4: 8 keys passed to Canon, 4 presses requested, 3 shots recorded + 1 in Canon's chain at the cut, `asserts == 0`; a half press alone leaves `shooting == 0` and state `BACKGROUND` | `[SRC]` `[HOST]` |
+| Photography is not delayed: shot times equal the baseline | V5 `same_shots(guest, base)`; the priority-20 control changes Canon's timing, so the comparison can fail | `[SRC]` `[HOST]` |
+| The watchdog and PowerMgr are not delayed beyond one SL step | V6: watchdog gap 1195 ms both runs; PowerMgr 1195 ms with SL against 1198 ms baseline | `[SRC]` `[HOST]` |
+| Power-off is handled synchronously inside Canon's `0x5C` handler, before the cut, with no arena, no open file and no card write while Canon records | V7: `sl_cx_power_off` at +0 ms, cut at +250 ms (modelled handler), `arenas_live == 0`, `open_files == 0`; the deferred-cleanup control leaves `stopped_at` unset and is rejected | `[SRC]` `[HOST]` |
+| The lifecycle visits the expected states in order | V8: 12-state trace equal to the expected list | `[SRC]` `[HOST]` |
+| Concurrent storage is withheld: no config or job file is created, and every file entry point refuses without reaching the base platform | V9/V10: job request returns `SL_ERR_UNSUPPORTED`, no `SLCFG.*` exists, `file_calls == 0`; a unit `file_open` returns `SL_ERR_UNSUPPORTED` with `storage_refused == 1` | `[SRC]` `[HOST]` |
+| The same lifecycle test passes built for the target | `make coexist-arm-run`: armv5te soft-float, 37/37 checks, identical trace, under `qemu-arm` | `[EMU]` |
 
-Commands (WSL, untime/):
+Commands (WSL, `runtime/`):
 
-- make coexist: 26 passed, 0 failed.
-- make coexist-arm-run: 26 passed, 0 failed under qemu-arm -cpu arm926.
-- make test: 	est_runtime 224, 	est_30d 188, 0 failed. make controls: 11/11 runtime and
+- `make coexist`: 37 passed, 0 failed.
+- `make coexist-controls`: 5/5 policy mutants rejected (display gate, capture gate, storage
+  gate, power cleanup, shutter key).
+- `make coexist-arm-run`: 37 passed, 0 failed under `qemu-arm -cpu arm926`.
+- `make test`: `test_runtime` 224, `test_30d` 188, 0 failed. `make controls`: 11/11 runtime and
   12/12 adapter mutants rejected.
-- make arm: armv5te build with sl_coexist.o in libslruntime.a; stack gate OK (worst frame
-  920 B, unchanged), libc gate OK; libslruntime.a text 105390.
-- python3 tools/coexist_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_coexist.h: RESULT: PASS
-  (8/8 facts, 12/12 controls rejected).
+- `make arm`: armv5te build with `sl_coexist.o` in `libslruntime.a`; stack gate OK (worst frame
+  920 B, unchanged), libc gate OK; `libslruntime.a` text 105742.
+- `python3 tools/coexist_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_coexist.h`:
+  `RESULT: PASS` (11/11 facts, 19/19 controls rejected).
 - Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009,
-  qemu-arm. Hashes: sl_coexist.c 7920296…9d48, sl_coexist.h d1584e5e…68f0,
-  	est_coexist.c 2cd9f371…07d7, coexist_check.py 3f6389ef…4704;
-  uild/host/test_coexist 8adc3f6…930e, uild/arm/test_coexist.elf 5bc57c3c…1d0c,
-  uild/arm/libslruntime.a 647b5a6d…0270.
+  qemu-arm. Hashes: `sl_coexist.c` `d6e48322…1483`, `sl_coexist.h` `4ac32836…b03f`,
+  `test_coexist.c` `b31c3598…08a7`, `controls_coexist.sh` `94f7e120…b130`,
+  `coexist_check.py` `5f829912…1d76`; `build/host/test_coexist` `4703f3df…56cc`,
+  `build/arm/test_coexist.elf` `83056e26…edee`, `build/arm/libslruntime.a`
+  `cfa673df…5c54`.
 
 ### Self-review: coexistence architecture (2026-12-01)
 
@@ -1128,13 +1430,540 @@ Lead self-review against the AGENTS.md checklist. No subagent used.
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path and start-up order are decoded from the 1.0.6 image on every run; display and key codes come from the 30D traces in §2 of the architecture. |
-| 2 | Identities and addresses traced | **Pass.** K1–K7 are CreateTask call sites, queue literals and emulated code paths, each with a one-word negative control. |
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Priorities, queue depth, watchdog, key path, start-up order, the 0x5C power dispatch (K8/K9), the capture event flag and the shutter poll (K10) are decoded from the 1.0.6 image on every run; display and key codes come from the 30D traces in §2 of the architecture. |
+| 2 | Identities and addresses traced | **Pass.** K1–K10 are CreateTask call sites, queue/table literals, event-flag addresses and emulated code paths, each with a one-word negative control. |
 | 3 | Related-model carry-over labelled | **Pass.** No other body is used; the priority order is the 30D image's, not a family assumption. |
-| 4 | Performance estimates measured or labelled | **Pass, labelled.** Task CPU costs are declared placeholders in 	est_coexist.c; only the emulation's own numbers are measured. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** Task CPU costs and the 250 ms power handler are declared placeholders in `test_coexist.c`; only the emulation's own numbers are measured. |
 | 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; nothing written to camera, card, flash or NVRAM. |
-| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, GUI model and key decoder; Canon's side is a labelled model and the platform the labelled simulator, so no tag above [HOST]/[EMU]. The priority-20 control proves the timing comparison can fail. |
-| 7 | Evidence tags | **Pass.** [RE]/[SRC]/[HOST]/[EMU] only; no [EXEC]/[FEAT]/[PHOTO]. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, GUI model and key decoder; Canon's side is a labelled model and the platform the labelled simulator, so no tag above `[HOST]`/`[EMU]`. Controls: priority 20, deferred power, five policy mutants, 19 firmware-fact mutants. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-27 (the scheduler is a model; costs are placeholders), R-31 (the 0x5C handler's total
+duration and nested calls are unmeasured), R-29 (no file interlock, so concurrent storage is
+withheld), R-32 (the capture notification hook is an integration point), R-14/R-20 (no MPU
+session resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no
+loader, RAM or stack context), R-17 (MENU code unknown).
+
+## Normal-operation memory architecture (2026-12-01, master): offline
+
+Boundaries, allocator interfaces and the resident budget for the EOS 30D in normal
+operation (Canon's shooting application running, not the updater). Evidence tags:
+`[RE]` for the image facts, `[SRC]` `[HOST]` for the Silver Lantern side. No camera access.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| The map from `0x1900` to `0x800000` is contiguous and every range has an owner: image `.data` `[0x1900,0xEEF0)`, `.bss` `[0xEEF0,0x2CE70)`, VxWorks system partition `[0x2CE70,0x180000)`, app-init buffers `[0x180000,0x1C0000)` and `[0x1C0000,0x200000)`, Canon application heap `[0x200000,0x800000)` | `tools/memory_map_check.py` M1-M4, M9: PASS; derived from `kernelInit`/`bzero`/`0xFF8112E4`/`0xFF811158` on every run | `docs/MEMORY_ARCHITECTURE.md` §2, `runtime/sl_30d_memmap.h` |
+| The pool end is boot data: `sysMemTop()` = `0x180000` because the boot `.data` words `0x1994`/`0x1998` are 0, so the 128 MB default and `-0x7E80000` cap apply | M1 includes the image word at the `.data` copy source, not just the code | same |
+| Canon's application heap is its own allocator (`../Memory/Memory.c`), not VxWorks `malloc`: create `0xFFB17E84`->`0xFFB18174`, allocate `0xFFB17F1C`->`0xFFB18524` (returns 0 when full), free `0xFFB17F38`->`0xFFB186AC` (asserts, lines 0x207/0x210), realloc `0xFFB17EF8`, `AllocateMemory` `0xFFB1E6B0` | M5-M7 decode the thunks, the tail branches and the assert file literal; M8 counts 353/278/10/704 call sites | same §3 |
+| The heap is live from init and subdivided (FileCache `0x25800` + `0x15400` sub-heaps via `AllocateMemory`) | M7 decodes `0xFF940250`-`0xFF94028C`; M6 checks `AllocateMemory` allocates through `0xFFB17F1C` | same §3.2 |
+| No range is spare: the 8 KB `[0x17E000,0x180000)` reserve is a retired warm-restart `memPoolEnd` patch, documented elsewhere as 64 KB at `[0x170000,0x180000)`; nothing above `0x800000` is attributed | `payload/runtime/boot.c`, `link.ld`, `entry.S`; M9 refuses any gap or header drift | same §3.3, §4 |
+| Resident requirement: session 9,664 B; job at `w=3504` 163,800 B (PPM) / 190,848 B (CR2), at `w=3596` 167,856 B / 195,456 B; peak 205,120 B; static bss 5,136 B; worst frame 920 B; text 105,390 B | `test_budget_boundary` in `test_runtime.c` (3596-wide PPM admitted at exactly 177,520 B, refused at 177,519; `sl_cr2src_footprint(3596) = 27,600`); `size -t build/arm/libslruntime.a`; `make arm` stack gate | same §5 |
+| The adapter's arena allocator never overlaps live grants and accounts for every byte; with no reserve it grants nothing | `test_30d.c` `test_memory`: range invariant after every operation incl. a 256-step churn, exact fit, slot bound, double/foreign release, no-reserve | same §6.2 |
+| A mock-only allocation test would not have caught the overlap defect: the churn test reproduced grants at `[864,1616)` and `[584,1464)` before the fix | the failing control is the churn invariant; `controls_30d.sh` "released grant stays allocated" now trips 270 checks | `runtime/sl_30d.c` `a_arena_init` |
+
+Commands (WSL, `runtime/`):
+
+- `make test`: `test_runtime` 234 passed (224 before), `test_30d` 456 passed (188 before),
+  0 failed. `SL_TEST_CR2` unset: the genuine-RAW budget path is skipped.
+- `make controls`: 11/11 runtime mutants, 12/12 adapter mutants rejected.
+- `make arm`: stack gate OK (worst frame 920 B, limit 1024), libc gate OK,
+  `libslruntime.a` text 105390 data 4 bss 5136.
+- `python3 tools/memory_map_check.py <item1_MAIN_FIRMWARE.bin> runtime/sl_30d_memmap.h`:
+  `RESULT: PASS (9/9 facts, 17/17 controls rejected)`.
+- Toolchain: `cc` 13.3.0 (Ubuntu 24.04), `arm-none-eabi-gcc` 13.2.1, capstone 5.0.7.
+- Hashes: `sl_30d_memmap.h` `f4ed3b46...2090`, `memory_map_check.py` `7cabd714...7fd3`,
+  `MEMORY_ARCHITECTURE.md` `0695e8ce...b570`, `sl_30d.c` `7a924fd5...6f7b`,
+  `sl_30d.h` `8b3b1b2e...c6ec`, `test_30d.c` `2375fe40...89b5`,
+  `test_runtime.c` `b35f7257...a6c9`, `build/host/test_30d` `42802595...f2fd`,
+  `build/host/test_runtime` `402d481e...7475`, `build/arm/libslruntime.a`
+  `647b5a6d...0270` (unchanged: the adapter is outside the lib).
+
+### Self-review: normal-operation memory architecture (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every range is an instruction decode or a `.data` word in the 1.0.6 image, re-derived per run; the "pool leftover"/"6 MB free" assumptions are explicitly refused. |
+| 2 | Identities and addresses traced | **Pass.** 9 facts, 17 one-word controls; the header is checked against the image, so a stale constant fails the tool. |
+| 3 | Related-model carry-over labelled | **Pass, labelled.** VxWorks 5.5.1 is the ROM's own version string; the sentence about what the system partition holds is VxWorks semantics, marked as such and not presented as a 30D trace. No sibling-body value is used. |
+| 4 | Performance estimates measured or labelled | **Pass.** Byte counts are measured (`sizeof`, host run, ARM `size`); stack depth is labelled unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Read-only image analysis, host and ARM tests; nothing written to camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real ROM bytes, real adapter, real runtime and contract; the emulated platform is labelled, so no tag above `[RE]`/`[SRC]`/`[HOST]`. The churn test found a real defect, which shows it is not vacuous. |
+| 7 | Evidence tags | **Pass.** `[RE]` `[SRC]` `[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-28 (no granted region; Canon heap occupancy unmeasured), R-24 (no loader context; RAM,
+code and stack unmeasured on hardware), R-16 (stack depth).
+
+## CF filesystem adapter for normal-operation Canon FIO (2026-12-01): offline
+
+Method and scope: `runtime/sl_fio.c` implements the v0.2 file calls over the Canon FIO wrapper
+shape that exists in the 30D main firmware (`[RE]`, `docs/CF_READONLY_ACCESS.md` S2.1) and is
+wired into `runtime/sl_30d.c` as an optional service (absent = the updater context, storage
+still disabled). `runtime/sl_cf_emu.c` is the emulated CF volume used as the service body.
+Design, per-fact sources and open questions: `docs/PLATFORM_ADAPTER_CF.md`, `RESEARCH.md` S4i.
+No camera access, no firmware change, no deployment, no card write. Everything below is
+`[RE]`, `[SRC]` or `[HOST]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The contract file calls map onto the eight evidenced FIO wrappers, with a 32-bit positional read implemented as lseek + read + lseek-back and no invented sync | `runtime/test_cf` file-adapter sections; `file_sync` returns `SL_ERR_UNSUPPORTED` and `SL_CAP_FILE_SYNC` stays clear | `[RE]` `[SRC]` `[HOST]` |
+| An SL name can never address a Canon card file: names are flat, `/` `\` `:` and a leading `.` are refused before the service call, a bare `A:/` root is refused at init, and SL names map under `A:/SL/` | scope test: a Canon file at `A:/IMG_0001.JPG` is invisible to SL, traversal attempts are `SL_ERR_INVALID_ARG` with zero service calls, and SL create/remove leave the Canon bytes unchanged; mutants "SL prefix dropped" and "leading-dot name accepted" rejected | `[SRC]` `[HOST]` |
+| Handles are owned: one Canon fd per SL handle, close releases, a second close is invalid, the handle budget refuses with `SL_ERR_BUSY`, and shutdown refuses while a handle is live | handle/ownership tests and the 30D shutdown check; mutants "close does not release", "shutdown ignores live handles" and "30D shutdown ignores open files" rejected | `[SRC]` `[HOST]` |
+| Read/write are bounded to 4 KB per call with short reads/writes legal; read_at preserves the sequential position and refuses offsets beyond 32 bits before any seek | big-file read loop, short-write loop, read_at at 0/5000/4090/EOF/past EOF, position checks after success and after a failed read; mutants "per-call bound dropped", "read_at leaves the position moved", "read_at ignores its offset" rejected | `[SRC]` `[HOST]` |
+| Errors are deterministic: missing file, full card, media failure mid-write, bad block and card removal each return the contract status, and a partial write reports the bytes that landed | error tests; mutants "service errors reported as success", "failed write hides the landed bytes" and "exists reports every name present" rejected | `[SRC]` `[HOST]` |
+| Capability reporting is exact: file read/write/seek/read-at, `FS_MOUNTED`, `FIO_AVAILABLE`, `WRITE_SAFE`, `max_path_bytes = 32` with a mounted card; no file capability and `storage_flags = 0` with no card; the updater context still says `UPDATER_CONTEXT` and makes no call | `test_cf` adapter section; mutants "filesystem claimed without a mounted card", "filesystem mounted with no card", "updater context reported with a filesystem" and "sync advertised" rejected | `[SRC]` `[HOST]` |
+| Configuration persistence works through the card with the dual-slot protocol: first save, reload and GUI reflection, torn write in the non-live slot, and the newer sequence winning | config section: `SLCFG.A` parsed and checked, a 10-byte `SLCFG.B` left by a failed write, the old slot still loaded, then `SLCFG.B` sequence 2 loaded | `[SRC]` `[HOST]` |
+| Develop jobs run over the card and never overwrite: PPM input, profile from the card, JPEG output, partial-output removal on I/O failure, missing input reported | develop section; `SL_ERR_EXISTS` on a second write to the same output | `[SRC]` `[HOST]` |
+| Genuine 30D RAW decoding reads through the card in 4 KB windows, row 0 equals the engine's stdio pipeline, and positional reads do not disturb decoding | `SL_TEST_CR2=<private 30D CR2>`: probe, arena, rows 0-7, row-0 equality, `max_chunk <= 4096`, continued decode after a `file_read_at` | `[RE]` `[SRC]` `[HOST]` |
+
+Commands (WSL, `runtime/`, from a clean export of the tree):
+
+- `make test`: `test_runtime` 224, `test_30d` 188, `test_cf` 272 passed, 0 failed.
+- `SL_TEST_CR2=<30D .CR2> ./build/host/test_cf`: 297 passed, 0 failed (25 extra RAW checks).
+- `make controls`: 11/11 runtime mutants, 12/12 30D adapter mutants and 18/18 file-adapter
+  mutants rejected.
+- `make arm`: armv5te soft-float; stack gate OK (worst frame 920 B; `sl_fio.c` worst frame
+  80 B), libc gate OK (`sl_fio.o` needs only `memcpy`/`memset`/`strlen`/`sl_*`);
+  `libslruntime.a` text 108310, data 4, bss 5136; `runtime_demo.elf` text 156236, data 2016,
+  bss 237924.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+  Hashes from the clean export: `build/host/test_cf` `d7d0a9bc...57e5c7`;
+  `build/arm/libslruntime.a` `3d73c9d4...81a10d`; `build/arm/sl_fio.o` `762d7986...12c1adf`;
+  `build/arm/runtime_demo.elf` `a3a88940...047b6c`; sources `sl_fio.c` `82260234...c9f1be0`,
+  `sl_fio.h` `ec3cb324...f86f`, `sl_cf_emu.c` `5731e5f8...9f59a`, `sl_cf_emu.h`
+  `41411b3d...afafc`, `sl_30d.c` `2c1f3f8c...999a1`, `sl_30d.h` `dae3ec1f...7c847`,
+  `test_cf.c` `ac148898...46e05`, `controls_cf.sh` `7ccc0fe8...58fec5`.
+- The RAW check used private fixture `IMG_8676.CR2` (git-ignored); tests pass without it.
+
+### Self-review: CF adapter (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** FIO call shape, return conventions, `A:/` paths and the no-lock rule are 30D 1.0.6 `[RE]`; the updater's missing filesystem stays `[RE]`. No family inference. |
+| 2 | Identities and addresses traced | **Pass.** No new address; the wrappers are those in `RESEARCH.md` S4b'/S4g and `docs/CF_READONLY_ACCESS.md`. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No throughput claim; 4 KB per call and 32-bit offsets are documented design limits, and the emulated card's speed is not presented as a measurement. |
+| 5 | Reversibility / brick safety | **Pass.** Host only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real runtime, GUI, config, profile, JPEG and RAW decoder over an emulated card and a modelled service status; the card and the status channel are labelled, so no tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-23 (no normal-operation SL context; the updater still has no filesystem), R-30 (the
+service status derivation, the `A:/SL/` root provisioning, catFs case/length rules and
+Canon-side locking are untraced), R-24 (a full RAW job still exceeds the unmeasured RAM
+budget).
+
+## Storage arbitration against Canon's capture path (2026-12-01): offline
+
+Method and scope: `docs/COEXISTENCE_ARCHITECTURE.md` (audited 2026-12-01, `a2844df`) found
+that `SRec_Cf` (priority 25) shares no file-level lock with a guest, so that policy clears
+every file capability and refuses every file entry point (R-29). The CF adapter added at the
+same base (`runtime/sl_fio.c`) therefore coexisted with the policy but had no answer to a
+concurrent writer. `runtime/sl_store.c` is that answer on the SL side: a capture signal stops
+every card call, SL's writes are copied whole into a 4 KB queue and drained in order, and
+shutdown refuses while Canon records, while bytes are queued or while a handle is live. It is
+wired into `runtime/sl_30d.c` (`sl_30d_capture_signal`) and tested in simulation only.
+Design and the boundaries of the claim: `docs/PLATFORM_ADAPTER_CF.md` S3.4, S4, S5. No camera
+access, no firmware change, no deployment, no card write. Everything below is `[SRC]`,
+`[HOST]` or (for the ARM run) `[EMU]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| While the capture signal is set, the adapter makes no card call at all: writes are queued whole (up to 4 KB) and every read, positional read, existence check, remove, open, close and sync is `SL_ERR_BUSY` | arbitration tests: the emulated card refuses and counts every call while it "records", and every counter is unchanged after the blocked operations; mutants "deferred write ignores the handle direction", "queue overflow reported as accepted", "deferred write drops the per-call bound", "drain writes while Canon records" rejected | `[SRC]` `[HOST]` |
+| The queue is bounded and atomic per write: one full 4 KB write fits, a second is refused with 0 bytes accepted, and a deferred write keeps the adapter's 4 KB per-call bound | queue tests (pending bytes stay 4096, `*out_written` 0 on refusal, 6000-byte write accepted as 4096); mutant "deferred write drops the per-call bound" rejected | `[SRC]` `[HOST]` |
+| Order and position are preserved: queued bytes land in the order accepted, every entry point drains first, and a shot that starts mid-drain stops it between service calls with the remainder still queued | ordering test (1000 + 3000 bytes read back byte-exact), implicit-drain test (`drains == 3`), mid-drain interruption test (1 KB landed, 1 KB queued, `SL_ERR_BUSY`, then complete); mutants "queued bytes skipped by the next call" and "drain writes while Canon records" rejected | `[SRC]` `[HOST]` |
+| Failures are explicit and loss is never silent: a removed card keeps the queue, `sl_store_shutdown` returns `SL_ERR_IO`, `sl_store_abandon` reports the discarded bytes, and a handle with queued bytes cannot be closed | failure test; mutants "shutdown ignores buffered bytes" and "shutdown while Canon records" rejected | `[SRC]` `[HOST]` |
+| Ownership: a deferred write must come from a live write handle, a second close is invalid, the live count matches the card's open handles, and shutdown refuses while a handle is owned | ownership test; mutant "deferred write ignores the handle direction" rejected | `[SRC]` `[HOST]` |
+| Unavailable services stay unavailable: the arbiter refuses to start over a stopped file adapter, returns `SL_ERR_UNSUPPORTED` before init and after shutdown, and the adapter's capture signal is a no-op with no card (no store exists, no card call) | lifecycle and adapter tests | `[SRC]` `[HOST]` |
+| Unsupported hardware capabilities stay disabled: with a mounted card the adapter still advertises no sync, no atomic rename, no Live View, preview, RAW capture, exposure or timing, and `max_path_bytes` stays 32 | capability assertions in `test_adapter_capture`; mutants "sync advertised without a sync call" and "capture signal ignored by the adapter" rejected | `[SRC]` `[HOST]` |
+| The guest policy is unchanged: concurrent storage stays withheld and the runtime makes zero file calls | `make coexist` V9/V10 (`cx.storage_refused == 0 && sim.file_calls == 0`, no `SLCFG.*` created), `make coexist-controls` rejects the storage-gate mutant | `[SRC]` `[HOST]` `[EMU]` |
+
+Commands (WSL, `runtime/`, from a clean copy of the tree):
+
+- `make test`: `test_runtime` 224, `test_30d` 188, `test_cf` 396 passed, 0 failed. The 124 new
+  checks are the arbitration sections; the 272 adapter checks from the previous entry are
+  unchanged and still pass.
+- `make controls`: 11/11 runtime, 12/12 30D adapter and 26/26 file-adapter mutants rejected
+  (8 new arbitration controls, all rejected).
+- `make arm`: stack gate OK (worst frame 920 B, the GUI detail screen; `sl_store.c` 56 B),
+  libc gate OK (`sl_store.o` needs only `memcpy`/`memmove`/`memset`). Text below.
+- `make coexist` 37 checks and `make coexist-controls` 5/5 mutants rejected; `make
+  coexist-arm-run` under `qemu-arm` gives identical results.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+  Hashes from the clean copy: `build/host/test_cf` `1b5cf1ad...f52bc8`;
+  `build/arm/libslruntime.a` `77770fc6...0e16a5`; `build/arm/sl_store.o` `1ca0066c...a18074`;
+  `build/arm/runtime_demo.elf` `a3a88940...047b6c` (unchanged: the demo links no adapter path);
+  sources `sl_store.c` `05839a5c...b9071`, `sl_store.h` `bba885d7...35db8`, `sl_30d.c`
+  `b8d67d23...def11`, `sl_30d.h` `9b9518ef...43e3c`, `sl_cf_emu.c` `5194ce7f...405b34`,
+  `sl_cf_emu.h` `bd5b6a39...249e8`, `test_cf.c` `d040d79d...29d6f`, `controls_cf.sh`
+  `63be2d38...9f746`.
+
+### Self-review: storage arbitration (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** The card call shape and the no-lock rule are 30D 1.0.6 `[RE]` from the previous entry; the capture priority (25, `SRec_Cf`) and the absence of a shared lock are the audited `[RE]` facts behind R-29. The arbitration signal is *labelled* an integration point, not a 30D facility (R-32). |
+| 2 | Identities and addresses traced | **Pass.** No new address. The only new behaviour is SL-side queueing over the already-evidenced wrappers. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** The 4 KB queue and 4 KB per-call bound are design limits, not measurements; no throughput or timing claim is made. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; the card is emulated host memory. Nothing is written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** The real arbiter, real file adapter, real 30D adapter and real runtime over an emulated card whose "recording" mode refuses and counts calls, so a bypass cannot be silently served. The card is a labelled model: no tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-29 (the arbiter binds SL, not Canon: no file/card interlock is evidenced, so the guest
+policy still withholds storage), R-32 (the capture hook is an integration point), R-35 (up to
+4 KB of buffered writes can be lost at a power cut; the window is bounded but unmeasured), R-30
+(status derivation and root provisioning untraced), R-23 (no normal-operation SL context).
+
+Open: R-27 (the scheduler is a model; costs are placeholders), R-31 (the 0x5C handler's total
+duration and nested calls are unmeasured), R-29 (no file interlock, so concurrent storage is
+withheld), R-32 (the capture notification hook is an integration point), R-14/R-20 (no MPU
+session resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no
+loader, RAM or stack context), R-17 (MENU code unknown).
+
+## Normal-operation GUI services (2026-12-01)
+
+**Question.** When Canon's application is running normally, what display context exists,
+how long does it live, what does a 4-bit pixel mean, and what must a guest do to draw
+without owning the screen?
+
+**Evidence base.** Canon's 1.0.6 `MAIN_FIRMWARE` (ROM `0xFF810000`), 3,499,456 B,
+SHA-256 `0eb3bf7f…88e3`. The GUI core is the flasher's code linked into the application;
+the application globals are different: magic `*0x5C18`, flag `*0x5C2C`, ctx `*0x5C34`,
+window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw 0xFF9309BC`
+publishes window/task, clips to the dirty rect, calls `win->draw` at `win+0x20`, then
+clears both globals to 7 and restores the clip. `box_fill 0xFF9303A4` returns `0xD` outside
+that context. The 4-bit pixel is an index into a live 16-entry palette (`colour&0xF`,
+`0x1B908`), programmed as YUV or RGB by `0xFFA1173C` / `0xFFA119B0`, not a luma level.
+Full trace: `docs/handover/NATIVE_GUI_NORMAL.md`.
+
+| Claim | Evidence | Tag |
+|---|---|---|
+| The normal-operation draw context is published only around the window callback and cleared to 7 after it | `gui_redraw` E1: callback got window-local `(10,10,50,15)`, globals were window/0x99 during it and 7/7 after, clip restored | `[RE]` `[EMU]` |
+| A guarded primitive refuses after the callback with `0xD` and draws nothing | E2; restoring the two globals makes the identical call draw (paired control) | `[RE]` `[EMU]` |
+| `box_fill` translates window-local coordinates and checks task + window | E3: `(3,4)` in window `(20,10)` reached the low fill as `(23,14)`; wrong task/window each returned `0xD` | `[RE]` `[EMU]` |
+| The raw fast fill is packed 4bpp, row pitch `stride>>1`, even=low/odd=high, RMW at edges | E5/E6: geometry, stride mutation, `0x35`/`0xA1` nibble preservation | `[RE]` `[EMU]` |
+| The nibble selects a palette entry, not a luminance | E7: entry 5 vs 3 produced different paths; the uniform-table control removed the difference | `[RE]` `[EMU]` |
+| The palette is 16 × 4 B, YUV/RGB, converted with BT.601 | E9/E10: black/white/red/green/blue round-trip within ±3; the forced-U control makes E10 fail | `[RE]` `[EMU]` |
+| A raw fast fill does not clip and faults past the buffer | E8: in-bounds write passes, `y=100` on a one-page mapping faults, same call on a 64 KB mapping passes | `[RE]` `[EMU]` |
+| The adapter clips to the window, re-checks ownership per row, refuses on loss, and leaves stock restoration to Canon | `test_30d`: clipping, fully-clipped, edge, loss after 2 rows, take-display, stock redraw byte-for-byte, each with a control | `[SRC]` `[HOST]` |
+| The adapter reports the live palette and maps RGB to the nearest entry | `test_display_palette`: red/green/blue/white select entries 1–4; grey-ramp control moves red to 4 | `[SRC]` `[HOST]` |
+
+**Commands and results** (WSL, from `runtime/`; Python from the repository root):
+
+- `make test` — `test_runtime: 224 passed, 0 failed`; `test_30d: 234 passed, 0 failed`.
+- `make controls` — `controls: 11/11 mutants rejected`; `controls_30d: 15/15 mutants
+  rejected` (new: window clipping ignored, per-row ownership not rechecked, live palette
+  ignored).
+- `make arm` — armv5te soft-float; stack gate OK (worst frame 920 B ≤ 1024), libc gate OK;
+  `libslruntime.a` text 105390, data 4, bss 5136; hashes below.
+- `make arm-run` — `ARM == host` for both demo JPEGs.
+- `make coexist` and `make coexist-arm-run` — PASS, 0 failing checks (unchanged).
+- `python3 tools/verify_native_gui.py <item1_MAIN_FIRMWARE.bin>` — **RESULT: PASS (19/19
+  checks, 11/11 controls rejected)**.
+- `python3 tools/verify_native_display.py <30d106.dec>` — **PASS: 26 checks** (flasher
+  regression, unchanged).
+
+**Hashes.** `tools/verify_native_gui.py` `abc7e7f9…dadc`; `runtime/sl_30d.c`
+`e8be6029…d062`; `runtime/sl_30d.h` `45856f8d…ecc3`; `runtime/sl_30d_emu.c`
+`7a87b44b…4538`; `runtime/sl_30d_emu.h` `0c4401a4…5073`; `runtime/test_30d.c`
+`5d1ca296…ea32`; `docs/handover/NATIVE_GUI_NORMAL.md` `0ac6f722…4d5d`;
+`build/arm/libslruntime.a` `647b5a6d…0270`; `build/arm/runtime_demo.elf`
+`a3a88940…7b6c`. Toolchain: `cc` 13.3.0 (Ubuntu 24.04), `arm-none-eabi-gcc` 13.2.1,
+`qemu-arm`; `unicorn` 2.1.4, `capstone` 5.0.7.
+
+### Self-review: normal-operation GUI services (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every address/global is in the 30D 1.0.6 main image; palette conversion and pixel path are real code under Unicorn. |
+| 2 | Identities, addresses and meanings traced | **Pass.** Re-derived by `tools/verify_native_gui.py` on each run; one-word mutations fail the matching check. |
+| 3 | Related-model carry-over labelled | **Pass.** No other body used; the flasher comparison is the same 30D image and only corroborates the shared GUI core. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** Nearest-entry mapping is per-pixel, with no frame-rate or timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host/RAM emulation only; no camera, flash, card or NVRAM write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real main-firmware code and the real adapter/runtime; the emulated window/palette/stock screen is labelled, so no tag above `[HOST]`/`[EMU]`. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]`/`[EMU]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-26 (the real palette values and on-camera callback/task/stack are unverified), R-24
+(no loader or measured RAM), R-27 (preemption/redraw cadence is modelled).
+
+## Integrated 30D adapter, coexistence policy and GUI ownership (2026-12-01): offline
+
+Method and scope: `runtime/test_integrated.c` runs the real `runtime/sl_30d.c` adapter over
+the emulated 30D services (`runtime/sl_30d_emu.c`), the real coexistence policy
+(`runtime/sl_coexist.c`) and the real GUI ownership model (`gui/sl_gui_coexist.c`) over one
+`sl_gui_display_t` authority (`gui/sl_gui_display.c`). A small in-memory file service is grafted
+onto the capability layer, labelled SIMULATED, to prove the policy withholds storage even when
+the layer below could serve it (R-29): no file is opened, written or read in concurrent mode.
+The adapter's own capability report stays honest, and persistence over a real mounted
+filesystem is covered separately by `test_cf` for a sequential context.
+`runtime/controls_integrated.sh` mutates each guard. Design and per-check detail:
+`docs/INTEGRATION_30D_COEXIST_GUI.md`. No camera access, no firmware change, no deployment, no
+write of any kind. Everything below is `[SRC]`/`[HOST]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Display ownership is one stored value shared by the policy and the GUI model; a repeated grant is a no-op and is not counted | `test_integrated` authority/wiring checks; 64 sessions produce exactly 128 authority changes; mutants "duplicate authority grant counted" and "authority accepts NONE" rejected | `[SRC]` `[HOST]` |
+| Canon can revoke the display between two rows: SL writes exactly N rows, the lock is released, no adapter call follows, the session closes and releases memory | `test_integrated` asynchronous-revocation and mid-frame-shutter checks (N = 20 and N = 10); display begin/end paired, lock depth 0, `bad_draws == 0` | `[SRC]` `[HOST]` |
+| The per-row gate refuses on the authority alone, before the policy reconciles | after a bare `sl_gui_coexist_revoke`, policy state is still `FOREGROUND`; a direct present returns `SL_ERR_BUSY` and the adapter is not called; the next pass closes the session with no step error | `[SRC]` `[HOST]` |
+| A shutter key passes and returns the screen without fabricating a capture; a `SHOOT_BEGIN` notification from Canon's capture path yields; entry is refused busy; `SHOOT_END` leaves the LCD with Canon | policy-only half press (authority returns to STOCK with no routed stock handler), routed full press, `SHOOT_BEGIN`/`SHOOT_END`, steps/presents unchanged while shooting, `SL_GUI_COEX_BUSY`; mutants "shutter key fabricates a capture", "shutter key keeps the display" and "shutter begin keeps the display" rejected | `[SRC]` `[HOST]` |
+| Storage is withheld: the grafted filesystem is stripped from the capability set and every file entry point refuses, including at power-off with a dirty configuration | capability check through the policy, `opens == 0`, `writes == 0`, no `SLCFG.*`, power-off drops the pending setting without a write; mutants "storage gate removed" (policy control) rejected | `[SRC]` `[HOST]` |
+| Cleanup holds after exit, revocation, display fault and power-off | `clean()` (grants, used, runtime, open files, lock depth/errors, begin==end) after each path; mutants "power-off keeps the display", "no reconcile before the step", "session survives a revoked display" rejected | `[SRC]` `[HOST]` |
+| 64 repeated sessions do not grow grants, session memory, locks, file handles or authority transitions | 64 enter/step/change/exit cycles; `sessions/entries == 64`, `forced_exits == 0`, constant `high_water`/session bytes, card probe once, no file opened | `[SRC]` `[HOST]` |
+| The GUI model's own render path is gated by the same authority | after revocation `sl_gui_coexist_render_rgb` returns 0 and leaves the buffer untouched; mutant "GUI render ignores the authority" rejected | `[SRC]` `[HOST]` |
+
+Commands (WSL, worktree):
+
+- `runtime: make test`: `test_runtime` 234, `test_30d` 502, `test_cf` 272,
+  `test_integrated` 1317; 0 failed (consolidated tree; see the consolidation section below).
+- `runtime: make coexist`: PASS, 0 failing checks; `make coexist-controls`: 5/5 mutants
+  rejected; `make coexist-arm-run`: PASS under `qemu-arm -cpu arm926`.
+- `runtime: make controls`: 11/11 runtime + 15/15 30D adapter + 18/18 file adapter +
+  12/12 integrated mutants rejected.
+- `runtime: make arm`: stack gate OK (<= 1024 B/frame), libc gate OK.
+- `gui: make test`: `test_gui` 279, `test_gui_coexist` 661, 0 failed; `make controls`
+  14/14 rejected; screenshot parity 23/23.
+- Toolchain: `cc` 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), `arm-none-eabi-gcc` 13.2.1
+  20231009, GNU Make 4.3, `qemu-arm`.
+
+### Self-review: integrated 30D coexistence (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new hardware assumption. Display/input/memory are the existing 30D adapter facts; the body is an explicitly labelled emulator and the storage graft is labelled. |
+| 2 | Identities and addresses traced | **Pass.** None added; the policy constants are the existing `[RE]` facts checked by `tools/coexist_check.py`. |
+| 3 | Related-model carry-over labelled | **Pass.** No other body is used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing claim; the scheduler costs remain the existing placeholders. |
+| 5 | Reversibility / brick safety | **Pass.** Host only; no camera, flash, bootflag, NVRAM or card write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real adapter, policy, GUI model, runtime and authority; the 30D body, Canon side and storage are labelled models. Twelve integrated mutants demonstrate the guards. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-33 (the integrated storage and Canon side are models, and the shared authority's
+two-context ordering is fail-safe rather than atomic), R-29 (concurrent storage is withheld, so
+persistence is not claimed here), R-23 (no camera storage), R-24 (no loader/RAM/stack context),
+R-26 (palette and callback lifetime), R-27 (scheduler model), R-14/R-20 (no MPU session resume;
+concurrent coexistence stays BLOCKED), R-17 (MENU code unknown).
+
+## Normal-operation 30D input interface (2026-12-01, research/30d-normal-input-4f2a): offline
+
+Method and scope: `tools/normal_input_check.py` re-derives the normal-operation MPU key path
+from Canon's 1.0.6 `MAIN_FIRMWARE` and runs the real callback, type-2 dispatch, GUI event
+handler and command handler under Unicorn; `runtime/sl_input_30d.[ch]` encodes the class map;
+`runtime/test_input_30d.c` drives the real coexist policy and GUI model from raw classes. No
+camera access, no firmware change, no deployment, no write of any kind. Everything below is
+`[RE]`, `[SRC]`, `[HOST]` and `[EMU]`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Normal-operation keys reach MainCtrl as `{2, class, param}` through callback `0xFF81DA68`, ring `0xFA20`, `MainMessQueue` `*0x2AF20`, type 2 -> `0xFF823010` -> `0xFF822E84` -> `0xFF81B8A4` | `tools/normal_input_check.py` F1, re-derived from the image each run | `[RE]` |
+| The GUI key map, event table and command handler are the ones the map claims, including the `0xA3` 10-entry table, dial sign, event 4/6/0x0A/2 commands and the MENU/INFO/PLAY mode strings | F2/F3/F4, eight groups; 7/7 one-word controls rejected | `[RE]` `[EMU]` |
+| Every class `0xA0..0xBF` and the dial edge parameters produce Canon's measured events through the real callback and type-2 dispatch; the guarded `0xA5`/`0xB0` branches are tested on the handler | E1: 64 class/parameter cases; E2: four guarded cases; RESULT: PASS | `[EMU]` |
+| Events map to the expected GUI commands, and commands `0x80F`/`0x829`/`0x10000000` request MENU/INFO/PLAY modes | E3: 16 event -> command cases; E4: 6 command -> mode cases; RESULT: PASS | `[EMU]` |
+| MENU/INFO/PLAY/SET and the dials are classified as navigation or Canon-owned as documented; unproven classes are never taken | `runtime/sl_input_30d.c`; `make normal-input` checks every class and the dial edges | `[SRC]` `[HOST]` |
+| With SL in `FOREGROUND`, raw QCD/SET/MENU classes move the custom menu; in `BACKGROUND`, MENU, both dials, INFO, PLAY and unknown classes pass to Canon; the shutter always yields | `runtime/test_input_30d.c` against the real coexist policy and GUI model; `PASS: 0 failing checks` | `[SRC]` `[HOST]` |
+| The gated `poll_input_event` accepts a NULL timestamp like the other platform implementations | Defect found by the new test; `runtime/sl_coexist.c` now guards the pointer; full regression below | `[SRC]` `[HOST]` |
+
+Commands (WSL, repository root unless noted):
+
+- `python3 tools/normal_input_check.py <item1_MAIN_FIRMWARE.bin>`: `RESULT: PASS` — F1–F4 and
+  E1–E4 ok, 7/7 controls rejected. The 64 class cases are groups E1; total emulated cases are
+  64 + 4 + 16 + 6.
+- `cd runtime && make normal-input`: `PASS: 0 failing checks`.
+- `cd runtime && make test`: `test_runtime: 224 passed, 0 failed`; `test_30d: 188 passed,
+  0 failed`; `test_input_30d: PASS`. (Genuine RAW job tests skipped: `SL_TEST_CR2` not set.)
+- `cd runtime && make controls`: `controls: 11/11 mutants rejected`; `controls_30d: 12/12
+  mutants rejected`.
+- `cd runtime && make coexist`: `PASS: 0 failing checks` (26 checks). `make coexist-arm-run`:
+  `PASS: 0 failing checks` under `qemu-arm -cpu arm926`.
+- `cd runtime && make arm`: stack budget OK (worst frame 920 B, unchanged), libc gate OK;
+  `libslruntime.a` text 105734, data 4, bss 5136; `runtime_demo.elf` text 156236.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009,
+  qemu-arm, Python 3, capstone 5.0.7, unicorn 2.1.4.
+
+Hashes (SHA-256, full):
+
+```
+7e9b510fd518d9afab98aa4e0a4239d65464ddb00093f208e9e36157775d6b96  runtime/sl_input_30d.c
+a5c7fde9d47b291fe0bbbd3d77c1918bd16c97dba63179e834f6b082fefc8428  runtime/sl_input_30d.h
+0112d25879212782d70d87ddfc43726f92c6be0bc6462ea0692f0419fd39d91a  runtime/test_input_30d.c
+5611ddb08a8a928ca72d6ce95911b195cb3d3d8b1ab2478ccd58821f1f3a6a52  runtime/sl_coexist.c
+53528c9a00a416bfa8f7511595366bf7d0c33932e2d5c4e46720c5d615bd5738  tools/normal_input_check.py
+6e163ac07b1b18b8a891db43ef4e3a35828bd60c3e1e569961413e09fed27e2f  build/host/test_input_30d
+fc618c844bac5e861550895225bccfd73541ab8a3a640103dbed815eb31bb97c  build/arm/libslruntime.a
+a3a88940ca51de66c1740b4960e99e90af647160cc0cfd0358269e9b75047b6c  build/arm/runtime_demo.elf
+bdb1b9485dc13aa16de7d69e74be470dc0aec8f45687e4fc74615dbe34c9374a  build/arm/test_coexist.elf
+```
+
+### Self-review: normal-operation input (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** Every address is from the 30D 1.0.6 image; the only hardware input results are the updater QCD/SET runs (`docs/SL_INPUT.md` §6, §11). Normal-operation names are labelled `[RE]`; no family assumption is used. |
+| 2 | Identities and addresses traced | **Pass.** `tools/normal_input_check.py` re-derives the callback, ring, queue, class switch, GUI table, event table, command handler and mode strings on every run, with one-word controls. |
+| 3 | Related-model carry-over labelled | **Pass.** No other body is used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No performance claim; the new module adds one frame-free switch. |
+| 5 | Reversibility / brick safety | **Pass.** Host and Unicorn only; nothing written to camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon code under Unicorn; real policy and GUI model. The Canon side of the host test is a labelled model, so no tag above `[HOST]`/`[EMU]`. The seven mutable-table controls prove the checks can fail. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[EMU]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-34 (names are `[RE]`, not recorded; a normal-operation key log is the next
+hardware step), R-17 (MENU still unknown in the updater), R-14/R-20 (concurrent coexistence
+and any MPU experiment remain blocked), R-24 (no loader or RAM/stack context).
+
+## Normal-startup loader evidence (2026-12-01)
+
+Method and scope: `tools/loader_check.py` re-derives every fact below from Canon's decrypted
+1.0.6 `MAIN_FIRMWARE` item. Positive run plus one mutation control per fact that can be
+mutated, and one logic control for the branch arithmetic. No camera access, no firmware
+change, no deployment, no write of any kind. Input sha256 `0eb3bf7f…88e3`. Details:
+`docs/LOADER_MECHANISMS_30D.md`.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| Cold entry: `0xFF810000` `mov r0,#2` -> `0xFF810054`; `0xFF810074` `ldr pc,=0xFF81008C` | L1, word checks; control changes the entry word | `[RE]` |
+| `usrInit 0xFF810B6C` starts `usrRoot 0xFF810A10` (0x4000 stack) through `kernelInit 0xFFB3B104` at `0xFF810C28` | L2, literal at `0xFF810C60`; control changes the literal | `[RE]` |
+| `usrRoot` -> `0xFF8104B0` (`0xFF810B40`) -> tail branch `0xFF8112E4` | L3, branch-target arithmetic; control covers the enclosing path | `[RE]` |
+| The heap `[0x200000,0x800000)` is initialised before the first task | L4 (`mov r1,#0x800000`, `mov r0,#0x200000`, `bl 0xFFB17E84`); control changes the base | `[RE]` |
+| `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at `0xFF811328` | L5 + L6, exact words and pool literals; controls change the call target and the name | `[RE]` |
+| `Startup` installs flash at `0xF8000000`, then creates `ShootMain` and `MainCtrl` | L7 (`0xFF810FB8` -> `0xFFB28A5C`, `0xFF81109C` -> `0xFF811460`, `0xFF8110A8` -> `0xFF81B308`); control changes the flash base | `[RE]` |
+| No VxWorks shell task: no `tShell`/`usrShell`/`cmdExec`/`Shell`/`shell`/`spawn` string | L8, full-image string scan; control injects `tShell` | `[RE]` |
+| CP15 c9 lockdown exists only in the uncalled warm-reset block `0xFF81017C` (two MCRs, `0x40000006`, no caller, no literal) | L9, opcode scan + exact sequence + reference scan; control injects a c9 word | `[RE]` |
+| A `bl` at `0xFF811328` reaches `0x00800000` (delta `0x00FEECD0`) by the 32-bit wrap; `0x02000000` is unreachable | L10; logic control accepts the wrap and rejects `0x02000000` | `[RE]` |
+| Only `EnableBootDisk`/`DisableBootDisk` build `0xF8000004`; a third immediate site builds `0xFF810004`; the literal `0xF8000004` appears nowhere | L11, L12; control adds a fourth immediate site | `[RE]` |
+| The boot glue `0xFFB4301C` -> `0xFF810408` can continue at `0xFF810004` or `0x00810000`, selected by the ROM-header words at `0x00810000`/`+8`; nothing in the image writes them | L13, exact words + unique shift site; control changes the shift | `[RE]` |
+
+Results, WSL Python 3.12.3, 2026-12-01:
+
+- `positive: PASS`, L1-L13.
+- 12/12 mutation controls rejected, each tripping exactly its target (create target, task
+  name, heap base, injected `tShell`, injected c9 word, flash base, extra flag immediate,
+  `usrRoot` literal, `Startup` entry word, `0x00810000` shift, and the `0xF8000000`+4 flag
+  alias in both the `add #4` and `ldr [#4]` forms).
+- Branch logic control passes both sides.
+
+### Self-review: normal-startup loader evidence (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** L1-L13 are read from the 1.0.6 image. The `AUTOEXEC.BIN` base, the bootloader's behaviour and the MPU's state on a flagged boot stay labelled unknown. |
+| 2 | Identities and addresses traced | **Pass.** Every address is asserted by `loader_check.py`; the branch range is modelled with the 32-bit wrap rather than a signed-only interval. |
+| 3 | Related-model carry-over | **Pass.** The 5Dc shell hijack and the `0x00800000` resident base are explicitly sibling templates; no 5Dc address is used as a 30D value. |
+| 4 | Performance estimates | **None.** The priority/queue note is a scheduling statement, not a measurement. |
+| 5 | Reversibility / brick safety | **Pass.** No flash, NVRAM, bootflag or camera write; only a read-only dump is proposed, behind M1. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** Checks run on Canon's real decrypted image; no mock is validated. |
+| 7 | Evidence tags | **Pass.** `[RE]` only for image facts; the route-B design consequence is labelled a hypothesis. |
+
+Open: R-21 (no evidenced instruction-side install path), B-R1/B-R3 (bootloader and per-body
+backup), H-6 (`AUTOEXEC.BIN` base), H-7 (MPU state on a flagged boot), M4 authorisation before
+any write.
+
+## Consolidated platform branches (2026-12-01): integration milestone
+
+Branch `integration/platform-consolidate-9f21`, worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/platform-consolidate-9f21`, based on `604b605`.
+Branches consolidated (each replaced by its merge commit on this branch):
+
+| Branch tip | Topic |
+|---|---|
+| `ecb33d7` | 30D normal-operation memory map and allocator interfaces |
+| `86d3465` | normal-operation display context, palette and window ownership |
+| `c9b5238` | CF filesystem adapter over the evidenced FIO interface |
+| `a2844df` | coexistence policy audited against 30D firmware paths |
+| `743a8a1` | integrated adapter, coexistence policy and GUI ownership |
+| `1da0848` | normal-operation 30D key map and menu routing |
+| `f9cd5f2` | normal-operation loader mechanisms scoped to evidence |
+
+### What reconciliation changed, and why
+
+| Area | Before | Consolidated |
+|---|---|---|
+| Display interface | Two incompatible service shapes: `display_begin(ctx, &fb, &stride)`/`display_end(ctx)` on one branch, a `sl_30d_view_t` (window, bounds, stride, live palette, generation) + `display_owned` on another | One shape: the view struct and per-row ownership check. The adapter clips to the window and the policy splits presents per row, so a preempting Canon task stops SL within one row. |
+| Pixel meaning | Luma nibble convention (a guess) | Nearest entry in Canon's live 16-entry palette, supplied per draw; no fixed palette is assumed. |
+| Allocator | The arena search moved past grants containing the candidate's *start* only, so a request larger than a hole crossed a live grant | The whole `[off, off+want)` range is tested; a too-small hole is skipped. Regression: the 256-step churn invariant. |
+| Storage | Disabled everywhere (R-23) vs. served blindly | Adapter serves the eight file calls when a mounted filesystem service is supplied (updater context: none); the concurrent coexistence policy strips every file capability and refuses every entry point, because Canon's `SRec_Cf` shares no file/card lock (R-29). |
+| Shutdown | Refused while an arena grant was live | Also refuses while a file handle is live, releases the file adapter only if it owns one, and stays idempotent/inert. |
+| Power-off | Deferred to SL's task, which may never run before the cut | `sl_cx_power_off` runs synchronously in Canon's MPU `0x5C` handler (K8/K9), storage-free, releasing the session arena. |
+| Shutter key | Fabricated `SHOOT_BEGIN`/`YIELD` | Passes to Canon and returns the screen; capture starts only from a `SHOOT_BEGIN` notification on Canon's `CaptureEventFlag`/SCap path (K10). |
+| Display authority | Policy state and GUI model each held an owner | One `sl_gui_display_t` shared by both (`sl_cx_init_with_display`, `sl_gui_coexist_init_with_display`); 128 real transitions produce exactly 128 writes. |
+| Tests | Branch-specific expectations for shutter yield and concurrent config persistence | Adapted to the audited behaviour: a shutter key never sets `shooting`; concurrent mode opens no file and writes no `SLCFG.*`. Persistence over a mounted filesystem stays covered by `test_cf` for a sequential context. All branch tests are retained and still assert their original invariants (authority sharing, revocation, cleanup, repeated sessions, key map, scope, ownership, error mapping). |
+
+No unrelated change was made to the shared checkout, and no uncommitted work there was touched.
+
+### Commands and results (WSL, host x86-64; `runtime/` unless noted)
+
+- `make clean && make test`: `test_runtime` **234**, `test_30d` **502**, `test_cf` **272**,
+  `test_integrated` **1317**, `test_input_30d` **PASS (0 failing)** — 0 failures.
+  `SL_TEST_CR2` unset, so the genuine-RAW and RAW-over-CF paths are skipped.
+- `make controls`: **11/11** runtime, **15/15** 30D adapter, **18/18** file adapter,
+  **12/12** integrated mutants rejected.
+- `make coexist`: **PASS, 0 failing**; `make coexist-controls`: **PASS** (5/5); 
+  `make coexist-arm-run`: **PASS** under `qemu-arm -cpu arm926`.
+- `make normal-input`: **PASS (0 failing)**.
+- `make demo`: **DEMO OK** — both sessions produced identical JPEGs from the persisted profile.
+- `make arm`: stack gate OK (worst frame 920 B <= 1024), libc gate OK; `libslruntime.a`
+  text **109870**, data 4, bss 5136; `runtime_demo.elf` text 156236.
+- `make arm-run`: **ARM == host** for both demo JPEGs.
+- `gui: make test`: **279 + 661 passed**, 0 failed; `gui: make controls`: **14/14** rejected;
+  `gui: make cross`: **ARM build OK**.
+- Firmware-dependent tools (`loader_check.py`, `memory_map_check.py`,
+  `normal_input_check.py`, `coexist_check.py`, `verify_native_gui.py`) **SKIP** cleanly here:
+  the git-ignored `item1_MAIN_FIRMWARE.bin` is not in this worktree. Their checks were run on
+  the source branches (see the sections above); nothing in this consolidation changes their
+  inputs. This is a gap in this environment, recorded, not a pass.
+
+Toolchain: `cc` 13.3.0 (Ubuntu 24.04), `arm-none-eabi-gcc` 13.2.1, GNU Make 4.3, `qemu-arm`.
+
+### Source and binary hashes (SHA-256, full)
+
+```
+28893d4d78da48bef086663be0b9dd3e69ca632b140948d744d8d9ccbd2f7866  runtime/sl_30d.c
+cc30cfe16a1dd4ecd0b8cfa8bebc581703afb4843cabf8e31964f1791f321f85  runtime/sl_30d.h
+5a29ef01bbdc0ae0b4144cb53b05d92c3c38a6746958310816014d1c92671854  runtime/sl_fio.c
+396a46420e85a6cfa5f8222d4b6a11786129cf2cb455e8fc0ba79ef1ad0862ed  runtime/sl_coexist.c
+647ef5d9d3a6c92ce51bdc60e1677225ce09855bb262a87fd291373446bb8d06  runtime/sl_coexist.h
+59647f99221834ffa4a4082237ca51953cc23f7ff49e4dcfe18c5e726a943eb5  runtime/sl_input_30d.c
+320b0bad4c9fa4545d6cac10a45f524971dc5f5c820b010e21b624bc6e039ec2  runtime/test_30d.c
+a0f8f142a08d2094aaf16a69f44045ee5e4fad8bf595d03dd9baf15a22a97242  runtime/test_cf.c
+08a677f97c5b10966a773f899a0cc49d35f4bc1dc5100ed376002734a4bee635  runtime/test_integrated.c
+c9b1c1d037d0fb8911be34ac79829824f0807595232474ada3f391632e146544  runtime/test_input_30d.c
+3b9941e2138c3f2cf2603357a0d896a0262bd236c97316a5f197d9a1c41b5d01  runtime/Makefile
+e7b78a57fc12ffd196d9d1756129a677b8c3b33e5c7b0466d7340f54c613fd8d  gui/sl_gui_display.c
+8b94ebc6834bb6f47c324542aabc4bd02b878f1849dca076e8ab3cf8063aff50  build/host/test_runtime
+7d46e8f34cac4dc13e7fb75d3edf1945822101dcaa435b5d8bc910ad12577e8b  build/host/test_30d
+adda625c3749b05e543650f45de8fa4b0db9a017987c43ac2c23c73ea1f72e1d  build/host/test_cf
+fc95e9281c058cca2a8fee6be9a38ab8f5996d79caa598a725e0597aea8ed8dc  build/host/test_integrated
+b76cdc65a5b90ac54575147dd5829853491f549e8abee15772f1806c1885035d  build/arm/libslruntime.a
+```
+
+Rebuild with `make clean && make test && make controls && make arm` to reproduce.
+
+### Self-review: consolidated platform branches (AGENTS.md checklist)
+
+Lead self-review; no subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Every 30D constant used by the merged code is from the 1.0.6 image, re-derived by the branch tools: `coexist_check.py` (K1–K10), `memory_map_check.py` (M1–M9), `normal_input_check.py` (F1–F4/E1–E4), `verify_native_gui.py` (E1–E10). No family or sibling value was introduced by the merge. |
+| 2 | Function identities, addresses and register meanings traced | **Pass.** The merge adds no address. It joins traces already recorded in `RESEARCH.md` §4g–§4l and re-checked by the tools above. |
+| 3 | Related-model carry-over labelled | **Pass.** The only sibling references are the 5Dc loader templates, explicitly labelled in `docs/LOADER_MECHANISMS_30D.md`; the 30D hook site is the 30D's own `CreateTask`. |
+| 4 | Performance estimates measured or labelled | **Pass.** Frame/stack numbers are the measured stack gate; task CPU costs and the 250 ms power handler remain declared placeholders in `test_coexist.c`. |
+| 5 | Reversibility / brick safety | **Pass.** Host and `qemu-arm` only; no firmware, bootflag, NVRAM, card or camera write. The loader findings are read-only and stay behind B-R1/B-R3 and M4. |
+| 6 | Tests exercise real behaviour, not only mocks | **Pass, scoped.** Real adapter, policy, runtime, GUI model, config/profile/JPEG/RAW code and the hardware-tested key decoder run against labelled emulated services and a labelled Canon model, so no tag above `[HOST]`/`[EMU]`. Negative controls exist for every merged guard; two real defects surfaced while merging (a shutter test that assumed the withdrawn key-capture path, and a capability check that read the base platform instead of the policy) and both were fixed in the tests, not masked. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open after consolidation: R-23 (no storage in a proven SL context), R-24/R-28 (no loader and no
+granted memory), R-26 (palette values and callback lifetime on hardware), R-27/R-31/R-32/R-33
+(models and integration points), R-29 (concurrent storage withheld), R-30 (CF service boundary),
+R-34 (normal-operation control names), R-14/R-20 (no MPU session resume; concurrent coexistence
+and U05 stay BLOCKED).
 
 Open: R-27 (the scheduler is a model; costs are placeholders), R-14/R-20 (no MPU session
 resume, so concurrent coexistence stays BLOCKED and roadmap U05 with it), R-24 (no loader,
@@ -1188,6 +2017,1313 @@ No `[EXEC]`, `[FEAT]` or `[PHOTO]` is added. Concurrent coexistence remains BLOC
 | 5 | Reversibility / brick safety | **Pass.** Host-only; no firmware, flash, NVRAM, bootflag or CF access. |
 | 6 | Tests exercise real behaviour | **Pass with scope.** Real canonical model/renderer; the Canon surface is a labelled host model; clipping and the BACK gap have controls. |
 | 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` only. |
+
+## Reconciled ARM alpha executable for offline emulation (2026-12-01): `[SRC]` `[HOST]` `[EMU]`
+
+> Historical record: superseded by "Embedded alpha architecture" below (82 checks per
+> architecture, 17/17 controls). The 66-check and 10-control counts here are the counts at that
+> commit and are not current.
+
+**Scope.** Two alpha builds on sibling branches were reconciled into one authoritative target:
+the standalone ARM executable at `fd9ea6a` and the embedded integration target at `6447c89`,
+both descending from `master` `604b605`. `arm_alpha/` now links the portable runtime, the
+portable GUI, the EOS 30D platform adapter over its emulated services, the simulated storage
+platform and the MPU key decoder into one static armv5te ELF run under `qemu-arm` user mode.
+The second build system (`runtime/` alpha targets, its harness, its gate runner and
+`release/alpha/`) was removed; its acceptance gates were ported into `sl_alpha.c` and its
+dependency gates into `tools/arm_alpha_build.py`. It is a normal executable, not a firmware
+image and not a payload: nothing is flashed and no Canon code is loaded or modified. Details:
+`docs/ARM_ALPHA.md`, `docs/EMBEDDED_ARCHITECTURE.md`.
+
+Recorded build: branch `integration/arm-alpha-reconcile-43aa`, commit
+`45945b245b5a1e182219f8473e79e832d67a9c8e`, clean tracked tree, source tree digest
+`c5bfd8ec8008cb7fbdf724484d4d09a367d49fe6d01081b01856bf80e68fe090`. Toolchain:
+arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2, gcc 13.3.0 (Ubuntu 24.04), Python 3.12.3.
+
+| Claim | Tag | Evidence |
+|---|---|---|
+| One image integrates runtime, GUI, adapter, simulated platform and acceptance gates. 66 checks, 0 failures, `ALPHA OK`; the second emulated run reproduces the transcript and every artifact exactly. | `[EMU]` | `make -C arm_alpha check`; `tools/arm_alpha_build.py` |
+| Static link completed: `ET_EXEC` at `0x8000`, entry `_start` at `0x8a78`, no dynamic section, no `DT_NEEDED`, no interpreter, no relocations, no undefined symbols, EABI5 `v5TE`, soft-float with no `Tag_ABI_VFP_args`. | `[SRC]` | ELF gates in `tools/arm_alpha_build.py` |
+| Initialisation is exercised, not assumed: `.data` copied, `.bss` zeroed, `.rodata` readable and an indirect call through a const function table all pass inside the image; `_start` is the entry and `__libc_init_array` is linked. | `[EMU]` | startup self-check in the run transcript |
+| Contract surface: all 15 table entries non-NULL, version 0.2, capabilities exactly display + input + logging, 320x240 RGB888 with partial present, no Live View/preview/fps, nominal 3504x2336 geometry, card slot present with updater context only and no path, RAM budget exactly the SIMULATED reserve, input exactly UP/DOWN/SET, no timing service. | `[SRC]` `[EMU]` | executable `CONTRACT`/`CAPS` checks |
+| Station 1 over the 30D adapter: CF probed once, session arena granted inside the reserve, no storage capability, dial input selects Portra 400, present calls accepted with 0 rejects, draw lock balanced, packed LCD equals the GUI frame under the documented packing, develop refused with 0 file calls, arena released, adapter shutdown idempotent. | `[EMU]` | run transcript; emulated services, not camera evidence |
+| Input gate: one dial detent moves focus once, emits one event and forces one redraw; SET opens the focused tile screen through the adapter. | `[EMU]` | run transcript |
+| Fail-closed: incomplete service table, reserve one byte short, zero reserve and missing draw context are each refused (`SL_ERR_INVALID_ARG`, `SL_ERR_NOMEM`, `SL_ALLOC_NONE`, `SL_ERR_BUSY`) with no grant or lock leaked. | `[SRC]` `[EMU]` | executable `FAIL-CLOSED` checks |
+| Lifecycle: eight init/step/shutdown cycles accumulate no grants, memory or locks; session size is bounded by the reported reserve. | `[EMU]` | executable `CYCLES` checks |
+| Station 2 over the simulated platform develops the chart to a 20,742 B JPEG through the contract and releases every arena and file. | `[EMU]` | `share/silver-lantern/run/ALPHA_CHART.JPG` |
+| The ARM image and the same sources built for the host produce byte-identical JPEG and LCD exports. | `[HOST]` `[EMU]` | `make -C arm_alpha check` artifact comparison |
+| Budgets, from loadable sections: text 166,408 B (ceiling 196,608), data 2,024 B (4,096), BSS 348,528 B (360,448), static total 516,960 B (557,056); worst stack frame 920 B (1,024) over the 165 linked functions with a `.su` record. | `[SRC]` | `arm_alpha/budgets.json`, `BUDGETS.json` |
+| Size report separates emulated platform memory from portable runtime memory: portable runtime 5,132 B of data+BSS (text 75,354), emulated platform 334,792 B of data+BSS (text 3,488), harness 7,617 B, C library 2,672 B, unattributed 339 B; groups plus residual equal the section totals exactly. The emulated 334,788 B of device state is charged to the emulated platform, not the harness that hosts it. | `[SRC]` | memory report in `tools/arm_alpha_build.py`, `BUDGETS.json` |
+| The whole image is 63x the 8 KiB camera image reserve and is explicitly not deployable; no camera fit is claimed. R-24 stays open. | `[DOC]` | `BUDGETS.json`, `docs/ARM_ALPHA.md` §5 |
+| Two independent builds in different directories are byte-identical: ELF sha256 `48e122a249e46026171c82b4af89b4038cfa541fb254395dafa8ba69379929f6`. Source tree digest recorded so the image can be checked without the commit id. | `[HOST]` | `tools/arm_alpha_build.py`, `BUILD_INFO.json` |
+| Dependency gates: 20 linked modules classified and documented; 35 frozen photography files match; 7/7 services implemented by the emulated body with 0 camera bodies and 15/15 contract entries assigned; 7 camera-facing sources carry no flash/bootflag/file token; the core objects reference the contract and allowlisted libc only. | `[SRC]` `[HOST]` | `docs/EMBEDDED_ARCHITECTURE.md`, driver output |
+| Image symbol surface: no process-spawn, mount, chmod, truncate, symlink or unlink symbol; the host-only PPM helper is not linked. `remove`/`rename` appear only through the SIMULATED storage platform and the unreachable JPEG file developer, and the core-object gate proves camera-side code does not reference them. | `[SRC]` | ELF gates |
+| Negative controls: 10/10 rejected — text ceiling, stack limit, host PIE against the static gate, `-O1` against reproducibility, mischarged device state, forged freeze hash, unclassified module, planted `fopen(`, injected `system` reference, removed service assignment. | `[HOST]` | `make -C arm_alpha controls` |
+
+Release artifacts: `release/arm/v0.1.0-alpha/` holds `MANIFEST.json`, `SHA256SUMS`,
+`BUILD_INFO.json` and `BUDGETS.json`; the staged tree (ELF, link map, profiles, emulated run
+artifacts, `EMU_RUN.json`, `RUN_LOG.txt`, docs) is produced under `dist/`, which is excluded
+from Git. The manifest records `deployable_firmware: false`, the memory split, the dependency
+result and the emulator used.
+
+Commands (WSL, worktree root; the clean run is the recorded one):
+
+```
+python3 tools/arm_alpha_build.py --require-clean   # gates, two builds, emulated + host runs
+make -C arm_alpha controls                         # 10/10 negative controls rejected
+make -C runtime test                               # existing runtime regressions, unchanged
+```
+
+### Self-review: reconciled ARM alpha (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware claim: the adapter's display/input facts keep their `[RE]`/`[EXEC]` sources in `docs/PLATFORM_ADAPTER_30D.md`; the memory split is a property of the emulator, not a camera statement. |
+| 2 | Identities and addresses traced | **Pass.** No new firmware call site; the `0xA6`/`0xAA` decode keeps its `docs/SL_INPUT.md` trace. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the emulated body is explicitly not a 30D model. |
+| 4 | Performance estimates measured or labelled | **Pass.** Sizes, the memory split and stack frames are measured from the built ELF, its symbol table and `.su` files; no timing is claimed. |
+| 5 | Reversibility / brick safety | **Pass.** No install, flash, bootflag or NVRAM step exists; the duplicate build that wrote into `runtime/build/` is removed. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** A real ARM ELF under a real emulator against real profile files, compared byte for byte with the host build, plus executable acceptance gates; the 30D services are emulated, so this supports `[EMU]` only. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+Open: R-23 (no storage in any SL camera context), R-24 (no proven camera RAM/code/stack
+context; this image is not sized for the 8 KiB reserve), R-26 (the packed 4bpp nibble-to-colour
+mapping is still an unverified adapter convention), R-37/R-38/R-39 (installer confusion, freeze
+bypass, emulated body mistaken for camera code).
+## Offline FIR release pipeline (2026-12-01, master): host, release withheld
+
+Method and scope: `tools/fir_release.py`; stages, inputs and limits in `docs/FIR_RELEASE.md`.
+Release request `release/fir/v0.1.0-alpha/RELEASE.json`; loading evidence
+`release/fir/v0.1.0-alpha/LOADING_EVIDENCE.json`; verdict `release/fir/v0.1.0-alpha/GATE.json`.
+No camera access, no firmware change, no deployment; nothing was written to a card, the flash,
+NVRAM or the MPU. Every result below is offline.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The stock 1.0.6 container decrypts, re-encrypts and re-checksums byte-identically through the published fw2 key tables, and Canon's own FIR check accepts it while rejecting a corrupted copy | `stock_checks`: pinned SHA-256 for both files, ModelID, `~sum`, `fir_build.roundtrip_ok` (both flags), derived keystream equal to `k1[i%512]^k2[i%513]`, `cfw_fir.emulate_check` on the stock image (`r0&1 == 0`) and on a one-byte mutant (`r0&1 == 1`) | `[RE]` `[HOST]` |
+| The FIR load base is re-derived from the image, not assumed, and the payload's execution base follows from it | flasher cstart decoded at file 0x54: entry `mov r0,#2`, `SP=0x1900`, `ldr pc,[pc,#-4]` with literal `0x008000BC`; derived base `0x00800000`, payload run base `0x00800030` | `[RE]` |
+| The runtime identity gate matches the loaded firmware | 4/4 `payload/src/stubs_30d_106.h` fingerprint words equal in the `MAIN_FIRMWARE` item (`0xE3A00002`, `0xE92D40F0`, `0xE1A0C00D`, `0xE92D4070`), one-word mutant rejected; gate ModelID equals the header | `[RE]` `[HOST]` |
+| The built container carries the payload byte-exactly and violates no rule except `S` | decrypt again: ModelID, checksum, header fields, `data_offset == 0x30 + payload`, payload region, self-re-encryption, no image-absolute literal, size within the stock flasher region; `transition_audit` facts 10/10, fact controls 10/10, synthetic controls 10/10; emulated run: 0 flash writes, no boot entry | `[HOST]` `[EMU]` |
+| Container and ARM executable builds are reproducible | two clean payload+container builds byte-identical; the container equals the archived hardware-verified diagnostic `dfb5dc6f…9dbf`; `make -C runtime arm` twice identical (`libslruntime.a 647b5a6d…0270`, `runtime_demo.elf a3a88940…7b6c`); `armv5te`, soft-float, Version5 EABI; stack and libc gates passed | `[HOST]` |
+| The committed release records reproduce byte-for-byte | two full runs at the same commit produce identical `GATE.json`, `MANIFEST.json`, `BUILD_INFO.json`, `SHA256SUMS` | `[HOST]` |
+| No loading route is an evidenced normal-operation architecture, so the release is withheld | `evaluate_gate`: A fails the entry requirement and both prerequisites; B's seven prerequisites are all non-`EXEC` (three `UNKNOWN`, two `SIBLING`, one `BLOCKED`, one `RE`); C is rejected on structure; D is `FAILED`; the container also carries the reference diagnostic, not the alpha payload. 6/6 gate controls behave as required, including one where a synthetic route B with all prerequisites at `EXEC` **does** pass, and one where that route still does not publish the reference container | model over cited evidence; no tag above `[RE]` |
+| Each container control trips its own check | `tools/test_fir_release.py`: 12 mutants (wrong ModelID, changed checksum, version not greater, altered payload, wrong data offset, changed header size, image-absolute literal, oversized container, boot handover, flash store, altered stock, wrong key table) each rejected for the named reason; the unmodified container is accepted | `[HOST]` |
+
+Commands (WSL, repository root; toolchain Python 3.12.3, unicorn 2.1.4, capstone 5.0.7,
+arm-none-eabi-gcc 13.2.1 20231009, GNU Make 4.3):
+
+- `python3 tools/fir_release.py --official-fir artifacts/recovered_scratchpad/fw_dl/fir/30d00106.fir --official-dec artifacts/recovery/30d106.dec`
+  → exit **2**: every check passed, verdict `WITHHELD`. `GATE.json` sha256
+  `9a979348…7b6b`, `MANIFEST.json` `c0e891ca…40c9`, container `dfb5dc6f…9dbf`.
+- `python3 tools/test_fir_release.py` (same inputs) → 12/12 container mutants rejected for the
+  named reason, the unmodified container accepted, and 6/6 gate controls behaved as required;
+  the real record is `WITHHELD`.
+- Rerun of the pipeline at the same commit: records byte-identical (reproducibility).
+
+### Self-review: offline FIR release pipeline (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every constant used as a check (load base, cstart, fingerprint words, ModelID, version) is read from the operator's 1.0.6 files on each run, not hardcoded, and the values are cited in `HARDWARE_MAP.md`/`RESEARCH.md`. Sibling- and community-derived facts appear only as `LOADING_EVIDENCE.json` prerequisites, where they count as *missing*, never as support. |
+| 2 | Identities, addresses and register meanings traced | **Pass.** The load base is derived from the flasher's own literal; the fingerprint header is parsed and matched against `MAIN_FIRMWARE`; the container directory is parsed and cross-checked against its declared sizes. |
+| 3 | No carry-over from related models | **Pass.** No other body's value is used as a check. The ML/400plus bootflag facts stay `SIBLING` in the evidence record and cannot satisfy the gate. |
+| 4 | Performance estimates measured or labelled | n/a (no performance claim; emulation step counts are reported as emulation). |
+| 5 | Reversibility / brick safety | **Pass.** Nothing is deployed, flashed, written to NVRAM, written to a card or sent to the MPU. The pipeline's only outputs are host files. The one artifact it builds is the already-recorded volatile diagnostic, reproduced bit-for-bit. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon images, real payload build, real ARM cross-compilation, real container crypto and emulation of the payload and of Canon's own FIR check. The camera side is never exercised, so no tag above `[HOST]`/`[EMU]` is claimed. Controls: 12 container mutants + 1 acceptance check + 6 gate controls, each with a demonstrated failing case. |
+| 7 | Evidence tags | **Pass.** `[SRC]` for the pipeline, `[HOST]`/`[EMU]` for the results, `[RE]` for the derived addresses. No `[EXEC]`/`[FEAT]`/`[PHOTO]` is claimed or implied; the release is recorded as withheld. |
+
+Open: R-40 (the alpha is blocked by the loading architecture), R-24 (no loader context for the
+runtime: code space, RAM and stack), R-22 (no evidenced recovery for an unbootable image).
+`release/fir/v0.1.0-alpha/` contains no deployable artifact by design.
+
+## Embedded alpha architecture (2026-12-01, integration/alpha-architecture-d41c): offline
+
+**Scope.** Integrate the accepted `4b97028`, `9fed738`, `b2f22cb`, `1dffbcf`, `e8c015d` and
+`3f84941` from `604b605`; establish one embedded application architecture; produce one
+reproducible offline integrated executable with explicit acceptance gates; review
+`ISSUES.md` (`audit/pending-issues-20261201`). Photography feature set frozen. Isolated
+worktree, lead only, no subagent.
+
+**Integration.** Merged in the order `b2f22cb`, `4b97028`, `9fed738`, `1dffbcf`, `e8c015d`,
+`3f84941`. Code conflicts were resolved toward `4b97028`'s single display authority with
+`sl_store` and `sl_denoise_stream` kept in the portable set, stack gate and libc gate. Colliding
+risk IDs were renumbered with a recorded map (`RISK_REGISTER.md`, SL-005). `9fed738` had
+rewritten other dated entries in this file and dropped four sections; those are kept as recorded
+and its own results are a separate dated section. `.gitattributes` makes every text file LF in
+every checkout (SL-037), and a tracked host test binary was removed.
+
+**Defects found and fixed.**
+
+| Defect | Reproducer before the fix | Fix | Controls |
+|---|---|---|---|
+| SL-016: `sl_cx_power_off` left the display owned by SL | `test_integrated` W7 direct power-off: `FAIL owner == STOCK` | power-off grants the display to Canon before returning | `direct power-off keeps the display`; alpha A6 behavioural |
+| SL-015: power-off freed the session under a suspended `sl_rt_step` | W7 power-off injected between two rows: **segfault** | one lifetime owner: release in the handler only when SL is outside a step, otherwise on SL's next iterate (`in_step`, single writer) | `power-off frees under a suspended step` (crashes), `deferred release never runs`; alpha A6 behavioural |
+| budget-boundary test pinned pre-`9fed738` arenas | `test_runtime` 4 failures | measured figures: 271,304 B PPM job, 280,968 B peak, 305,496 B CR2 at 3596 wide | one byte less is still refused |
+| startup payload stopped linking after `4b97028` | `payload/startup/check.sh`: undefined `sl_gui_display_*` | link `gui/sl_gui_display.c` | its 7 controls |
+
+**Architecture.** `docs/EMBEDDED_ARCHITECTURE.md` (replaces `docs/ALPHA_INTEGRATION.md`):
+product vs emulator vs harness, entry surface, ownership rules, module inventory, product
+closure and its external dependencies, unavailable physical services, disposition of competing
+implementations (`runtime_demo` removed; `sl_simpf` test-only; `host_alpha` host reference;
+historical payloads frozen), photography freeze, acceptance gates.
+
+**Results (WSL Ubuntu 24.04; gcc 13.3.0, arm-none-eabi-gcc 13.2.1, qemu-arm 8.2.2).**
+
+| Suite | Result |
+|---|---|
+| engine `make test` | 158, 654, 392, 154, 16 passed, 0 failed |
+| GUI `make test` / `controls` | 279 + 661 passed; 14/14 mutants rejected |
+| runtime `make test` | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342; 0 failed |
+| runtime `make test SL_TEST_CR2=` each of IMG_8676/9013/9955/9963 | test_runtime 483, test_cf 421, others as above; 0 failed (12-bit 30D files; no 14-bit claim, SL-036) |
+| runtime `make controls` | 18/18, 15/15, 26/26, 15/15 mutants rejected |
+| runtime `coexist` / `coexist-controls` / `normal-input` / `coexist-arm-run` | PASS / 5/5 rejected / PASS / PASS |
+| runtime `make arm` | stack <= 1 KB/frame (worst 920 B), libc gate OK; `libslruntime.a` `2226fbe3…79664f` |
+| RE checks with the 1.0.6 MAIN_FIRMWARE (git-ignored) | coexist 11/11 + 19/19, memory map 9/9 + 17/17, loader PASS + 11 controls, normal input 8 + 7/7, native GUI 19/19 + 11/11 |
+| `payload/startup/check.sh` | 14 checks, 7/7 controls; image 5,560 B in the 8 KB reserve |
+| `arm_alpha` check (+ CR2) | 82 (89) checks, 0 failures, ARM == host artifacts |
+| `tools/arm_alpha_build.py --require-clean` (commit `0f7207e`) | all gates pass; `sl_alpha.elf` `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae`, two builds identical |
+| `arm_alpha` controls | 17/17 rejected |
+| `tools/fir_release.py` (operator's 1.0.6 files, read-only) | stages 1–6 pass, container `dfb5dc6f…b9dbf` matches the archived reference, verdict WITHHELD (exit 2); `test_fir_release.py` all controls behave |
+
+**ISSUES.md status on this branch** (states as in the audit; nothing is promoted beyond its
+evidence):
+
+| Issue | Status here |
+|---|---|
+| SL-001, SL-040, SL-041 | Integrated and run together on one clean tree (table above); master integration remains the coordinator's step |
+| SL-003 | One display authority and one session-lifetime owner; `c98235c`/`743a8a1` superseded |
+| SL-004 | Queue now cites contract v0.2, the one versioned header `runtime/sl_contract.h`; no new structure-size test |
+| SL-005 | Reconciled with a cross-reference map |
+| SL-006 | Photography freeze re-recorded for exactly the `9fed738` files and the NR stage; state/roadmap updated |
+| SL-015, SL-016 | CONFIRMED by reproducers, fixed, controlled |
+| SL-017, SL-018 | Open: the one-row in-flight window stays documented (R-33); no full field inventory yet |
+| SL-019, SL-008–SL-013 | BLOCKED, unchanged; every missing service and hook is listed in `docs/EMBEDDED_ARCHITECTURE.md` §5 |
+| SL-022 | Allocator churn and boundary tests pass on the consolidated tree |
+| SL-023 | Code, closure, product state, emulator state, harness and job arenas reported separately |
+| SL-026 | Fail-closed storage preserved and now gated in the executable (A1/A4) with a behavioural control |
+| SL-027–SL-033 | Open; concurrent storage stays withheld, the arbiter runs only in the sequential A7 context |
+| SL-034 | Canonical offline build from the accepted baseline; harness, emulator and product separated; semihosting and host-libc dependencies enumerated (R-41) |
+| SL-035 | Open; the host-alpha records are untouched on this branch |
+| SL-036 | Unchanged; 12-bit 30D fixtures only |
+| SL-037 | Resolved: tracked LF normalization; this Windows `autocrlf=true` worktree builds with no workaround |
+| SL-038 | Behavioural mutants must compile and hit the named gate line, or crash |
+| SL-014, SL-039 | FIR records regenerated, release still withheld; ARM records `deployable_firmware: false` |
+| SL-002, SL-020, SL-021, SL-024, SL-025, SL-042–SL-046 | Not addressed here |
+
+Those states are the states on the branch that recorded them. `audit/pending-issues-20261201`
+resolves SL-002–SL-007 and imports the SL-015–SL-018 resolutions; see "Pending-issue
+resolutions" at the end of this file.
+
+### Self-review: embedded alpha architecture (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new hardware assumption; services absent on a camera are listed as unavailable, not modelled as present. |
+| 2 | Identities and addresses traced | **Pass.** No address added; the five RE checks re-derive every constant the product uses. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** Arena peaks, image sizes and the closure are measured; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; the Canon files were read, never written; nothing touched a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code end to end over labelled emulations; every new gate has a failing control, including behavioural mutants. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` (and existing `[RE]`); no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open at that record: R-41 (host stdio in the frozen engine's closure; **closed below**), R-24/R-28
+(no granted memory; 305 KB per RAW job), R-29/R-35 (storage), R-31/R-32/R-33 (hooks and the
+one-row window), R-36/R-40 (no loader; FIR withheld).
+
+## R-41 product closure (2026-12-01, integration/product-dep-closure-6728): offline
+
+**Scope.** Close R-41: remove the unnecessary FILE, host stdio and host allocator symbols from
+the portable product closure while preserving the desktop engine, with no new feature and no
+deployable firmware. Branch `integration/product-dep-closure-6728`, an isolated worktree from
+`6728c57`; lead only, no subagent.
+
+**Change.** One build profile and two guarded shared functions, no arithmetic, table, band
+layout or emitted byte changed:
+
+| File | Change |
+|---|---|
+| `arm_alpha/Makefile` | `PRODUCT_DEFINES := -DSL_ENGINE_NO_HOST_IO` for the alpha's objects (ARM and host comparison); documented inline and in `docs/EMBEDDED_ARCHITECTURE.md` §4 |
+| `engine/src/jpeg.c` | the FILE branch and the heap-buffer branch of `jpeg_flush`, and the FILE close/fflush block of `sl_jpeg_end`, are compiled only without the profile; the sink path returns first, and a product build with no sink fails closed (`j->ok = 0`) |
+| `engine/src/lj92.c` | `bs_ensure_byte` refills from a FILE only without the profile; the product bitstream is memory mode only |
+| `docs/PHOTOGRAPHY_FREEZE.sha256` | re-frozen for exactly `jpeg.c` and `lj92.c` (37 files), rationale in `docs/PHOTOGRAPHY_STATE.md` and `docs/EMBEDDED_ARCHITECTURE.md` §7 |
+| `tools/arm_alpha_build.py` | host stdio/allocator symbols are no longer a product class; they fail as host-IO dependencies, and the closure gate states "needs no host stdio or allocator". New controls: a synthetic `fwrite`/`realloc`/`malloc` closure and an engine build without `SL_ENGINE_NO_HOST_IO` must both be rejected |
+
+The desktop engine is untouched by behaviour: `engine/Makefile`, `host_alpha/Makefile` and the
+engine tests do not define the macro, so every FILE and heap mode still compiles and runs.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1, gcc 13.3.0, qemu-arm 8.2.2, Python
+3.12.3).**
+
+| Check | Result |
+|---|---|
+| product closure, before | 104,568 B text, 0 B data, 5,132 B bss; `fclose fflush fread fseek fwrite realloc` (`host-stdio-alloc 6`) |
+| product closure, after | **103,680 B text, 0 B data, 5,132 B bss**; `compiler-runtime 12`, `libc-memory-string 8`, `libc-format 2`, `libm 1` (`pow`); **0 host stdio/allocator** |
+| `tools/arm_alpha_build.py --no-release-copy` | all ELF, budget, stack, memory, inventory, freeze, service, persistence, core-dependency and closure gates pass; two independent ARM builds byte-identical (`sl_alpha.elf` `cdc19f24df5bb4c1258551b7f3225a147e3d970914edf91a264fc388afa36b03`); two identical emulated runs; ARM == host artifacts; 82 checks, 0 failures each |
+| photographic identity | `ALPHA_CHART.JPG` `bc7a4af20b9919930dd0b9cc92e3102d571022703663b59a28a2573935b51ba8` and `ALPHA_30D_LCD.PPM` `ae54b8282801b024b66730d3a625f2fdf786e729c035da39ce89cd157fae3c71` — **identical to the pre-change build of `6728c57`** (hashes captured before the edit); ARM and host equal; the optional CR2 job was not run, no CR2 fixture is present in this checkout |
+| `arm_alpha` image | text 193,364 B (was 194,292), the 928 B being the removed FILE/heap branches and the newlib allocation support they pulled in; budgets still pass (196,608 B ceiling); memory attribution reconciles |
+| `make -C arm_alpha controls` | **19/19 rejected**, including closure-host-stdio and closure-without-profile |
+| engine `make test` | 158, 654, 392, 154, 16 passed, 0 failed; the JPEG golden binary is byte-identical ("legacy-identical bytes") |
+| GUI `make test` / `controls` | 661 passed, 0 failed; 14/14 mutants rejected |
+| runtime `make test` | test_runtime 452, test_30d 502, test_cf 396, test_integrated 1342 passed, 0 failed; test_input_30d PASS |
+| runtime `controls` / `coexist` / `coexist-controls` / `normal-input` / `arm` | 18/18, 15/15, 26/26, 15/15 rejected; PASS / PASS / PASS; stack gate OK |
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No hardware assumption added; the change is a build profile and two compile-time guards. |
+| 2 | Identities and addresses traced | **Pass.** No address or register touched. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance estimates measured or labelled | **Pass.** Closure and image sizes are measured on this build; the 928 B reduction is a measurement, not an estimate of camera performance. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; nothing written to a camera, card, flash or NVRAM; no firmware produced or packaged. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real ARM and host binaries, real artifacts compared byte for byte against the pre-change build, real desktop engine suites; the platform and Canon's side remain labelled emulations. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Open after this record.** R-24/R-28 (no granted memory; 305 KB per RAW job), R-29/R-35
+(storage), R-31/R-32/R-33 (hooks and the one-row window), R-36/R-40 (no loader; FIR withheld).
+`pow` remains the one libm dependency of the closure; the camera target must supply it.
+
+## Pending-issue resolutions (2026-12-01, `audit/pending-issues-20261201`): `[DOC]`
+
+**Scope.** Base `6728c57b0649114f1fb4862fe30eba120b57c7ec`; isolated worktree and branch;
+documentation only — no product, test or build input changed. This closes SL-002–SL-007 from
+`ISSUES.md` and imports the SL-015–SL-018 resolutions recorded at `334ce91` (`bc12fb5`, written
+on `4b97028`).
+
+| Issue | Resolution | Evidence in this commit |
+|---|---|---|
+| SL-002 | Isolated worker branches required; `master` reserved for the coordinator | `AGENTS.md`, "Branches and worktrees": fresh unique worktree and branch per assignment, explicit base SHA, owned paths; obsolete shared-master and fixed `photography/engine` worktree rules removed |
+| SL-003 | One display authority and one lifecycle owner recorded; competing implementations superseded | `gui/sl_gui_display.c`, `runtime/sl_coexist.c`; `docs/EMBEDDED_ARCHITECTURE.md` §6; `runtime/test_integrated.c` 1342 checks (re-run below) |
+| SL-004 | Contract v0.2 declared canonical; v0.1 doc superseded; queue reconciled | `runtime/sl_contract.h` (0.2, normative), design rationale `docs/handover/PLATFORM_CONTRACT_V2.md`; `docs/PLATFORM_CONTRACT.md` now non-normative with a v0.1→v0.2 mapping; `docs/INTEGRATION_QUEUE.md` |
+| SL-005 | Unique risk IDs R-01–R-43, namespaces separated, cross-reference map incl. 334ce91 R-41/R-42 → R-42/R-43 | `RISK_REGISTER.md`, "Risk ID reconciliation" and "Identifier namespaces" |
+| SL-006 | State, roadmap, verification, freeze manifest and release hashes reconciled with `6728c57` | `ROADMAP.md` (82 checks, 17/17 controls, current memory figures, queue), `PROJECT_STATE.md` (duplicated block removed, superseded 66-check record qualified), `docs/CAPABILITIES.md` 82/17, `docs/PHOTOGRAPHY_STATE.md` 37 files and contract v0.2; freeze 37/37 no drift; `release/arm/v0.1.0-alpha` 6/6 record hashes match `SHA256SUMS` |
+| SL-007 | Clean-tree audit recorded | `ISSUES.md` appendix D: 454 tracked files, clean worktree, static checks and suites below; no new issue reproduced |
+
+**Imported SL-015–SL-018.** The rows and their residuals are now in `ISSUES.md`, with the risk
+IDs remapped to R-42/R-43. `bc12fb5` is not in this baseline: `5f2d170` already fixes SL-015 and
+SL-016 here, while SL-017's `sl_30d_bind_display` and SL-018's field inventory remain to be
+integrated from `fix/runtime-lifetime-sl015-018-4b97`. No code was taken on this branch.
+
+**Re-run in this audit** (clean tree, WSL Ubuntu 24.04, gcc 13.3.0, 2026-12-01).
+
+| Suite | Result |
+|---|---|
+| runtime `make test` | `test_runtime` 452, `test_30d` 502, `test_cf` 396, `test_integrated` 1342, `test_input_30d` PASS; 0 failed |
+| runtime `make controls` | 18/18, 15/15, 26/26, 15/15 mutants rejected |
+| runtime `make coexist` / `coexist-controls` / `normal-input` | PASS / 5/5 rejected / PASS |
+| GUI `make test` / `controls` | 279 + 661 passed; 14/14 mutants rejected |
+| engine `make test` | 158 + 654 + 392 + 16 passed; 0 failed |
+| `arm_alpha` `make check` / `make controls` | 82 checks, 0 failures; 17/17 controls rejected; ARM == host for both artifacts. Run from a `git archive` of `6728c57`; artifacts hash to the release record (`bc7a4af2…`, `ae54b828…`) |
+| static | `python3 -m compileall -q tools` OK; `bash -n` OK on every script; no conflict markers; six release-record hashes match `SHA256SUMS` |
+
+The offline FIR release pipeline and the firmware RE checks were not re-run here (they need the
+operator's 1.0.6 files or git-ignored firmware dumps). Their `6728c57` records stand and none is
+re-claimed.
+
+### Self-review: audit reconciliation (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No hardware claim added, changed or promoted. |
+| 2 | Identities and addresses traced | **Pass.** No address or identity added; the rows cite constants already traced by the RE checks. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** 305,496 B host / 303,416 B qemu-arm are the recorded `9fed738` measurements; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Documentation only; no build input, FIR, bootflag, flash or NVRAM path touched. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The suites and alpha gates run real product code, but they remain `[HOST]`/`[EMU]`; items not re-run are named as not run. |
+| 7 | Evidence tags | **Pass.** `[DOC]` for this change; imported rows keep the `[HOST]` tag earned at `bc12fb5`. |
+
+Residual after this change: R-42 (per-row check under a modelled GUI lock) and R-43 (grant live
+across a mid-step power cut) stay open until `fix/runtime-lifetime-sl015-018-4b97` is
+integrated; R-33's fail-safe split-update window is unchanged.
+
+
+## Storage ownership, interrupted jobs and exclusive output (2026-12-01, audit/storage-sl026-033-20261201): offline
+
+Base `6728c57`. Resolves SL-026-SL-033 (storage and image preservation) on a unique
+isolated branch. Method: reproduce each defect first over the emulated CF card and the
+simulated platform, then fix at the ownership layer, then keep the reproducer as a regression
+test plus a negative control. No camera access, no card write, no deployment; every result is
+`[SRC]`/`[HOST]`. The capture signal is still an integration point (R-32), so the claim is
+offline only.
+
+### Reproduced before the fix
+
+At `6728c57`, the new tests added to `runtime/test_cf.c` gave **14 failing checks**:
+
+| Defect | Observation at the base commit |
+|---|---|
+| SL-028 interrupted cleanup | A shot starting inside the first output write left `idle=1 live=2 pending=0`, `last_job_status=-9`, the partial `RACE.JPG` on the card, two store handles and Canon's card still owned; `sl_rt_shutdown` proceeded as if clean. |
+| SL-029 output creation race | A competitor creating `RACE.JPG` between the runtime's exists check and its `SL_FILE_WRITE` open was truncated: `develop` returned `SL_OK` and the sentinel bytes were gone. |
+| SL-031 failed close | A service close failure returned `SL_ERR_IO` while the SL handle and the service fd were both lost: `sl_store_files_live == 0`, one open emulator handle, no possible retry (`SL_ERR_INVALID_ARG` on the second close). |
+| SL-027 in-call signal | A capture signal delivered inside a service write left no record; the bytes landed and the close reported success. |
+
+### After the fix
+
+| ID | State | Resolution and evidence |
+|---|---|---|
+| SL-026 | P0 RESOLVED `[SRC]` `[HOST]` (7fa3388) | The fail-closed path is preserved and extended: `sl_coexist.c` clears `SL_CAP_FILE_CREATE_EXCL` and every storage property (namespace, capture arbitration, exclusive create, durable sync, atomic rename), keeps `max_path_bytes = 0`, and every file entry point still refuses without a platform call. `test_integrated` asserts the cleared set; `make coexist` V9/V10 still show `storage_refused == 0 && file_calls == 0`. |
+| SL-027 | P0 RESOLVED for detection `[SRC]` `[HOST]` (7fa3388); residual R-44 | Every card call is bracketed; a signal inside the bracket is reported by `sl_store_set_capture` (return 1), counted in `exclusion_lost`, and marks the write handle suspect. Its close releases the handle and returns `SL_ERR_UNTRUSTED`; the runtime fails the job and removes the output. A signal between calls remains exact (next entry blocks, card counters unchanged). Tests: in-call and between-call handshake; controls "capture handshake ignored", "raced output reported clean" rejected. The write cannot be recalled: R-44. |
+| SL-028 | P0 RESOLVED `[SRC]` `[HOST]` (7fa3388) | Teardown is resumable and owns the handles and output name until confirmed: `sl_rt_idle` is 0 while cleanup is pending, no new job starts, `sl_rt_shutdown` returns `SL_ERR_BUSY` and keeps the runtime alive, and later steps finish the closes and remove the failed output. Test: `test_repro_interrupted_job` (idle 0, live 2 while Canon records; after the shot: 0 handles, 0 pending bytes, no `RACE.JPG`, `last_job_status == SL_ERR_UNTRUSTED`). Controls "interrupted job forgotten", "retained close forgotten" rejected. |
+| SL-029 | P0 RESOLVED `[SRC]` `[HOST]` (7fa3388); residual R-46 | `SL_FILE_CREATE_EXCL` plus the optional `create_excl` service and `SL_CAP_FILE_CREATE_EXCL`. The runtime removes the exists+open path and opens outputs exclusively; the mode is never emulated with exists+create, and a platform without the wrapper refuses the job. Tests: competitor wins at the create instant -> `SL_ERR_EXISTS`, sentinel intact; control "exclusive create falls back to truncate" rejected. The evidenced FIO shape has no wrapper: R-46. |
+| SL-030 | P1 RESOLVED `[SRC]` `[HOST]` (7fa3388) | One bit per property: `SL_STORAGE_NAMESPACE_SAFE`, `SL_STORAGE_CAPTURE_ARBITRATED`, `SL_STORAGE_EXCLUSIVE_CREATE`, `SL_STORAGE_DURABLE_SYNC`; `SL_STORAGE_WRITE_SAFE` is only the legacy conjunction of the first two and is no longer set by any producer. The adapter advertises namespace + modelled arbitration + exclusive create, never sync or rename; the simulator advertises namespace + exclusive create only. Assertions in `test_cf` and the "sync advertised" control. |
+| SL-031 | P1 RESOLVED `[SRC]` `[HOST]` (7fa3388); residual R-45 | Retained/spent semantics defined and implemented in `sl_fio.c` and `sl_store.c`: `SL_OK`, `SL_ERR_NOT_FOUND` and `SL_ERR_INVALID_ARG` spend the handle; any other close failure retains it for a retry, keeps `files_live` and refuses shutdown. The config slot uses the same rule. Test: transient close failure -> live 1, service fd still open, retry -> `SL_OK`, 0 handles; control "failed close consumes the caller's handle" rejected. |
+| SL-032 | P1 RESOLVED for the modelled faults `[SRC]` `[HOST]` (7fa3388); residual R-47 | Saves are resumable: a retained slot handle keeps the runtime running until it closes; a handle-free torn/blocked save is abandoned at shutdown so the previous valid slot stays live; the pending sequence is retained so a retry never invents a new one. Tests: save blocked by capture writes nothing, torn write falls back to the live slot, close failure commits on the retry, each record CRC-validated on load. No durability claim: the adapter has no sync (`SL_STORAGE_DURABLE_SYNC` clear). |
+| SL-033 | P1 RESOLVED for the covered paths `[SRC]` `[HOST]` (7fa3388) | Card removal after output creation: handles close, the output removal fails and is retained until the card returns, then completes; no handle leaks and no stale output survives. Existing short-I/O, read_at position/offset, stale-handle and path-confinement tests still pass, including their controls. |
+
+### Commands and results (clean rebuild)
+
+- `make clean && make test`: `test_runtime` 452, `test_30d` 502, `test_cf` 542 passed, 0
+  failed; `test_input_30d` PASS 0 failing; `test_integrated` 1342 passed, 0 failed.
+- `make controls`: runtime 18/18, 30D adapter 15/15, file adapter 34/34 (11 new) and
+  integrated 15/15 mutants rejected; `make coexist` PASS including V9/V10.
+- `make arm`: stack gate OK (worst frame 920 B, GUI detail screen), libc gate OK
+  (`sl_store.o`/`sl_runtime.o` need only `mem*`/`str*`/`snprintf`), `libslruntime.a` text
+  119,473 B.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+- Hashes from the clean rebuild: `build/host/test_cf`
+  `8d88e6e892b218898d029dfe64d61b70c90697a73eaab6c7ca525247834e3c09`;
+  `build/arm/libslruntime.a`
+  `823c02f89b87359e674094bbbd624c8f205d0ea018c41bdaabb36c4096757a5d`;
+  `build/arm/sl_store.o`
+  `90a642d0e10bb703f571b18b371292f66d9001c3a5d988e2c8e41508b97349a6`;
+  `build/arm/sl_runtime.o`
+  `acf8d10efbe7a8b88d6537ea1e4d31b45934587d9eca58ccc7542febcba30ecb`.
+  Sources: `sl_store.c` `406507f872bde3e78cd820a3fb0b299624c36270cc36c115a4ab0c1d2ba0a02e`,
+  `sl_store.h` `06235ddbed1d20aa82670be39980bb7ad5760a31e6f6ba19085d603eb3080e83`,
+  `sl_fio.c` `604a556236e3485afbe15cb6d7a692dd0b077bcf1d8653be5fcbf6aaf7f4a965`,
+  `sl_fio.h` `37ace6a55bdbb32522ce8f6a22f9a5bb06d95b09ddd51acad12af91643500271`,
+  `sl_runtime.c` `015e970980c73dc7a575afc11a09d67e503379352388fecd46714e148523b9dc`,
+  `sl_runtime.h` `a3944bff1c18d73345615e0ebcc683db933ef9980fd5bcaa12c21f1cc7d01a50`,
+  `sl_contract.h` `19c57239f8a01036283d023dcaf521de93f689497b5023d3ec555346bd196984`,
+  `sl_30d.c` `999dd0355bddf18d428b9bb0142ac34abd7903839b7b12945857d19e2ccb09f5`,
+  `sl_coexist.c` `e308dfb55a2dfbf5616c83409d4921b3c1ce34bdca353a02513c087ede39e0a5`,
+  `test_cf.c` `1aa24816faad3ff15d1f76b8197b3d9fd779bddba1d7ceb7b9c5f224e5abf314`,
+  `controls_cf.sh` `f1aa0259d923260985c01c9da06e4d759f7c21f98bc6f9e7e1bc8d4c4385142f`.
+
+### Self-review: storage ownership (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The FIO shape, the absence of a lock and `SRec_Cf` priority 25 are the existing 30D `[RE]` facts (R-29/R-30). The capture signal stays labelled an integration point (R-32). `FIO_CreateFile` behaviour on an existing file is *not* evidenced, so exclusive create is capability-gated and absent on the 30D adapter over a real service (R-46), not assumed. |
+| 2 | Identities and addresses traced | **Pass.** No new address; the change is SL-side ownership over the already-evidenced wrappers. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing or throughput claim; the 4 KB queue and handle bounds are design limits. ARM stack and link size measured. |
+| 5 | Reversibility / brick safety | **Pass.** Host and arm-none-eabi compile only; the card is emulated host memory. Nothing writes a camera, card, flash, NVRAM or bootflag. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real adapter, arbiter, runtime and policy run over an emulated card that refuses and counts calls; the defect reproducers failed at the base commit and every new behaviour has a rejected mutant. The card and the services remain labelled models. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-44 (a write inside a card call is detected, not prevented; the capture hook is an
+integration point), R-45 (a retained failed close can leak a bounded fd and blocks shutdown),
+R-46 (no evidenced create-if-absent in the FIO shape, so a camera build refuses outputs), R-47
+(no sync, so durability is unproven), plus R-29 (no file/card interlock: concurrent storage is
+still withheld) and R-30 (status derivation untraced).
+
+## Coexistence preemption inside a step: SL-015..SL-018 (2026-12-01, fix/runtime-lifetime-sl015-018-4b97): offline
+
+Base 4b97028. Status `[SRC]` `[HOST]` (`[EMU]` for the unchanged qemu coexist run). No camera, card or flash was
+touched; no claim above `[HOST]` follows. Design and field inventory: `docs/COEXISTENCE_ARCHITECTURE.md` §4.2.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| SL-015 reproduced at 4b97028: power-off while SL is suspended in `sl_rt_step`/`sl_rt_init` releases the session under SL | `make interleave-repro`: 173/188 power-off replays end in an ASan use-after-poison on the released arena; 15 leak or double-release; 9 reach Canon after power-off | `runtime/repro_4b97028.sh`, `runtime/test_cx_interleave.c` |
+| SL-015 fixed: one lifetime owner (`rt_busy`), deferred release by SL, fenced platform after power-off | `make interleave`: 0 violations in 2570 replays (10 Canon event kinds x 257 points covering all 49 phase/site classes of 80302) | same |
+| SL-016 reproduced / fixed: direct `sl_cx_power_off` left the authority naming SL | directed test code 18 and OWNER/FROZEN 13 at 4b97028; clean after; mutant rejected | same |
+| SL-017 reproduced / fixed: revocation between row check and base call wrote over Canon's redrawn screen | STALE 86/188 replays per revoking event at 4b97028; 0 with the adapter re-checking the bound authority inside the GUI lock | `runtime/sl_30d.c` `guest_permitted`, `sl_30d_bind_display` |
+| SL-018 reproduced / fixed: SL's close path overwrote a Canon re-grant; ring fields not volatile | DECISION 2 at 4b97028; after: one writer per field, compile-time volatile checks, ring wrap/overflow/preempted-consumer tests, two-event fault give-back test | same |
+| Compiler-level ordering | replays clean at -O0, -O1, -O2, -O3, -Os (`make interleave-opt`); armv5te -O2 `sl_coexist.o` inspected: `cx_poll` loads the slot before storing the tail, `sl_cx_iterate` stores `rt_busy` before reading `power_off`; the tail-recursive deferred release compiles to a loop | `objdump -d build/arm/sl_coexist.o` |
+
+### Commands and results (WSL, `runtime/`)
+
+| Command | Result |
+|---|---|
+| `make test` | PASS (154 `ok`, all five binaries) |
+| `make controls` | 11/11, 15/15, 18/18, 12/12 mutants rejected (mutant texts retargeted to the new policy and adapter lines; same behaviours removed) |
+| `make coexist` / `make coexist-controls` / `make coexist-arm-run` / `make normal-input` | PASS / 5/5 rejected / PASS under qemu-arm / PASS |
+| `make interleave` | PASS, 2570 replays clean, ASan on |
+| `make interleave-opt` | PASS at -O0, -O2, -O3, -Os |
+| `make interleave-repro` | REPRODUCED (expected failure at 4b97028) |
+| `make interleave-controls` | 11/11 correction mutants rejected |
+| `make arm` | stack budget OK (<= 1024 B/frame), libc gate OK |
+
+Not exhaustive by default: each (phase, site) class is replayed at its first three and last occurrences plus every
+499th point (`SL_CX_EXHAUSTIVE=1` replays all 80302 points per event; not run for this record). Only single
+preemptions are explored, plus one directed two-event case.
+
+### Hashes (SHA-256; sources LF-normalized)
+
+| Artifact | SHA-256 |
+|---|---|
+| `runtime/sl_coexist.c` | `2aca2620838a2f9efac0f15871c47616f3a89a91e6d514bac52b8f151acdbfe9` |
+| `runtime/sl_coexist.h` | `3ef91132e496493d885c526e622abc50bef9f226b55723ca540e837c5ee754fd` |
+| `runtime/sl_30d.c` | `7767dd905732cf095bac649768de895433a9306b46f422e8d05880525e140b88` |
+| `runtime/sl_30d.h` | `85ae59bad2382f6b6a44af1fddc6fda6285b4ecc9939169ee2308e4b4484cd0f` |
+| `runtime/test_cx_interleave.c` | `577b0fb2390a34582baed2631f306d3443f8ca272a5db87f3a02140f0586d8b0` |
+| `build/arm/libslruntime.a` (two clean builds, identical) | `2bbcc2355ec8d4fbe52cac39e7bc6cecca0c8ab94142c2df3767a6b86037184b` |
+| `build/arm/sl_coexist.o` | `9a4722240d484802b87714c8acb7f281000482b3001a3af5d639a5dbd4bd09db` |
+
+Toolchain: `cc` 13.3.0 (Ubuntu 24.04, AddressSanitizer), `arm-none-eabi-gcc` 13.2.1 20231009, `qemu-arm`.
+
+### Self-review: SL-015..SL-018 (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Priorities (K2) are `[RE]`; single core with Canon outranking SL and no policy call from an interrupt are stated assumptions (R-16, R-43). That Canon's redraw needs the GUI lock the adapter holds is modelled, not observed (R-42). |
+| 2 | Identities/addresses traced | **N/A.** No new firmware address or register. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing claim; the fence adds O(1) checks. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu only. |
+| 6 | Tests exercise real behaviour | **Pass, `[HOST]`.** Real policy, runtime and 30D adapter over the labelled emulated services; each positive check has a demonstrated failing control (4b97028 reproduction and 11 mutants). |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` (`[EMU]` unchanged). |
+
+Unresolved findings are logged as R-42 and R-43; R-33's earlier "never an SL write after revocation" was wrong and is
+annotated.
+
+## Offline resource budget (2026-12-01, perf/resource-budget-sl020-023): `[SRC]` `[HOST]`
+
+**Scope.** Resolve the offline portions of SL-020–SL-023 from `6728c57` in an isolated
+worktree: measure the portable application's complete code, static memory, dynamic arenas and
+worst-case stack chains; separate emulator/harness overhead; identify the menu-only and
+photographic configurations. No physical memory availability is assumed and nothing is
+deployed. Lead only, no subagent. Full write-up: `docs/OFFLINE_RESOURCES.md`; machine-readable
+results: `docs/OFFLINE_RESOURCE_REPORT.json`.
+
+**Method.** `tools/resource_report.py` reads the ARM objects from `arm_alpha/build` (`size`,
+`nm`, `objdump -dr`, `.su`), a second `-fno-inline` build (`arm_alpha/build-analysis`) for the
+source-boundary call graph, and the linked product closure from `tools/arm_alpha_build.py`.
+Arenas are measured by `tools/resource_probe.c`, which drives the real `sl_runtime` over the
+SIMULATED platform and prints the runtime's own counters. The probe's composition of each job
+peak from its parts is checked, and a 1-byte mutation of the arena slack must be rejected.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1, cc 13.3.0).**
+
+| Measurement | Value |
+|---|---|
+| Product code, linked closure | 104,568 B text, 0 B data, 5,132 B bss; plus 7,508 B product instances = 12,640 B static |
+| Product code, archive (all functions) | 122,708 B (text 101,144 + rodata 21,564), 5,152 B static |
+| Emulated platform (never ships) | 8,100 B linked text (9,120 archive), 148,384 B device state |
+| Harness (never ships) | 9,737 B linked text (14,659 archive), 44,144 B state |
+| C library in the image | 66,193 B text, 2,672 B static; unattributed linker output 17,088 B text |
+| Menu-only configuration (analysis build) | 53,105 B code, 146 functions, 13 modules, 5,128 B module static |
+| Photographic configuration (analysis build) | 82,771 B code, 272 functions, 20 modules, 5,140 B module static |
+| Session arena (menu-only) | 9,664 B |
+| PPM job 3504 / 3596 / 8192 wide | 264,376 / 271,304 / 611,288 B; peaks with session 274,040 / 280,968 / 620,952 B |
+| CR2 job at 3596 (fixture IMG_8676) | 295,832 B; peak with session 305,496 B |
+| Worst static stack chain | 2,160 B from `sl_cx_iterate` (GUI draw path); per entry point, power-off 720 B, init 48 B, notify/filter/display 0–24 B |
+| Per-step work bound | 8 input events, 16 image rows, queue 4; ≤ 146 steps for a 2,336-row job |
+| Allocator behaviour (SL-022) | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342, 0 failed; controls 18/18, 15/15, 26/26, 15/15 rejected |
+| Build gate (`--gate-only`) | OK: closure, budgets, 920 B worst frame, 27/27 modules classified, attribution reconciles, freeze 37/37 |
+
+**Ticket disposition.** SL-020: the offline bounded-work portion is measured (8 events/16 rows/
+146 steps); wall-clock, blocking and scheduler costs stay unknown. SL-021: the static chain is
+2,160 B, a lower bound that excludes platform callees, libc frames and interrupt nesting; the
+920 B frame was never a chain bound, and physical headroom stays unknown. SL-022: the churn,
+alignment, overflow, double/foreign-release and failure-unwind tests pass on the consolidated
+tree with all mutants rejected. SL-023: code, static data, simulator bytes, job peaks and stack
+are reported separately, and no heap capacity is assumed; the 8192-wide image is now measured.
+
+**Controls.** The arena composition is rejected when `ARENA_SLACK` is changed by one byte; the
+menu-only set (53,105 B) is smaller than the same roots without the develop cut (82,451 B), and
+the uncut control is larger than menu-only, so the cut is what separates the configurations.
+The 74 runtime mutants above include the allocator churn and budget-boundary negatives.
+
+**Not established.** No granted memory or free heap on a camera (R-28); no camera task stack or
+interrupt nesting (R-16, R-24); no wall-clock or scheduler measurement (R-27); no menu-only
+build (the sources have no switch; it is a reachable-set measurement); libc and platform frames
+are outside the chain. The CR2 peak uses a private 12-bit 30D fixture copied to a temporary
+directory; nothing from it is committed (SL-036).
+
+### Self-review: offline resource budget (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware assumption; every arena is stated as a requirement to be granted, and the absence of a grant is retained (R-24, R-28). |
+| 2 | Identities, addresses, register meanings traced | **Pass.** No address is used; bytes come from the build artefacts and the runtime's own counters. |
+| 3 | Related-model carry-over labelled | **Pass.** None. The 4,096 B message-task stack is a 30D `[RE]` figure used only to show what is not proven. |
+| 4 | Performance estimates measured or labelled | **Pass.** Byte counts, peaks and step bounds are measured; timing, blocking, scheduler cost and physical stack headroom are explicitly unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Host builds and host execution only; the fixture is read and copied to a temporary directory; no camera, card, flash or NVRAM access. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real ARM objects, real linked closure, real runtime and allocator suites, real adapter; the platform below the contract is SIMULATED and labelled. Controls: composition mutation rejected, configuration-cut control, 74 runtime mutants. |
+| 7 | Evidence tags | **Pass.** `[SRC]` for the tool, `[HOST]` for the results, `[RE]` for referenced firmware facts; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-24 (no loader or granted memory; camera stack unmeasured), R-27 (timing is a model),
+R-28 (heap occupancy unmeasured). R-41 (host stdio in the frozen engine's closure) is closed by
+this baseline's product-dep-closure work, so the alpha's dependency set no longer depends on it.
+
+## Minimal-alpha acceptance suite (SL-024, SL-025) `[SRC]` `[HOST]` `[EMU]`
+
+**2026-12-01, branch `test/alpha-acceptance-sl024-025`, base `6728c57`, isolated worktree.**
+Lead only, no subagent. The suite is `arm_alpha/accept_minimal.c`: a second executable over
+the **same** PORTABLE and EMULATED objects as `sl_alpha.elf` (`arm_alpha/Makefile`), with its
+own Canon-side driver, stock-event accounting and LCD oracle. No new runtime, platform or
+product code was added, and no product source was changed.
+
+**What it accepts.** INIT (18 checks), MENU (39), STOCK (35), CAPS (39), MEMORY (19),
+SHUTDOWN (22): 172 checks. MENU checks the LCD per pixel against the nearest live palette
+entry after every draw, and distinguishes the normal-operation map (MENU = `0xA0`) from the
+updater map (MENU silent, R-17). CAPS proves the policy's file capability set is empty and
+every gated entry refuses without a card call, that Live View and Fusion are disabled with a
+reason and no platform operation, and that only the dials produce UP/DOWN (no LEFT/RIGHT, no
+physical UP/DOWN). MEMORY accepts exactly the measured session size and refuses one byte
+short or no reserve as `SL_ERR_NOMEM` faults that return the display and leak nothing.
+SHUTDOWN covers synchronous power-off, deferred release under a suspended step, no draw or
+key after `STOPPED`, no card write during a shot, and an adapter that refuses to close with a
+live grant.
+
+**Results (WSL Ubuntu 24.04; gcc 13.3.0, arm-none-eabi-gcc 13.2.1, qemu-arm 8.2.2).**
+
+| Run | Result |
+|---|---|
+| `make -C arm_alpha accept` | 172 checks, 0 failures (host) |
+| `make -C arm_alpha accept-check` | ARM (qemu-arm) and host transcripts identical; 172 checks each |
+| `make -C arm_alpha accept-controls` | 12/12 behavioural mutants rejected, each in its named area (display gate, key filter, logical Canon event, storage gate, power-off display, deferred release, failed-session fault, entry gesture, MENU-as-BACK, Fusion capability, disabled item, packed nibble order) |
+| `make -C arm_alpha check` | unchanged: 82 checks, 0 failures each; `sl_alpha.elf` `8edbcfa55c30f0c310ff66695eae4ae9e081c3023e0a2967ed22606a523cdaae`; artifacts `ALPHA_CHART.JPG` `bc7a4af2…35b51ba8`, `ALPHA_30D_LCD.PPM` `ae54b828…7fae3c71`, ARM == host |
+| `make -C arm_alpha controls` | 17/17 rejected (the alpha's own gates are unaffected) |
+| `make -C arm_alpha gate` | gate result OK: ELF, budgets, stack, memory attribution, inventory, freeze, service boundary, persistence, core dependencies and product closure |
+| `make -C runtime test` | test_runtime 452, test_30d 502, test_cf 396, test_input_30d PASS, test_integrated 1342; 0 failed |
+
+**Disposition of the assigned issues.**
+
+| Issue | State here |
+|---|---|
+| SL-024 (P1 BLOCKED: normal-context display lifetime and controls unverified) | **Addressed offline.** Acceptance now covers normal-context initialisation, entry from Canon's item, per-pixel expected LCD under the live palette, dial/SET/MENU-as-BACK navigation, exit, stock-event preservation, and the normal-vs-updater map distinction, with 12 controls. Physical controls remain `[RE]`/`[EMU]` (R-34) and the integrated exit is the entry-hook gesture, not a physical key (R-49). |
+| SL-025 (P1 CANDIDATE: GUI may expose operations the platform refuses) | **Addressed offline.** The policy withholds storage and all eight file entry points refuse without a card call; develop is refused before the card; Live View and Fusion are disabled with an explicit reason, accept no adjustment, and reach no platform operation; no LEFT/RIGHT or physical UP/DOWN is mapped. The GUI capability flags remain product-local and are pinned unavailable (R-48). |
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No hardware assumption added; every service is emulated and remains listed as unavailable (`docs/EMBEDDED_ARCHITECTURE.md` §5). |
+| 2 | Identities and addresses traced | **Pass.** No address or register added. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** The session size is measured and used as the MEMORY boundary; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu-arm only; the suite writes no file and touches no camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code through its entry points over labelled emulations; every positive area has mutants that fail in the named area (12/12). |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open after this suite: R-24/R-28 (no granted memory; job arenas), R-29/R-35 (storage),
+R-31/R-32/R-33 (hooks and the one-row window), R-34 (control names `[RE]` only), R-48 (GUI capability flags are product-local), R-49 (no
+physical exit control in the integrated path), R-36/R-40 (no loader; FIR withheld).
+
+## CF startup compatibility, independent assessment (2026-12-01, `research/30d-cf-startup-assess-a91e`): offline
+
+Method and matrix: `docs/CF_STARTUP_ASSESSMENT.md`. No camera access, no deployment, no
+firmware change. Nothing was written to a card, the flash, NVRAM or the MPU. No new `[RE]` fact
+is claimed. The assessment reclassifies existing claims by evidence strength and adds one gap
+in the plan (G1, canonical R-50; numbered R-28 on that branch).
+
+| Claim | How verified | Tag |
+|---|---|---|
+| The only established CF startup route is the menu-launched FIR. No card autoload in the main firmware (scoped) | reruns of `cf_startup_check` and `cf_readonly_check`, plus the hardware record | `[EXEC]` / `[RE]` (existing) |
+| The Canon manual documents CF Type I/II and Microdrive. Canon's update notes require a full battery or ACK-E2 and warn that power loss during the write may disable the camera. No Canon document describes autoload | public sources, §5 of the doc (manual read through a search summary; the update notes through a mirror) | `[DOC]` |
+| The planned dump FIR has no output channel in the flasher | E7 (`cf_readonly_check` C1–C7) against the plan in `CF_STARTUP_LOADING.md` §7 | analysis over `[RE]` |
+
+### Self-review: CF startup assessment (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Sibling and community claims are kept apart, as I1–I6. |
+| 2 | Addresses traced | **Pass.** Each address cites its existing doc and checker. |
+| 3 | No carry-over from related models | **Pass.** The `AUTOEXEC`, card-marker and fallback claims stay "inferred". |
+| 4 | Performance estimates | Does not apply. U7 is recorded as unmeasured. |
+| 5 | Reversibility | **Pass.** Nothing is proposed for hardware. N8 (the flag write) stays behind M4. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** The checkers run on Canon's real 1.0.6 images. `lifecycle_check` is a model and supports nothing above `[RE]`. |
+| 7 | Tags | **Pass.** No new `[EXEC]`, `[FEAT]` or `[RE]` claim. |
+
+Regression and controls were run in WSL with Python 3.12.3 and capstone 5.0.7. The inputs are
+read from the main checkout's git-ignored `artifacts/`:
+
+- `cf_startup_check`: PASS, 4/4 controls rejected.
+- `cf_readonly_check`: PASS, 6/6 controls rejected.
+- `recovery_check`: PASS, 13/13 controls rejected. Input sha256 is
+  `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`. The script fails under
+  `-I` (sibling import) and passes without it.
+- `coexist_check`: PASS, 8/8 facts, 12/12 controls rejected.
+- `lifecycle_check`: PASS, 5/5 controls behave as required.
+
+Every checker exited 0. Nothing is built, so there is no build hash.
+
+## Release readiness audit (2026-12-01, `audit/release-readiness-3f84941`): host, release withheld
+
+Authoritative record: `docs/RELEASE_READINESS_LEDGER.md`. Base `3f84941`. Offline only. No
+camera, card, flash, NVRAM or MPU access, and no subagent. Toolchain (WSL): Python 3.12.3,
+`arm-none-eabi-gcc` 13.2.1 20231009, GNU Make 4.3, Unicorn 2.1.4. Canon inputs read in place:
+FIR `1108426e…3722`, decryption `2f6c14d6…1a5f`.
+
+| Claim | Evidence | Tag |
+|---|---|---|
+| The `3f84941` pipeline reproduces | exit 2 WITHHELD. Container `dfb5dc6f…9dbf`, payload `7d228a38…9533` and the three ARM artifacts equal the committed hashes, and `GATE.json` is byte-identical. `BUILD_INFO`/`MANIFEST`/`SHA256SUMS` did **not** reproduce: they named `604b605`, which lacks the pipeline (ledger C-7) | `[HOST]` |
+| The gate had three bypasses | Probes against `evaluate_gate`: an empty route-B prerequisite list, all prerequisites `required:false`, and dropped recovery prerequisites each gave `deployable=True`; so did a `runtime-arm` payload label over a `sl_diag` container | `[HOST]` |
+| The bypasses are closed | `ALPHA_CRITERIA` floor and `check_request_matches_build` (`adb21b7`). 3/4 probes now rejected. The 4th (an `EXEC` label citing an unrelated file) is a residual limit, controlled by process (ledger §4.3) | `[HOST]` |
+| The new controls have failing cases | With `ALPHA_CRITERIA = {}`, gate control "a dropped alpha criterion is rejected" raises. With the request check removed, a relabelled request is accepted | `[HOST]` |
+| Controls after the fix | `tools/test_fir_release.py`: 12/12 container mutants and 2/2 relabel mutants rejected, the acceptance check passes, 8/8 gate controls pass, real record WITHHELD | `[HOST]` |
+| The records reproduce across checkouts | Built at `ecdeb19` (`git_tree_clean: true`) in this worktree and in a separate detached checkout. `GATE.json`, every artifact and both logs are identical. `BUILD_INFO` differs only in `git_branch` (`HEAD` when detached), and `MANIFEST`/`SHA256SUMS` only by that file's hash. `--gate-only` exits 2 and agrees | `[HOST]` |
+| Runtime suites at `3f84941`, clean checkout | `make -C runtime test controls coexist`: 224 + 188 pass, 11/11 + 12/12 mutants rejected, coexist PASS, with `sl_runtime.c` checked out CRLF | `[HOST]` |
+
+### Self-review (AGENTS.md checklist)
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** No new hardware claim. Every tier II–IV criterion stays at its recorded non-`EXEC` level |
+| 2 | Identities and addresses traced | **Pass.** None added. The ledger cites existing `[RE]` facts (L1–L13, R1–R11) by source |
+| 3 | No carry-over from related models | **Pass.** `SIBLING` and `COMMUNITY` facts are listed only as missing evidence. C-6 keeps R-14's cause from being read as evidence for route B |
+| 4 | Performance estimates measured or labelled | **Pass.** None claimed. RAM and code figures are quoted with their tags |
+| 5 | Reversibility and brick safety | **Pass.** Nothing deployed or written. The ledger states that IV-1 and IV-2 need an M4 write, which is not authorized here |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real Canon images, real builds and real containers. Gate probes run against the real records. No camera, so nothing above `[HOST]`/`[EMU]` |
+| 7 | Evidence tags | **Pass.** `[RE]` and `[HOST]` only. Release recorded WITHHELD |
+
+Open: R-40 (FIR loading gate), R-24, R-22. SL-001/SL-040 (no consolidated baseline). SL-035 (host alpha record).
+SL-036 (14-bit untested). SL-037 (no tracked eol rule for C sources).
+## Freestanding ARM runtime (2026-12-01, `platform/freestanding-arm-runtime-7d2c`): `[SRC]` `[HOST]` `[EMU]`
+
+**Scope.** One isolated worktree and branch from `47bde7f`, consolidating the accepted
+`d14546c` baseline (SL-015..SL-018 concurrency, R-41 dependency closure, SL-020..SL-023
+offline resources, SL-024/SL-025 acceptance, the CF-startup assessment and the release-
+readiness corrections), then one freestanding ARM runtime that links the canonical Silver
+Lantern GUI with unsupported features disabled. Offline only; no camera, card, flash, NVRAM
+or MPU access; no subagent, no deployment. The accepted alpha artifacts and the FIR records
+are unchanged; the alpha record was regenerated for the harness reconciliation.
+
+**What was built.** `arm_alpha/freestanding/` builds `sl_rt_ft.elf` with `-nostdlib`: no
+crt0, libc, libm, `rdimon`, semihosting or dynamic linking. The image is the portable
+product (policy, runtime, 30D adapter, file adapter/arbiter, key decoders, canonical GUI,
+frozen engine) over the emulated 30D service body, plus a target-support layer
+(`ft_libc.c`, `ft_math.c`, `ft_console.c`, `start.S`) and a verification entry. There is no
+CF backend and no card, so storage is not simulated; the policy clears every file
+capability and Live View/Fusion stay disabled in the canonical GUI. No updater-specific GUI
+and no photography feature was added. Full write-up: `docs/FREESTANDING_RUNTIME.md`.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1, cc 13.3.0, qemu-arm 8.2.2,
+Python 3.12.3).**
+
+| Gate | Result |
+|---|---|
+| ELF | ELF32 ARM ET_EXEC, EABI5 soft-float, `_start` entry, no dynamic section/interpreter/relocations, v5TE, no `__libc_init_array` |
+| Dependency closure | `nm -u` empty; only `libgcc.a`; no libc/libm/rdimon/semihosting/stdout/allocator symbol; support ownership per object; product closure (PORTABLE objects only) 106,656 B text / 0 B data / 5,132 B bss, external classes only compiler runtime, memory/string, format, `abs`, `pow`; never reaches the console |
+| Memory | text 128,568 B, data 4 B, bss 197,400 B, static total 325,972 B, stack 8,192 B + 64 B guard; no allocator; `g_emu` 142,752 B (device state), `g_expect` 38,400 B (harness); 64 KiB SIMULATED reserve |
+| Stack | worst linked frame 912 B (`draw_detail_screen`); direct-call chains: `_start` 2,152 B, `sl_rt_step` 1,688 B, `sl_cx_iterate` 1,712 B, chain + 256 B margin ≤ 4,096 B and ≤ 8,192 B; guard canary intact |
+| Behaviour | 49 checks, 0 failures on qemu-arm and host; transcript and frame byte-identical; frame `ae54b828…fae3c71` equals the accepted `ALPHA_30D_LCD.PPM`; two emulated runs identical |
+| Unsupported features | no `sl_cf_emu_*`, no card, no file capability, no `sl_alpha`/`accept_minimal`, no `sl_gui_render_ppm`; Live View and Fusion disabled with a reason; canonical GUI linked |
+| Reproducibility | two builds in separate directories byte-identical: `sl_rt_ft.elf` `927bfaa6fb90f71bf0294e3494b12c155b0ff8b325fbdba903024edf79e7848c` |
+| Negative controls | 11/11 rejected: hosted allocator, libc/rdimon link, product closure reaching the console, text budget, 64 B frame ceiling, 512 B chain ceiling, changed image, card present, corrupted LCD, Live View advertised, Fusion advertised |
+
+**Product closure** is the same accepted gate over PORTABLE objects alone (§4 of
+`docs/EMBEDDED_ARCHITECTURE.md`). Its only new classification is `abs`; `pow` remains the
+one math dependency and is now supplied by `ft_math.c` rather than libm. The colour and
+film table digests of the ARM image and the host reference (which uses the platform's libm)
+are identical for the measured inputs.
+
+**Toolchain and commands.**
+
+```
+python3 tools/freestanding_check.py --gate-only
+python3 tools/freestanding_check.py --controls
+make -C arm_alpha/freestanding check
+```
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new hardware assumption; every service is emulated and listed unavailable. |
+| 2 | Identities/addresses traced | **Pass.** None added; the image uses the contract only. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** Section sizes, frames, chains and reproducibility are measured; the chain is labelled a direct-call lower bound; timing and physical headroom are unmeasured. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code through its entry points over labelled emulations; 11/11 mutants rejected. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no camera claim. |
+
+Residuals: R-51 (target `pow` accuracy measured, not proven for every input), R-52 (direct-
+call stack lower bound; indirect/platform frames and interrupt nesting excluded), R-53 (the
+console is a qemu-only verification channel), R-54 (no loader/service body; not deployable).
+**Accepted-harness reconciliation (2026-12-01).** The accepted concurrency correction
+(`37021bd`, SL-015..SL-018) changed two policy semantics that the pre-existing alpha and
+acceptance harnesses had not adopted:
+
+1. a session-open fault leaves the raw `state` at FOREGROUND while the public
+   `sl_cx_state()` reports BACKGROUND (the authority already names Canon); the harnesses now
+   assert the public view, not the stale internal field;
+2. a power-off that preempts `sl_rt_step` releases the session and returns **-1 from the
+   same `sl_cx_iterate`**, not from the next one; the harnesses now assert that accepted
+   contract.
+
+The behavioural mutation seams in `arm_alpha/controls_accept.sh` and
+`tools/arm_alpha_build.py` were retargeted to the consolidated policy (`cx_foreground`, the
+deferred `cx_release` and the power-off owner write) because their old source patterns no
+longer existed. No product source and no freestanding source changed.
+
+| Run after reconciliation | Result |
+|---|---|
+| `make -C arm_alpha check` | 82 checks, 0 failures, ARM == host; `ALPHA_CHART.JPG` `bc7a4af2…`, `ALPHA_30D_LCD.PPM` `ae54b828…` (the recorded artifacts) |
+| `make -C arm_alpha controls` | 19/19 rejected |
+| `make -C arm_alpha gate` | gate result OK |
+| `make -C arm_alpha accept-check` | 172 checks, 0 failures, ARM == host |
+| `make -C arm_alpha accept-controls` | 12/12 rejected |
+
+The alpha ELF hash recorded in `docs/ARM_ALPHA.md` §2 is the `6728c57` build; rebuilding from
+this branch's harness source gives a different ELF hash because the harness object is part of
+the image, while the generated photographic and LCD artifacts remain the recorded hashes.
+
+## Normal-operation lifecycle (2026-12-01, `runtime/normal-lifecycle-a1c7`): offline
+
+Base `47bde7f` (audit branch with the SL-015-SL-018 lifetime corrections and the SL-026-SL-033
+storage corrections). Completes the normal-operation lifecycle on the existing policy
+(`runtime/sl_coexist.c`) and runtime (`runtime/sl_runtime.c`) over the normal-operation 30D
+adapter (`runtime/sl_30d.c`). No camera, card, flash or NVRAM access; no deployment. Every
+result is `[SRC]`/`[HOST]`.
+
+### Defects found and fixed
+
+Two ordering defects were found. The readiness defect was reproduced with a scratch build
+against the base policy before the fix; the init-preemption defect is reproduced by the
+control that removes the post-init re-check (the L5 checks then fail). The regression checks
+are now `runtime/test_lifecycle.c` L2/L5:
+
+| Defect | Observation at `47bde7f` |
+|---|---|
+| Readiness inferred from a shot | `SHOOT_BEGIN` -> `SHOOT_END` before `CANON_READY` left the policy in `BACKGROUND` (not `WAIT_CANON`). A following `TOGGLE` opened `FOREGROUND` and the next `sl_cx_iterate` ran `sl_rt_init` (contract, capability and arena platform calls) before Canon's start-up was known complete, violating R1.1. |
+| Preemption inside `sl_rt_init` | A `SHOOT_BEGIN`, `CANON_GUI` or synchronous `POWER_OFF` delivered from the session arena grant set `YIELD`/`BACKGROUND`/`STOPPED`, but the resumed `cx_iterate` went on to `sl_rt_step`: a runtime step while Canon shoots, after a display revocation, or after power-off. |
+
+| Fix | Behaviour |
+|---|---|
+| Latched readiness | `sl_cx_t.canon_ready` is set only by `SL_CX_EV_CANON_READY`; `TOGGLE` requires it; `SHOOT_END` before readiness returns to `WAIT_CANON`; `CANON_READY` during a shot keeps `YIELD`. |
+| Post-init re-check | After `sl_rt_init`, a pass whose state is no longer `FOREGROUND`, or that is shooting or powering off, does not call `sl_rt_step`, draws nothing, and lets the next pass release the session (SL-015). |
+| Capture services withheld | The guest capability gate clears `SL_CAP_FRAME_ACQUIRE`, `SL_CAP_RAW_CAPTURE`, `SL_CAP_EXPOSURE_INFO`, live view/full-field preview, preview fps and RAW dimensions, in addition to every file bit and storage property. |
+
+### `runtime/test_lifecycle.c` (normal-operation adapter, real policy and runtime)
+
+Host: `cc` 13.3.0. **84 checks, 0 failing**, and `make lifecycle-controls` rejects **6/6**
+mutants: readiness latch removed, post-init re-check removed, capture services not withheld,
+session held while hidden, power-off keeps the display, hidden shutter opens a session.
+The test links the 30D adapter over the emulated LCD/keys/reserve plus the emulated CF volume
+(a mounted card below the withholding policy), the real `sl_coexist.c` and `sl_runtime.c`.
+
+| Gate | Result |
+|---|---|
+| L1 capability gate | 30D base reports display/input and a mounted card; the policy reports no file bit, no storage property, no capture/frame/exposure flag, zero live view/fps/RAW size; a hostile base claiming all of them is stripped; four direct file calls return `SL_ERR_UNSUPPORTED` with zero card calls. |
+| L2 event order | Pre-ready iterate makes no platform call; a pre-ready shot returns to `WAIT_CANON` and a toggle is refused; readiness during a shot stays `YIELD`; duplicate `READY`/`SHOOT_END`, a hidden shutter key and a duplicate `CANON_GUI` change nothing that matters; a stray `SHOOT_END` while open reconciles to `BACKGROUND` and releases on the next pass. |
+| L3 hidden idle | 50 `BACKGROUND` steps: zero base platform calls, no arena, no draw, no authority transition. |
+| L4 resource ownership | 32 open/step/exit cycles: one session arena (constant `session_bytes` and high-water), zero grants/handles/lock depth after each exit, exactly two display transitions per visit, no faults; a develop job with a mounted card is refused with zero card calls. |
+| L5 init preemption | `SHOOT_BEGIN`/`CANON_GUI`/`POWER_OFF` inside the arena grant: no `sl_rt_step`, no draw, display returned, and `clean()` after the following pass; `POWER_OFF` leaves `STOPPED` and the task exits at `-1`. |
+| L6 termination | Foreground, recording and hidden power-off: synchronous `STOPPED`, arena released, display `STOCK`, idempotent `-1`, no later event/key/draw/file reaches Canon; adapter shutdown idempotent. |
+| L7 photography | Open + job request + shoot + exit: no card call, no write, no create. |
+
+### Regression (clean rebuild, same worktree)
+
+- `make clean && make test`: `test_runtime` 452, `test_30d` 502, `test_cf` 542,
+  `test_integrated` 1342, `test_lifecycle` 84 passed, 0 failed; `test_input_30d` PASS.
+- `make controls`: runtime 18/18, 30D adapter 15/15, file adapter 34/34, integrated 15/15,
+  lifecycle 6/6 mutants rejected.
+- `make coexist`: PASS (V1-V10); `make coexist-controls`: 5/5 rejected.
+- `make arm`: stack gate OK (worst frame 920 B), libc gate OK, `libslruntime.a` text
+  119,609 B. `make -C arm_alpha check`: 82 checks, 0 failures; ARM == host for
+  `ALPHA_CHART.JPG` (`bc7a4af20b991993`) and `ALPHA_30D_LCD.PPM` (`ae54b8282801b024`).
+- Hashes: `build/host/test_lifecycle`
+  `4b5be5d98f0f2dd79b099ebdbf2c8e4c138b7abb4bd5fd4a1e75d2f117e8de75`;
+  `build/arm/libslruntime.a`
+  `84a61be15b4e5d79fa4c6bdf3730b63f3e7fbcb61e642761ddd944b8cfd2b04b`;
+  `build/arm/sl_coexist.o`
+  `65de5a955d589c71af31c475cab277942dfe3dd902e2baf8981ae5998959c69f`;
+  `build/arm/sl_30d.o`
+  `9a69a37359f03f7e0e562a653f37e8238d5990ab25b0e28442e6019792faa92f`.
+  Sources: `sl_coexist.c`
+  `eb8f961c6d79e4ce6c088a1cd8e04620b7a98a2989de030dfef77ccc1d0adc24`,
+  `sl_coexist.h`
+  `76948389dffea4979d5e2e7165426f4bdbe076c4eb9f134fe4b9e69a42512108`,
+  `test_lifecycle.c`
+  `31d7aaea748a86b967f2f329513f8656c313d141bdf13c8845c7ab0e1ca2add5`,
+  `controls_lifecycle.sh`
+  `59dc542ed69b6b3a5007bff574ecd375469cd9ec9dadd36926f5f3ee44606214`.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009.
+
+### Self-review: normal-operation lifecycle (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The lifecycle uses the existing 30D facts (task priorities, `MainCtrl` key path, capture event flag, `0x5C` power handler; K2/K5/K8/K10) and the normal-operation display/input/FIO boundary. The adapter is still `[SRC]` over emulated services; no new hardware claim. |
+| 2 | Identities and addresses traced | **Pass.** No new address. `tools/coexist_check.py` still re-derives K1-K10 from the same 1.0.6 header constants. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the readiness/key/capture/power hooks remain labelled integration contracts (SL-019, R-32). |
+| 4 | Performance estimates measured or labelled | **Pass.** No new timing claim; the lifecycle test uses modelled costs only in `test_coexist`. The L3 idle result is a call/ownership count, not a measurement. |
+| 5 | Reversibility / brick safety | **Pass.** Host and arm-none-eabi compile; emulated card and services; no camera, flash, NVRAM, bootflag or card write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real policy, runtime, adapter, file adapter, arbiter and emulated card; the two defects were reproduced at the base and each new behaviour has a rejected mutant. The Canon side and services remain labelled models, so the result is `[SRC]`/`[HOST]` only. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: no loader for a normal camera context (P09/P10/U05 remain BLOCKED); the readiness, key,
+capture and power hooks remain integration contracts (SL-019/R-32); concurrent storage stays
+withheld (R-29); the RAM/code budget is still the emulated target (R-24).
+
+## MENU+SET visibility chord (2026-12-01, `input/menu-set-chord-90f0`): offline
+
+Method and scope: `runtime/sl_input_30d.[ch]` grows a MENU+SET chord recogniser in the
+normal-operation input layer; `runtime/test_input_30d.c` drives it, the real coexist policy
+and the real GUI model; `runtime/controls_input_30d.sh` mutates the recogniser. No camera
+access, no firmware change, no deployment, no write of any kind. Everything below is
+`[SRC]`/`[HOST]`; the press/release source is a host model, not a 30D measurement.
+
+| Claim | How verified | Tag |
+|---|---|---|
+| MENU+SET toggles SL visibility exactly once per overlap, whichever key goes down first | `runtime/test_input_30d.c`: both orders through the recogniser; `PASS: 0 failing checks` | `[SRC]` `[HOST]` |
+| Auto-repeat while both keys stay down does not toggle again; a release arms the next overlap and releases in either order are inert | 64 repeat presses counted to zero extra toggles; both release orderings and a re-press of the second key | `[SRC]` `[HOST]` |
+| A lone MENU or SET press, a dial, a button, a hardware/status or unknown class never activates the chord, and non-chord classes do not disturb an overlap | 32 lone-key cycles, six non-chord classes mid-overlap, unpaired releases | `[SRC]` `[HOST]` |
+| The chord is gated on a MENU/SET held-state source; the evidenced default is unavailable, an unknown source fails closed, and a gated detector touches no state | `SL_30D_KEY_STATE_UNAVAILABLE`, value 7 and a zeroed detector all report nothing; `c.held == 0 && c.fired == 0` | `[SRC]` `[HOST]` |
+| Ordinary MENU, SET, dial and shutter behaviour is unchanged | existing class/routing/menu checks stay green: `test_runtime` 452, `test_30d` 502, `test_cf` 542, `test_integrated` 1342, 0 failed; `test_input_30d` 259 checks, 0 failing | `[SRC]` `[HOST]` |
+| The recogniser's toggle drives the real policy: `WAIT_CANON` ignores it, `BACKGROUND`/`FOREGROUND` flip once per overlap, a half shutter returns the screen and release does not undo it | `chord_apply` calls `sl_cx_notify(SL_CX_EV_TOGGLE)`; policy state checked at each step | `[SRC]` `[HOST]` |
+| Seven chord mutants are rejected: gate ignored, first key alone, held repeat, no re-arm, MENU-first-only, unrelated class clearing the overlap, unknown source opened | `make normal-input-controls`: `7/7 mutants rejected` | `[SRC]` `[HOST]` |
+| The new code adds no ARM stack frame | `make arm`: `sl_30d_chord_init/enabled/update` 0 B; stack budget still 920 B worst case (GUI render) | `[SRC]` `[HOST]` |
+
+Commands (WSL, `runtime/` unless noted): `make normal-input` → `PASS: 0 failing checks`;
+`make normal-input-controls` → `7/7 mutants rejected`; `make test` → the four suites above;
+`make controls` → 18/18, 15/15, 34/34, 7/7 and 15/15 mutants rejected; `make coexist` → `PASS`;
+`make arm` → stack and libc gates OK, `libslruntime.a` text 119,657 B. Toolchain: gcc 13.3.0
+(Ubuntu 13.3.0-6ubuntu2~24.04.1), arm-none-eabi-gcc 13.2.1 20231009.
+
+Hashes (SHA-256, full):
+
+```
+a9aeea06780acd0e32277ecb647461267eab4a4a40938993dbd1019b5100df8d  runtime/sl_input_30d.c
+410b7a641e6a7a9eb1888399054b365bab6916d2f80020bc0bc0d8d2868c3c25  runtime/sl_input_30d.h
+b72a975742df4ff969c2a73f17fd380a979203f01b9b1614680c7901628c1256  runtime/test_input_30d.c
+62c507d0ddc1d45d4b0ed10bab0ca91047a93410b073c94b93104ba51a5fac56  runtime/controls_input_30d.sh
+fb56cfd07c75d4fec22d30177b9ac82e3d522058c83fd12c0712c32b5efb1540  runtime/Makefile
+4ba0343d7a6d75fdf90babacf3ba3ada6bb089fd0e02ce40b4d593760b7a0834  runtime/build/host/test_input_30d
+1eb02478a8ab3732aaea8f0ea0c70aab4e918aec0b8902675b9c6e120a386af9  runtime/build/arm/libslruntime.a
+```
+
+### Self-review: MENU+SET chord (AGENTS.md checklist)
+
+Lead self-review; no subagent used.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass with scope.** MENU `0xA0` and SET `0xA6` are Canon's own normal-operation map (`[RE]`/`[EMU]`, `docs/NORMAL_INPUT_30D.md`); SET is hardware-tested in the updater. No release state is assumed: the gate is closed by default. |
+| 2 | Identities and addresses traced | **Pass.** No new address; the chord uses the already-traced classes. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** No timing claim; ARM frames measured at 0 B. |
+| 5 | Reversibility / brick safety | **Pass.** Host and cross-compile only; no camera, card, flash, NVRAM or bootflag access. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real recogniser, policy and GUI model; the Canon side and the press/release source are labelled models. Seven mutants prove each chord guard can fail. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-56 (no evidenced MENU/SET held-state source; the chord stays gated off on the 30D),
+R-34 (normal-operation names are `[RE]`, not recorded), R-17 (MENU still unknown in the
+updater), R-14/R-20 (no loader or MPU session resume), R-24 (no RAM/stack context).
+
+## Normal-operation GUI display adapter (2026-12-01, `gui/normal-display-adapter`): offline
+
+Base `47bde7f`, unique isolated branch `gui/normal-display-adapter`. The callback-side display
+adapter for the canonical GUI (`runtime/sl_gui_d30.c`) is implemented over the 30D
+normal-operation display evidence, with the shared packed-4bpp mapping moved into
+`runtime/sl_30d_pixel.c`. It preserves Canon ownership (single authority, window-only draws,
+per-row re-check), refuses to draw during a capture (before the frame and per row), restores
+stock by stopping and leaving the repaint to Canon's own `gui_redraw`, and fails closed where
+the physical interface is unverified (no callback installation, no window lifecycle, no
+palette writes, no Canon draw primitives, no non-320x240 context, no missing capture signal).
+The updater dialog is not targeted or used. Details, controls and the self-review:
+`docs/GUI_DISPLAY_30D.md`.
+
+### Commands and results (WSL, clean rebuild)
+
+- `cd runtime && make test`: `test_runtime` 452, `test_30d` 502, `test_cf` 542,
+  `test_integrated` 1342 and `test_gui_d30` **203** passed, 0 failed; `test_input_30d` PASS.
+- `cd runtime && make controls`: 18/18 runtime, 15/15 30D adapter, 34/34 file adapter,
+  15/15 integrated and **12/12 GUI display** mutants rejected.
+- `cd runtime && make arm`: stack gate OK (worst frame 920 B), libc gate OK,
+  `libslruntime.a` text 121,709 B.
+- `cd gui && make test && make controls`: 279 + 661 checks passed, 14/14 mutants rejected.
+- `python3 tools/arm_alpha_build.py`: 82 checks on armv5te and on the host, 0 failures;
+  reproducible second run; ARM and host artifacts byte-identical; text 196,508 B,
+  data 2,024 B, BSS 206,284 B (within 196,608 / 4,096 / 360,448); 29/29 linked modules
+  classified and documented; ELF SHA-256 `debe1ee00f28556f973f3e3f6045142177374aac9c8f2f49e0f812c5129d86a3`.
+- `python3 tools/arm_alpha_build.py --controls`: 17/17 gate controls rejected, including the
+  module-inventory, core-dependency, persistence and product-closure controls.
+- Toolchain: gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1); arm-none-eabi-gcc 13.2.1 20231009;
+  qemu-arm 8.2.2.
+
+`sl_gui_d30.o` and `sl_30d_pixel.o` are in the product link set; the adapter entry points are product-closure roots and pull the pixel module in.
+The alpha harness does not yet invoke a Canon callback, so the linker drops them from the
+emulated image and its budget is unchanged. Source hashes are recorded in
+`docs/GUI_DISPLAY_30D.md` section 7.
+
+### Self-review: normal-operation GUI display adapter (AGENTS.md checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Context lifetime, window ownership, packed 4bpp addressing and the live-palette interpretation are 30D 1.0.6 `[RE]`/`[EMU]` facts; the capture signal is the `CaptureEventFlag`/SCap path and stays an integration point (R-32). |
+| 2 | Identities, addresses, register meanings traced | **Pass.** No new address; the adapter consumes the already-traced service view. |
+| 3 | Related-model carry-over labelled | **Pass.** None used; the updater dialog is out of scope. |
+| 4 | Performance estimates measured or labelled | **Pass, labelled.** No timing claim; ARM stack measured, worst frame 920 B. |
+| 5 | Reversibility / brick safety | **Pass.** Host and ARM compile only; the LCD is emulated memory; no flash, bootflag, card or NVRAM write. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real adapter, renderer, model, authority and coexistence model over the SIMULATED service body; every guard has a rejected mutant. No tag above `[HOST]`. |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-26 (the callback installation, the live palette values and the blit cost remain
+unverified on hardware), R-27 (window size/redraw frequency unmeasured). No camera claim.
+
+## Canonical normal-operation runtime (2026-12-01, `integration/normal-operation-5e21`): `[SRC]` `[HOST]` `[EMU]`, offline
+
+**Scope.** One isolated worktree and branch from `a725b25` (the freestanding ARM runtime)
+integrating four branches that each started at `47bde7f`: `19435b1` route-B autoload
+(`70f1fa7`, `a8fc88d` here), `1bf179b` normal-operation lifecycle (`7387861`, `263c801`),
+`146029d` MENU+SET chord (`39bc29e`) and `a293fa3` callback-side GUI display adapter
+(`376d05f`), followed by `bf36de4` (integration fixes) and the regenerated records `461e479`
+(ARM alpha) and `153866e` (freestanding). Target: MENU+SET activation with stock photography
+preserved. Offline only; no camera, card, flash, bootflag, NVRAM or MPU access; no subagent,
+no new feature, no deployment.
+
+**Interface conflicts and how each was resolved.**
+
+| Conflict | Resolution |
+|---|---|
+| `sl_coexist.c`: the lifecycle branch wrote `state` from SL's task and used `in_step`; `a725b25` has one lifetime owner (`rt_busy`), SL never writes `state` except STOPPED, and the public view is `sl_cx_state()` | Kept the `a725b25` ownership design. Added the lifecycle's readiness latch (`canon_ready`; TOGGLE needs it; SHOOT_END before READY returns to WAIT_CANON), the capture-service withholding in `fw_caps`, and the post-`sl_rt_init` re-check expressed as `if (!cx_foreground(cx)) return` (no state write). |
+| `test_lifecycle.c` asserted the lifecycle branch's semantics | The same two reconciliations `a725b25` made for the alpha harnesses: assert `sl_cx_state()` (not the raw field) after a reconcile, and a power-off inside the arena grant releases the session in the same `sl_cx_iterate` (returns -1, `deferred_releases == 1`, `clean()`). 84 checks, unchanged count. |
+| Mutation seams that named moved code | `controls_lifecycle.sh` (post-init re-check, hidden session release), `controls_accept.sh` (entry gesture now names the latched toggle; nibble order now mutates `sl_30d_pixel.c`), `tools/arm_alpha_build.py` A1 (anchors before the capture-service gate). Each retargeted control is rejected again. |
+| `sl_30d.h` included `sl_gui_display.h` (base) vs `sl_30d_pixel.h` (GUI) | Both. `controls_30d.sh` keeps the base's per-row `guest_permitted` mutant and the GUI branch's pixel-module mutants. |
+| Freestanding PORTABLE list (drift-gated against `arm_alpha/Makefile`) | Gains `sl_30d_pixel.c` and `sl_gui_d30.c` with their headers. |
+| Risk ID collisions (both new rows were R-48) | Autoload risk is **R-55**, chord risk is **R-56**; references in `PROJECT_STATE.md`, `VERIFICATION.md`, `docs/NORMAL_INPUT_30D.md` and `runtime/README.md` follow. |
+| `runtime/controls_integrated.sh` committed as UTF-16 in `37021bd` | `make controls` stopped there with Error 126 at `a725b25`; re-encoded UTF-8/LF, now runs (12/12). |
+
+One attempted change was reverted: making `sl_cx_notify` read the effective state broke the
+alpha's exit protocol (the harness hands the authority back, then sends TOGGLE, and relies on
+TOGGLE closing a raw FOREGROUND). The behaviour it targeted is recorded as R-58.
+
+**Results (WSL Ubuntu 24.04; arm-none-eabi-gcc 13.2.1 20231009, cc 13.3.0, qemu-arm 8.2.2,
+Python 3.12.3).**
+
+| Run | Result |
+|---|---|
+| `make -C runtime test` | runtime 452, 30d 502, cf 542, input PASS, integrated 1342, lifecycle 84, gui_d30 203; 0 failed |
+| `make -C runtime controls` | 18 + 15 + 34 + 7 + 12 + 6 + 12 mutants, all rejected |
+| `make -C runtime interleave` / `interleave-opt` / `interleave-controls` | PASS at -O1, -O0, -O2, -O3, -Os (ASan); 11/11 rejected |
+| `make -C runtime coexist` / `coexist-controls` / `coexist-arm-run` | PASS / all rejected / PASS under qemu-arm |
+| `make -C runtime normal-input-controls` / `lifecycle-controls` | 7/7 / 6/6 rejected |
+| `make -C runtime arm` | stack budget OK, worst frame 920 B (`draw_detail_screen`) |
+| `make -C arm_alpha check` | 82 checks, 0 failures, ARM == host; `ALPHA_CHART.JPG` `bc7a4af2…`, `ALPHA_30D_LCD.PPM` `ae54b828…` (recorded artifacts unchanged) |
+| `make -C arm_alpha controls` / `gate` | 19/19 rejected / gate result OK |
+| `make -C arm_alpha accept-check` / `accept-controls` | 172 checks, 0 failures, ARM == host / 12/12 rejected |
+| `python3 tools/arm_alpha_build.py --require-clean` (at `bf36de4`) | `sl_alpha.elf` `2ff966a8d1df0eecaa0f80b12eab4717ce376a604e6f7de1816a3faeab01c6b3`, identical to the `make check` build; record `release/arm/v0.1.0-alpha/` |
+| `python3 tools/freestanding_check.py --gate-only` / `--controls` / `--record --require-clean` (at `461e479`) | 49/49, two builds byte-identical, `sl_rt_ft.elf` `0de3efba08f424c02169e720e2fa858007ec8c93684f2a2d5c6a8b1b8091d6e8`, text 128,672 B / bss 197,400 B; 11/11 rejected |
+| `make -C arm_alpha/freestanding check` | ARM freestanding == host reference (transcript and LCD frame) |
+| `payload/autoload/check.sh` (local decrypted 1.0.6 ROM) | RESULT: PASS, **artifact deployable: False**; 7/7 gate controls; seven prerequisites still UNKNOWN/SIBLING/RE/BLOCKED |
+| `tools/test_fir_release.py` | **Not run**: needs the operator-owned official FIR and its decryption. FIR files unchanged by this branch; the FIR gate stays WITHHELD. |
+
+**RAM-only operation, recovery and release gates.** No source in this branch writes the
+bootflag, flash, NVRAM or the card in concurrent mode: the persistence gate covers the two new
+camera-facing sources (`sl_30d_pixel.c`, `sl_gui_d30.c`), storage stays withheld (A1, R-29),
+the autoload gate stays `deployable: false`, and the M4 flag step, R-18 and R-22 recovery
+requirements are unchanged.
+
+**Physical-readiness verdict: NOT READY. No physical test of this runtime is authorised by
+this evidence.** Each blocker is specific and none is closed offline:
+
+1. **MENU+SET cannot activate SL on a 30D.** The chord needs MENU/SET held state; the evidenced
+   key path delivers one event per press and no MENU/SET release (R-56), so the detector is
+   gated `SL_30D_KEY_STATE_UNAVAILABLE` and is not wired into either image's key hook. Both
+   images enter SL through an emulated "Silver Lantern" item in Canon's stock menu, which a
+   stock 30D does not have. There is therefore no physically available entry gesture, and no
+   physical exit either (R-49).
+2. **Even with a held-state source, the chord interferes with stock behaviour.** In
+   BACKGROUND the key filter passes MENU and SET to Canon, so the gesture opens Canon's menu
+   and acts on it before SL takes the screen (R-57), and the first gesture after an SL fault
+   is swallowed (R-58).
+3. **No load path.** Route B is `deployable: false` (R-55; bootloader load base, entry and
+   pre-Canon RAM state unknown, R-50); the FIR route is WITHHELD; there is no loader or
+   camera service body (R-54).
+4. **No draw context.** On a camera `display_begin` succeeds only inside Canon's window
+   callback; the SL-task present path works only in the emulator, and `sl_gui_d30` fails
+   closed because callback installation and window creation are unverified (R-26).
+5. **No granted memory** for 305,496 B of CR2-job arenas, or for the session (R-28).
+
+Stock photography is preserved **in emulation only**: the shutter always passes, a capture
+revokes the display before the next row, and capture services are withheld (A4, L-series,
+interleave). That is `[HOST]`/`[EMU]` evidence, not `[EXEC]`.
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** No new assumption; the chord gate stays closed for lack of 30D evidence. |
+| 2 | Identities/addresses traced | **Pass.** None added. |
+| 3 | Related-model carry-over labelled | **Pass.** The autoload load base remains `[SIBLING]` (R-55). |
+| 4 | Performance estimates measured or labelled | **Pass.** Sizes, frames and hashes measured; no timing claim. |
+| 5 | Reversibility / brick safety | **Pass.** Host and qemu only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Real product code over labelled emulations; every retargeted control rejected. The FIR tests were not run (operator inputs absent). |
+| 7 | Evidence tags | **Pass.** `[SRC]`/`[HOST]`/`[EMU]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Open: R-26, R-28, R-49, R-50, R-54, R-55, R-56, R-57, R-58. No camera claim.
+
+## JUMP toggles Silver Lantern (2026-12-01, `input/jump-toggle-7a31`): `[RE]` `[EMU]` `[SRC]` `[HOST]`, offline
+
+**Scope.** Isolated worktree and branch from `80fb681`. MENU+SET activation is replaced by
+one JUMP press that opens Silver Lantern and the next that closes it; the emulated "Silver
+Lantern" stock-menu item and the directionless `SL_CX_EV_TOGGLE` are removed. Offline only:
+no camera, card, flash, bootflag, NVRAM or MPU access; no subagent; no deployment (the
+release records under `release/` are not regenerated).
+
+**JUMP identification `[RE]` `[EMU]`.** Investigated only JUMP's event mapping in the
+decrypted 1.0.6 `MAIN_FIRMWARE` (details: `RESEARCH.md` §4k, `docs/NORMAL_INPUT_30D.md` §3.1).
+Canon's playback command switch `0xFF82D6A8` starts its jump dialog (`0xFF854920(1)`,
+`[GUI] StartPlJumpNApp`) on command `0x810`; only event 8 sends `0x810` (all events
+`0x00..0x61` emulated) and only class `0xA2` posts event 8 (all classes `0xA0..0xBF`, params
+0/1, emulated). `0xA2`'s handler `0xFF81B9C4` ignores the parameter and posts one event per
+message, so no held state is needed.
+
+**Change.**
+
+| Layer | Change |
+|---|---|
+| `runtime/sl_input_30d.[ch]` | `0xA2` classifies as `SL_30D_KEY_JUMP` (count 1, any parameter); the chord recogniser, its gate and its types are deleted |
+| `runtime/sl_coexist.[ch]` | `sl_cx_jump(cx, canon_playback)`: closes SL when it is on screen, opens it from any Canon screen except playback when Canon is up, not shooting and not powering off; returns 1 when SL used the press (Canon never sees it). Decides from `sl_cx_state()` (R-58). `SL_CX_EV_TOGGLE` removed; `consumed`/`passed` stay navigation-key counters |
+| `gui/sl_gui_coexist.[ch]` | no stock SL item; `playback`/`jumps` Canon state; `SL_GUI_COEX_JUMP` (guest: exit; stock: Canon's JUMP); `enter` refuses `PLAYBACK` instead of requiring the stock menu |
+| harnesses | alpha, acceptance, freestanding and `test_integrated` route `0xA2` through `sl_cx_jump` and enter/exit with JUMP; a passed JUMP goes to the stock model |
+| gates | `sl_cx_jump` added to the product roots (`tools/arm_alpha_build.py`) and the freestanding stack roots; `tools/normal_input_check.py` gains F5/E5 and two controls |
+
+**Results (WSL Ubuntu 24.04; cc 13.3.0, arm-none-eabi-gcc 13.2.1 20231009, qemu-arm 8.2.2,
+Python 3.12.3, capstone 5.0.7, unicorn 2.1.4).** Baseline: the same commands on an export of
+`80fb681` all passed.
+
+| Run | Result |
+|---|---|
+| `python3 tools/normal_input_check.py <item1_MAIN_FIRMWARE.bin>` | F1..F5, E1..E5 ok; 9/9 controls rejected (was 7/7) |
+| `make -C runtime test` | runtime 452, 30d 502, cf 542, input 377 ok / 0 failing, integrated 1508, lifecycle 84, gui_d30 204; 0 failed |
+| `make -C runtime controls` | 18 + 15 + 34 + 7 + 13 + 6 + 12, all rejected |
+| `make -C runtime normal-input-controls` | 7/7 JUMP mutants rejected (classified as hardware, read from another class, playback JUMP taken, raw state decides, used JUMP passed to Canon, close keeps / open does not take the screen) |
+| `make -C runtime interleave` / `interleave-opt` / `interleave-controls` | PASS at -O1, -O0, -O2, -O3, -Os (ASan); all rejected |
+| `make -C runtime coexist` / `coexist-controls` / `coexist-arm-run` / `lifecycle-controls` | PASS / all rejected / PASS under qemu-arm / 6/6 |
+| `make -C runtime arm` | stack budget OK; `sl_cx_jump` 16 B static frame; `libslruntime.a` text 122,137 B |
+| `make -C gui test` / `controls` | 279 + 674 passed / 16/16 rejected (new: entry during playback, JUMP does not close, playback JUMP not Canon's) |
+| `make -C arm_alpha check` / `gate` / `controls` | 83 checks, 0 failures, ARM == host, `ALPHA_CHART.JPG` `bc7a4af2…`, `ALPHA_30D_LCD.PPM` `ae54b828…` (unchanged) / OK / 19/19 |
+| `make -C arm_alpha accept-check` / `accept-controls` | 173 checks, 0 failures, ARM == host / 13/13 (new: playback JUMP taken) |
+| `make -C arm_alpha/freestanding check`; `tools/freestanding_check.py --gate-only` / `--controls` | ARM == host / 50 checks, two builds byte-identical / 11/11 |
+
+`runtime/controls_integrated.sh`'s "GUI entry does not claim the display" mutated
+`sl_gui_coexist_enter`, which the integrated test no longer uses for entry; it was accepted,
+and is retargeted to the real entry path ("JUMP entry does not claim the display", on
+`sl_cx_jump`) plus "playback JUMP opens SL". Both are rejected.
+
+Reproducible builds (SHA-256): `arm_alpha/build/sl_alpha.elf`
+`dc128f4f993e4832505c22571a16f9067739fa9f2f22a1025b2d6098459350e9` (rebuilt in a separate
+directory: identical); `sl_rt_ft.elf`
+`40f1fb63062394e7a0f96949c778c04859f6d53854aac14d3eebf6874c5cf998` (two directories identical;
+text 128,652 B, bss 197,400 B).
+
+**Verified behaviour (host/emulator).** Activation: one `0xA2` opens SL from the shooting
+screen or over Canon's open menu, the stock handler sees no key and its menu state is
+unchanged; MENU+SET opens nothing. Navigation: QCD, SET and MENU-as-BACK reach SL in order
+while it is open. Exit: the next JUMP closes SL, the session and arena are released on SL's
+next step, and every key is Canon's again; 64 presses alternate exactly. Playback: JUMP
+always passes and Canon's model counts its image jump. Shutter priority: a half or full
+press closes SL and passes; during a shot JUMP is Canon's; SHOOT_BEGIN between rows stops
+SL (A4). R-58: after a bare authority grant the first JUMP opens SL.
+
+**Self-review (AGENTS.md checklist).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** `0xA2` = JUMP is derived from the 30D 1.0.6 image's own playback jump path, not from another body or from memory. It is not hardware-logged; press count, playback source and hook placement are R-59. |
+| 2 | Identities/addresses traced | **Pass.** Every new address is re-derived on each run by `tools/normal_input_check.py` F5/E5 and noted in `RESEARCH.md` §4k. |
+| 3 | Related-model carry-over labelled | **Pass.** None used. |
+| 4 | Performance estimates measured or labelled | **Pass.** `sl_cx_jump` is O(1), no platform call, 16 B frame (measured). |
+| 5 | Reversibility / brick safety | **Pass.** Host, Unicorn and qemu only; nothing written to a camera, card, flash or NVRAM. |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** Canon's real code under Unicorn for the mapping; the real policy, runtime, adapter and GUI over labelled emulations; every positive test has a rejected mutant. |
+| 7 | Evidence tags | **Pass.** `[RE]`/`[EMU]`/`[SRC]`/`[HOST]` only; no `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+Closed: R-49 (physical exit), R-56, R-57, R-58. Open: R-59 (JUMP on the camera), and the
+physical-readiness blockers of the previous entry other than the entry gesture: R-26, R-28,
+R-50, R-54, R-55. No camera claim.
+
+## Bootloader fact probe: the R-50/R-55 loading prerequisite (2026-12-01, `platform/normal-load-prereq-4d1a`): `[SRC]` `[HOST]` `[EMU]`, offline
+
+**Scope.** Isolated worktree and branch from `728d0aa`. The task was to establish the missing
+normal-operation loading prerequisite in R-50/R-55 and to investigate only the exact missing
+bootloader compatibility facts. Offline only: no camera, card, flash, bootflag, NVRAM or MPU
+access; no subagent; no deployment. GUI, input, photography engine and runtime sources are
+unchanged (`sl_text.c` and `sl_input.c` are compiled as they are). The release records and
+`FIR_MANIFEST.md` are not touched.
+
+**Result.** R-50's channel is chosen and built. A route-A, write-free `30D00107.FIR` shows route
+B's go/no-go facts on 32 pages stepped with the QCD. It reads only `[0xF87F0000, 0xF8800000)`,
+the window Canon's flasher digests in its type-5 handler (`0x8029D4`, called at `0x8045E4`;
+`0x8029F4`–`0x802A00`). The probe reads nothing before the first SET or dial event, so Canon's
+`{0x61,1}` handshake is not delayed. The fact-to-page map, safety case and M1 hand-off are in
+`docs/BOOTLOADER_PROBE_30D.md`.
+
+**Commands and results** (WSL Ubuntu; arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3,
+unicorn 2.1.4, capstone 5.0.7; inputs `30d00106.fir` `1108426e…3722`, decrypted
+`2f6c14d6…591a5f`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`, all outside the repository).
+
+| Run | Result |
+|---|---|
+| `bash payload/text/build_bootprobe.sh` | links without libgcc; blob 4,580 B; static frames: draw chain 136 B to Canon's text call (the same as the hardware-run key-log client), read chain 104 B |
+| `python3 -I tools/bootprobe_fir.py <fir> <dec> build/bootprobe/bootprobe.bin <out>` | window fact ok and its moved-window control rejected; `selfcheck` 6 flasher bytes (`0x801C60`, `0x806280`), error-dialog path; Canon relay control ok; ROMs A (sibling-shaped, hand-written facts), B (erased), C (random), D (edges), E (`NFF` cap, `USED 10000`): 32/32 pages == host model each, zero ROM reads before the first key, navigation through Canon's real dispatcher and case 7, confined, glyphs fit; **controls 10/10 rejected**; `RESULT: PASS` |
+| Instruction count (Unicorn, measured) | first read 6.0–7.7 M; later draw 1,512; key 85. Wall time on the camera not measured |
+| `python3 -I tools/transition_audit.py <fir> <dec> <main> <probe FIR>` | P1–P10 and audit controls ok; probe FIR hosted, 2 words, **fails=F** (proxy on the search keys `0xF0000004`/`0xF8000000`/`0xF8000004`; no store, see below); `RESULT: PASS` |
+
+Reproducible build: two fresh output directories gave the same blob
+`640954d4d914d971eec5d807f803e6112c8d29a7a0b1e0a091e33ba16614761a` and the same FIR
+`cb04b836f96191bf56aa3a750e0643654e7c06fba6f0a53d9e604ac41695fbc6` (1,072,100 B).
+
+Rule F. The audit's hosted-build check is a static proxy: it flags any guest literal at or
+above `0xF0000000`. Here it flags the probe's search keys, which are compared against ROM
+words and never dereferenced. It does not see the read base, which is built from immediates.
+The no-store evidence is the emulated write confinement (stack and blob only, every page of
+five ROMs), the ROM mapped read-only, and the rejected `strb` mutant. The keys are not
+disguised to pass the proxy; the M1 reviewer has to accept F explicitly (R-60).
+
+**Self-review (AGENTS.md checklist, M1 design).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The window (Canon's type-5 digest), the 30D card loader (`[EXEC]` FIR runs plus `[RE]` P2–P4) and the I/O paths (`[EXEC]` `[FEAT]`) are 30D evidence. Protection-unit coverage of the window on the error path is inferred from Canon's own read, not traced (R-60) |
+| 2 | Identities/addresses traced | **Pass.** New: `0x8045E4`, `0x8029D4`, `0x8029F4`–`0x802A00` (checked on every run), the PU setters `0x8D96AC`/`0x8FE9D8` (noted, not relied on); `RESEARCH.md` §4o |
+| 3 | Related-model carry-over labelled | **Pass.** The sibling markers, the mirror base and `0x00800000` are search targets; nothing is read through the mirror |
+| 4 | Performance measured or labelled | **Pass.** Instruction counts measured in emulation; wall time not claimed |
+| 5 | Reversibility / brick safety | **Pass.** Read-only, route A, Canon's write-free error path, no MPU message, no card write. The worst case is a frozen dialog, recovered by a battery pull (`[EXEC]` E4) |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real blob runs through Canon's real dispatcher and case 7 under Unicorn and is compared with an independent model and zlib. The ROMs are synthetic, so this is `[EMU]`/`[HOST]`; 10 controls plus the window-fact control |
+| 7 | Evidence tags | **Pass.** No new `[EXEC]`/`[FEAT]`/`[PHOTO]` |
+
+R-50: mitigated offline, open until the M1 run. R-55: narrowed and open; B-R1/B2 close only
+after the probe has run on the camera. New: R-60. The physical run needs the user's
+authorization (AGENTS M1).
+
+## M1 review of `b32e147`: bootloader fact probe (2026-12-01, `platform/normal-load-prereq-4d1a`): `[RE]` `[EMU]` `[HOST]`, offline
+
+**Scope.** The lead's self-review of `b32e147` for M1 physical readiness only (AGENTS M1).
+- It resolves R-60's static-audit item with an independent read/write access analysis.
+- It checks the memory-protection assumptions against Canon's 1.0.6 flasher.
+- Nothing else changed: no new feature, and the probe source, the FIR and every safety gate
+  are as committed.
+- Offline only: no camera, card, flash, bootflag or MPU access; no deployment; no subagent.
+- New: `tools/bootprobe_m1_review.py` (sha256
+  `2eda771929c69a0a08b6f47f709e9f3ae90c3cbef0a1ef5196e3984514ae2f59`, as committed). It shares no code with
+  `tools/bootprobe_fir.py`.
+
+**Verdict: GO for the M1 physical run (`docs/BOOTLOADER_PROBE_30D.md` §7), on the user's
+explicit go-ahead.**
+- No persistent write is possible. Every store resolves to the probe's own variables or
+  stack, and the probe contains no flash command, CP15 access, SWI or MPU message.
+- The worst case is still a frozen dialog that a battery pull clears (`[EXEC]` E4).
+- This clears M1 only. It is no `[EXEC]` claim and does not release the FIR. It does not
+  touch M4, the bootflag or `release/autoload/v0.1.0-alpha/GATE.json` (still `WITHHELD`).
+
+**Commands and results.** WSL Ubuntu; arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3,
+unicorn 2.1.4, capstone 5.0.7. The inputs are those of the probe section above, and the
+decrypted flasher is pinned at `2f6c14d6…591a5f`.
+
+| Run | Result |
+|---|---|
+| Two clean rebuilds into fresh directories (`OUT=<dir> bash payload/text/build_bootprobe.sh`), then `python3 -I tools/bootprobe_fir.py <fir> <dec> <dir>/bootprobe.bin <dir>/30D00107.FIR` on each | blob `640954d4d914d971eec5d807f803e6112c8d29a7a0b1e0a091e33ba16614761a` and FIR `cb04b836f96191bf56aa3a750e0643654e7c06fba6f0a53d9e604ac41695fbc6` (1,072,100 B) both times; `cmp` identical, and equal to the hashes recorded in `b32e147`. Each run: `RESULT: PASS`, 10/10 controls rejected |
+| `python3 -I tools/transition_audit.py <fir> <dec> <main> <rebuilt FIR>` | P1–P10 and the 10 audit controls ok. Probe FIR: hosted, 2 flasher words, `fails=F` (the three search keys); `RESULT: PASS` |
+| `python3 -I tools/bootprobe_m1_review.py <dec> <dir>/bootprobe.elf` on both rebuilt ELFs | identical output; `RESULT: PASS (A: access audit + 5 controls; B: PU trace + 2 controls; offline)` |
+
+**R-60 item 2, the static audit's F: resolved, and F is accepted.**
+
+Part A is a flow-sensitive, interprocedural taint analysis of the linked blob: 697 code words
+and 54 literal words. Every `.text` word is exactly one of the two. It tracks four taints:
+
+- W: a window address, formed only by `+0xF8000000` then `+0x7F0000`.
+- F: any other flash-space value.
+- D: data loaded through W.
+- K: a word loaded from the key table.
+
+Findings:
+- **Stores.** All 67 stores resolve. 44 go to 22 RW objects of the blob
+  (`0x9056C4`–`0x905BE0`), and 23 go to the function's own stack frame. No store has a
+  tainted base or index, and none goes to code, rodata or Canon memory.
+- **Flash reads.** Flash space is dereferenced at exactly six loads, all with a W base:
+  `0x904CD0` (`ldr_target`), `0x904D94` and `0x904EB8` (the `scan` byte reads), `0x905020`
+  (the `scan` word read), and `0x9050D8`/`0x9050FC` (`window`). No load has an F, D or K base.
+  The keys `0xF0000004`/`0xF8000000`/`0xF8000004` are loaded once (`0x904F44`) and only
+  compared.
+- **Forbidden instructions.** There is no CP15, PSR, SWI, BKPT, coprocessor or swap
+  instruction.
+- **Indirect branches.** They reach only the six known externals: the five SL text
+  primitives and Canon's relay `0x806420`. All of them are `[EXEC]` with `sl_text.c`/`sl_input.c`.
+- **Controls.** Five binary mutants are each rejected: a store into the window, a load
+  through ROM data, a CP15 c6 write, a store through a key, and a branch to ROM data.
+
+So F is the proxy reacting to compared constants, as `b32e147` stated. The reviewer accepts
+it on this evidence, and the keys stay undisguised.
+
+**Window bound, from `payload/text/bootprobe.c`.**
+- `scan` reads `RD8(o)` with `o < 0x10000`, `RD8(o + j)` with `j < n` and `o + n ≤ 0x10000`,
+  and `RD32(i)` with `i ≤ 0xFFFC`.
+- `find_ldr` reads up to `0xFFFC`.
+- `window()` reads `start + 0x18·part + 8·l (+4)`. `start` is either 0 (the vectors, up to
+  `0x44`) or `around()`, which clamps any value other than `NONE` into `[0, 0xFFD0]`. Its
+  maximum is `0xFFFC`, even for a corrupt `page`.
+
+So every flash read stays in `[0xF87F0000, 0xF87FFFFF]`. Edge ROM D in `bootprobe_fir.py`
+checks this dynamically.
+
+**R-60 item 1, the protection unit: traced, and narrowed to the card loader's entry state.**
+Part B uses Canon's 1.0.6 flasher. Every address below is asserted on every run.
+
+- **B1 `[RE]`: who can write c6 and set the PU bit.**
+  - c6 is written only by `0x8D96AC`, called from the vm library (`0x8FEA24`, `0x8FEB78`).
+  - The PU bit is set only by `0x8D9684`. It is called from stateSet, gated on the "PU already
+    on" flag `0x11234` (`0x8FE938`), and from `vmEnable(TRUE)` (`0x8FEC00`).
+  - The flasher's only `vmEnable` call passes FALSE (`0x8005B4`). It sits in the restart stub,
+    which flushes, clears the PU and caches (`0x8D9698`) and jumps to `+0x30`/`+0x34`.
+  - The masked setter `0x8D6C7C` runs only with bit 0 already set.
+  - All seven valid `c1` writes are classified. `0x8D9354`, `0x8D945C` and `0x8D9698` only
+    clear bits.
+  - The `c1 = 0x78` routine `0x8001E8` and the shadow setter `0x8D6CA4` have no branch, no
+    literal and no fall-through.
+  - The loader's `+0x30` entry (`0x800030 → 0x800084 → 0x8000BC → usrInit 0x800F98`) never
+    touches c1.
+  - **Correction:** `docs/SKEPTIC_REVIEW_SL_TEXT.md` F3 assumed that `0x8001E8` runs first. On
+    this path it does not run (`RESEARCH.md` §4o).
+- **B2 `[RE]`:** `sysPhysMemDesc` maps `[0xF8000000, 0xF8800000)` as valid, but
+  `globalMapInit` ignores it.
+- **B3 `[EMU]`: the boot path, emulated.**
+  - Start: `0x800030` with the ARM946E-S reset value `c1 = 0x78`.
+  - Canon's code passes `usrMmuInit` with no c1/c6 write and sets `0x11234 = 0`.
+  - Task `tStartup` reads flash `0xF8004002` (pc `0x8CD918`) before the FIR check and the
+    error dialog.
+  - Control: an inherited `c1 = 0x79` gives `0x11234 = 1`. The flasher then reads all eight
+    c6 regions back (`0x8D96DC`) before its first c6 write. It fills the first free region
+    (`0x1F8019`, 8 KB at `0x1F8000`) and re-enables the PU. So it extends the inherited map
+    and never establishes one.
+  - A further control shows that the reference check does find a `bl` and a literal.
+
+What this means for the probe's read:
+- **PU off at entry:** the PU stays off for the flasher's lifetime, so no protection check can
+  fault the read.
+- **PU on at entry:** the PU state is set by the 30D card loader and is unknown offline.
+  Coverage of the window is then the loader's map, extended only for flasher RAM buffers.
+  Three facts support coverage:
+  - Canon's flasher reads the same 8 MB bank before the dialog on this path. This is the B3
+    trace, and the dialog was reached on hardware in every SL FIR run (`[EXEC]`).
+  - Its type-5 handler digests exactly this window.
+  - Canon's restart stub turns the PU off before entering an image at `+0x30`.
+- **Fallback:** if the map still excluded the window, the first key would data-abort. That is
+  the §7 freeze stop rule: a battery pull, with nothing written.
+
+**Residuals (R-60, open).** None of these can cause a write; they only affect how informative
+the pages are.
+- The loader's PU state at entry is unknown.
+- Only literal-pool references are followed.
+- Flash is assumed to be in read-array mode. Canon's own read at `tStartup` and the
+  write-free error path support it.
+- The read's wall time on DIGIC II is unmeasured (6.0–7.7 M emulated instructions). A long
+  read only delays page 00.
+
+**Self-review (AGENTS.md checklist, M1).**
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** The flasher's PU behaviour is traced in the 30D 1.0.6 image (`[RE]`/`[EMU]`). The loader's entry state cannot be known offline. Canon's own reads on the same path support it, and if it is wrong the result is a recoverable freeze |
+| 2 | Identities/addresses traced | **Pass.** Every address above is asserted by the tool on each run against the pinned image, and noted in `RESEARCH.md` §4o |
+| 3 | Related-model carry-over labelled | **Pass.** Nothing from a sibling model is relied on |
+| 4 | Performance measured or labelled | **Pass.** Wall time is not claimed |
+| 5 | Reversibility / brick safety | **Pass.** No persistent write is possible (A). Route A; battery-pull recovery is `[EXEC]` |
+| 6 | Tests exercise real behaviour | **Pass, scoped.** The real linked blob and Canon's real flasher image; the ROMs are synthetic. Every positive check has a rejected control (5 + 2 here, 10 + 1 in `bootprobe_fir.py`) |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[HOST]`; no `[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
+
+**Gates preserved.**
+- The physical run needs the user's authorization.
+- The FIR is not in `FIR_MANIFEST.md` and is not a release (R-40).
+- The autoload `GATE.json` stays `WITHHELD`.
+- No M4, bootflag or flash step.
 
 ## EOS 30D bootloader fact probe on hardware (2026-12-01)
 
@@ -1279,3 +3415,371 @@ and LCD boundaries are modelled.
 | 5 | Recovery and persistent changes | **Pass for the offline scope.** The fixture's ROM mapping is read/execute. The task stays outside the loader and package builds. Canon firmware, photography sources and release gates were kept out of the change. |
 | 6 | Real behaviour and controls | **Pass at [EMU].** Canon routines and compiled guest code execute with clearly identified service boundaries. Mutants cover command pass-through, window repaint, capture, shutdown, stock modal ownership and registration and teardown races. |
 | 7 | Evidence scope | **Pass.** Physical alpha execution, stock shoot/save while resident, and R-78 clearance remain pending. |
+
+## Bootloader video capture, offline (2026-12-02) `[SRC]` `[HOST]` `[EMU]`
+
+Branch `platform/bootrom-video-capture-8e3d` (from `3be0c17`, with `8b6480e`'s probe record and
+`tools/bootrom_verify.py`). `payload/text/bootcap.c` shows the whole 64 KB window
+`0xF87F0000`–`0xF87FFFFF` as 2,428 CRC-16-checked pages that run in bursts for filming, in the
+probe's container and through its `[EXEC]` text/input paths. `tools/bootcap_decode.py` rebuilds
+the image from video. Details and the full result table: `docs/BOOTLOADER_CAPTURE_30D.md` §5.
+
+| Check | Result |
+|---|---|
+| `bootcap_fir.py` | 6 synthetic ROMs: every page through Canon's real dispatcher/case 7 equals the model, the drawn frames decode byte-exact; ROM F passes `bootrom_verify`; zero ROM reads before the first key and in draws; STEP mode; **13/13 controls rejected** |
+| `bootcap_m1_review.py` | one window load (`rom8`, bounded by construction), 41/41 stores resolved, six `[EXEC]` externals only, 5/5 mutants rejected; flasher PU trace as for the probe; SL stack share 184 B (+48 B over the probe's camera path) |
+| `transition_audit.py` | hosted, 2 flasher words, `fails=-`, `RESULT: PASS` |
+| `test_bootcap_decode` 18/18, `test_bootrom_verify` 7/7 | incl. every single-digit error detected, torn/smeared frames rejected, missing pages listed, full-window OCR byte-exact, two-pass x264 video byte-exact |
+| Reproducible build | blob `bf06d118bad816cf0e66a042e849fb2b7eae4361d44c661a8a82a1eba6e12f00` from three fresh builds; FIR `e82674754a6663fae07e5d52d83051a4af4ee484f5f5f03acfb1fc62321bdb49` (1,069,648 B) twice; arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7, numpy 1.26.4, Pillow 10.2.0, ffmpeg 9.1 |
+
+All ROMs and footage are synthetic: no camera evidence. The physical run is prepared (§6 of the
+document) and not executed.
+
+### Self-review: bootloader video capture (M1 design)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** All paths are the probe's `[EXEC]` ones; LCD presentation and watchdog service during a burst are unevidenced (R-61) |
+| 2 | Address provenance | **Pass.** No new Canon address |
+| 3 | Related model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Deferred** (R-61): emulated read counts only; wall time per MODE unmeasured |
+| 5 | Reversibility | **Pass.** Read-only, write-free error path, statically bounded window read; every worst case is recovered by power switch or battery pull |
+| 6 | Regression and negative controls | **Pass.** 13 build controls, 5 binary controls, decoder negatives; reproducible hashes above |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` `[EMU]` only |
+
+M1 verdict: **GO** for the physical run once the operator authorizes it. Release gates unchanged.
+*Superseded by the R-61 review below: `7369929`'s FIR is NO-GO; the corrected FIR is GO.*
+
+## R-61 review of the bootloader video capture `7369929` (2026-12-02) `[RE]` `[SRC]` `[HOST]` `[EMU]`
+
+Branch `platform/bootrom-video-capture-8e3d`. Independent review of `7369929` for R-61: burst
+scheduling, LCD presentation, watchdog service and power-switch latency. Traces:
+`RESEARCH.md` §4p. Findings, fix and residuals: `docs/BOOTLOADER_CAPTURE_30D.md` §9. Nothing
+ran on the camera.
+
+**Baseline.** `7369929` rebuilt in a fresh directory gives blob
+`bf06d118bad816cf0e66a042e849fb2b7eae4361d44c661a8a82a1eba6e12f00` and FIR
+`e82674754a6663fae07e5d52d83051a4af4ee484f5f5f03acfb1fc62321bdb49`, as recorded.
+
+| Area | Result |
+|---|---|
+| Watchdog service | `[RE]` No flasher code addresses Canon's watchdog block `0xC0410000`; no periodic ICU→MPU send. `[EXEC]` (probe run): the dialog stays up and shuts down by the power switch. **Resolved: nothing to starve** |
+| LCD presentation | `[RE]` Canon's flush `0x88F6D0` posts to no queue and finishes in the caller; its waits are GUI mutexes and a timer-given semaphore on its GPIO branch. **Narrowed**; the panel itself is untested |
+| Burst scheduling | `[RE]` The task holds no Canon semaphore while it paces; interrupts (MPU, timers) run; CtrlSrv and PowerMgr are starved but reach no display or MPU code. No defect |
+| Shutdown latency, D1 | **Defect in `7369929`.** `TERMINATE` (message 5) and the MPU's `SHUT_DOWN` (message 6) wait behind the burst and every queued key, and each waiting SET runs a full burst. `[EMU]` same harness and container, MODE 5, SET + SET + `TERMINATE` during page 1: `7369929` draws **383** more pages (803,209,216 pace iterations) before `TERMINATE` is received; the fixed blob draws **0** |
+| Queue overflow, D2 | **Defect in `7369929`.** `[RE]` + `[EMU]` (Canon's code on the booted kernel): the 40-entry queue refuses a 41st post (`0xD`), and Canon's `TERMINATE` poster then asserts (`0x8D286C`, line `0x73A`) in the SIO3 interrupt. `7369929` never drained the queue during a burst |
+| Fix | `payload/text/bootcap.c`: `pending()` reads the queue's waiting count as Canon's accessor `0x8C0DB4` does (type 4, `+0x18`; pointer bounded to word-aligned RAM `[0x1000, 0x1FFFE0)`, else "waiting"); `run()` checks it before every page in an automatic MODE. STEP never reads it. Page format, control page and decoder unchanged |
+| `bootcap_fir.py` | 6 synthetic ROMs byte-exact end to end; STEP; queue checks on ROM A (bursts end after the page in progress; waiting SETs show no page; dial; 6 unusable queues stop bursts, not STEP; 35 randomly interrupted bursts decode byte-exact); **19/19 controls** (13 previous + queue ignored as in `7369929`, checked only after a page, STEP depends on the queue, type not checked, capacity as count, pointer not bounded) |
+| `bootcap_m1_review.py` | A: 452 code words, one window load in `rom8`, 42 stores resolved, `0x1BDC` the only added Canon variable, six `[EXEC]` externals, **6/6** binary mutants (new: store into Canon's queue). B unchanged. C: 72 B + 120 B = 192 B SL share (+56 B over the probe's camera path, +8 B over `7369929`). **D**: queue layout and error-path creation asserted; Canon's create/post/accessor agree with `+0x18`; blob `pending()` equals Canon's count for 0..0x28 and reads only `0x1BDC`, `+0`, `+0x18` (control: `+0x1C` disagrees); 6 unusable queues return 1; `TERMINATE` poster posts `{5,0,0}` or asserts into a full queue |
+| `transition_audit.py` | new FIR: hosted, 2 flasher words, `fails=-`, `RESULT: PASS` |
+| `test_bootrom_verify` 7/7, `test_bootcap_decode` 18/18 (including the two-pass H.264 video test) | decoder unchanged |
+| Reproducible build | blob `5502a172541c0677d9e65c86bf040441e47ecefb11d97c076811f77911971803` (2,228 B) from three fresh builds; FIR `85eb1a4e34dec9c08bf418201571ae8937fc084a45dbc63cd450898879a2b2b8` (1,069,748 B) twice; the control build inside `bootcap_fir.py` matches. arm-none-eabi-gcc 13.2.1 20231009, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7, numpy 1.26.4, Pillow 10.2.0, ffmpeg 9.1 |
+
+### Self-review: R-61 review and fix (M1 design)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Input, redraw and power-switch shutdown paths are `[EXEC]`; one message per SET press is `[EXEC]` (key log). Panel presentation during a busy burst stays unevidenced (R-61 (1)) |
+| 2 | Address provenance | **Pass.** New: `0x1BDC`, queue object layout, `0x8C01A8`/`0x8C0C4C`/`0x8C0568`/`0x8C0DB4`, posters `0x805C14`/`0x805CC8`, assert `0x8D286C`; traced in `RESEARCH.md` §4p and asserted by `bootcap_m1_review.py` D |
+| 3 | Related model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Deferred** (R-61 (4)): latency stated in emulated pages and pace iterations; wall time unmeasured |
+| 5 | Reversibility | **Pass.** Still read-only and write-free: the queue is read, never written (static audit + store mutant). Power-off now waits at most one page; every worst case is recovered by power switch or battery pull |
+| 6 | Regression and negative controls | **Pass.** 19 build controls, 6 binary controls, D's control, decoder negatives; the `7369929` behaviour is itself a rejected control |
+| 7 | Evidence scope | **Pass.** `[RE]` `[SRC]` `[HOST]` `[EMU]` only |
+
+**Final M1 verdict: GO** for the §6 physical run of FIR `85eb1a4e…a2b2b8`, once the operator
+authorizes it. `7369929`'s FIR `e8267475…` is **NO-GO**: its bursts can hold the power switch
+for many bursts and let the queue overflow into Canon's assert. Release gates unchanged.
+
+## Bootloader video capture: physical run and hand-held decode (2026-12-02) `[EXEC]` `[FEAT]` `[HOST]`
+
+Branch `platform/bootrom-video-capture-8e3d`. Details: `docs/BOOTLOADER_CAPTURE_30D.md` §10.
+Read-only run of the M1-reviewed FIR; nothing was written to the camera. The video, the decoded
+image, the frame logs and the by-eye readings are Canon data and stay outside git.
+
+| Item | Evidence |
+|---|---|
+| Card | PioneerPad `/dev/sdb` (ICSI IC1210 **CF** slot, `usb-ICSI_IC1210_CF_0000001-0:0`, 1.9 GB, one vfat partition `EOS_DIGITAL`; the other slots empty). The previous `30D00107.FIR` (probe, `cb04b836…fbc6`, 1,072,100 B) was backed up and hash-checked. FIR `85eb1a4e34dec9c08bf418201571ae8937fc084a45dbc63cd450898879a2b2b8` (1,069,748 B) copied, synced, and read back from a read-only remount after cache drop: hash equal. Only that file changed (inventory diff); no format, partition or boot-marker change |
+| Run `[EXEC]` | The FIR ran under *MENU → Firmware update* on the 30D (1.0.6). Video `IMG_6046.mov` (hand-held phone, 1280×720 H.264, ~55 fps, 342.3 s, SHA-256 `f3bd1b48c3466178c88a4e5e98b10371ce440c20b042a8bd9b7487329e738916`). One full pass at `MODE 5`, 19 bursts |
+| Camera checksum `[EXEC]` | Control page `CRC F2139226 USED 0E496` in 5,254 of 5,264 control frames (the rest are OCR misreads of the same digits): the camera's own CRC-32 over the window equals the 2026-12-01 probe |
+| Burst presentation `[EXEC]` | Pages advance throughout every burst (R-61 (1)); median **0.091 s** per page at MODE 5 (p10 0.055, p90 0.109; 1,905 transitions, ±0.018 s) |
+| Full window `[FEAT]` | 2,428/2,428 pages; image CRC-32 `F2139226`, USED `0E496` (= camera control page, = `--expect-crc`); probe fingerprint match in `bootcap_decode.finish` and in `tools/bootrom_verify.py` (PASS). Image SHA-256 `8b0ec62dd00315d2e4050389e5e2700b884872fd77d9513c125f6e4c62b1080e` (65,536 B) |
+| Page sources | 2,166 direct CRC-16-valid readings (5,903 frames, no two disagreeing); 250 pages from CRC-guided repairs (unique valid candidate; used only for pages with no direct reading); 7 from targeted re-reads; 5 (`001B 0056 018B 04B6 04CF`) by eye, each the unique CRC-16-valid combination of the uncertain digits (30–6,912 combinations) |
+| Decoder finding `[EXEC]` | The 30D LCD shows each flasher glyph row twice; `bootcap_decode.py` (20-row templates) reads 0 valid pages from this video. Its luma input also loses the text (white vs pale yellow ≈ 10 levels). Recorded in `HARDWARE_MAP.md` |
+| New tools `[SRC]` | `tools/bootcap_track.py` (`a06f99d8…`), `tools/bootcap_recover.py` (`2294129e…`), `tools/bootcap_transcribe.py` (`1a058fe0…`). All readings go through `bootcap_decode.Assembler` and `finish` unchanged, except that the control-page comparison uses the ≥ 99 % majority reading (control pages have no check digits) |
+| Tests `[HOST]` | `test_bootcap_track` **13/13**: doubled-glyph LCD frames read byte-exact at pages 0, 0x123, 0x97B; box detection; `GLYPH_H` restored. Controls: no box → none; 20-row templates → `Reject`; repair without the true digit as a candidate → none; transcription typo → 0 valid; over-limit search refused; unresolved block not written; control page without the majority rule → `finish` fails; 90 %/10 % split kept and fails. With `test_bootcap_decode` 18/18 and `test_bootrom_verify` 7/7 in the same process: **38/38** |
+| Reproduction | Re-run with the committed tools into a fresh directory: frame log, repair log, transcriptions and image byte-identical; image SHA-256 `8b0ec62d…1080e`. Python 3.12.3, numpy 1.26.4, Pillow 10.2.0, ffmpeg 9.1 (Windows, from WSL) |
+| Not recorded | Power-switch time during a burst; the boot back into 1.0.6 after the run |
+
+### Self-review: physical run of the capture (M2/M3 evidence)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass.** Every claim is from this camera: the filmed run, its control page and the decoded window. The glyph doubling is measured on this LCD; its cause is not traced (labelled) |
+| 2 | Address provenance | **Pass.** No new Canon address. The window, FIR and container are the M1-reviewed ones |
+| 3 | Related model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Pass, scoped.** Page time measured for MODE 5 from video timestamps; other MODEs and the power-switch latency remain unmeasured (R-61) |
+| 5 | Reversibility | **Pass.** Read-only FIR; the card change was one file, backed up, verified; no bootflag, flash, NVRAM or partition change |
+| 6 | Real behaviour and controls | **Pass.** Real camera, real footage; the new tools are tested on LCD-shaped synthetic frames with 9 negative controls; the image is cross-checked against the camera's own CRC-32 and the independent probe fingerprint. The 5 by-eye pages and the control-page majority rule are human/heuristic steps; a wrong byte would break the CRC-32 match with the camera |
+| 7 | Evidence tags | **Pass.** `[EXEC]` (FIR ran, control page, burst presentation, glyph doubling), `[FEAT]` (full window read), `[HOST]` (tools) |
+
+Release gates unchanged (WITHHELD). R-61 updated in `RISK_REGISTER.md`.
+
+## Bootloader image assessment (2026-12-02) `[RE]` `[EMU]` `[SRC]` `[HOST]`
+
+Offline analysis of the image the capture read from this 30D. There was no camera, card,
+flash, NVRAM or MPU access, and no gate changed. The record is
+`docs/BOOTLOADER_ASSESSMENT_30D.md`; traces are in `RESEARCH.md` §4q, and the map is in
+`HARDWARE_MAP.md` § Bootloader.
+
+| Item | Evidence |
+|---|---|
+| Input | `30D_F87F0000_64K.bin`, SHA-256 `8b0ec62d…1080e`, CRC-32 `F2139226`. This is the `[EXEC]` `[FEAT]` capture above; it was not re-acquired. Canon inputs: `30d00106.fir` `1108426e…`, `30d106.dec` `2f6c14d6…`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…` (outside git) |
+| Tool | `tools/bootloader_check.py` (SHA-256 of the committed file `a1a49b5e…f15f1f5`). Canon's code runs under Unicorn 2.1.4 (ARM946) for BL3–BL6 and BL11; the other checks are static |
+| Results | `positive: PASS`, 12/12: identity; layout; power-on decision (64/64 combinations, 0 reads of an erased main image); card markers (8/8 cards, no CF write); file loader (`AUTOEXEC.BIN` `0x00800000`, no ID or checksum; FIR decrypts == `30d106.dec`; ModelID vs `[0xF8002014]`); update mode (unconditional sector-0 rewrite, entry `0x10800030`, screens 1/2); automatic writes (only `FLAG_WRITE(0)` in mode 5); no MPU SIO; bootflag polarity; handoff CP15; `AUTOEXEC.BIN` handoff (entry state; missing file or no CF power → UART menu; `0x00810000` formed nowhere); reset PU map |
+| Controls | 12/12, each tripping only its target: `identity`, `stage-2-size`, `flag-polarity`, `marker-offset`, `board-id-ignored`, `fir-retry`, `erase-in-mode-1`, `sio3`, `enable-writes-0`, `pu-reset-in-mode-1`, `autoexec-name`, `flash-cacheable`. `RESULT: PASS` (about 35 s). Three earlier controls were replaced because they also tripped a second, legitimately dependent check (assessment §9) |
+| Lifecycle | `tools/lifecycle_check.py` (committed file `050069f7…e027fab5`), with edges re-labelled from the bootloader evidence and route A's launch rewrite of sector 0 added. `positive: PASS`, 9 assertions; 7/7 controls; exit 0. B is still not supported (no `[EXEC]` card path); no state in A or B is a brick |
+| Environment | WSL Ubuntu, Python 3.12.3, unicorn 2.1.4 |
+
+Findings, each `[RE]` `[EMU]`:
+
+- B-R1, B2 and F3–F8 closed; F9 negative.
+- The card-removal fallback is Canon code.
+- Every update-mode entry erases sector 0 and reprograms 16 bytes. This is new risk R-62:
+  route A's launch is not write-free at Canon's level.
+- No image check and no key trigger, so B-R5 is confirmed.
+- The bootloader sends nothing to the MPU, so B-R2 stays open.
+
+### Self-review: bootloader image assessment (offline RE)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass.** The analysed bytes were read from this body; no other model is used |
+| 2 | Address provenance | **Pass.** Every address is traced in `RESEARCH.md` §4q and re-derived by a named check |
+| 3 | Related-model assumptions | **Pass.** Earlier `[SIBLING]` loader facts are replaced by this body's code |
+| 4 | Timing and performance | **Pass.** No timing claimed; R-62's window length is unmeasured |
+| 5 | Reversibility | **Pass.** Nothing ran on the camera. D-FLAGS and the M4 steps are specified, not built or authorized |
+| 6 | Real behaviour and controls | **Pass, scoped.** Canon's real code runs in emulation with named stubs (CF sectors, files, flash primitives, LCD screens), so this is `[EMU]`. Every check has an isolated control |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[SRC]` `[HOST]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-62 added; R-14, R-18, R-22, R-36, R-50,
+R-55 and R-60 updated.
+
+## D-FLAGS review, R-62 tears and loader-contract reconciliation (2026-12-02) `[RE]` `[EMU]` `[SRC]` `[HOST]`
+
+This is an offline, independent review of `543d1a1`. There was no camera execution, no card,
+flash, NVRAM, bootflag or MPU access, no persistent configuration change and no deployment. No
+gate code was edited. The record is `docs/DFLAGS_REVIEW_30D.md`, the traces are in
+`RESEARCH.md` §4r, and the risks are R-62 (revised) and R-63 (new).
+
+| Item | Evidence |
+|---|---|
+| Inputs (outside git) | bootloader window `8b0ec62d…1080e`; `30d00106.fir` `1108426e…`; `30d106.dec` `2f6c14d6…`; `item1_MAIN_FIRMWARE.bin` `0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3` |
+| Tools (SHA-256 of the committed files, LF) | `tools/dflags_check.py` `5f1377a7…dcd9701` (new); `tools/loader_contract_check.py` `509c05cc…a99be30` (new); `tools/lifecycle_check.py` `b73a03d2…cfceeeb` (updated); `tools/bootloader_check.py` `a1a49b5e…f15f1f5` (unchanged) |
+| Build | `OUT=<dir> bash payload/autoload/build.sh`, arm-none-eabi-gcc 13.2.1 (13.2.rel1-2) → `sl_autoload.bin` 4,156 B, SHA-256 `15d6b55f251e8dee5f592fc0cb7eb88a5a47bc5e51eac2ea0943f8cdee65edf6`, footprint 5,936 B; identical in two separate builds. Not recorded before this entry |
+| `dflags_check` | DF1–DF6 PASS: launch rewrite (11 flash ops before any screen, CF power or FIR access); write checking (erase status unread, 8-of-16-byte verify, result ignored); tears (erase phase → also RAM_EXEC; update mode copies the word); criteria (AC5/AC6 true for 32/32 pre-states; AC3/AC4 for 8/8 stock-booting states; AC7 set = FIR acceptance); zero-write check (4 power-on runs, 0 flash and 0 card writes); no write-free FIR |
+| `dflags_check` controls | `no-erase` → DF1, DF2, DF3, DF4 (all rest on the erase; declared); `verify-16-bytes` → DF2; `no-ram-exec` → DF3, DF4; `no-plus-c` → DF4; `marker-offset` → DF5; `autoexec-fir` → DF5, DF6. 6/6 as declared, `RESULT: PASS`, about 6 s |
+| `lifecycle_check` | tears now go to SECTOR0_TORN, SECTOR0_RAMEXEC, FLAGGED_OFF or STOCK. `positive: PASS`; 9/9 controls, including two new ones: the erased-only (543d1a1) tear model never reaches SECTOR0_RAMEXEC; without the repair-image edge, SECTOR0_RAMEXEC has "no path at any evidence level". Exit 0 |
+| `loader_contract_check` | LC1 handoff `c1 = 0xC005107D` and mode 6 entering the built image; LC2 cold path (no CP15 operation, 2 MMIO writes, `sp = 0x1900`, `r0 = 0xC0000000`, block `0xFF81017C` unreferenced); LC3 PU never set up (static: 7 c1 writers, gates, `vmEnable` route; emulated `mmuLibInit` + `cacheEnable` at c1 = `0x78` / `0xC005107D` / `0x79`); LC4 reconciliation equal to the documented set (DIVERGES: start type, c1, MMIO; BY DESIGN: `usrInit` clone; MATCH: the rest). All PASS |
+| `loader_contract_check` controls | `entry-keeps-c1` → LC4; `vmenable-true` → LC3; `cold-path-cp15` → LC2; `cache-gate-removed` → LC3; `bootline-zero-kept` → LC4; `stage1-pu-map` → LC1. 6/6, `RESULT: PASS`, about 17 s |
+| Gates rerun, unchanged | `bootloader_check`: 12/12 controls, `RESULT: PASS`. `payload/autoload/check.sh`: self-test 14/14, gate controls 7/7, **gate: WITHHELD**, `RESULT: PASS (artifact deployable: False)`. `tools/test_fir_release.py`: exit 0, 25 controls behaved, "all FIR release controls behaved as required" |
+| Environment | WSL Ubuntu, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7 |
+
+Findings:
+
+- R-62 is confirmed `[RE]` `[EMU]`. Its recovery claim is corrected: an erase-phase tear can set
+  the RAM-exec state, which bypasses update mode and has no Canon way back. Severity is raised.
+  The erase behaviour itself is `[DOC]`.
+- No write-free FIR route exists. The zero-write D-FLAGS-0 is designed, not built.
+- The D-FLAGS acceptance criteria are revised (`docs/DFLAGS_REVIEW_30D.md` §5).
+- The route-B runtime diverges from Canon's cold path at `usrInit` (R-63): c1 = `0x78` leaves
+  Canon's session with no PU, cache or TCM; there are 18 extra MMIO writes; the start type
+  differs (emulated as having no effect on route B).
+- Corrected record: Canon's cold path passes `0xC0000000`, not 2, to `usrInit`.
+
+### Self-review: D-FLAGS review and loader-contract reconciliation (offline)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Code facts come from this body's bootloader and the 1.0.6 main image. NOR erase behaviour and the ARM946E-S c1/c9/c15 meanings are `[DOC]` and labelled |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4r; each address is re-derived by a named check |
+| 3 | Related-model assumptions | **Pass.** None. The flasher's matching PU pattern (R-60 (1)) is cited as a parallel, not as evidence |
+| 4 | Timing and performance | **Pass.** No timing claim; the R-62 window and the uncached-session cost are unmeasured |
+| 5 | Reversibility | **Pass, with a correction.** Nothing ran on the camera. "No state is a brick" is withdrawn for R-62. D-FLAGS-0 writes nothing; D-FLAGS and any route-A launch are now explicit R-62-accepting decisions. M4 steps are unchanged and not authorized |
+| 6 | Real behaviour and controls | **Pass, scoped.** Canon's real code runs in emulation against stated models (NOR command model, register-level CP15, DMA stub, plain MMIO), so this is `[EMU]`. Every positive check has a control that trips it |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[SRC]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-62 revised (severity 🟥), R-63 added; R-14,
+R-18 and R-22 updated.
+
+## CF boot configuration reassessment (2026-12-02) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Branch `research/cf-boot-config-reassess`, base `cf7a033`.
+
+**Scope.**
+- The revised requirement: the bootflag enable is acceptable in principle as the sole persistent
+  change, and SL stays RAM-resident.
+- Offline only. No camera execution; no card, flash, NVRAM, bootflag or MPU access; no persistent
+  write; no deployment. No gate was relaxed.
+- The record is `docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`. The traces are in `RESEARCH.md` §4s.
+- Risks: R-62 (reassessed), R-63 (reconciled, 🟨) and R-76 (new).
+
+| Item | Evidence |
+|---|---|
+| Inputs (outside git) | The same as the previous entry: bootloader window `8b0ec62d…`, `30d00106.fir`, `30d106.dec`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3` |
+| Payload change | `payload/autoload/entry.S`: keeps c1 and c9; only the cold path's two MMIO writes; D-clean by line over the relocated image, drain, I-invalidate; `sp = 0x1900`. `payload/runtime/boot.c` under `SL_NATIVE_ENTRY` (set only by `payload/autoload/build.sh`): cleans the clone the same way and passes `ROM_START_TYPE` (`payload/runtime/rom30d.h`, `0xC0000000`) |
+| Build | `OUT=<dir> bash payload/autoload/build.sh`, arm-none-eabi-gcc 13.2.1 (13.2.rel1-2) → `sl_autoload.bin` 4,044 B, SHA-256 `ce81516a37b9c066668977d58abf4091dab7efb4fa4110b1b43ffb0f33683c2e`, footprint 5,824 B; identical in two separate builds |
+| Unchanged builds | `payload/runtime` `sl_rt.bin` `cf3c9c4d6333aa5074d1dac1ada42e1e12d00a4fec5529ea8b399433f065ed55` and `payload/startup` `sl_startup.bin` `d8d0f7c9cbcc55f0bf3371fd3f2451c559eece0469a04464a7dc73006dee0d05`, each twice, equal to `cf7a033` |
+| Tool | `tools/loader_contract_check.py` `32a6d9b5e7b9dc40c725497c122dc83c0585caed92aea4d4b619e6fb5ff5dea5` (LF). New checks: LC5 (write-back coherence rules) and LC6 (flag-set fallback). LC1 now checks stage 2's jump routine. LC4's documented set is all MATCH except `usrInit` BY DESIGN |
+| `loader_contract_check`, new image | LC1–LC6 PASS. LC4: entry, mode, start type, stack, `.data` copy, c1, TCM regions, IO before `usrInit` (2 writes, in order), memory MATCH; `usrInit` BY DESIGN (clone at `0x17EFE0`, 16 branches, 2 changed words). LC5: 135 lines cleaned, 2 I-invalidates, 11 linked lines executed, the DMA target `[0x1900, 0xEEF0)` holds no line. LC6: flag set + no card → modes (1) → `0xFF810000` with c1 `0xC005107D`; mode 1 writes only `0xC02200A0` ×2, `0xC0220084`, `0xC0220088` |
+| Controls | 15/15 rejected as declared: `entry-pu-off`, `start-type-2` and `extra-io` → LC4; `no-image-clean`, `no-icache-invalidate`, `no-drain` and `no-clone-clean` → LC5; `stack-in-data` → LC4 + LC5; `vmenable-true` and `cache-gate-removed` → LC3; `cold-path-cp15` → LC2; `bootline-zero-kept` → LC4; `stage1-pu-map` and `jump-keeps-v` → LC1; `mode1-io` → LC6. `RESULT: PASS` |
+| Negative (old image) | `cf7a033`'s `sl_autoload.bin` rebuilt (`15d6b55f…edf6`): `FAIL LC4` (start type, c1 and IO before `usrInit` DIVERGE), `FAIL LC5` (instruction fetches from uncleaned, un-invalidated lines in the clone), `RESULT: FAIL` |
+| Gates rerun, unchanged | `bootloader_check`: positive PASS, 12/12 controls. `dflags_check`: PASS, 6/6. `lifecycle_check`: PASS, 9/9. `payload/autoload/check.sh` on the new image: exit 0, self-test 14/14, gate controls 7/7, **gate: WITHHELD** (`alpha_payload_startup` UNKNOWN), `RESULT: PASS (artifact deployable: False)`. `payload/startup/check.sh`: 14 positive checks, 7/7 controls. `tools/test_fir_release.py` (with `--keys` pointing at the out-of-git key directory): exit 0, "all FIR release controls behaved as required", real release record WITHHELD |
+| Re-derived citations | A read-only scan of both images confirms the cited routines. Stage 2's `c7` operations exist only at `0x10BA54`–`0x10BAF4`. The main image's are in `0xFFB2FE60`–`0xFFB2FF60`, at `0xFFB299C0`, and at `0xFF810188`–`0xFF810190`. Stage 2's MMIO literals are `0xC0201000`, `0xC0203000` and `0xC022F000`. `0xC0203054` sits at `0xFFB63BFC` in the main image |
+| Environment | WSL Ubuntu 24.04, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7 |
+
+**Findings.**
+- R-63 is reconciled offline. The runtime enters `usrInit` in Canon's cold-path state. Only the
+  two clone words and the 8 KB reserve differ.
+- The flag-set fallback is Canon's code with no write and no CP15 change.
+- R-62's exposure is confined to the configuration transition: two erase windows to enable, none
+  if the flag is already set, none in daily use.
+- The RAM-exec repair image and the erase-free clear are designs only.
+- `release/autoload/v0.1.0-alpha/GATE.json` measures an older payload (`11b78a43…`). It is a
+  record, left unchanged. Its verdict is structural and still holds.
+- An earlier scripted `test_fir_release` run in this session failed on argument parsing and
+  proved nothing. The rerun above is the evidence.
+
+### Self-review: CF boot configuration reassessment (offline)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Code facts come from this body's bootloader and the 1.0.6 main image. ARM946E-S cache semantics and NOR program and erase behaviour are `[DOC]` and labelled |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4s; LC1/LC6 and a read-only scan re-derive each one |
+| 3 | Related-model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Pass.** No timing claim. The cost of the card check, the runtime's boot time and the R-62 window are unmeasured |
+| 5 | Reversibility | **Pass.** Nothing ran on the camera and nothing was written. The flag write, the repair image and the clear are M4 steps, ordered and not performed (`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md` §7) |
+| 6 | Real behaviour and controls | **Pass, scoped.** The built image and Canon's real code run in emulation. LC5 is a rule model (unicorn has no cache), and CF/FAT/DMA are stubbed, so this is `[EMU]`. Every new check has a control that trips it, and the old image fails as a negative |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-62 reassessed, R-63 reconciled (🟨, open
+until route-B `[EXEC]`), R-76 added.
+
+## Native startup runtime vs Canon's stock environment (2026-12-02) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Branch `review/native-startup-stock-env-6a2f`, base `f7e872d`.
+
+**Scope.**
+- An offline review of the reconciled route-B runtime against Canon's stock environment:
+  startup, recovery, the normal-context services and the qualification criteria.
+- Offline only. No camera execution; no card, flash, NVRAM, bootflag or MPU access; no persistent
+  write; no deployment. No gate was relaxed.
+- The record is `docs/NATIVE_STARTUP_REVIEW_30D.md`. The traces are in `RESEARCH.md` §4t.
+- Risks: R-14 and R-63 annotated; R-77 and R-78 new.
+
+| Item | Evidence |
+|---|---|
+| Inputs (outside git) | Unchanged: bootloader window `8b0ec62d…`, `30d00106.fir`, `30d106.dec`, `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3` |
+| Defects fixed | D1 `CreateTask` result read as Canon reads it (`CANON_TASK_CREATED`). D2 no `sl_task` fallback in the priority-0 root task. D3 native refusal: lamp held lit, `b .`, IRQ/FIQ masked. D4 lamp after Canon starts only through `0xFFACD70C`/`0xFFACD6D0` with hold 0; the integrity gate checks both routines' first words and hold literals. D5 the autoload entry replays mode 1's exit `0x101CA8` (`[0xC0220084] = 0`, `[0xC0220088] = 0x40`) before the cold path's two writes |
+| Payload change | `payload/autoload/entry.S` (D5); `payload/runtime/boot.c` (D1–D4; D3 only under `SL_NATIVE_ENTRY`); `payload/runtime/rom30d.h` (result convention, lamp routines, integrity words) |
+| Builds (each twice, identical) | arm-none-eabi-gcc 13.2.1 (13.2.rel1-2). `sl_autoload.bin` 4,008 B, `345a66ffe36cb06f734d3ee97c01d263471abbfd1df444d18c92f9ec5ca05a56`, footprint 5,788 B. `sl_startup.bin` 4,116 B, `e2310fa8d1f5244721b3629275cb05536f41525b0c97ec6bc81772058c92b56a`, footprint 5,896 B. `sl_rt.bin` 2,070 B, `b41dc98767ae57cfe0918da05529ff1f7eede3c0861800ea6e11409a12c5c59c` (changed from `cf3c9c4d…` because `boot.c` is shared; its `task.c:74` sign-compare warning predates this branch) |
+| Tools (LF) | `tools/loader_contract_check.py` `575e35ba…5128`: LC4's IO reference is the flag-set handoff; new LC7 (CF interface at `usrInit` on both flag-set paths, `CF_POWER` executed) and LC8 (native refusal). `tools/startup_lifecycle_emu.py` `c03632e2…1111`: the `CreateTask` intercept returns Canon's success value; new `createtask-result`, `root-created`, `root-not-created`, `root-honours-hold`. `tools/autoload_check.py` `f75d086f…bbf6`: runs the two root controls at every base |
+| `loader_contract_check`, new image | LC1–LC8 PASS. LC4 all MATCH except `usrInit` BY DESIGN; IO before `usrInit` 4 writes, in order. LC5 134 lines cleaned, 2 I-invalidates, 14 linked lines. LC7 5 registers equal at `usrInit`: `[0x84] = 0`, `[0x88] = 0x40`, `[0xA0] = 0x44`, `[0xA4] = 0x44`, `[0xC0400008] = 0x430005`; mode 6 enters the image with `0x46`/`0x48`. LC8 one write `[0xC02200A0] = 0x2`, then `b .` at `0x17E1C8`. Controls 17/17 as declared (new: `no-cf-power-down` → LC4 + LC7, `refusal-lamp-dark` → LC8; `mode1-io` now also trips LC4 and LC7). `RESULT: PASS` |
+| `payload/startup/check.sh` | 18 positive checks; `createtask-result` finds 7 bit-0 callers; `root-created` 1 blink, `root-not-created` 2 blinks, neither runs `sl_task` in the root task, both return; `root-honours-hold` lamp lit at the end. 9/9 controls rejected (new: `createtask-returns-0`, `rom-lamp-ignores-hold`). `RESULT: PASS` |
+| Negative (`f7e872d` builds, rebuilt: `ce81516a…3c2e`, `d8d0f7c9…0d05`) | `loader_contract_check`: `FAIL LC4` (IO before `usrInit` 2 writes against 4), `FAIL LC7` (`0x46`/`0x48` against `0`/`0x40`), `FAIL LC8` (`pc 0x17E10C`, not `b .`); LC1–LC3, LC5, LC6 pass. `startup_lifecycle_emu`: `FAIL root-created` (handle `0x3F2A8`: 2 blinks, `sl_task` run in the root task, root did not return), `FAIL root-not-created` (the same), `FAIL root-honours-hold` (lamp dark at the end); `RESULT: FAIL` |
+| Gates rerun | `payload/autoload/check.sh`: 18 checks at each of 6 bases, 8 payload controls rejected at each, card 32 checks, self-test 14/14, 7/7 gate controls, **gate: WITHHELD** (9 prerequisites missing), `RESULT: PASS (artifact deployable: False)`. `bootloader_check`: positive PASS, 12/12 controls. `dflags_check`: DF1–DF6 PASS, 6/6 controls. `lifecycle_check`: positive PASS, 9/9 controls. `tools/test_fir_release.py` (`--keys` at the out-of-git key directory): exit 0, 25 ok, "all FIR release controls behaved as required", real release record WITHHELD |
+| Re-derived citations | A read-only disassembly of the 1.0.6 main image confirms: `tRootTask` (`0xFFB31620`) created at `0xFFB3B22C` with priority `r8 = 0` (`0xFFB3B158`) and options 6; the lamp routines' first words and hold literals; the hold test `0xFFACD6F4`; the wrappers `0xFFACD7E8`/`0xFFACD7F8` (`mov r0, #0`); MainCtrl's `0x72` send `0xFF822FD4`–`0xFF822FE0`, then `0xFF822FE8` `bl 0xFF81B8A4`; the jump table `0xFF81B8FC` |
+| Environment | WSL Ubuntu 24.04, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7 |
+
+**Findings.**
+- D1/D2 have been in every committed `boot.c` since `c2257ed`. The old emulation hid them because
+  its `CreateTask` intercept returned 0. Test A's "2-blink failure signal" fits a successful
+  creation under that source; which source test A ran is not recorded (R-14).
+- After the fixes the runtime matches Canon's flag-set handoff at `usrInit` on every compared
+  item except the two clone words, and uses `CreateTask` and the lamp as Canon's callers do.
+- Route B reaches the sequential services (task, lamp, storage from the SL task, readiness by
+  polling). It cannot reach the key filter, power-off or capture-start hooks with the evidenced
+  hook points (R-78). Display needs an untraced window installation (R-26).
+- Recovery: the refusal is timing-free, but the signals stay ambiguous and early failures need a
+  battery pull (R-77).
+- Qualification stages Q0–Q5 with fixed pass and stop rules are in the review's §8. None is
+  authorized.
+
+### Self-review: native startup runtime review (offline)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** Every fact comes from this body's bootloader or the 1.0.6 main image. Cache semantics are `[DOC]`; the cached blink rate of the old refusal is labelled an estimate |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4t; the integrity gate, the emulated checks and a read-only disassembly re-derive each one |
+| 3 | Related-model assumptions | **Pass.** None |
+| 4 | Timing and performance | **Pass.** No timing claim. Q4's 0.5 s bound is a chosen acceptance threshold, labelled as one |
+| 5 | Reversibility | **Pass.** Nothing ran on a camera and nothing was written. Q1, Q3 and Q4 write no flash; Q2 is M4 and unchanged |
+| 6 | Real behaviour and controls | **Pass, scoped.** The built images run with Canon's real code. Every new check fails on `f7e872d` and has a control. LC5 is a rule model and CF/FAT/DMA are stubbed, so this is `[EMU]` |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` `[DOC]`; no new `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+Release gates unchanged (WITHHELD). Risk changes: R-14 and R-63 annotated, R-77 and R-78 added.
+
+## 2026-12-02 R-78 normal-operation read-only panel [SRC][RE][EMU]
+
+The EOS 30D 1.0.6 command observer, native owned window, capture guard and
+storage-free shutdown policy are implemented in the offline fixture based on
+`4c8408f`. Canon's post-MPU command routing remains in control. The panel
+requires the shooting screen and an already-on stock LCD.
+See `docs/R78_COEXISTENCE_30D.md` and `RESEARCH.md` §4u.
+
+| Offline check | Result |
+|---|---|
+| `tools/r78_check.py` | 7 scenario groups passed and 8 controls rejected. The groups cover JUMP and clipped repaint, stock playback including command hold, native capture transitions, capture during a draw, stock shutdown, foreign ownership and late takeover. |
+| Reproducible ARM fixture | Two identical builds with arm-none-eabi-gcc 13.2.1 (15:13.2.rel1-2). 3,175 file bytes and 3,212 bytes including zeroed state. SHA-256 `85abcb9eae3e78b038cf59af1e28ec96c3dad2913e0b8e2fbbbde59015328e73`. |
+| Firmware regressions | Native GUI 19/19 with 11/11 controls. Normal input 10 groups with 9/9 controls. Coexistence ROM checks 11/11 with 19/19 controls. Startup lifecycle 18/18 with 9/9 controls. |
+| Host regressions | `make -C gui test controls` passed 953 checks and rejected 16/16 controls. `make -C runtime test controls` passed with its default fixtures. With a genuine 30D RAW, the runtime and CF positive suites passed (483 and 567 checks) and the runtime controls passed 22/22. The extended RAW CF control run reached its timeout. |
+| Autoload regressions | The 4,008-byte image passed at all six load bases with eight startup controls rejected at each base. The branch-to-self control used a shorter instruction cap. The in-memory 16 MiB card exercise passed 32 checks with 14/14 controls rejected. |
+| Preservation | Photography freeze checksums passed. No change to `engine/`, `payload/` or `release/`. The rebuilt autoload and startup image hashes match the base. The autoload gate remained WITHHELD with 7/7 gate controls. The FIR test exercised the actual gate record and returned WITHHELD. |
+
+### Self-review
+
+1. **Camera assumptions:** Pass for 1.0.6 static evidence and the offline boundary.
+   The eligibility guards use stock software states.
+2. **Identities and addresses:** Pass. The command, event flag, LCD state and
+   compositor paths are traced against the pinned image in §4u and its companion.
+3. **Model transfer:** Pass. All four mechanisms use the 30D 1.0.6 main image.
+4. **Performance:** Deferred under R-26/R-78. The draw checks each of at most 48
+   dirty rows. The measured artifact sizes carry no camera timing claim.
+5. **Install and flash:** The fixture runs in Unicorn only. Loading and camera
+   installation retain the existing qualification gates. M1 and M4 stay withheld.
+6. **Real behavior and boundaries:** Pass at [EMU]. ARM fixture code and selected
+   Canon routines execute. Scheduling, kernel service boundaries and device I/O
+   use the harness. Each scenario group rejects a paired negative control.
+7. **Evidence:** Pass for [SRC], [RE], [HOST] regressions and [EMU]. R-78 stays open
+   for the live attach, LCD and palette, memory pressure, capture and shutdown tests.
+
+## 2026-12-02 — Unified offline native startup + R-78 integration (`integration/offline-native-r78`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Reconciles `master` (`9539dd3`), the reviewed route-B native startup architecture
+(`4c8408f`, D1–D5), and the R-78 prototype (`d652b86`) on one offline integration
+branch. No physical deployment, camera execution, or persistent write. All release
+gates remain `WITHHELD` and the photography freeze remains untouched.
+Details: `docs/R78_COEXISTENCE_30D.md`, `payload/r78/README.md`, `RESEARCH.md` §4u.
+
+| Check | Result |
+|---|---|
+| Unified native R-78 build (`payload/r78/build.sh`) | Two independent builds with `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009` reproduced byte-for-byte: **4,881 B**, load + BSS **5,176 B** (`[0x0017E000, 0x0017F438)` inside the 8,192 B reserve). SHA-256 `ddd68047cd3923bcaca1e80e6b046a0197dc1fefd54858413e7d0df8aa282f98`. |
+| `tools/r78_check.py` (end-to-end startup-to-JUMP-panel) | **12/12 scenario groups passed** (`jump_and_restore`, `playback`, `capture`, `draw_preemption`, `shutdown`, `guards_and_ownership`, `registration_race`, `background_replacement`, `stock_modal`, `interleaving`, `native_session`, `failed_start`) and **14/14 negative controls rejected** (including `recycled_handle_token`, `fatal_allocator`, `show_failure_leak`, `dispatch bypasses the observer`, `window deletion skips stock repaint`). Single Unicorn session runs native relocation from `0x00800000`, `usrInit` clone, `kernelInit` reserve, `Startup` (`ShootMain`/`MainCtrl`), `SilverLantern` prio 30, real Canon heap exhaustion (`0xFFB17E84`/`0xFFB17F1C`/`0xFFB18640` with zero calls to `0xFFB1E6B0`/`0xFFB1E270`), post-create `SHOW_WINDOW` failure reclaim, 8 open/close cycles (JUMP + capture dismissal) returning the heap to baseline with zero leak, stale recycled-handle callback rejection, and stock shutdown retirement. |
+| `tools/loader_contract_check.py` on `r78.bin` | **PASS LC1–LC8**, **17/17 negative controls rejected**. Matches Canon's flag-set handoff (`c1 = 0xC005107D`, 4 IO writes in order, 161 D-cache lines cleaned, 2 I-cache invalidates, clone at `0x17F320`, timing-free refusal `b .` at `0x17E1C8`). |
+| Native startup preservation (`payload/autoload`, `payload/startup`) | `sl_autoload.bin` SHA-256 `345a66ffe36cb06f734d3ee97c01d263471abbfd1df444d18c92f9ec5ca05a56` and `sl_startup.bin` SHA-256 `e2310fa8d1f5244721b3629275cb05536f41525b0c97ec6bc81772058c92b56a` match `4c8408f` byte-for-byte. `tools/startup_lifecycle_emu.py`: **18/18 positive, 9/9 controls** on both. `tools/autoload_check.py`: **6/6 load bases (18 checks each), 8/8 payload controls, 32 card checks, 14/14 card controls, gate WITHHELD (`deployable: False`), 7/7 gate controls**. |
+| Firmware RE & emulation regressions | `tools/normal_input_check.py`: **10/10, 9/9 controls**; `tools/verify_native_gui.py`: **19/19, 11/11 controls**; `tools/memory_map_check.py`: **9/9, 17/17 controls**; `tools/dflags_check.py`: **DF1–DF6 PASS, 6/6 controls**; `tools/bootloader_check.py`: **BL1–BL12 PASS, 12/12 controls**; `tools/coexist_check.py` & `tools/lifecycle_check.py`: **PASS**. |
+| Host & ARM regressions | `make -C gui test controls cross`: **279 + 674 passed, 16/16 controls**, ARM build OK (`sl_gui_render_r78_panel_row` 48 B frame). `make -C runtime test controls coexist coexist-controls arm`: **PASS** (`controls_cf` 34/34, `controls_input_30d` 7/7, `controls_integrated` 13/13, `controls_lifecycle` 6/6, `controls_gui_d30` 12/12, `coexist-controls` 5/5; ARM stack <= 1,024 B and libc gate OK). |
+| Photography freeze & release gates | `tools/arm_alpha_build.py --no-release-copy`: **PASS** (2 byte-identical builds `dc128f4f…50e9`, **37/37 frozen photography files match**, 83/83 checks on both qemu-arm and host, artifacts byte-identical). `tools/freestanding_check.py --gate-only`: **FREESTANDING GATE OK** (50/50 checks, `40f1fb63…f998`). `tools/fir_release.py --gate-only`: **WITHHELD (`deployable: false`)**, committed record matches gate; `tools/test_fir_release.py`: **25/25 ok**, real record WITHHELD. |
+| Environment | WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7. |
+
+### Self-review: unified offline native startup + R-78 integration
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped offline.** Every firmware interface, allocator entry (`0xFFB17F1C`/`0xFFB17F38`), window lock (`0xFF930AE0`/`0xFFB16B44`), and startup sequence comes from this body's bootloader and the pinned 30D 1.0.6 main image. Physical LCD-on eligibility, live palette values, heap occupancy, and shooting behaviour remain deferred under R-78/R-26. |
+| 2 | Address provenance | **Pass.** `RESEARCH.md` §4h, §4t, §4u and `docs/R78_COEXISTENCE_30D.md` trace every address to the 1.0.6 image; `memory_map_check.py` and `r78_check.py` re-verify them directly against the pinned ROM. |
+| 3 | Related-model assumptions | **Pass.** No sibling-model code, addresses, or geometry carried over; all traced code is EOS 30D 1.0.6. |
+| 4 | Timing and performance | **Deferred under R-78/R-26.** Sleep intervals and row bounds are design policy; camera scheduler latency, heap occupancy, and combined stack headroom are unmeasured. |
+| 5 | Reversibility / brick safety | **Pass (offline only).** No physical run, no card/flash/NVRAM/bootflag/MPU writes, ROM mapped read/execute in emulation, release gates unchanged (`WITHHELD`). |
+| 6 | Real behaviour and controls | **Pass at `[EMU]` / `[HOST]`.** Built ARM image and real Canon 1.0.6 routines execute end-to-end in one Unicorn session with labelled kernel/device boundaries. Paired negative controls reject fatal-allocator regression, post-create `SHOW_WINDOW` leak, recycled-handle callback reuse, and all startup/coexistence regressions. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` only; no `[EXEC]`, `[FEAT]`, or `[PHOTO]` claim added. R-78 remains open for camera qualification. |

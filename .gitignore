@@ -12,6 +12,8 @@ engine/tests/config_test
 engine/**/*.o
 gui/*.o
 gui/test_gui
+gui/test_gui_coexist
+runtime/build/
 gui/gui_screenshots
 host_alpha/sl_host_alpha
 host_alpha/sl_host_alpha.exe
@@ -19,6 +21,7 @@ host_alpha/*.o
 payload/**/*.o
 build/text/
 build/input/
+arm_alpha/build*/
 dist/
 *.elf
 *.BIN
@@ -39,3 +42,11 @@ docs/samples/*.ppm
 
 # Recovered research artifacts: Canon firmware, keys, RE dumps (never commit)
 artifacts/
+
+# freestanding ARM runtime build outputs
+arm_alpha/freestanding/build*/
+*.su
+*.map
+build/bootprobe/
+build/bootcap*/
+build/tmp/

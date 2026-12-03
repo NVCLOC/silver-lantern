@@ -1,6 +1,7 @@
 /* sl_30d.c -- EOS 30D Platform Contract v0.2 adapter.  See sl_30d.h for the evidence trail.
  * Portable C: no libc file I/O, no allocator, no printf; the reserve comes from the
- * service and every file call is refused.  GPLv2. Part of Silver Lantern.
+ * service.  File calls are refused unless the service supplies a mounted CF filesystem, in
+ * which case they go through the sl_fio.h adapter.  GPLv2. Part of Silver Lantern.
  */
 #include "sl_30d.h"
 
@@ -11,12 +12,9 @@
 
 #define ALIGN8(n) (((size_t)(n) + 7u) & ~(size_t)7u)
 
-/* Worst-case 4-bit luma of an RGB888 pixel: Y ~= (77R + 150G + 29B) / 256, then the high
- * nibble.  This is the adapter's blit convention, NOT a proven 30D palette (see header). */
-static unsigned luma4(const uint8_t *p) {
-    unsigned y = (77u * p[0] + 150u * p[1] + 29u * p[2] + 128u) >> 8;
-    return y >> 4;
-}
+/* The packed 4bpp pixel is an index into Canon's live 16-entry palette, not a luma level
+ * (header and docs/handover/NATIVE_GUI_NORMAL.md).  The mapping itself lives in
+ * sl_30d_pixel.c, shared with the GUI display adapter so there is one interpretation. */
 
 static void a_log(void *ctx, const char *msg) {
     sl_30d_t *a = (sl_30d_t *)ctx;
@@ -26,6 +24,13 @@ static void a_log(void *ctx, const char *msg) {
 }
 
 /* ---- capabilities ---- */
+
+/* A filesystem service is present when any part of it was supplied; a partial table then
+ * fails sl_fio_init instead of being half-used. */
+static int fio_present(const sl_fio_services_t *s) {
+    return s && (s->root || s->open || s->create || s->read || s->write || s->seek ||
+                 s->close || s->size || s->remove);
+}
 
 static sl_contract_version_t a_version(void *ctx) {
     sl_contract_version_t v;
@@ -61,10 +66,26 @@ static void a_caps(void *ctx, SlCapabilitySet *out) {
     out->raw_width = 3504;
     out->raw_height = 2336;
 
-    /* Storage: the card slot is present, the updater context has no filesystem. */
+    /* Storage: the physical slot, and the filesystem only if one is really mounted. The
+     * capabilities are reported one property at a time (SL-030): the SL namespace is confined
+     * to the root, capture arbitration is the arbiter's modelled quiesce (not an interlock),
+     * exclusive create needs the service's create-if-absent wrapper, and durability is never
+     * claimed because the evidenced interface has no sync. */
     out->has_cf = a->has_cf;
-    out->storage_flags = SL_STORAGE_UPDATER_CONTEXT;
-    out->max_path_bytes = 0;
+    if (a->has_fs) {
+        out->flags |= SL_CAP_FILE_READ | SL_CAP_FILE_WRITE | SL_CAP_FILE_SEEK | SL_CAP_FILE_READ_AT;
+        if (a->svc.fio.create_excl) out->flags |= SL_CAP_FILE_CREATE_EXCL;
+        out->storage_flags = SL_STORAGE_FS_MOUNTED | SL_STORAGE_FIO_AVAILABLE |
+                             SL_STORAGE_NAMESPACE_SAFE | SL_STORAGE_CAPTURE_ARBITRATED;
+        if (a->svc.fio.create_excl) out->storage_flags |= SL_STORAGE_EXCLUSIVE_CREATE;
+        out->max_path_bytes = SL_FIO_NAME_MAX;
+    } else if (!fio_present(&a->svc.fio)) {
+        out->storage_flags = SL_STORAGE_UPDATER_CONTEXT;   /* no filesystem in this context */
+        out->max_path_bytes = 0;
+    } else {
+        out->storage_flags = 0;                            /* service exists, no card mounted */
+        out->max_path_bytes = 0;
+    }
 
     /* Memory: exactly what the service grants, and nothing else. */
     out->ram_budget_bytes = a->reserve ? a->reserve_size : 0;
@@ -81,7 +102,7 @@ static void a_caps(void *ctx, SlCapabilitySet *out) {
 static sl_status_t a_arena_init(void *ctx, SlArena *ar, size_t bytes, SlAllocClass cls) {
     sl_30d_t *a = (sl_30d_t *)ctx;
     size_t off = 0, want;
-    int slot = -1, moved;
+    int slot = -1, clear = 0;
     if (!a || !ar || bytes == 0) return SL_ERR_INVALID_ARG;
     memset(ar, 0, sizeof(*ar));
     if (!a->running) return SL_ERR_UNSUPPORTED;
@@ -89,17 +110,22 @@ static sl_status_t a_arena_init(void *ctx, SlArena *ar, size_t bytes, SlAllocCla
     want = ALIGN8(bytes);
     if (want < bytes || want > a->reserve_size) return SL_ERR_NOMEM;
 
-    /* Lowest free offset: step past every live grant that covers the candidate. */
-    do {
-        moved = 0;
+    /* Lowest free offset: the whole candidate range [off, off+want) must be clear, not just
+     * its first byte. Any live grant that overlaps the range moves the candidate past that
+     * grant; the range is re-tested, so a hole smaller than the request is skipped rather
+     * than overlapped. Each iteration passes at least one grant, so the loop is bounded. */
+    for (int step = 0; step <= SL_30D_MAX_GRANTS; step++) {
+        const sl_30d_grant_t *hit = NULL;
+        size_t oend = (want > SIZE_MAX - off) ? SIZE_MAX : off + want;
         for (int i = 0; i < SL_30D_MAX_GRANTS; i++) {
             const sl_30d_grant_t *g = &a->grants[i];
-            if (g->live && off >= g->off && off < g->off + g->size) {
-                off = g->off + g->size;
-                moved = 1;
-            }
+            if (!g->live || !(g->off < oend && off < g->off + g->size)) continue;
+            if (!hit || g->off + g->size > hit->off + hit->size) hit = g;
         }
-    } while (moved);
+        if (!hit) { clear = 1; break; }
+        off = hit->off + hit->size;
+    }
+    if (!clear) return SL_ERR_NOMEM;              /* no clear range within the step bound */
     if (off > a->reserve_size || want > a->reserve_size - off) return SL_ERR_NOMEM;
 
     for (int i = 0; i < SL_30D_MAX_GRANTS; i++) {
@@ -138,11 +164,20 @@ static void a_arena_release(void *ctx, SlArena *ar) {
 
 /* ---- display: RGB888 rect -> packed 4bpp LCD ---- */
 
+/* The bound authority names SL (always true when none is bound). */
+static int guest_permitted(const sl_30d_t *a) {
+    return !a->authority || sl_gui_display_owner(a->authority) == SL_GUI_OWNER_SL;
+}
+
+void sl_30d_bind_display(sl_30d_t *a, const sl_gui_display_t *d) {
+    if (a) a->authority = d;
+}
+
 static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int w, int h) {
     sl_30d_t *a = (sl_30d_t *)ctx;
-    uint8_t *fb = NULL;
-    int stride = 0;
+    sl_30d_view_t v;
     sl_status_t st;
+    int rx, ry, rw, rh;
     if (!a) return SL_ERR_INVALID_ARG;
     a->present_calls++;
     if (!a->running) {
@@ -156,32 +191,66 @@ static sl_status_t a_present_rect(void *ctx, const SlFrame *f, int x, int y, int
         return (f && f->format != SL_PIXEL_FMT_RGB888) ? SL_ERR_UNSUPPORTED : SL_ERR_INVALID_ARG;
     }
 
-    /* The Canon GUI context is only valid inside a draw callback; ask every time. */
-    st = a->svc.display_begin(a->svc.ctx, &fb, &stride);
+    /* The Canon GUI context is only valid inside a draw callback; ask every time and keep
+     * nothing after display_end. */
+    memset(&v, 0, sizeof(v));
+    st = a->svc.display_begin(a->svc.ctx, &v);
     if (st != SL_OK) {
         a->present_busy++;
         return st;
     }
-    if (!fb || stride != SL_30D_LCD_STRIDE) {
-        a->svc.display_end(a->svc.ctx);
+    if (!guest_permitted(a)) {               /* revoked before the lock was taken */
+        a->svc.display_end(a->svc.ctx, v.generation);
+        a->present_busy++;
+        return SL_ERR_BUSY;
+    }
+    if (!v.fb || v.stride != SL_30D_LCD_STRIDE || v.width != SL_30D_LCD_W ||
+        v.height != SL_30D_LCD_H || v.w <= 0 || v.h <= 0 ||
+        v.x < 0 || v.y < 0 || v.x > v.width - v.w || v.y > v.height - v.h) {
+        a->svc.display_end(a->svc.ctx, v.generation);
         a->present_rejects++;
         a_log(a, "display context bounds do not match the 320x240 packed LCD");
         return SL_ERR_INVALID_ARG;
     }
 
-    for (int r = 0; r < h; r++) {
-        const uint8_t *src = (const uint8_t *)f->pixels + (size_t)r * (size_t)f->stride_bytes;
-        uint8_t *row = fb + (size_t)(y + r) * (size_t)SL_30D_LCD_ROW_BYTES;
-        for (int i = 0; i < w; i++) {
-            size_t px = (size_t)(x + i);
-            uint8_t *b = row + (px >> 1);
-            unsigned v = luma4(src + (size_t)i * 3u);
-            /* Even x is the low nibble, odd x the high nibble (NATIVE_DISPLAY.md S6.2). */
-            if (px & 1u) *b = (uint8_t)((*b & 0x0Fu) | (uint8_t)(v << 4));
-            else         *b = (uint8_t)((*b & 0xF0u) | (uint8_t)v);
+    /* Clip to the draw window, the context and the LCD.  The guest owns the window, not
+     * the screen: anything outside it is Canon's and is never written. */
+    rx = x > v.x ? x : v.x;
+    ry = y > v.y ? y : v.y;
+    {
+        int right = x + w, wright = v.x + v.w;
+        int bottom = y + h, wbottom = v.y + v.h;
+        if (right > wright) right = wright;
+        if (bottom > wbottom) bottom = wbottom;
+        if (right > v.width) right = v.width;
+        if (bottom > v.height) bottom = v.height;
+        rw = right - rx;
+        rh = bottom - ry;
+    }
+    if (rw <= 0 || rh <= 0) {                       /* fully outside: nothing to draw */
+        a->svc.display_end(a->svc.ctx, v.generation);
+        a->present_clipped++;
+        return SL_OK;
+    }
+    if (rw != w || rh != h || rx != x || ry != y) a->present_clipped++;
+
+    for (int r = 0; r < rh; r++) {
+        /* Canon's GUI task has a lower priority number and preempts SL mid-frame.  Ask
+         * before every row; if the window is no longer current, stop and report it. */
+        if (!a->svc.display_owned(a->svc.ctx, v.generation) || !guest_permitted(a)) {
+            a->svc.display_end(a->svc.ctx, v.generation);
+            a->present_busy++;
+            a_log(a, "display ownership lost mid-frame; stock redraw will repaint");
+            return SL_ERR_BUSY;
+        }
+        {
+            const uint8_t *src = (const uint8_t *)f->pixels +
+                                 (size_t)(ry - y + r) * (size_t)f->stride_bytes +
+                                 (size_t)(rx - x) * 3u;
+            sl_30d_pack_row(v.fb, v.stride, rx, ry + r, src, rw, v.palette);
         }
     }
-    a->svc.display_end(a->svc.ctx);
+    a->svc.display_end(a->svc.ctx, v.generation);
     return SL_OK;
 }
 
@@ -244,64 +313,84 @@ static sl_status_t a_poll_input(void *ctx, SlInputEvent *out, uint32_t *out_time
     return SL_OK;
 }
 
-/* ---- storage: disabled (R-23) ---- */
+/* ---- storage: served by the evidenced CF filesystem, arbitrated, or disabled ---- */
 
 /* One place for the refusal, so every entry point is identical and the reason stays in one
- * comment: the updater context has no filesystem driver and no CF controller code. */
-static sl_status_t storage_disabled(sl_30d_t *a) {
-    if (a) { a->file_calls++; a->unsupported_calls++; }
-    return a ? SL_ERR_UNSUPPORTED : SL_ERR_INVALID_ARG;
+ * comment: without a mounted filesystem (the updater context, or no card) there is nothing
+ * to call. */
+static sl_status_t storage_ready(sl_30d_t *a) {
+    if (!a) return SL_ERR_INVALID_ARG;
+    a->file_calls++;
+    if (!a->running || !a->has_fs) {
+        a->unsupported_calls++;
+        return SL_ERR_UNSUPPORTED;
+    }
+    return SL_OK;
 }
 
 static sl_file_t a_file_open(void *ctx, const char *path, SlFileMode mode) {
-    (void)path;
-    (void)mode;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) return st;
+    return sl_store_file_open(&a->store, path, mode);
 }
 
 static sl_status_t a_file_close(void *ctx, sl_file_t fd) {
-    (void)fd;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) return st;
+    return sl_store_file_close(&a->store, fd);
 }
 
 static sl_status_t a_file_read(void *ctx, sl_file_t fd, void *buf, size_t len, size_t *out_read) {
-    (void)fd;
-    (void)buf;
-    (void)len;
-    if (out_read) *out_read = 0;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) {
+        if (out_read) *out_read = 0;
+        return st;
+    }
+    return sl_store_file_read(&a->store, fd, buf, len, out_read);
 }
 
 static sl_status_t a_file_write(void *ctx, sl_file_t fd, const void *buf, size_t len, size_t *out_written) {
-    (void)fd;
-    (void)buf;
-    (void)len;
-    if (out_written) *out_written = 0;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) {
+        if (out_written) *out_written = 0;
+        return st;
+    }
+    return sl_store_file_write(&a->store, fd, buf, len, out_written);
 }
 
 static sl_status_t a_file_read_at(void *ctx, sl_file_t fd, uint64_t offset, void *buf, size_t len, size_t *out_read) {
-    (void)fd;
-    (void)offset;
-    (void)buf;
-    (void)len;
-    if (out_read) *out_read = 0;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) {
+        if (out_read) *out_read = 0;
+        return st;
+    }
+    return sl_store_file_read_at(&a->store, fd, offset, buf, len, out_read);
 }
 
 static sl_status_t a_file_sync(void *ctx, sl_file_t fd) {
-    (void)fd;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) return st;
+    return sl_store_file_sync(&a->store, fd);  /* no sync in the evidenced interface */
 }
 
 static sl_status_t a_file_exists(void *ctx, const char *path) {
-    (void)path;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) return st;
+    return sl_store_file_exists(&a->store, path);
 }
 
 static sl_status_t a_file_remove(void *ctx, const char *path) {
-    (void)path;
-    return storage_disabled((sl_30d_t *)ctx);
+    sl_30d_t *a = (sl_30d_t *)ctx;
+    sl_status_t st = storage_ready(a);
+    if (st != SL_OK) return st;
+    return sl_store_file_remove(&a->store, path);
 }
 
 /* ---- lifecycle ---- */
@@ -310,8 +399,8 @@ sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc) {
     if (!a) return SL_ERR_INVALID_ARG;
     if (a->running) return SL_ERR_BUSY;
     memset(a, 0, sizeof(*a));
-    if (!svc || !svc->display_begin || !svc->display_end || !svc->input_pop ||
-        !svc->card_present || !svc->log)
+    if (!svc || !svc->display_begin || !svc->display_end || !svc->display_owned ||
+        !svc->input_pop || !svc->card_present || !svc->log)
         return SL_ERR_INVALID_ARG;
     if ((svc->reserve_base == NULL) != (svc->reserve_size == NULL))   /* one without the other */
         return SL_ERR_INVALID_ARG;
@@ -330,9 +419,30 @@ sl_status_t sl_30d_init(sl_30d_t *a, const sl_30d_services_t *svc) {
         a->reserve_size = 0;
     }
     a->has_cf = svc->card_present(svc->ctx) ? 1 : 0;   /* the one storage probe */
+    a->has_fs = 0;
+    if (fio_present(&svc->fio) && a->has_cf) {         /* normal operation: mount the FS body */
+        sl_status_t fsst = sl_fio_init(&a->fs, &svc->fio);
+        if (fsst != SL_OK) {
+            memset(a, 0, sizeof(*a));                  /* a failed init retains nothing */
+            return fsst;
+        }
+        fsst = sl_store_init(&a->store, &a->fs);       /* impossible while fs is running */
+        if (fsst != SL_OK) {
+            sl_fio_shutdown(&a->fs);
+            memset(a, 0, sizeof(*a));
+            return fsst;
+        }
+        a->has_fs = 1;
+    }
     a->running = 1;
-    a_log(a, a->reserve ? "adapter ready: display, input, arenas; storage disabled"
-                        : "adapter ready: display, input; no RAM reserve; storage disabled");
+    if (a->has_fs)
+        a_log(a, a->reserve ? "adapter ready: display, input, arenas, CF filesystem"
+                            : "adapter ready: display, input, CF filesystem; no RAM reserve");
+    else if (fio_present(&svc->fio))
+        a_log(a, "adapter ready: display, input, no card: storage unavailable");
+    else
+        a_log(a, a->reserve ? "adapter ready: display, input, arenas; storage disabled"
+                            : "adapter ready: display, input; no RAM reserve; storage disabled");
     return SL_OK;
 }
 
@@ -362,8 +472,20 @@ sl_status_t sl_30d_shutdown(sl_30d_t *a) {
     if (!a) return SL_ERR_INVALID_ARG;
     if (!a->running) return SL_OK;
     if (a->grants_live > 0) return SL_ERR_BUSY;   /* ownership: the caller still holds memory */
+    if (a->has_fs) {
+        /* The arbiter refuses while Canon owns the card, while queued bytes cannot be written,
+         * and while a handle is live; it flushes what it can and shuts the file adapter down. */
+        sl_status_t fsst = sl_store_shutdown(&a->store);
+        if (fsst != SL_OK) return fsst;
+    }
+    a->has_fs = 0;
     a->running = 0;
     a->ev_head = a->ev_len = 0;
     a->svc.log = NULL;                            /* inert after shutdown */
     return SL_OK;
+}
+
+int sl_30d_capture_signal(sl_30d_t *a, int active) {
+    if (!a || !a->running || !a->has_fs) return 0;  /* nothing mounted: nothing to arbitrate */
+    return sl_store_set_capture(&a->store, active); /* O(1): a word store, no card call */
 }

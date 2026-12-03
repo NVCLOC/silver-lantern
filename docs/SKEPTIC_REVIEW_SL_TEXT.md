@@ -93,6 +93,10 @@ primary argument. The row can then carry `[RE]` without "inference".
   drains the write buffer and **invalidates the I- and D-caches** before running any C code. No
   code writes into the blob afterwards (we have no self-modifying code), so I/D coherence of the
   appended code is not an issue. The blob's bytes are as delivered by the loader (F1).
+  *Erratum (2026-12-01, M1 review of `b32e147`):* `0x8001E8` is unreferenced, and the loader's
+  `+0x30` entry (`0x800030 → 0x8000BC → usrInit`) does not run it. The c1/cache state at entry
+  is the card loader's (`RESEARCH.md` §4o). The coherence conclusion rests on the `[EXEC]` SL
+  FIR runs, not on this routine.
 - Fetch permission: `0x8010E0` executes `bl 0x900178`, so code above `0x900000` already runs.
   The ARM946 MPU has no XN bit.
 - **Open:** VxWorks cacheLib (`0x8FE9D8` region set, `0x8D9684` MPU enable via `0x8FE938`/`0x8FEC00`)

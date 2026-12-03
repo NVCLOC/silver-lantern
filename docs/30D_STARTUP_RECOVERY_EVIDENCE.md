@@ -30,6 +30,9 @@ The recovery gate has not moved. These are the evidence requirements, not new an
 | **B-R2** | Whether the MPU acknowledges `{0x61,2}` in a session the main firmware did not open | MPU-side observation or a documented sequence; every active probe is an intercom write (R-20) | Unknown/inference |
 | **B-R3** | A backup of sector 0 (`0xF8000000`), board adjustment (`0xF8002000`), `UserSetting` (`0xF8004000`–`0xF800FFFF`) and `ProductParameter` (`0xF8630000`–`0xF87EFFFF`) | A read-only dump to the card, hashed off-camera | Not done |
 | **B2** | The 30D bootloader's card-marker and `AUTOEXEC.BIN` handling | Bootloader bytes | **SIB** only |
+
+*2026-12-02:* B-R1 and B2 are closed `[RE]` `[EMU]` from the bootloader read on this body (`docs/BOOTLOADER_ASSESSMENT_30D.md`). B-R2 and B-R3 stand; B-R3 for sector 0 reduces to 16 bytes.
+
 | **Q4** | Whether the power switch ends a hosted session without a battery pull | One hardware observation, no write | `[RE]`/`[EMU]`, not recorded |
 | **Q5** | Whether `DisableBootDisk` actually disables autoload on the 30D | A bootflag write and observation | Routine `[RE]`, effect unverified |
 | **Q7** | Whether the bootloader sets/clears an "update in progress" flag | Bootloader bytes or UART observation | Unknown |

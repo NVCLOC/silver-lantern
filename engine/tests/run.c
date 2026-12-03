@@ -227,8 +227,11 @@ static void test_denoise(void) {
         img->data[(y*16+x)*3+2] = (uint8_t)iclamp(v,0,255);
     }
     img->data[(8*16+8)*3+0] = 255; img->data[(8*16+8)*3+1] = 255; img->data[(8*16+8)*3+2] = 255;
+    /* regression: the old sliding window skipped row 2 entirely */
+    img->data[(2*16+3)*3+0] = 255; img->data[(2*16+3)*3+1] = 255; img->data[(2*16+3)*3+2] = 255;
     sl_denoise_hotpixel(img, 48);
     CHECK(img->data[(8*16+8)*3+0] < 200, "hot pixel suppressed");
+    CHECK(img->data[(2*16+3)*3+0] < 200, "row-2 hot pixel suppressed");
     CHECK(img->data[(8*16+0)*3+0] == 0, "gradient edge preserved (col0)");
     CHECK(approx(img->data[(2*16+4)*3+0], 64, 8), "gradient value preserved");
     sl_image_free(img);

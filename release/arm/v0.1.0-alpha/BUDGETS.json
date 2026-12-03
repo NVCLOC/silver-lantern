@@ -1,0 +1,89 @@
+{
+  "camera_image_reserve_bytes": 8192,
+  "camera_reserve_multiple": 49.35,
+  "deployable_firmware": false,
+  "limits": {
+    "bss_bytes": 360448,
+    "data_bytes": 4096,
+    "dynamic_relocations": 0,
+    "stack_frame_bytes": 1024,
+    "static_total_bytes": 557056,
+    "text_bytes": 196608,
+    "unattributed_memory_bytes": 512,
+    "undefined_symbols": 0
+  },
+  "measured": {
+    "bss_bytes": 206292,
+    "data_bytes": 2024,
+    "static_total_bytes": 404264,
+    "text_bytes": 195948
+  },
+  "measured_from": "bin/sl_alpha.elf (loadable sections), its symbol table and the .su stack records",
+  "memory": {
+    "ambiguous_symbols": [],
+    "camera_comparison": {
+      "camera_image_reserve_bytes": 8192,
+      "emulated_platform_memory_bytes": 148384,
+      "note": "Emulated platform memory (the SIMULATED LCD, reserve and storage bodies) is simulator state and never ships; it must not be read as a runtime requirement. Neither figure is a camera fit claim.",
+      "portable_runtime_memory_bytes": 12740
+    },
+    "device_state": {
+      "symbols": {
+        "g_cf": 2780,
+        "g_co": 2812,
+        "g_emu": 142752,
+        "g_stock": 40
+      },
+      "total_bytes": 148384
+    },
+    "groups": {
+      "application-harness": {
+        "bss_bytes": 44188,
+        "data_bytes": 4,
+        "memory_bytes": 44192,
+        "text_bytes": 9741
+      },
+      "c-library": {
+        "bss_bytes": 952,
+        "data_bytes": 1720,
+        "memory_bytes": 2672,
+        "text_bytes": 66153
+      },
+      "emulated-platform": {
+        "bss_bytes": 148384,
+        "data_bytes": 0,
+        "memory_bytes": 148384,
+        "text_bytes": 8556
+      },
+      "portable-runtime": {
+        "bss_bytes": 12740,
+        "data_bytes": 0,
+        "memory_bytes": 12740,
+        "text_bytes": 94370
+      }
+    },
+    "method": "linked ELF symbol sizes in loadable sections, charged to the group of the defining object; unattributed bytes are linker output no symbol covers",
+    "schema": "silver-lantern.arm-alpha-memory-report.v1",
+    "totals": {
+      "bss_bytes": 206292,
+      "data_bytes": 2024,
+      "text_bytes": 195948
+    },
+    "unattributed": {
+      "bss_bytes": 28,
+      "data_bytes": 300,
+      "text_bytes": 17128
+    },
+    "unattributed_symbols": []
+  },
+  "notes": [
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals. They are ceilings on one image, not a camera fit budget.",
+    "The same report attributes every loadable byte to a group: the product (PORTABLE: policy, runtime, 30D adapter, file adapter and arbiter, key decoders, GUI, engine, plus the product instances g_ad/g_pf/g_cx/g_rt), the emulated platform (sl_30d_emu.c, sl_cf_emu.c, sl_gui_coexist.c and the device state g_emu/g_cf/g_stock/g_co), the application harness, and the C library. Bytes no symbol covers are reported unattributed; the groups plus that residual equal the section totals.",
+    "bss is dominated by emulated device state: the 30D emulator's 38,400 B packed LCD, 38,400 B stock screen and 65,536 B reserve (g_emu 142,752 B), and the harness's 38,400 B packed-LCD comparison buffer. Those bytes are simulator or harness state and never ship.",
+    "Ceilings are regression gates set when the reconciled alpha executable was introduced; the integrated executable (integration/alpha-architecture-d41c) measures text 194,292 B, data 2,024 B, bss 206,148 B and stays inside them.",
+    "The camera-side image reserve from docs/PLATFORM_RESOURCE_BUDGET.md (8 KiB code+data+bss) is reported for comparison only. This executable is explicitly not sized for it and is not deployable."
+  ],
+  "schema": "silver-lantern.arm-alpha-budget-report.v2",
+  "stack_max_frame_bytes": 920,
+  "stack_max_frame_function": "draw_detail_screen"
+}

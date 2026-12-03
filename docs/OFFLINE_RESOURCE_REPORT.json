@@ -1,0 +1,482 @@
+{
+  "arenas": {
+    "component.cr2.cr2src": 24528,
+    "component.cr2.film_stream": 11304,
+    "component.cr2.jpeg": 100624,
+    "component.cr2.nr": 147580,
+    "component.cr2.profile_text": 513,
+    "component.cr2.row": 10788,
+    "component.ppm3504.cr2src": 23976,
+    "component.ppm3504.film_stream": 11024,
+    "component.ppm3504.jpeg": 98032,
+    "component.ppm3504.nr": 143808,
+    "component.ppm3504.profile_text": 513,
+    "component.ppm3504.row": 10512,
+    "component.ppm3596.cr2src": 24528,
+    "component.ppm3596.film_stream": 11304,
+    "component.ppm3596.jpeg": 100624,
+    "component.ppm3596.nr": 147580,
+    "component.ppm3596.profile_text": 513,
+    "component.ppm3596.row": 10788,
+    "component.ppm8192.cr2src": 52104,
+    "component.ppm8192.film_stream": 25088,
+    "component.ppm8192.jpeg": 224608,
+    "component.ppm8192.nr": 336016,
+    "component.ppm8192.profile_text": 513,
+    "component.ppm8192.row": 24576,
+    "config.max_bytes": 4096,
+    "cr2.measured": 1,
+    "gui.row_bytes": 960,
+    "gui.width": 320,
+    "job.cr2.h": 2360,
+    "job.cr2.is_cr2": 1,
+    "job.cr2.peak": 295832,
+    "job.cr2.platform_peak": 305496,
+    "job.cr2.rows_done": 16,
+    "job.cr2.w": 3596,
+    "job.ppm3504.h": 2336,
+    "job.ppm3504.is_cr2": 0,
+    "job.ppm3504.peak": 264376,
+    "job.ppm3504.platform_peak": 274040,
+    "job.ppm3504.rows_done": 16,
+    "job.ppm3504.w": 3504,
+    "job.ppm3596.h": 2336,
+    "job.ppm3596.is_cr2": 0,
+    "job.ppm3596.peak": 271304,
+    "job.ppm3596.platform_peak": 280968,
+    "job.ppm3596.rows_done": 16,
+    "job.ppm3596.w": 3596,
+    "job.ppm8192.h": 2336,
+    "job.ppm8192.is_cr2": 0,
+    "job.ppm8192.peak": 611288,
+    "job.ppm8192.platform_peak": 620952,
+    "job.ppm8192.rows_done": 16,
+    "job.ppm8192.w": 8192,
+    "probe.version": 1,
+    "rt.events_per_step": 8,
+    "rt.max_dim": 8192,
+    "rt.queue": 4,
+    "rt.rows_per_step": 16,
+    "session_bytes": 9664,
+    "session_platform_peak": 9664,
+    "sizeof.sl_film_t": 272,
+    "sizeof.sl_gui_app_t": 4544,
+    "sizeof.sl_profile_t": 140
+  },
+  "composition_problems": [],
+  "configurations": {
+    "menu-only": {
+      "code_bytes": 53105,
+      "code_function_bytes": 34879,
+      "functions": 146,
+      "indirect_reached": [
+        "a_log: bx r3",
+        "be_blit_span.constprop.0: blx r4",
+        "be_fill_rect: blx r4",
+        "be_put_px: blx r5",
+        "config_save.constprop.0: blx r3",
+        "job_finish: blx r3",
+        "logf_: blx r2",
+        "read_file.isra.0: blx r3",
+        "read_file.isra.0: blx r5",
+        "read_file.isra.0: bx r3",
+        "sl_30d_init: blx r3",
+        "sl_rt_init: blx r3",
+        "sl_rt_init: blx r6",
+        "sl_rt_shutdown: blx r2",
+        "sl_rt_step: blx r5"
+      ],
+      "module_rodata_bytes": 18226,
+      "modules": [
+        "color.o",
+        "config.o",
+        "film.o",
+        "sl_30d.o",
+        "sl_coexist.o",
+        "sl_fio.o",
+        "sl_gui_coexist.o",
+        "sl_gui_display.o",
+        "sl_gui_model.o",
+        "sl_gui_render.o",
+        "sl_input_30d.o",
+        "sl_runtime.o",
+        "sl_store.o"
+      ],
+      "stack": {
+        "bytes": 2160,
+        "chain": [
+          [
+            "sl_cx_iterate",
+            8
+          ],
+          [
+            "cx_iterate",
+            16
+          ],
+          [
+            "sl_rt_step",
+            40
+          ],
+          [
+            "sl_gui_render",
+            24
+          ],
+          [
+            "draw_detail_screen",
+            896
+          ],
+          [
+            "total_h_sections.constprop.0",
+            24
+          ],
+          [
+            "section_height.constprop.0",
+            520
+          ],
+          [
+            "wrap_text_lines.constprop.0",
+            488
+          ],
+          [
+            "clamp_text.constprop.0",
+            136
+          ],
+          [
+            "text_width_px.constprop.0",
+            8
+          ]
+        ],
+        "cycles": [],
+        "external_on_chain": [
+          "memcpy",
+          "memset",
+          "snprintf",
+          "strlen"
+        ],
+        "indirect_on_chain": [
+          [
+            "sl_rt_step",
+            "blx r5"
+          ]
+        ],
+        "per_root": [
+          [
+            "sl_cx_iterate",
+            2160
+          ],
+          [
+            "sl_cx_power_off",
+            720
+          ],
+          [
+            "sl_30d_shutdown",
+            120
+          ],
+          [
+            "sl_30d_init",
+            48
+          ],
+          [
+            "sl_cx_filter_key",
+            24
+          ],
+          [
+            "sl_cx_init",
+            24
+          ],
+          [
+            "sl_cx_init_with_display",
+            24
+          ],
+          [
+            "sl_30d_classify_key",
+            8
+          ],
+          [
+            "sl_30d_platform",
+            4
+          ],
+          [
+            "sl_30d_capture_signal",
+            0
+          ],
+          [
+            "sl_cx_display",
+            0
+          ],
+          [
+            "sl_cx_notify",
+            0
+          ],
+          [
+            "sl_gui_display_init",
+            0
+          ]
+        ],
+        "root": "sl_cx_iterate"
+      },
+      "static_module_bytes": 5128
+    },
+    "photographic": {
+      "code_bytes": 82771,
+      "code_function_bytes": 63939,
+      "functions": 272,
+      "indirect_reached": [
+        "a_log: bx r3",
+        "be_blit_span.constprop.0: blx r4",
+        "be_fill_rect: blx r4",
+        "be_put_px: blx r5",
+        "config_save.constprop.0: blx r3",
+        "emit_row: blx r3",
+        "job_finish: blx r3",
+        "job_start: blx r3",
+        "job_start: blx r5",
+        "jpeg_flush: blx r3",
+        "logf_: blx r2",
+        "rd_at: blx r6",
+        "rd_byte.isra.0: blx r5",
+        "read_file.isra.0: blx r3",
+        "read_file.isra.0: blx r5",
+        "read_file.isra.0: bx r3",
+        "refill: blx r5",
+        "sl_30d_init: blx r3",
+        "sl_cr2_parse_tiff: blx r4",
+        "sl_rt_init: blx r3",
+        "sl_rt_init: blx r6",
+        "sl_rt_shutdown: blx r2",
+        "sl_rt_step: blx r5",
+        "tiff_tag: blx r6"
+      ],
+      "module_rodata_bytes": 18832,
+      "modules": [
+        "color.o",
+        "config.o",
+        "cr2_meta.o",
+        "film.o",
+        "jpeg.o",
+        "lj92.o",
+        "profile_io.o",
+        "raw_dev.o",
+        "sl_30d.o",
+        "sl_coexist.o",
+        "sl_cr2src.o",
+        "sl_denoise_stream.o",
+        "sl_fio.o",
+        "sl_gui_coexist.o",
+        "sl_gui_display.o",
+        "sl_gui_model.o",
+        "sl_gui_render.o",
+        "sl_input_30d.o",
+        "sl_runtime.o",
+        "sl_store.o"
+      ],
+      "stack": {
+        "bytes": 2160,
+        "chain": [
+          [
+            "sl_cx_iterate",
+            8
+          ],
+          [
+            "cx_iterate",
+            16
+          ],
+          [
+            "sl_rt_step",
+            40
+          ],
+          [
+            "sl_gui_render",
+            24
+          ],
+          [
+            "draw_detail_screen",
+            896
+          ],
+          [
+            "total_h_sections.constprop.0",
+            24
+          ],
+          [
+            "section_height.constprop.0",
+            520
+          ],
+          [
+            "wrap_text_lines.constprop.0",
+            488
+          ],
+          [
+            "clamp_text.constprop.0",
+            136
+          ],
+          [
+            "text_width_px.constprop.0",
+            8
+          ]
+        ],
+        "cycles": [],
+        "external_on_chain": [
+          "memcpy",
+          "memset",
+          "snprintf",
+          "strlen"
+        ],
+        "indirect_on_chain": [
+          [
+            "sl_rt_step",
+            "blx r5"
+          ]
+        ],
+        "per_root": [
+          [
+            "sl_cx_iterate",
+            2160
+          ],
+          [
+            "sl_cx_power_off",
+            720
+          ],
+          [
+            "job_start",
+            680
+          ],
+          [
+            "sl_30d_shutdown",
+            120
+          ],
+          [
+            "sl_30d_init",
+            48
+          ],
+          [
+            "sl_rt_submit_develop",
+            32
+          ],
+          [
+            "sl_cx_filter_key",
+            24
+          ],
+          [
+            "sl_cx_init",
+            24
+          ],
+          [
+            "sl_cx_init_with_display",
+            24
+          ],
+          [
+            "sl_30d_classify_key",
+            8
+          ],
+          [
+            "sl_30d_platform",
+            4
+          ],
+          [
+            "sl_30d_capture_signal",
+            0
+          ],
+          [
+            "sl_cx_display",
+            0
+          ],
+          [
+            "sl_cx_notify",
+            0
+          ],
+          [
+            "sl_gui_display_init",
+            0
+          ]
+        ],
+        "root": "sl_cx_iterate"
+      },
+      "static_module_bytes": 5140
+    }
+  },
+  "control_problems": [],
+  "emulated_device_state": {
+    "bytes": 148384,
+    "symbols": {
+      "g_cf": 2780,
+      "g_co": 2812,
+      "g_emu": 142752,
+      "g_stock": 40
+    }
+  },
+  "emulated_static_total_bytes": 148384,
+  "groups": {
+    "application-harness": {
+      "bss": 200032,
+      "code": 14659,
+      "data": 4,
+      "objects": [
+        "sl_alpha.o"
+      ],
+      "rodata": 4955,
+      "static": 200036,
+      "text": 9704
+    },
+    "emulated-platform": {
+      "bss": 0,
+      "code": 9120,
+      "data": 0,
+      "objects": [
+        "sl_30d_emu.o",
+        "sl_cf_emu.o",
+        "sl_gui_coexist.o"
+      ],
+      "rodata": 208,
+      "static": 0,
+      "text": 8912
+    },
+    "portable-runtime": {
+      "bss": 5148,
+      "code": 122708,
+      "data": 4,
+      "objects": [
+        "sl_coexist.o",
+        "sl_runtime.o",
+        "sl_cr2src.o",
+        "sl_denoise_stream.o",
+        "sl_30d.o",
+        "sl_fio.o",
+        "sl_store.o",
+        "sl_input_30d.o",
+        "sl_input.o",
+        "sl_gui_model.o",
+        "sl_gui_render.o",
+        "sl_gui_display.o",
+        "jpeg.o",
+        "film.o",
+        "color.o",
+        "grain.o",
+        "profile_io.o",
+        "config.o",
+        "raw_dev.o",
+        "cr2_decode.o",
+        "cr2_meta.o",
+        "lj92.o",
+        "image.o"
+      ],
+      "rodata": 21564,
+      "static": 5152,
+      "text": 101144
+    }
+  },
+  "harness_own_static_bytes": 44144,
+  "indirect_calls": 89,
+  "method": "ARM objects from arm_alpha/build (arm-none-eabi-gcc, -O2, armv5te, -ffunction-sections -fdata-sections -fstack-usage); code = .text + .rodata; static = .data + .bss; arenas measured by runtime/build/host/resource_probe over the SIMULATED platform; stack chains from .su frames and R_ARM_CALL/JUMP24 edges",
+  "product_state": {
+    "bytes": 7508,
+    "symbols": {
+      "g_ad": 4644,
+      "g_cx": 1480,
+      "g_pf": 64,
+      "g_rt": 1320
+    }
+  },
+  "product_static_total_bytes": 12660,
+  "schema": "silver-lantern.offline-resource-report.v1",
+  "uncut_code_bytes": 82451
+}

@@ -7,7 +7,7 @@
  *                   step 5); every GUI item with a config field is persisted (SETTINGS table)
  *   photography     genuine CR2 RAW (sl_cr2src.h) or a developed RGB PPM -> film profile with
  *                   the configured develop settings (sl_config_build_effective_profile) ->
- *                   grain -> streaming JPEG (engine film.h, jpeg.h)
+ *                   NR/hot-pixel -> grain -> streaming JPEG (engine film.h, jpeg.h)
  * Every byte of runtime memory comes from platform arenas, so the platform's RAM budget
  * bounds the runtime; every file access goes through the contract. No libc allocator or
  * file I/O is used here.
@@ -25,6 +25,7 @@
 
 #include "sl_contract.h"
 #include "sl_cr2src.h"
+#include "sl_denoise_stream.h"
 #include "sl_gui.h"
 #include "config.h"
 #include "film.h"
@@ -34,7 +35,7 @@
 #define SL_RT_ROWS_PER_STEP   16
 #define SL_RT_QUEUE           4
 #define SL_RT_NAME_MAX        32
-#define SL_RT_PROFILE_MAX     2048
+#define SL_RT_PROFILE_MAX     512
 #define SL_RT_MAX_DIM         8192
 #define SL_RT_JPEG_QUALITY    90
 #define SL_RT_GRAIN_SEED      0x5177A1u   /* fixed: the same file and settings give the same JPEG */
@@ -48,12 +49,17 @@ typedef struct {
 typedef struct {
     sl_rt_req_t req;
     int active, out_opened, is_cr2, y, w, h;
+    int cleanup;                 /* teardown started; handles and output retained until confirmed */
+    sl_status_t result;          /* outcome being reported when teardown completes */
     sl_file_t in, out;
     sl_status_t io_err;          /* first output write error, reported by the JPEG sink */
     sl_jpeg_encoder_t *enc;
     sl_profile_t *profile;       /* effective profile: base + configured develop settings */
     sl_film_t *film;
+    sl_film_stream_t *stream;    /* arena-backed per-pixel + halation/bloom/grain pipeline */
     uint8_t *row;
+    sl_denoise_stream_t *dn;     /* bounded streaming NR; NULL when all three filters are off */
+    int dn_flushed;
     sl_cr2src_t cr2;
 } sl_rt_job_t;
 
@@ -64,12 +70,17 @@ typedef struct {
     int running;
     SlArena session;             /* GUI, display row, scratch: whole session */
     SlArena job_mem;             /* encoder, film, rows, RAW decoder: one job, sized to its image */
+    SlArena job_aux;             /* streaming halation/bloom/grain buffers: O(width * radius) */
     sl_gui_app_t *gui;
     uint8_t *disp_row;
     uint8_t *scratch;            /* SL_CONFIG_MAX_BYTES: config records, then CR2 headers */
     sl_status_t disp_err;
     sl_config_t cfg;
     int cfg_dirty, cfg_slot;     /* slot holding cfg on storage, -1 = none */
+    int cfg_pending;             /* a save has been started (its record is not committed) */
+    int cfg_pending_slot;
+    uint32_t cfg_pending_seq;
+    sl_file_t cfg_fd;            /* a slot handle a failed close retained, -1 = none */
     int redraw;
     sl_rt_req_t queue[SL_RT_QUEUE];
     int q_head, q_count, next_id;
@@ -92,17 +103,21 @@ sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf);
 sl_status_t sl_rt_step(sl_runtime_t *rt);
 
 /* Queue a develop job (SL-owned storage names). The input is a CR2 (needs SL_CAP_FILE_READ_AT)
- * or a P6 PPM, told apart by its first bytes. Returns the job id (> 0),
- * SL_ERR_UNSUPPORTED without read+write storage, SL_ERR_INVALID_ARG, SL_ERR_BUSY. The job's
- * outcome is last_job_id / last_job_status once it finishes. */
+ * or a P6 PPM, told apart by its first bytes. Returns the job id (> 0), SL_ERR_UNSUPPORTED
+ * without read+write storage and atomic create-if-absent (SL_CAP_FILE_CREATE_EXCL),
+ * SL_ERR_INVALID_ARG, SL_ERR_BUSY. The job's outcome is last_job_id / last_job_status once it
+ * finishes. An output is created exclusively: an existing file is never replaced. */
 int sl_rt_submit_develop(sl_runtime_t *rt, const char *in_name, const char *out_name);
 
-/* 1 when no job is running or queued. */
+/* 1 when no job is running, queued or still being torn down. A job whose handles or partial
+ * output could not be released (Canon owns the card) keeps this 0 until the cleanup succeeds. */
 int sl_rt_idle(const sl_runtime_t *rt);
 
-/* End the session: abort the running job (its partial output is removed), drop the queue,
- * save configuration if it changed, release all memory. Returns the save status (SL_OK if
- * nothing to save; SL_ERR_UNSUPPORTED without writable storage). Safe when not running. */
+/* End the session: abort the running job and finish its teardown (closing every retained
+ * handle and removing a partial output), drop the queue, save configuration if it changed,
+ * release all memory. Returns SL_OK, the save status, or SL_ERR_BUSY when teardown cannot
+ * complete yet: in that case nothing is dropped, the runtime keeps running, and the caller
+ * must retry after the card is available. Safe when not running. */
 sl_status_t sl_rt_shutdown(sl_runtime_t *rt);
 
 /* Portable arena bookkeeping over platform-granted memory. */

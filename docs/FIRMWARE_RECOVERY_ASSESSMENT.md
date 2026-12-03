@@ -11,6 +11,14 @@ assumed, and what still blocks recoverable firmware modification?
 
 ## 1. Verdict
 
+**Update 2026-12-02 (`docs/BOOTLOADER_ASSESSMENT_30D.md` §6).** The 30D bootloader was read from this body and executed in emulation. These rows of §3 change:
+
+- "Bootloader enters update mode when the marker is armed" is now `[RE]` `[EMU]`: update mode loads the highest-named valid FIR.
+- "…when the main image is invalid, or by a key combination" is now **no**, `[RE]` `[EMU]`: no image check and no key trigger exist (B-R5 confirmed).
+- "CF card removal returns a stuck body to stock" is now Canon code `[EMU]` (bootflag set, no marked card → `0xFF810000`).
+
+New: every update-mode entry erases sector 0 and reprograms only its first 16 bytes (R-62). B-R2 is unchanged; the bootloader sends nothing to the MPU.
+
 **Not established.** No recovery path for a body whose main firmware cannot boot is verified on
 the 30D. Canon's own update was built so that recovery would work: the bootloader and the MPU
 are never written by 1.0.6, a persistent marker stays armed for the whole write window, and the

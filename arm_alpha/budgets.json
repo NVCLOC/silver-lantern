@@ -1,0 +1,51 @@
+{
+  "schema": "silver-lantern.arm-alpha-budgets.v2",
+  "product": "silver-lantern",
+  "target": "armv5te-soft-float (offline emulation image, not firmware)",
+  "measured_at": "2026-12-01",
+  "basis": [
+    "text/data/bss are loadable-section sums parsed from the linked ELF (readelf), not `size` totals. They are ceilings on one image, not a camera fit budget.",
+    "The same report attributes every loadable byte to a group: the product (PORTABLE: policy, runtime, 30D adapter, file adapter and arbiter, key decoders, GUI, engine, plus the product instances g_ad/g_pf/g_cx/g_rt), the emulated platform (sl_30d_emu.c, sl_cf_emu.c, sl_gui_coexist.c and the device state g_emu/g_cf/g_stock/g_co), the application harness, and the C library. Bytes no symbol covers are reported unattributed; the groups plus that residual equal the section totals.",
+    "bss is dominated by emulated device state: the 30D emulator's 38,400 B packed LCD, 38,400 B stock screen and 65,536 B reserve (g_emu 142,752 B), and the harness's 38,400 B packed-LCD comparison buffer. Those bytes are simulator or harness state and never ship.",
+    "Ceilings are regression gates set when the reconciled alpha executable was introduced; the integrated executable (integration/alpha-architecture-d41c) measures text 194,292 B, data 2,024 B, bss 206,148 B and stays inside them.",
+    "The camera-side image reserve from docs/PLATFORM_RESOURCE_BUDGET.md (8 KiB code+data+bss) is reported for comparison only. This executable is explicitly not sized for it and is not deployable."
+  ],
+  "limits": {
+    "text_bytes": 196608,
+    "data_bytes": 4096,
+    "bss_bytes": 360448,
+    "static_total_bytes": 557056,
+    "stack_frame_bytes": 1024,
+    "undefined_symbols": 0,
+    "dynamic_relocations": 0,
+    "unattributed_memory_bytes": 512
+  },
+  "reference": {
+    "camera_image_reserve_bytes": 8192,
+    "adapter_reserve_bytes": 65536,
+    "lcd_framebuffer_bytes": 38400
+  },
+  "report": {
+    "groups": [
+      "portable-runtime",
+      "emulated-platform",
+      "application-harness",
+      "c-library"
+    ],
+    "unattributed": "linker output no symbol covers (alignment, veneers, merged read-only data)",
+    "device_symbols": [
+      "g_emu",
+      "g_cf",
+      "g_stock",
+      "g_co"
+    ],
+    "device_symbols_group": "emulated-platform",
+    "source_lists": "arm_alpha/Makefile PORTABLE, EMULATED, APP",
+    "product_state_symbols": [
+      "g_ad",
+      "g_pf",
+      "g_cx",
+      "g_rt"
+    ]
+  }
+}

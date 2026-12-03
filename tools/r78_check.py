@@ -2,7 +2,8 @@
 """Exercise the offline R-78 panel against EOS 30D 1.0.6 MAIN_FIRMWARE.
 
 Usage (WSL): python3 tools/r78_check.py /path/to/item1_MAIN_FIRMWARE.bin
-The temporary ARM image is a Unicorn fixture. GPLv2. Part of Silver Lantern.
+Builds the offline native R-78 image via payload/r78/build.sh and verifies it in Unicorn.
+GPLv2. Part of Silver Lantern.
 """
 import argparse
 import hashlib
@@ -18,15 +19,16 @@ from unicorn.arm_const import UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R8, UC_AR
 
 import normal_input_check as keys
 import verify_native_gui as gui
+import startup_lifecycle_emu as startup
 
 ROOT = Path(__file__).resolve().parent.parent
 ROM_HASH = "0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3"
-LOAD = 0x140000
+LOAD = 0x800000
 WINDOW = 0x220000
 CAPTURE = 0x110000
 DISPLAY_POWER = 0x110040
 SCRATCH = 0x130000
-TASK_STACK = 0x1E8000
+TASK_STACK = 0x160000
 CTRL_SLOT, CTRL_DEFAULT = 0x13C4C, 0xFF90FE94
 BACKGROUND_DRAW = 0xFF825D18
 CREATE, SHOW, DELETE = 0xFF92FD38, 0xFF930130, 0xFF92F0DC
@@ -41,38 +43,36 @@ JUMP = 0x810
 
 
 def build(out, mutant=None):
-    cross = os.getenv("CROSS", "arm-none-eabi-")
-    source = ROOT / "runtime/sl_r78_30d.c"
-    if mutant is not None:
+    env = dict(os.environ, OUT=str(out))
+    env.pop("R78_TEST_SOURCE", None)
+    if mutant:
         before, after = mutant
-        code = source.read_text()
-        assert code.count(before) == 1
-        source = out / source.name
+        code = (ROOT / "runtime/sl_r78_30d.c").read_text()
+        assert code.count(before) == 1, before
+        source = out / "mutant.c"
         source.write_text(code.replace(before, after))
-    elf, binary = out / "r78.elf", out / "r78.bin"
-    link = out / "fixture.ld"
-    link.write_text(f"""ENTRY(sl_r78_30d_task)
-SECTIONS {{
-    . = {LOAD:#x};
-    .text : {{ *(.text.sl_r78_30d_task) *(.text*) *(.rodata*) }}
-    .data : {{ *(.data*) }}
-    .bss (NOLOAD) : {{ *(.bss*) }}
-    _end = .;
-}}
-""")
-    subprocess.run([
-        cross + "gcc", "-march=armv5te", "-marm", "-mfloat-abi=soft", "-std=c99", "-Os",
-        "-ffreestanding", "-fno-builtin", "-ffunction-sections", "-fdata-sections",
-        "-fno-common", "-fno-stack-protector", "-Wall", "-Wextra", "-Werror",
-        "-Igui", "-Iruntime", "-Iengine/src", "-nostdlib", "-Wl,--gc-sections",
-        "-Wl,-n", "-T", str(link),
-        str(source), "gui/sl_gui_render.c", "-o", str(elf),
-    ], cwd=ROOT, check=True, timeout=30)
-    subprocess.run([cross + "objcopy", "-O", "binary", elf, binary], check=True, timeout=10)
-    output = subprocess.check_output([cross + "nm", "-n", elf], text=True, timeout=10)
-    symbols = {name: int(addr, 16) for addr, _, name in
-               (line.split() for line in output.splitlines() if len(line.split()) == 3)}
-    return binary.read_bytes(), symbols
+        env["R78_TEST_SOURCE"] = str(source)
+    subprocess.run(["bash", "payload/r78/build.sh"], cwd=ROOT, env=env, check=True, timeout=30)
+    return (out / "r78.bin").read_bytes(), startup.read_syms(out / "r78.syms")
+
+
+def boot(rom, built, create_rc=startup.CANON_TASK_HANDLE):
+    code, symbols = built
+    m, err = startup.payload_trace(rom, code, symbols, LOAD, create_rc)
+    assert not err and m.returned and not m.refused, "native root did not return"
+    assert not m.entered and not m.rom_writes, "invalid native startup"
+    assert m.kernel[:3] == (symbols["sl_root"], startup.POOL_START, symbols["_start"])
+    canon, guest = m.calls
+    assert canon == ("Startup", 25, 0x2000, startup.STARTUP)
+    assert guest == ("SilverLantern", 30, 0x1000, symbols["sl_task"]), "incorrect guest registration"
+    blinks = startup.lamp_edges([v for a, v in m.io_writes if a == startup.CF_LAMP])
+    created = create_rc != 0 and not create_rc & 1
+    assert blinks == (1 if created else 2), "incorrect task creation signal"
+    m, err = startup.startup_trace(rom, m)
+    assert not err and [(n, p, s) for n, p, s, _ in m.calls] == [
+        ("ShootMain", 21, 0), ("MainCtrl", 21, 0x4000)], "stock Startup task set changed"
+    m.u.hook_del(m.code_hook)
+    return m.u, guest[3] if created else None
 
 
 class Fixture:
@@ -80,15 +80,17 @@ class Fixture:
 
     def __init__(self, rom, built):
         code, self.symbols = built
-        m = self.m = gui.base_machine(rom)
+        uc, self.task_entry = boot(rom, built)
+        m = self.m = gui.base_machine(rom, uc=uc)
         m.u.mem_protect(gui.ROM, 0x400000, UC_PROT_READ | UC_PROT_EXEC)
-        m.u.mem_map(WINDOW, 0x1000)
-        m.u.mem_write(LOAD, code)
+        assert bytes(uc.mem_read(self.symbols["_start"], len(code))) == code, "relocation mismatch"
         for i in range(16):
             m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((0, 16 * i, 128, 128)))
         m.u.mem_write(gui.FB, BG)
         self.next_alloc = WINDOW
         self.freed = []
+        self.live = set()
+        self.fail_alloc = False
         self.stock = []
         self.jumps = []
         self.held = set()
@@ -105,7 +107,8 @@ class Fixture:
         m.u.hook_add(UC_HOOK_CODE, self.note_sleep, begin=SLEEP, end=SLEEP)
         m.u.hook_add(UC_HOOK_CODE, self.pause_guest, begin=TASK_DELAY, end=TASK_DELAY)
         m.stubs[0xFFB1E6B0] = self.allocate
-        m.stubs[0xFFB17F38] = lambda _: self.freed.append(self.reg(UC_ARM_REG_R0))
+        m.stubs[0xFFB17F1C] = self.allocate
+        m.stubs[0xFFB17F38] = self.free
         m.stubs[gui.LOCK_ACQUIRE] = self.acquire
         m.stubs[gui.LOCK_RELEASE] = self.release
         m.stubs[gui.LOW_BOX_FILL] = self.repaint
@@ -151,9 +154,20 @@ class Fixture:
     def allocate(self, _):
         assert self.reg(UC_ARM_REG_R0) == 0x30
         self.on_alloc()
+        if self.fail_alloc:
+            return 0
         result = self.next_alloc
+        assert result not in self.live
+        self.live.add(result)
         self.next_alloc += 0x40
         return result
+
+    def free(self, _):
+        record = self.reg(UC_ARM_REG_R0)
+        assert record in self.live, "free of foreign or released window"
+        self.live.remove(record)
+        self.freed.append(record)
+        self.m.u.mem_write(record, bytes([0xa5]) * 0x30)
 
     def acquire(self, _):
         lock = self.reg(UC_ARM_REG_R0)
@@ -198,7 +212,7 @@ class Fixture:
         if self.guest_context is None:
             uc.reg_write(UC_ARM_REG_SP, TASK_STACK)
             uc.reg_write(UC_ARM_REG_CPSR, self.reg(UC_ARM_REG_CPSR) & ~0x80)
-            pc = self.symbols["sl_r78_30d_task"]
+            pc = self.task_entry
         else:
             uc.context_restore(self.guest_context)
             pc = self.reg(UC_ARM_REG_PC)
@@ -223,6 +237,39 @@ class Fixture:
             raise RuntimeError(f"CtrlSrv failed at {self.reg(UC_ARM_REG_PC):#010x}") from err
         assert self.reg(UC_ARM_REG_PC) == gui.RET, "CtrlSrv dispatch did not return"
         assert not self.held
+
+    def press_jump(self):
+        """Pump the stock physical JUMP packet through both queues on this CPU."""
+        m = self.m
+        messages, commands = [], []
+        previous = m.stubs.copy()
+        try:
+            for addr in (0xFF93557C, 0xFF81AFCC, 0xFF81AECC, 0xFF82113C,
+                         0xFF81EE78, 0xFF8214B8, 0xFF811780, 0xFF82151C,
+                         0xFFA66A18, 0xFF82289C, 0xFFB1EBFC, 0xFFB1ED50,
+                         0xFFB1EFA0, 0xFFB14FA4):
+                m.stubs[addr] = lambda _: 0
+            m.stubs[keys.POST] = lambda _: messages.append(self.reg(UC_ARM_REG_R1))
+            m.stubs[keys.CMD_SEND] = lambda _: commands.append(self.reg(UC_ARM_REG_R0))
+            m.stubs[0xFFB17F1C] = lambda _: SCRATCH + 0x200
+            m.stubs[0xFFB17F38] = lambda _: 0
+            m.wr(keys.KEY_SLOT, keys.KEY_CB)
+            m.wr(keys.MODE, 2)
+            packet = SCRATCH + 0x240
+            m.u.mem_write(packet, bytes([3, 0xA2, 1]))
+            m.call(keys.KEY_DISPATCH, (0, packet))
+            index, = messages
+            slot = keys.RING + 12 * index
+            assert [m.rd(slot + i) for i in (0, 4, 8)] == [2, 0xA2, 1]
+            messages.clear()
+            m.call(keys.TYPE2, (slot,))
+            event, = messages
+            assert (m.rd(event), m.rd(event + 4)) == (1, 8)
+            m.call(keys.GUI_HANDLER, (m.rd(event + 4), 0))
+            assert commands == [JUMP], "stock key did not produce exactly one JUMP"
+        finally:
+            m.stubs = previous
+        self.send(commands[0])
 
     def install(self):
         assert self.step() == 100
@@ -350,6 +397,11 @@ def shutdown(rom, built):
     f = Fixture(rom, built)
     f.install()
     guest = f.open()
+    stock_shutdown(f)
+
+
+def stock_shutdown(f):
+    guest = f.m.rd(WINDOW_HEAD)
     # Execute MainCtrl's direct 0x5C body while stubbing its unrelated service calls.
     for addr in (0xFF81CDD0, 0xFF823128, 0xFF81F17C, 0xFF811630, 0xFF811780,
                  0xFF82103C, 0xFF81B5E4):
@@ -396,7 +448,7 @@ def registration_race(rom, built):
 
     def preempt_install(*_):
         # A stock owner arrives before the private task enters the critical section.
-        if LOAD <= f.reg(UC_ARM_REG_LR) < f.symbols["_end"]:
+        if f.symbols["_start"] <= f.reg(UC_ARM_REG_LR) < f.symbols["_image_end"]:
             f.wr(CTRL_SLOT, foreign)
 
     hook = f.m.u.hook_add(UC_HOOK_CODE, preempt_install, begin=0xFFB219E8, end=0xFFB219E8)
@@ -461,10 +513,10 @@ def interleaving(rom, built):
     f.on_alloc = lambda: f.wr(GUI_MODE, 2)
     f.step()
     assert f.frame() == BG, "late Canon takeover still drew"
-    assert f.m.rd(WINDOW + 0x44) == 0, "late Canon takeover still showed the guest window"
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window, "late Canon takeover published a window"
     f.reject_window_lock = True
     f.step()
-    assert not f.freed, "busy window lock lost handle"
+    assert f.live == {f.bg_window}, "cancelled allocation leaked"
     f.reject_window_lock = False
     f.step()
     assert f.freed == [WINDOW + 0x40], "busy window lock did not retry delete"
@@ -474,6 +526,95 @@ def interleaving(rom, built):
     f.send(0x812)                       # stock SET dismisses the panel and is forwarded
     f.step()
     assert f.freed == [WINDOW + 0x40, guest]
+
+
+def native_session(rom, built):
+    f = Fixture(rom, built)
+    m = f.m
+    m.wr(CTRL_SLOT, 0)
+    assert f.step() == 100 and m.rd(CTRL_SLOT) == 0 and f.frame() == BG
+    m.wr(CTRL_SLOT, CTRL_DEFAULT)
+    f.install()
+
+    # Exhaust a small real Canon partition; retain the stock window fixture.
+    heap = 0x200000
+    del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+    for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+        m.stubs[addr] = lambda _: 0
+    m.wr(0xDFA8, 5)
+    assert m.call(0xFFB17E84, (heap, heap + 4096)) == 0
+    baseline = m.rd(heap + 0x20)
+    pressure = m.call(0xFFB17F1C, (baseline - 12,))
+    assert pressure and m.rd(heap + 0x20) == 0
+    m.executed.clear()
+    f.press_jump()
+    f.step()
+    assert 0xFFB18640 in m.executed, "guest missed real allocation exhaustion"
+    assert 0xFFB1E6B0 not in m.executed and 0xFFB1E270 not in m.executed, "fatal allocator"
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "OOM published a window"
+    m.call(0xFFB17F38, (pressure,))
+    f.step()
+    assert m.rd(heap + 0x20) == baseline and m.rd(WINDOW_HEAD) == f.bg_window
+
+    # Post-create SHOW_WINDOW failure must leave the screen intact and reclaim the record.
+    def fail_show_once(*_):
+        f.reject_window_lock = True
+
+    show_hook = m.u.hook_add(UC_HOOK_CODE, fail_show_once, begin=SHOW, end=SHOW)
+    f.press_jump()
+    f.step()
+    m.u.hook_del(show_hook)
+    assert f.frame() == BG, "failed show still drew"
+    assert m.rd(heap + 0x20) == baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
+    f.reject_window_lock = False
+    f.step()
+    assert m.rd(heap + 0x20) == baseline, "failed show leaked native window"
+    assert m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window and f.frame() == BG
+
+    prior = None
+    for cycle in range(8):
+        f.press_jump()
+        f.step()
+        guest = m.rd(WINDOW_HEAD)
+        assert heap <= guest < heap + 4096 and m.rd(heap + 0x20) == baseline - 60
+        assert f.frame() != BG and m.rd(guest + 0x2c) == f.bg_window
+        token = m.rd(guest + 0x24)
+        if prior:
+            old_handle, old_token = prior
+            assert guest == old_handle and token != old_token
+            # Reissue an old callback with even the current compositor identity.
+            m.u.mem_write(gui.FB, BG)
+            m.wr(gui.GUI_WIN, guest)
+            m.wr(gui.GUI_TASK, 0x99)
+            m.call(f.symbols["draw_panel"], (guest, old_token, 0, 0), (PANEL_W, 1))
+            assert f.frame() == BG, "stale callback painted a recycled window"
+            m.wr(gui.GUI_WIN, 7)
+            m.wr(gui.GUI_TASK, 7)
+            f.redraw(guest)
+            assert f.frame() != BG
+        prior = guest, token
+        if cycle % 2:
+            m.call(0xFF816B98)
+            assert m.rd(CAPTURE + 8) == 0x10E
+            f.step()
+            assert m.rd(WINDOW_HEAD) == guest
+            m.call(0xFF816B70)
+        else:
+            f.press_jump()
+        f.step()
+        assert m.rd(heap + 0x20) == baseline, "native window allocation leaked"
+        assert m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window and f.frame() == BG
+    f.press_jump()
+    f.step()
+    assert f.frame() != BG
+    stock_shutdown(f)
+    assert 0xFFB1E270 not in m.executed
+
+
+def failed_start(rom, built):
+    for result in (0, 3, 5):
+        _, entry = boot(rom, built, result)
+        assert entry is None, "scheduled a failed task creation"
 
 
 def require_rejection(case, name, rom, built):
@@ -500,22 +641,37 @@ def main():
         directory = Path(tmp)
         cases = (jump_and_restore, playback, capture, draw_preemption, shutdown,
                  guards_and_ownership, registration_race, background_replacement,
-                 stock_modal, interleaving)
+                 stock_modal, interleaving, native_session, failed_start)
         controls = [
-            (playback, ("return 1;\n}", "return 0;\n}")),
-            (capture, ("(bits & 0x0Fu) == 0x0Du", "(bits & 0x0Fu) != 0")),
-            (draw_preemption, ("if (!may_draw(pending, owned)) {", "if (0) {")),
-            (shutdown, ("0x4040u", "0u")),
-            (guards_and_ownership, ("!retired && (!manager_alive()", "0 && (!manager_alive()")),
-            (registration_race, ("WORD(CTRL_PREFILTER) == (uintptr_t)expected",
-                                 "((void)expected, 1)")),
-            (background_replacement, ("!powering_off() && capture_idle() && manager_alive() &&",
-                                      "shooting_background(WORD(GUI_WINDOW_TAIL)) &&")),
-            (stock_modal, ("(head == background || (head == window && ram_object(head, 0x30) &&\n"
-                           "                                    WORD(head + 0x2C) == background))",
-                           "(head != 0)")),
-            (interleaving, ("pending == request && stock_allows_panel() && capture_idle() &&",
-                            "pending == request &&")),
+            ("recycled_handle_token", native_session, ("user != pending", "((void)user, 0)")),
+            ("fatal_allocator", native_session,
+             ("ROM(SL_MM_FN_ALLOC,", "ROM(SL_MM_FN_ALLOC_MEMORY,")),
+            ("show_failure_leak", native_session,
+             ("window = created;\n        window_request = pending;\n"
+              "        if (pending == request && stock_allows_panel() && capture_idle() &&\n"
+              "            ROM(SHOW_WINDOW, window_op_t)(created) == 0) return 0;",
+              "if (pending == request && stock_allows_panel() && capture_idle() &&\n"
+              "            ROM(SHOW_WINDOW, window_op_t)(created) == 0) {\n"
+              "            window = created;\n            window_request = pending;\n"
+              "            return 0;\n        }")),
+            ("playback", playback, ("return 1;\n}", "return 0;\n}")),
+            ("capture", capture, ("(bits & 0x0Fu) == 0x0Du", "(bits & 0x0Fu) != 0")),
+            ("draw_preemption", draw_preemption, ("if (!may_draw(pending, owned)) {", "if (0) {")),
+            ("shutdown", shutdown, ("0x4040u", "0u")),
+            ("guards_and_ownership", guards_and_ownership,
+             ("!retired && (!manager_alive()", "0 && (!manager_alive()")),
+            ("registration_race", registration_race,
+             ("WORD(CTRL_PREFILTER) == (uintptr_t)expected", "((void)expected, 1)")),
+            ("background_replacement", background_replacement,
+             ("!powering_off() && capture_idle() && manager_alive() &&",
+              "shooting_background(WORD(GUI_WINDOW_TAIL)) &&")),
+            ("stock_modal", stock_modal,
+             ("(head == background || (head == window && ram_object(head, 0x30) &&\n"
+              "                                    WORD(head + 0x2C) == background))",
+              "(head != 0)")),
+            ("interleaving", interleaving,
+             ("pending != request || !stock_allows_panel() || !capture_idle() ||",
+              "pending != request || !capture_idle() ||")),
         ]
         dirs = [directory / f"build{i}" for i in range(len(controls) + 2)]
         for path in dirs:
@@ -531,13 +687,13 @@ def main():
                           keys.patch(rom, 0xFF90F438, 0xE3A00001), built)
         require_rejection(jump_and_restore, "window deletion skips stock repaint",
                           keys.patch(rom, 0xFF92F14C, 0xE1A00000), built)
-        for path, (case, mutation) in zip(dirs[2:], controls, strict=True):
-            require_rejection(case, case.__name__, rom, build(path, mutation))
+        for path, (name, case, mutation) in zip(dirs[2:], controls, strict=True):
+            require_rejection(case, name, rom, build(path, mutation))
         code, symbols = built
         version = subprocess.check_output([os.getenv("CROSS", "arm-none-eabi-") + "gcc",
                                            "--version"], text=True, timeout=10).splitlines()[0]
         print(f"{version}")
-        print(f"reproduced {len(code)} B, load + BSS {symbols['_end'] - LOAD} B")
+        print(f"reproduced {len(code)} B, load + BSS {symbols['_bss_end'] - symbols['_start']} B")
         print(f"SHA-256 {hashlib.sha256(code).hexdigest()}")
         print(f"PASS {len(cases)} scenario groups, {len(controls) + 2} controls rejected")
 

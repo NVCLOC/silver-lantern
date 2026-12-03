@@ -25,6 +25,8 @@ typedef struct {
     int half_pressed;
     int mode;
     int shots;
+    int playback;
+    int jumps;
 } platform_snapshot_t;
 
 static platform_snapshot_t snapshot(const sl_gui_platform_t *p) {
@@ -34,6 +36,8 @@ static platform_snapshot_t snapshot(const sl_gui_platform_t *p) {
     s.half_pressed = p->half_pressed;
     s.mode = p->mode;
     s.shots = p->shots;
+    s.playback = p->playback;
+    s.jumps = p->jumps;
     return s;
 }
 static int same_platform(const platform_snapshot_t *a, const sl_gui_platform_t *b) {
@@ -45,15 +49,58 @@ static void open_stock_menu(sl_gui_coexist_t *co, sl_gui_platform_t *p) {
     if (!p->menu.open) sl_gui_coexist_event(co, p, SL_GUI_COEX_MENU);
 }
 
-/* Enter the way the stock menu does: select its Silver Lantern item and SET. */
-static int enter_via_stock(sl_gui_coexist_t *co, sl_gui_platform_t *p) {
-    p->menu.cursor = p->menu.sl_entry_item;
-    sl_gui_coexist_event(co, p, SL_GUI_COEX_SET);
-    return co->owner;
+/* Enter as the runtime policy does when it takes a JUMP (sl_cx_jump): no stock item,
+ * no stock key; the stock menu, if open, is only covered. */
+static int enter_via_jump(sl_gui_coexist_t *co, sl_gui_platform_t *p) {
+    (void)sl_gui_coexist_enter(co, p);
+    return (int)sl_gui_coexist_owner(co);
 }
 
 static void ev(sl_gui_coexist_t *co, sl_gui_platform_t *p, sl_gui_coex_event_t e) {
     sl_gui_coexist_event(co, p, e);
+}
+
+/* ---- shared display authority ---- */
+static void test_display_authority(void) {
+    sl_gui_display_t d;
+    sl_gui_platform_t p;
+    sl_gui_coexist_t co;
+    printf("display authority\n");
+    sl_gui_display_init(&d);
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_STOCK, "authority starts stock");
+    CHECK(sl_gui_display_changes(&d) == 0, "no transitions yet");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_STOCK) == 0, "repeat is a no-op");
+    CHECK(sl_gui_display_changes(&d) == 0, "repeat not counted");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_SL) == 1, "grant SL");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_SL) == 0, "duplicate grant is a no-op");
+    CHECK(sl_gui_display_changes(&d) == 1, "one transition");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_NONE) == 0, "NONE refused");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_SL, "NONE did not change owner");
+    CHECK(sl_gui_display_grant(&d, SL_GUI_OWNER_STOCK) == 1, "grant stock");
+    CHECK(sl_gui_display_changes(&d) == 2, "two transitions");
+
+    /* A model bound to an external authority reads and writes that one object. */
+    sl_gui_display_init(&d);
+    sl_gui_platform_init(&p);
+    sl_gui_coexist_init_with_display(&co, &p, &d);
+    CHECK(sl_gui_coexist_display(&co) == &d, "model uses the external authority");
+    open_stock_menu(&co, &p);
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_SL, "authority says SL");
+    CHECK(sl_gui_display_changes(&d) == 1, "one transition for entry");
+    CHECK(sl_gui_coexist_exit(&co, &p, NULL) == SL_GUI_COEX_OK, "exit");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_STOCK, "authority says stock");
+    CHECK(sl_gui_display_changes(&d) == 2, "one transition for exit");
+
+    /* Canon-side revocation, not a stock control: returns the display once. */
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "re-entered");
+    CHECK(sl_gui_coexist_revoke(&co, &p, "Canon dialog") == SL_GUI_COEX_OK, "revoked");
+    CHECK(sl_gui_display_owner(&d) == SL_GUI_OWNER_STOCK, "revocation released");
+    CHECK(co.forced_exits == 1, "revocation counted once");
+    CHECK(sl_gui_coexist_revoke(&co, &p, "again") == SL_GUI_COEX_NOT_ACTIVE,
+          "second revocation refused");
+    CHECK(co.forced_exits == 1, "not double counted");
+    CHECK(sl_gui_display_changes(&d) == 4, "revocation was one transition");
 }
 
 /* ---- tests ---- */
@@ -68,8 +115,7 @@ static void test_init(void) {
     CHECK(!p.menu.open, "stock menu closed");
     CHECK(p.menu.cursor == 0, "stock cursor 0");
     CHECK(p.menu.item_count == SL_GUI_STOCK_ITEMS, "stock item count");
-    CHECK(p.menu.sl_entry_item >= 0 &&
-          p.menu.sl_entry_item < p.menu.item_count, "SL entry item valid");
+    CHECK(!p.playback && p.jumps == 0, "not in playback, no jump yet");
     CHECK(p.menu.input_count == 0, "no stock input yet");
     CHECK(p.shutter == SL_GUI_SHUTTER_IDLE, "shutter idle");
     CHECK(p.shots == 0 && p.mode == 0, "shooting state clear");
@@ -94,7 +140,7 @@ static void test_display_ownership(void) {
         if (fb[i] != 0xA5) { changed = 1; break; }
     CHECK(!changed, "stock display untouched");
 
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
     memset(fb, 0x00, sizeof(fb));
     CHECK(sl_gui_coexist_render_rgb(&co, fb) == 1, "guest render accepted");
     changed = 0;
@@ -124,7 +170,7 @@ static void test_stock_input_preserved(void) {
     ev(&co, &p, SL_GUI_COEX_DOWN);
     CHECK(p.menu.cursor == 3, "stock cursor moved");
 
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
     before = snapshot(&p);
 
     /* Guest navigation must not reach the stock handler. */
@@ -153,13 +199,30 @@ static void test_entry_and_exit(void) {
     printf("entry/exit\n");
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
-    CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_NO_STOCK_MENU,
-          "entry needs stock menu");
-    CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "refused stays stock");
+    /* From the shooting screen: no stock menu, no stock key. */
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entry from the shooting screen");
+    CHECK(p.menu.input_count == 0 && !p.menu.open, "entry used no stock input");
+    ev(&co, &p, SL_GUI_COEX_JUMP);
+    CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "JUMP closes the guest");
+    CHECK(p.menu.input_count == 0, "the closing JUMP is not a stock key");
+    CHECK(co.forced_exits == 0, "a JUMP close is not a forced exit");
+    CHECK_STREQ(co.status, "Shooting", "back at the shooting screen");
 
+    /* Canon's playback keeps JUMP. */
+    p.playback = 1;
+    CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_PLAYBACK, "no entry in playback");
+    CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "refused stays stock");
+    ev(&co, &p, SL_GUI_COEX_JUMP);
+    CHECK(p.jumps == 1 && p.menu.last_input == SL_GUI_COEX_JUMP, "playback JUMP is Canon's");
+    CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK && co.entries == 1,
+          "playback JUMP opens nothing");
+    CHECK_STREQ(co.status, "Playback", "playback status");
+    p.playback = 0;
+
+    /* Over Canon's open menu: covered, not changed. */
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entry via stock item");
-    CHECK(co.entries == 1, "entry counted");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entry over the stock menu");
+    CHECK(co.entries == 2, "entry counted");
     CHECK(co.app.screen == SL_GUI_SCREEN_HOME, "starts at home");
     CHECK(co.app.home_focus == 0, "home focus reset");
     CHECK_STREQ(co.status, "Silver Lantern menu", "guest status");
@@ -174,12 +237,13 @@ static void test_entry_and_exit(void) {
 static void test_repeated_transitions(void) {
     sl_gui_platform_t p;
     sl_gui_coexist_t co;
-    int i, base;
+    int i, base, cursor;
     printf("repeated transitions\n");
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "first entry");
+    cursor = p.menu.cursor;
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "first entry");
     base = co.entries;
 
     for (i = 0; i < 64; i++) {
@@ -199,11 +263,11 @@ static void test_repeated_transitions(void) {
         CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "exit each loop");
         CHECK(p.menu.open, "stock menu stays open");
         CHECK(co.status[0] != '\0', "status after exit");
-        CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "re-entry each loop");
+        CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "re-entry each loop");
     }
     CHECK(co.entries == base + 64, "64 more entries");
     CHECK(co.forced_exits == 0, "no forced exits");
-    CHECK(p.menu.cursor == p.menu.sl_entry_item, "stock cursor stable");
+    CHECK(p.menu.cursor == cursor, "stock cursor stable");
     CHECK(p.shots == 0 && p.mode == 0, "shooting state stable");
     CHECK(p.shutter == SL_GUI_SHUTTER_IDLE, "shutter stable");
 }
@@ -217,7 +281,7 @@ static void test_settings_persist_across_sessions(void) {
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
 
     ev(&co, &p, SL_GUI_COEX_SET);   /* Emulsion */
     ev(&co, &p, SL_GUI_COEX_SET);   /* Profile detail */
@@ -232,7 +296,7 @@ static void test_settings_persist_across_sessions(void) {
     ev(&co, &p, SL_GUI_COEX_BACK);  /* exit */
     CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "exited");
 
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "re-entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "re-entered");
     CHECK(co.app.screen == SL_GUI_SCREEN_HOME, "fresh home");
     item = sl_gui_find_item_mut(&co.app, "emulsion", "profile");
     sl_gui_item_display_value(&co.app, item, vbuf, sizeof(vbuf));
@@ -250,7 +314,6 @@ static void test_busy_entry_refused(void) {
         sl_gui_coexist_init(&co, &p);
         open_stock_menu(&co, &p);
         p.shutter = i ? SL_GUI_SHUTTER_WRITING : SL_GUI_SHUTTER_EXPOSING;
-        p.menu.cursor = p.menu.sl_entry_item;
         before = snapshot(&p);
 
         CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_BUSY, "busy refused");
@@ -259,10 +322,10 @@ static void test_busy_entry_refused(void) {
         CHECK(same_platform(&before, &p), "platform unchanged on refusal");
         CHECK_STREQ(co.status, "Busy: shooting in progress", "busy status");
 
-        /* A stock menu SET during the write must not launch the guest. */
-        ev(&co, &p, SL_GUI_COEX_SET);
+        /* A JUMP the policy passes during the write is Canon's, not an entry. */
+        ev(&co, &p, SL_GUI_COEX_JUMP);
         CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK,
-              "stock SET ignored while busy");
+              "JUMP while busy stays stock");
         CHECK(co.entries == 0, "still no entry");
 
         p.shutter = SL_GUI_SHUTTER_IDLE;
@@ -278,7 +341,7 @@ static void test_already_active_refused(void) {
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
     ev(&co, &p, SL_GUI_COEX_SET);  /* open Emulsion */
     before = snapshot(&p);
 
@@ -299,7 +362,7 @@ static void test_guest_fault_releases_display(void) {
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
     ev(&co, &p, SL_GUI_COEX_SET);
     before = snapshot(&p);
 
@@ -330,7 +393,7 @@ static void test_stock_priority_reclaim(void) {
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered for MENU");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered for MENU");
 
     ev(&co, &p, SL_GUI_COEX_MENU);
     CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "MENU reclaims");
@@ -368,7 +431,7 @@ static void test_unknown_event(void) {
     sl_gui_platform_init(&p);
     sl_gui_coexist_init(&co, &p);
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
     ev(&co, &p, SL_GUI_COEX_SET);
     screen = co.app.screen;
 
@@ -418,7 +481,7 @@ static void test_backend_gate(void) {
     CHECK(sl_gui_coexist_render(&co, &be) == 0, "backend refused for stock");
     CHECK(ctx.fills == 0 && ctx.spans == 0, "backend untouched for stock");
 
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "entered");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "entered");
     ctx.fills = 0; ctx.spans = 0;
     CHECK(sl_gui_coexist_render(&co, &be) == 1, "backend accepted for guest");
     CHECK(ctx.fills > 0, "guest drew through backend");
@@ -443,12 +506,16 @@ static void test_negative_controls(void) {
         if (fb[i] != 0xEE) { changed = 1; break; }
     CHECK(!changed, "control: stock framebuffer untouched");
 
-    /* No entry without the stock menu. */
-    CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_NO_STOCK_MENU,
-          "control: stock menu guard");
+    /* No entry during Canon's playback; its JUMP stays Canon's. */
+    p.playback = 1;
+    CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_PLAYBACK,
+          "control: playback guard");
+    ev(&co, &p, SL_GUI_COEX_JUMP);
+    CHECK(p.jumps == 1, "control: playback JUMP reaches Canon");
+    p.playback = 0;
 
     open_stock_menu(&co, &p);
-    CHECK(enter_via_stock(&co, &p) == SL_GUI_OWNER_SL, "control: entry");
+    CHECK(enter_via_jump(&co, &p) == SL_GUI_OWNER_SL, "control: entry");
     before = snapshot(&p);
 
     /* No stock input or state leak while the guest is active. */
@@ -466,6 +533,13 @@ static void test_negative_controls(void) {
     CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_OK,
           "control: re-entry");
 
+    /* JUMP closes the guest and is not handed to the stock side. */
+    before = snapshot(&p);
+    ev(&co, &p, SL_GUI_COEX_JUMP);
+    CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK, "control: JUMP closes");
+    CHECK(same_platform(&before, &p), "control: closing JUMP not a stock key");
+    CHECK(sl_gui_coexist_enter(&co, &p) == SL_GUI_COEX_OK, "control: entry after JUMP");
+
     /* Stock control reclaims the display. */
     ev(&co, &p, SL_GUI_COEX_MENU);
     CHECK(sl_gui_coexist_owner(&co) == SL_GUI_OWNER_STOCK,
@@ -474,6 +548,7 @@ static void test_negative_controls(void) {
 
 int main(void) {
     test_init();
+    test_display_authority();
     test_display_ownership();
     test_stock_input_preserved();
     test_entry_and_exit();

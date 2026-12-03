@@ -36,6 +36,7 @@ These features are built and smoke-tested in the host release pipeline.
 | RAW decode/development host path (where tested) | Working host (scoped) | `[HOST]` engine tests; fixture-dependent tests marked/handled by suite | Genuine Canon CR2 fixture validation is environment-dependent; no private fixtures are packaged. |
 | JPEG encoder host path | Working host | `[HOST]` `test_jpeg_stream`, `test_film_jpeg` | Baseline 4:2:0 JPEG encode/decode checks on host. |
 | Official V3 branding assets | Working host/package asset | `[DOC]`/asset inclusion | V3 Shutter Lantern mark included under `assets/branding/`; not a camera UI feature claim. |
+| Offline ARM alpha executable | Working host + emulated target | `[SRC]` `[HOST]` `[EMU]` `tools/arm_alpha_build.py` | One authoritative target linking the portable runtime, 30D adapter, GUI, MPU decoder, simulated platform and **emulated** service body. 82 checks on host and `armv5te`/qemu-arm, 17/17 negative controls, reproducible double build, memory split (portable runtime vs emulated platform). Photography frozen. Not a firmware installer. |
 
 ## Unverified / not claimed for camera
 
@@ -50,10 +51,12 @@ marketed or documented as camera-ready.
 | Camera film simulation UI/runtime | Unverified | `[HOST]` engine only | Host math does not prove on-camera integration/performance/UI. |
 | Camera multiple exposure / low-light / Fusion features | Unverified | `[HOST]`/`[SRC]` foundations | No end-to-end camera capture/develop workflow. |
 | Automatic CF startup loading | Unverified / unsupported | `[RE]` research | No established normal-startup CF autoload path without protected internal changes. |
-| Reliable camera input across all controls | Partial / unverified | `[FEAT]` scoped | Rear Quick Control Dial and SET demonstrated in updater context; Main Dial/MENU not established; stack headroom/soak open. |
+| Reliable camera input across all controls | Partial / unverified | `[FEAT]` scoped + `[RE]`/`[EMU]` map | Rear Quick Control Dial and SET demonstrated in updater context; the normal-operation map names MENU `0xA0`, INFO `0xA1`, PLAY `0xA4`, SET `0xA6`, dials `0xA9`/`0xAA`, with other controls unlabelled (`docs/NORMAL_INPUT_30D.md`); no normal-operation hardware key log; stack headroom/soak open. |
 | Updater-context display/input as general runtime | Scoped only | `[EXEC]`/`[FEAT]` volatile experiments | Demonstrations occurred in Canon updater/diagnostic contexts, not normal shooting runtime. |
 | Photographic quality / color calibration | Unverified | `[HOST]` only | Profiles are uncalibrated approximations; no `[PHOTO]` validation. |
 | Safe recovery from arbitrary firmware/install failures | Not claimed | `[DOC]` risk register | Recovery matrix is incomplete; do not assume official updater can repair all states. |
+| Camera-side 30D service body | Missing | `[RE]`/`[HOST]` boundary only | Only `sl_30d_emu.c` (SIMULATED) implements display/input/RAM/card/log; no camera GUI_CTX, MPU, reserve or storage implementation exists. |
+| Persistent installation from the alpha build | Not provided | `[SRC]` manifest flag | The alpha output is a host executable and an armv5te ELF; it contains no FIR, bootflag, flash or card write path. |
 
 ## Release safety boundary
 

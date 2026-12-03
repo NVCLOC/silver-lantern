@@ -1,0 +1,555 @@
+{
+  "artifact_kind": "offline-emulation-executable",
+  "budgets": {
+    "bss_bytes": 206292,
+    "data_bytes": 2024,
+    "static_total_bytes": 404264,
+    "text_bytes": 195948
+  },
+  "build_time_utc": "2026-12-02T02:39:56Z",
+  "capability_boundary": {
+    "not_evidence_of": "No camera execution, no firmware image, no bootflag or flash change. Emulator and host results are [EMU]/[HOST] only and never imply EOS 30D compatibility.",
+    "not_sized_for_camera": "The camera image reserve is 8 KiB code+data+BSS; this executable is far above it by design and must not be installed on a camera.",
+    "what_runs": "The portable runtime and GUI over the EOS 30D platform adapter (emulated services) and over the simulated platform, as one ARM ELF under qemu-arm user mode."
+  },
+  "components": [
+    {
+      "kind": "metadata",
+      "name": "BUDGETS.json",
+      "notes": "Build, budget or emulation metadata.",
+      "path": "BUDGETS.json",
+      "sha256": "5fc968fb83acb3c9aab035fa0f234c41dd0e5abf4efa074ec33040a1331b46ed",
+      "size_bytes": 3777,
+      "status": "informational"
+    },
+    {
+      "kind": "metadata",
+      "name": "BUILD_INFO.json",
+      "notes": "Build, budget or emulation metadata.",
+      "path": "BUILD_INFO.json",
+      "sha256": "0ec5f5cf55caea15c38d40a71e0a02bda787cab9e3543c99196adc0868267ef1",
+      "size_bytes": 2115,
+      "status": "informational"
+    },
+    {
+      "kind": "metadata",
+      "name": "EMU_RUN.json",
+      "notes": "Build, budget or emulation metadata.",
+      "path": "EMU_RUN.json",
+      "sha256": "a9f108edb281424390029e9e974cf47f523c1dacaa0fc3e9bd68f4ad9adbbece",
+      "size_bytes": 776,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "LICENSE",
+      "notes": "Documentation and licence material.",
+      "path": "LICENSE",
+      "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
+      "size_bytes": 17984,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "THIRD_PARTY_LICENSES.md",
+      "notes": "Documentation and licence material.",
+      "path": "THIRD_PARTY_LICENSES.md",
+      "sha256": "1ea260322a4021e32e237e2cb09a4b2a8167a968e0b7049046c86ddd650dd89e",
+      "size_bytes": 1808,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "VERSION",
+      "notes": "Documentation and licence material.",
+      "path": "VERSION",
+      "sha256": "60ed669ba94172c5f8a7e60859a7ebba4157ddf66ae713b7ea60d3dd258479c2",
+      "size_bytes": 12,
+      "status": "informational"
+    },
+    {
+      "kind": "arm-executable",
+      "name": "sl_alpha.elf",
+      "notes": "armv5te soft-float static ELF; runs under qemu-arm user mode, not a firmware image.",
+      "path": "bin/sl_alpha.elf",
+      "sha256": "2ff966a8d1df0eecaa0f80b12eab4717ce376a604e6f7de1816a3faeab01c6b3",
+      "size_bytes": 649656,
+      "status": "offline-emulation-image"
+    },
+    {
+      "kind": "linker-map",
+      "name": "sl_alpha.map",
+      "notes": "Link map for the budgeted sections.",
+      "path": "bin/sl_alpha.map",
+      "sha256": "b55ccf360ae990ee6f654872bc1c20c034e42f3795e58fcbebb8ccee707a41da",
+      "size_bytes": 316121,
+      "status": "informational"
+    },
+    {
+      "kind": "metadata",
+      "name": "budgets.source.json",
+      "notes": "Build, budget or emulation metadata.",
+      "path": "budgets.source.json",
+      "sha256": "42dfb25c1b83f9acaf9d04e80477ce4c68d8995ee7af06cc76ab0d3d8a150bc2",
+      "size_bytes": 2479,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "ARM_ALPHA.md",
+      "notes": "Documentation and licence material.",
+      "path": "docs/ARM_ALPHA.md",
+      "sha256": "954cb1a2343cffcb65f465e8d54618605ba60be291f81f0b10393b13c54d483a",
+      "size_bytes": 8670,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "ARM_ALPHA_BUILD.md",
+      "notes": "Documentation and licence material.",
+      "path": "docs/ARM_ALPHA_BUILD.md",
+      "sha256": "f65b4f3bf0e8fd4278ed1d5164174ac98e8b7d7b02b465ec6c63d17370310a49",
+      "size_bytes": 6107,
+      "status": "informational"
+    },
+    {
+      "kind": "film-profile",
+      "name": "cinestill800t.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/cinestill800t.film",
+      "sha256": "cbc2b6b7c4e1c07d9c1dd77f733762c1a726af806efcd02f4ef14cc7b254496a",
+      "size_bytes": 379,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "delta3200.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/delta3200.film",
+      "sha256": "48a9d306fe3a3ed269cd032d038b7644c1469c1cede96bae1090d461fdeb2b8c",
+      "size_bytes": 222,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "ektar100.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/ektar100.film",
+      "sha256": "7b4af71d3472663496c2331a65d50044b0b8bcb769715484b71077443536eedf",
+      "size_bytes": 353,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "gold200.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/gold200.film",
+      "sha256": "23e2f16f52d868fdeaf8f19605ae4d066f675d467e25a74496423d3460d457a4",
+      "size_bytes": 366,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "hp5plus.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/hp5plus.film",
+      "sha256": "a259e569a0a28a77bda27d30fa056e56da8cb8c18b0fb198395667cee4c4e78b",
+      "size_bytes": 204,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "portra160.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/portra160.film",
+      "sha256": "127f38faef521fae978beb61a6fc47fc714e66eef7d6106f0c8c6eecc9ebc428",
+      "size_bytes": 355,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "portra400.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/portra400.film",
+      "sha256": "9128cd2c2bcce6b65594eebfddb0db016ce3e665ce6c0f6e410e9ec72e0de17b",
+      "size_bytes": 355,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "provia100f.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/provia100f.film",
+      "sha256": "95a34d85427fcdf27492ab7bb2500dc2bf0647536c578a61c4e8772298208f51",
+      "size_bytes": 316,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "superia400.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/superia400.film",
+      "sha256": "95ee40b0cf313c02392fe5290237ed66b0666a252dfdb01fcc39878028927d80",
+      "size_bytes": 376,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "tmax3200.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/tmax3200.film",
+      "sha256": "4016775dab3238c52547a4622ea8e180405769d70765258cbae75528ca8b708b",
+      "size_bytes": 220,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "trix400.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/trix400.film",
+      "sha256": "53293c8aafc49b5dad565fedba3c28779ec9f5b33d738756453edd450fd9394d",
+      "size_bytes": 204,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "ultramax400.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/ultramax400.film",
+      "sha256": "73e426ec9b0b675c5dc47b4c62335c284759eaf1a608e4137489e93f31f1aad4",
+      "size_bytes": 359,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "velvia50.film",
+      "notes": "Portable film profile data staged for the alpha run.",
+      "path": "share/silver-lantern/profiles/velvia50.film",
+      "sha256": "e3374923b201cdd7c066273bb075d46dd54f8eee79e52c228f5e1bb9fabc2304",
+      "size_bytes": 312,
+      "status": "working-host"
+    },
+    {
+      "kind": "emulation-evidence",
+      "name": "ALPHA_30D_LCD.PPM",
+      "notes": "Produced by the ARM image under qemu-arm; harness output, not camera evidence.",
+      "path": "share/silver-lantern/run/ALPHA_30D_LCD.PPM",
+      "sha256": "ae54b8282801b024b66730d3a625f2fdf786e729c035da39ce89cd157fae3c71",
+      "size_bytes": 230415,
+      "status": "emulated"
+    },
+    {
+      "kind": "emulation-evidence",
+      "name": "ALPHA_CHART.JPG",
+      "notes": "Produced by the ARM image under qemu-arm; harness output, not camera evidence.",
+      "path": "share/silver-lantern/run/ALPHA_CHART.JPG",
+      "sha256": "bc7a4af20b9919930dd0b9cc92e3102d571022703663b59a28a2573935b51ba8",
+      "size_bytes": 21723,
+      "status": "emulated"
+    },
+    {
+      "kind": "emulation-evidence",
+      "name": "RUN_LOG.txt",
+      "notes": "Produced by the ARM image under qemu-arm; harness output, not camera evidence.",
+      "path": "share/silver-lantern/run/RUN_LOG.txt",
+      "sha256": "da3b9d8714aa3d1f2f697001c51ff4fa80b7d23d506126c5d408f90f9838c5b5",
+      "size_bytes": 4782,
+      "status": "emulated"
+    }
+  ],
+  "dependencies": {
+    "freeze": {
+      "files": 37,
+      "sha256": "cf8856f42ffa3208011c3deb62fb0f2a32166d5e7affa1c72051685b946526fc"
+    },
+    "modules": [
+      {
+        "group": "portable-runtime",
+        "object": "color.o",
+        "path": "engine/src/color.c",
+        "sha256": "5a3f40623f3e5e3fb0e5e3371b0769cf82bacf3667a38dacb2a732ff2f9cd31a"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "config.o",
+        "path": "engine/src/config.c",
+        "sha256": "a0669f3c79f51bbcd305a5e5720deb7c5215ce9f1d47a773e3e1375e05559aca"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "cr2_decode.o",
+        "path": "engine/src/cr2_decode.c",
+        "sha256": "d73331cddb33027128e4b14816cc315d1a2742622f15c5d5e9a38d670c185d3a"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "cr2_meta.o",
+        "path": "engine/src/cr2_meta.c",
+        "sha256": "30b994ef382b65bb6c6779bb908cbfef7ad8f14a494f86869cf5ff9bd8a0117d"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "film.o",
+        "path": "engine/src/film.c",
+        "sha256": "fc49d10dc1ec863a554fd52e2aa63598385cf6f7705d10a7b9828765807e0b49"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "grain.o",
+        "path": "engine/src/grain.c",
+        "sha256": "7d2e337c095d3e913247a0931d3126a4c00bacd337826aa1fb3b5d8317d948bc"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "image.o",
+        "path": "engine/src/image.c",
+        "sha256": "7e83dc95c6fb3f2b496ea8d07e97936a765dcd110f9e98f5a507e68226cb595a"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "jpeg.o",
+        "path": "engine/src/jpeg.c",
+        "sha256": "55be20e34dbafe5f52f438506a92e2bc96dc6b135b48dd2e966a8d402b6eb9c5"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "lj92.o",
+        "path": "engine/src/lj92.c",
+        "sha256": "53374278353b20dbc09e03d10b110854a48b1c43bdd52c7f1fa162a962be4c65"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "profile_io.o",
+        "path": "engine/src/profile_io.c",
+        "sha256": "658a4539a84bab19b7a1cba49be24a0e7cee4408f8abf3956323843850a817bb"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "raw_dev.o",
+        "path": "engine/src/raw_dev.c",
+        "sha256": "c95f47a7fcc9935d49d4be05bc5bad93ca00f51a94224c39e5b8fe5f39167644"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_30d.o",
+        "path": "runtime/sl_30d.c",
+        "sha256": "8b9e7ed53eb30167db6552a4c67e305f08646b8279ee5b5ae3bc73189c727424"
+      },
+      {
+        "group": "emulated-platform",
+        "object": "sl_30d_emu.o",
+        "path": "runtime/sl_30d_emu.c",
+        "sha256": "03bfd5e4afc26c63f1e51a0ae36cd2bfc1c19f997e218fe000042f95a212c9bd"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_30d_pixel.o",
+        "path": "runtime/sl_30d_pixel.c",
+        "sha256": "44053842c90e2a07c9bae2b7665e00b06b616e0cc614d66c7f61931c653b5d77"
+      },
+      {
+        "group": "application-harness",
+        "object": "sl_alpha.o",
+        "path": "arm_alpha/sl_alpha.c",
+        "sha256": "e591ba43942473427f1af373bdca36e65a17702cd61bbe93d2314941c1a99932"
+      },
+      {
+        "group": "emulated-platform",
+        "object": "sl_cf_emu.o",
+        "path": "runtime/sl_cf_emu.c",
+        "sha256": "9512d79b81e6b514f06974e75a5655a8256386da5f1c8801e03b14c0a746a952"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_coexist.o",
+        "path": "runtime/sl_coexist.c",
+        "sha256": "1024b6c4dfd982a96602fb52100466ba43f5139daea52762b71ef5dab3ffe797"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_cr2src.o",
+        "path": "runtime/sl_cr2src.c",
+        "sha256": "a0907aa8b5efd76fbe96918608fc1682f39adbf7c60ca45a78455113ac0d20e6"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_denoise_stream.o",
+        "path": "runtime/sl_denoise_stream.c",
+        "sha256": "c09cd0f8bb2c02f15ca14bda461d5207192572993254ddf5306e721f86a1340b"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_fio.o",
+        "path": "runtime/sl_fio.c",
+        "sha256": "604a556236e3485afbe15cb6d7a692dd0b077bcf1d8653be5fcbf6aaf7f4a965"
+      },
+      {
+        "group": "emulated-platform",
+        "object": "sl_gui_coexist.o",
+        "path": "gui/sl_gui_coexist.c",
+        "sha256": "012423c0e87e431d2c619e13e17f9d4bae310ff46b7961dd95382ae68ab8efcf"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_d30.o",
+        "path": "runtime/sl_gui_d30.c",
+        "sha256": "634ec86ae3cfd9aeba91ef79f1234a22eff7b6306acad0d569a23eeaf67e468b"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_display.o",
+        "path": "gui/sl_gui_display.c",
+        "sha256": "b3167fa1ffcd6bd80ae2a7de2160222c0567bbe1f62c8b98a4c65a22a7f029b6"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_model.o",
+        "path": "gui/sl_gui_model.c",
+        "sha256": "f03c870ad6b79e33a924d7a8888cf8f376985b9e29ce47c03342f8152906b593"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_gui_render.o",
+        "path": "gui/sl_gui_render.c",
+        "sha256": "35f7b7b64cdc5c06900ffe93d22dbe7a6739c7f16deda6fbc6ace345405f2c44"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_input.o",
+        "path": "payload/text/sl_input.c",
+        "sha256": "27bce32534feeb69480e54065f5e622233cf6c8162c68f2fd9347337b4c4b9a2"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_input_30d.o",
+        "path": "runtime/sl_input_30d.c",
+        "sha256": "a9aeea06780acd0e32277ecb647461267eab4a4a40938993dbd1019b5100df8d"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_runtime.o",
+        "path": "runtime/sl_runtime.c",
+        "sha256": "015e970980c73dc7a575afc11a09d67e503379352388fecd46714e148523b9dc"
+      },
+      {
+        "group": "portable-runtime",
+        "object": "sl_store.o",
+        "path": "runtime/sl_store.c",
+        "sha256": "406507f872bde3e78cd820a3fb0b299624c36270cc36c115a4ab0c1d2ba0a02e"
+      }
+    ],
+    "product_closure": {
+      "bss_bytes": 5132,
+      "data_bytes": 0,
+      "external": {
+        "compiler-runtime": [
+          "__aeabi_d2iz",
+          "__aeabi_dadd",
+          "__aeabi_dcmpgt",
+          "__aeabi_dcmple",
+          "__aeabi_dcmplt",
+          "__aeabi_ddiv",
+          "__aeabi_dmul",
+          "__aeabi_dsub",
+          "__aeabi_i2d",
+          "__aeabi_idiv",
+          "__aeabi_idivmod",
+          "__aeabi_ldivmod"
+        ],
+        "libc-format": [
+          "snprintf",
+          "vsnprintf"
+        ],
+        "libc-memory-string": [
+          "memcpy",
+          "memmove",
+          "memset",
+          "strchr",
+          "strcmp",
+          "strlen",
+          "strncpy",
+          "strpbrk"
+        ],
+        "libm": [
+          "pow"
+        ]
+      },
+      "host_dependency_callers": {
+        "pow": [
+          "color:sl_color_init",
+          "film:sl_film_compile"
+        ]
+      },
+      "note": "Product code reachable from its entry points, linked without the harness, emulators or any library. Undefined symbols are what a target must provide. Not a camera fit claim.",
+      "objects": [
+        "color.o",
+        "config.o",
+        "cr2_decode.o",
+        "cr2_meta.o",
+        "film.o",
+        "grain.o",
+        "image.o",
+        "jpeg.o",
+        "lj92.o",
+        "profile_io.o",
+        "raw_dev.o",
+        "sl_30d.o",
+        "sl_30d_pixel.o",
+        "sl_coexist.o",
+        "sl_cr2src.o",
+        "sl_denoise_stream.o",
+        "sl_fio.o",
+        "sl_gui_d30.o",
+        "sl_gui_display.o",
+        "sl_gui_model.o",
+        "sl_gui_render.o",
+        "sl_input.o",
+        "sl_input_30d.o",
+        "sl_runtime.o",
+        "sl_store.o"
+      ],
+      "roots": [
+        "sl_cx_init_with_display",
+        "sl_cx_init",
+        "sl_cx_display",
+        "sl_cx_notify",
+        "sl_cx_filter_key",
+        "sl_cx_power_off",
+        "sl_cx_iterate",
+        "sl_30d_init",
+        "sl_30d_platform",
+        "sl_30d_shutdown",
+        "sl_30d_capture_signal",
+        "sl_30d_classify_key",
+        "sl_gui_display_init",
+        "sl_gui_d30_init",
+        "sl_gui_d30_present",
+        "sl_gui_d30_close"
+      ],
+      "text_bytes": 107772
+    },
+    "services": {
+      "camera_body": 0,
+      "contract_entries": 15,
+      "emulated_body": 8,
+      "service_entries": 8
+    }
+  },
+  "deployable_firmware": false,
+  "emulator": "qemu-arm user mode, -cpu arm926",
+  "git_commit": "bf36de41bbea7d7e4bbff390ad1073d4e541d9a8",
+  "memory_split": {
+    "application_harness_memory_bytes": 44192,
+    "c_library_memory_bytes": 2672,
+    "emulated_platform_memory_bytes": 148384,
+    "portable_runtime_memory_bytes": 12740,
+    "report": "BUDGETS.json memory",
+    "unattributed_memory_bytes": 328
+  },
+  "product": "silver-lantern",
+  "release": "0.1.0-alpha",
+  "release_channel": "alpha",
+  "schema": "silver-lantern.arm-alpha-manifest.v2",
+  "source_tree_sha256": "cd0242439e800cc3fe41754b12de20e7d90f0b14ea1de83eba95ed496a2a0315",
+  "target": "armv5te-soft-float"
+}

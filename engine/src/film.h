@@ -80,19 +80,34 @@ void sl_film_grain_row(const sl_profile_t *p, int y, unsigned char *px, int widt
  * allocation. Grain is deterministic from absolute (x,y,seed).
  *
  * Rows must be pushed in order y=0..height-1. push() may emit zero or more rows
- * via the emit callback. finish() emits all remaining rows. free() releases all
- * resources (safe on NULL). */
+ * via the emit callback. finish() emits all remaining rows. free() releases a
+ * heap-backed stream; it is a no-op for a caller-memory (arena) stream. */
 typedef int (*sl_film_stream_emit_fn)(int y, const unsigned char *rgb, int width, void *user);
 typedef struct sl_film_stream sl_film_stream_t;
 
+/* Bytes the streaming renderer needs for this image/profile, including the stream object
+ * itself, the row scratch and every radius-dependent ring. The runtime grants exactly this
+ * amount from a platform arena; the buffers are O(width * radius), never O(width * height). */
+size_t sl_film_stream_footprint(int width, int height, const sl_film_t *film);
+
+/* Heap-backed convenience constructor (host engine); free with sl_film_stream_free. */
 sl_film_stream_t *sl_film_stream_new(int width, int height, const sl_film_t *film,
                                      uint32_t seed, sl_film_stream_emit_fn emit, void *user);
+
+/* Caller-memory constructor for bounded arenas. `mem` must be 8-byte aligned and hold at
+ * least sl_film_stream_footprint() bytes; `bytes` is that available size. Nothing is
+ * allocated or freed. The returned stream is valid until the arena is released; calling
+ * sl_film_stream_free on it is a no-op. Returns NULL on any invalid argument or short buffer. */
+sl_film_stream_t *sl_film_stream_init(void *mem, size_t bytes, int width, int height,
+                                      const sl_film_t *film, uint32_t seed,
+                                      sl_film_stream_emit_fn emit, void *user);
+
 /* Push one RGB row (width*3 bytes). Returns 0 on success, -1 on emit failure. */
 int sl_film_stream_push(sl_film_stream_t *s, int y, const unsigned char *rgb, int width);
 /* Flush delayed rows after the last push. Returns 0 on success, -1 on emit failure. */
 int sl_film_stream_finish(sl_film_stream_t *s);
 void sl_film_stream_free(sl_film_stream_t *s);
-/* Peak heap bytes allocated by this stream (includes internal buffers). */
+/* Bytes this stream uses, equal to its footprint (heap or caller memory). */
 size_t sl_film_stream_peak_memory(const sl_film_stream_t *s);
 
 #endif /* SL_FILM_H */

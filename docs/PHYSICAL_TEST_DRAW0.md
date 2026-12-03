@@ -28,6 +28,9 @@ startup path.
 2. Three quick CF-lamp blinks (phase 1: code executing, fingerprint matched 1.0.6).
    - If fingerprint fails: fast stuttering blink instead; test stops there (no harm).
 3. One blink: CreateTask succeeded (task created). Two blinks: CreateTask failed (fallback).
+   *2026-12-02 (`docs/NATIVE_STARTUP_REVIEW_30D.md` D1/D2): the source of this test read
+   `CreateTask`'s task object as a failure, so two blinks here also fit a successful creation.
+   Current `boot.c` has no fallback.*
 4. ~30 s wait (camera may show menu or stay black).
 5. Status blink sequence (measured evidence):
    - 1 or 2 blinks: bl_match (sibling constants equal 5D/400D values) — yes/no.

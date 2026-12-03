@@ -1,9 +1,10 @@
-/* Offline EOS 30D 1.0.6 coexistence prototype. See docs/R78_COEXISTENCE_30D.md.
- * Built only by tools/r78_check.py. GPLv2. Part of Silver Lantern. */
+/* Offline EOS 30D 1.0.6 native startup task. See docs/R78_COEXISTENCE_30D.md.
+ * Built by payload/r78/build.sh. GPLv2. Part of Silver Lantern. */
 #include <stdint.h>
 
 #include "sl_30d_memmap.h"
 #include "sl_gui.h"
+#include "rom30d.h"
 
 #define WORD(addr) (*(volatile uint32_t *)(addr))
 #define ROM(addr, type) ((type)(uintptr_t)(addr))
@@ -16,7 +17,8 @@ enum {
     LOCK_IRQ = 0xFFB219E8u,
     UNLOCK_IRQ = 0xFFB219F4u,
     SLEEP_MS = 0xFFB21D50u,
-    CREATE_WINDOW = 0xFF92FD38u,
+    LOCK_WINDOWS = 0xFF930AE0u,
+    GIVE_SEMAPHORE = 0xFFB16B44u,
     SHOW_WINDOW = 0xFF930130u,
     DELETE_WINDOW = 0xFF92F0DCu,
     GET_TASK_SELF = 0xFFB1794Cu,
@@ -50,7 +52,15 @@ enum {
 
 typedef int (*prefilter_t)(unsigned command, unsigned argument);
 typedef void (*draw_t)(uintptr_t window, unsigned user, int x, int y, int w, int h);
-typedef uintptr_t (*create_window_t)(int x, int y, int w, int h, draw_t draw, unsigned user);
+/* EOS 30D 1.0.6 hidden window layout, from the stock constructor. */
+typedef struct {
+    uint32_t tag, visible, deleting, layer;
+    int x, y, width, height;
+    draw_t draw;
+    unsigned user;
+    uintptr_t previous, next;
+} native_window;
+typedef char window_record_size[sizeof(native_window) == 0x30 ? 1 : -1];
 typedef int (*window_op_t)(uintptr_t window);
 typedef unsigned (*task_self_t)(void);
 typedef int (*flag_peek_t)(uintptr_t flag, uint32_t *bits);
@@ -69,7 +79,7 @@ static uint32_t window_lock;
 
 static int ram_object(uintptr_t addr, unsigned bytes) {
     if (addr & 3u) return 0;
-    return (addr >= SL_MM_SYS_POOL_START && addr <= SL_MM_SYS_POOL_END - bytes) ||
+    return (addr >= SL_MM_SYS_POOL_START && addr <= SL_RESV_BASE - bytes) ||
            (addr >= SL_MM_APP_HEAP_START && addr <= SL_MM_APP_HEAP_END - bytes);
 }
 
@@ -94,10 +104,11 @@ static int manager_alive(void) {
 static int shooting_background(uintptr_t background) {
     return WORD(GUI_BACKGROUND) == background && ram_object(background, 0x30) &&
            WORD(background) == window_magic && WORD(background + 4) == 1 &&
+           WORD(background + 8) == 0 && WORD(background + 0x0C) == 0 &&
            WORD(background + 0x20) == DRAW_BACKGROUND;
 }
 
-static int stock_allows_panel(void) {
+static int eligible_stack(void) {
     uintptr_t head = WORD(GUI_WINDOW_HEAD);
     uintptr_t background = WORD(GUI_WINDOW_TAIL);
     return !retired && !powering_off() && WORD(GUI_MODE) == 0 &&
@@ -107,6 +118,36 @@ static int stock_allows_panel(void) {
            manager_alive() && shooting_background(background) &&
            (head == background || (head == window && ram_object(head, 0x30) &&
                                     WORD(head + 0x2C) == background));
+}
+
+/* The CtrlSrv observer can be preempted by GUI teardown. Sample the stack
+ * and its records together on the single CPU. No blocking service here. */
+static int stock_allows_panel(void) {
+    unsigned irq = ROM(LOCK_IRQ, unsigned (*)(void))();
+    int allowed = eligible_stack();
+    ROM(UNLOCK_IRQ, void (*)(unsigned))(irq);
+    return allowed;
+}
+
+static void draw_panel(uintptr_t, unsigned, int, int, int, int);
+
+/* Only inspect handles reached from the live manager, including beneath a
+ * stock modal. Park on an unfamiliar/deep or damaged list. */
+static int owns_linked_window(void) {
+    unsigned irq = ROM(LOCK_IRQ, unsigned (*)(void))();
+    uintptr_t node = WORD(GUI_WINDOW_HEAD);
+    int owned = 0;
+    for (unsigned i = 0; manager_alive() && i < 32 && ram_object(node, 0x30); ++i) {
+        if (WORD(node) != window_magic) break;
+        if (node == window) {
+            owned = WORD(node + 0x20) == (uintptr_t)draw_panel &&
+                    WORD(node + 0x24) == window_request;
+            break;
+        }
+        node = WORD(node + 0x2c);
+    }
+    ROM(UNLOCK_IRQ, void (*)(unsigned))(irq);
+    return owned;
 }
 
 /* Canon's setter is an unconditional aligned store. Serialize only the
@@ -121,6 +162,7 @@ static void replace_prefilter(prefilter_t expected, prefilter_t replacement) {
 static int observe_command(unsigned command, unsigned argument) {
     uint32_t pending = request;
     (void)argument;
+    if (retired || WORD(CTRL_PREFILTER) != (uintptr_t)observe_command) return 1;
     if (command == JUMP && stock_allows_panel() && capture_idle()) {
         /* A dismissed opening is already closed, even if its request is odd. */
         int closed = pending == dismissed || pending == blocked_draw;
@@ -143,11 +185,11 @@ static void draw_panel(uintptr_t owned, unsigned user, int x, int y, int w, int 
     uintptr_t ctx = WORD(GUI_LIVE_CONTEXT), fb;
     uint8_t row[SL_GUI_R78_PANEL_WIDTH];
     unsigned dark = 0, light = 0, low_y = 256, high_y = 0;
-    (void)user;
+
     if (x < 0 || y < 0 || x >= SL_GUI_R78_PANEL_WIDTH || y >= SL_GUI_R78_PANEL_HEIGHT ||
         w <= 0 || h <= 0 || w > SL_GUI_R78_PANEL_WIDTH - x ||
         h > SL_GUI_R78_PANEL_HEIGHT - y ||
-        !(pending & 1u) || window != owned || window_request != pending ||
+        !(pending & 1u) || window != owned || window_request != pending || user != pending ||
         WORD(GUI_DRAW_WINDOW) != owned ||
         WORD(GUI_DRAW_TASK) != ROM(GET_TASK_SELF, task_self_t)())
         return;
@@ -192,6 +234,51 @@ static void draw_panel(uintptr_t owned, unsigned user, int x, int y, int w, int 
     ROM(RELEASE_CONTEXT, window_op_t)(ctx);
 }
 
+/* Create only the one stack shape we support. Canon's general constructor
+ * holds the manager lock but uses a fatal allocation wrapper. Its underlying
+ * heap API returns NULL on exhaustion and pairs with the native delete/free.
+ * Hold the same lock through the eligibility check and list publication. */
+static uintptr_t create_panel(uint32_t pending) {
+    if (ROM(LOCK_WINDOWS, int (*)(void))() != 0) return 0;
+    uintptr_t lock = WORD(GUI_WINDOW_LOCK);
+    uintptr_t background = WORD(GUI_WINDOW_TAIL);
+    native_window *record = 0;
+    if (pending == request && WORD(CTRL_PREFILTER) == (uintptr_t)observe_command &&
+        stock_allows_panel() && WORD(GUI_WINDOW_HEAD) == background &&
+        WORD(background + 0x28) == 0 && WORD(background + 0x2c) == 0 && capture_idle()) {
+        record = ROM(SL_MM_FN_ALLOC, native_window *(*)(unsigned))(sizeof *record);
+        if (record) {
+            /* Until linked this block belongs to the guest. A stock transition
+             * during allocation cancels publication and returns it directly. */
+            if (!ram_object((uintptr_t)record, sizeof *record)) {
+                record = 0;
+            } else if (pending != request || !stock_allows_panel() || !capture_idle() ||
+                       WORD(CTRL_PREFILTER) != (uintptr_t)observe_command ||
+                       WORD(GUI_WINDOW_HEAD) != background ||
+                       WORD(GUI_WINDOW_TAIL) != background ||
+                       WORD(background + 0x28) != 0 || WORD(background + 0x2c) != 0) {
+                ROM(SL_MM_FN_FREE, void (*)(void *))(record);
+                record = 0;
+            } else {
+                record->tag = window_magic;
+                record->visible = record->deleting = record->layer = 0;
+                record->x = PANEL_X;
+                record->y = PANEL_Y;
+                record->width = SL_GUI_R78_PANEL_WIDTH;
+                record->height = SL_GUI_R78_PANEL_HEIGHT;
+                record->draw = draw_panel;
+                record->user = pending;
+                record->previous = 0;
+                record->next = background;
+                WORD(background + 0x28) = (uintptr_t)record;
+                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;
+            }
+        }
+    }
+    ROM(GIVE_SEMAPHORE, window_op_t)(lock);
+    return (uintptr_t)record;
+}
+
 /* One pass from the private low-priority task. A negative result parks the task
  * for the remainder of this boot. Canon owns teardown once shutdown begins. */
 static int sl_r78_30d_step(void) {
@@ -220,8 +307,7 @@ static int sl_r78_30d_step(void) {
     if ((pending & 1u) && (pending == blocked_draw || !stock_allows_panel() || !capture_idle()))
         dismissed = pending;
     if (window) {
-        if (!manager_alive() || WORD(window) != window_magic ||
-            WORD(window + 0x20) != (uintptr_t)draw_panel) {
+        if (!owns_linked_window()) {
             retired = 1;
             if (!powering_off()) replace_prefilter(observe_command, ROM(CTRL_PASS, prefilter_t));
             return -1;
@@ -239,8 +325,7 @@ static int sl_r78_30d_step(void) {
 
     /* A new event may arrive inside creation or show. The callback rechecks the
      * request, owner and stock state before writing any pixels. */
-    uintptr_t created = ROM(CREATE_WINDOW, create_window_t)(
-        PANEL_X, PANEL_Y, SL_GUI_R78_PANEL_WIDTH, SL_GUI_R78_PANEL_HEIGHT, draw_panel, 0);
+    uintptr_t created = create_panel(pending);
     if (ram_object(created, 0x30)) {
         window = created;
         window_request = pending;
@@ -251,9 +336,9 @@ static int sl_r78_30d_step(void) {
     return 0;
 }
 
-/* The 4c8408f startup contract places this alongside Canon's tasks at priority
- * 30. The offline build has no loader and supplies task entry via Unicorn. */
-void sl_r78_30d_task(void) {
+/* Created by the reviewed native root at priority 30. */
+void sl_task(void *arg) {
+    (void)arg;
     while (sl_r78_30d_step() == 0)
         ROM(SLEEP_MS, int (*)(int))(100);
     for (;;)

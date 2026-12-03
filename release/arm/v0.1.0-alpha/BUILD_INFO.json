@@ -1,0 +1,36 @@
+{
+  "artifact": "arm-alpha-offline-emulation-executable",
+  "build_commands": [
+    "make -C arm_alpha -j16 BUILD=build arm",
+    "make -C arm_alpha -j16 BUILD=build_repro arm",
+    "make -C arm_alpha -j16 host",
+    "qemu-arm -cpu arm926 build/sl_alpha.elf <storage-dir>"
+  ],
+  "build_time_utc": "2026-12-02T02:39:56Z",
+  "deployable_firmware": false,
+  "git_branch": "integration/normal-operation-5e21",
+  "git_commit": "bf36de41bbea7d7e4bbff390ad1073d4e541d9a8",
+  "git_worktree_clean": true,
+  "platform": "linux-x86_64",
+  "product": "silver-lantern",
+  "python": "3.12.3",
+  "reproducibility_notes": [
+    "The two ARM builds are produced in different directories from the same sources and must have the same SHA-256; the build fails otherwise.",
+    "SOURCE_DATE_EPOCH is set from the git commit time; the ELF itself embeds no timestamp and no build path (project objects carry no DWARF; retained newlib DWARF is fixed by the toolchain).",
+    "-frandom-seed is fixed per object, so compiler-generated names are stable.",
+    "source_tree_sha256 covers every project-owned input, so a rebuild can be checked without relying on the commit id (the manifests are committed after the build).",
+    "The source digest folds CRLF to LF and .gitattributes keeps the build inputs LF, so a checkout's line-ending style cannot change the digest.",
+    "Cross-machine hashes depend on the toolchain recorded here; no proprietary Canon firmware, FIR, key material or private RAW fixture is used or packaged."
+  ],
+  "source_date_epoch": "1796179196",
+  "source_tree_sha256": "cd0242439e800cc3fe41754b12de20e7d90f0b14ea1de83eba95ed496a2a0315",
+  "target": "armv5te-soft-float, newlib rdimon, qemu-arm user mode",
+  "toolchain": {
+    "gcc": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
+    "ld": "GNU ld (2.42-1ubuntu1+23) 2.42",
+    "make": "GNU Make 4.3",
+    "qemu_arm": "qemu-arm version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+    "uname": "Linux wintop 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux"
+  },
+  "version": "0.1.0-alpha"
+}

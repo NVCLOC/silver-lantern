@@ -1,0 +1,39 @@
+{
+  "build_commands": [
+    "bash payload/build.sh (OUT=<stage>/payload)",
+    "python3 tools/fir_build.py (in-process pack)",
+    "make -C runtime clean && make -C runtime arm",
+    "python3 tools/fir_release.py (this run)"
+  ],
+  "build_time_utc": "2026-12-01T22:59:49Z",
+  "git_branch": "integration/accepted-baseline-9c41",
+  "git_commit": "9e4c8fcb625da238890f63562d074fb641c13ccf",
+  "git_tree_clean": true,
+  "inputs": {
+    "keystream_period": 262656,
+    "official_decrypted_sha256": "2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f",
+    "official_fir_sha256": "1108426ed538a4b23cacb259b5d63ae258ebaca6afd4f2f72774397249493722",
+    "reference_payload_sha256": "7d228a38d62a7009f5c6b5a243f1d78ec2727c5fa9302c532758e45156169533"
+  },
+  "no_deployment": "No camera, CF card, flash, NVRAM or MPU was accessed or written.",
+  "platform": "linux-x86_64",
+  "product": "silver-lantern",
+  "python": "3.12.3",
+  "release": "v0.1.0-alpha",
+  "reproducibility": {
+    "archived_reference_match": true,
+    "arm_double_build_identical": true,
+    "container_double_build_identical": true,
+    "notes": [
+      "The container embeds no timestamp; its bytes depend only on the stock 1.0.6 file, the payload build and the version string.",
+      "ARM artifact hashes depend on arm-none-eabi-gcc; the version is recorded in toolchain.",
+      "SOURCE_DATE_EPOCH only affects these records, never an artifact."
+    ]
+  },
+  "source_date_epoch": "1796165989",
+  "toolchain": {
+    "arm_gcc": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
+    "make": "GNU Make 4.3",
+    "uname": "Linux wintop 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux"
+  }
+}

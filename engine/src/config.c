@@ -502,6 +502,15 @@ static void apply_tone_curve_profile(sl_profile_t *p, int tc) {
     }
 }
 
+fx_t sl_config_chroma_nr(const sl_config_t *c) {
+    return c && c->chroma_nr ? c->nr_strength : 0;
+}
+
+fx_t sl_config_luma_nr(const sl_config_t *c) {
+    /* slightly milder than the requested strength, matching the host pipeline */
+    return c ? fx_mul(c->nr_strength, fx_from_num_den(100, 120)) : 0;
+}
+
 void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t *base, sl_profile_t *out) {
     static const fx_t grain_vals[4] = { 0, 6554, 16384, 32768 }; /* 0,0.1,0.25,0.5 */
     sl_config_t dc;
@@ -536,8 +545,8 @@ void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t 
     }
 
     /* NR: config nr_strength drives luma/chroma NR, chroma_nr toggles chroma */
-    out->chroma_nr = cfg->chroma_nr ? cfg->nr_strength : 0;
-    out->luma_nr = fx_mul(cfg->nr_strength, fx_from_num_den(100, 120)); /* slightly milder, matches host_alpha */
+    out->chroma_nr = sl_config_chroma_nr(cfg);
+    out->luma_nr = sl_config_luma_nr(cfg);
     if (out->luma_nr < 0) out->luma_nr = 0;
 
     apply_wb_preset_profile(out, clampi((int)cfg->wb_preset, 0, 5));

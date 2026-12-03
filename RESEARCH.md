@@ -192,6 +192,21 @@ Lifecycle check: route A is the only candidate that recovers on `[EXEC]` edges, 
 normal-boot mode. The bootflag route passes only if recovery is assumed. A modified main image
 has a dead end at any evidence level. **No supported normal-boot architecture today.**
 
+## 4g. CF startup compatibility, independent assessment `[RE]` `[DOC]`
+
+Assessed 2026-12-01 (`docs/CF_STARTUP_ASSESSMENT.md`), from `604b605`, offline. The evidence
+matrix sorts the claims into three groups:
+
+- **14 established:** `[EXEC]`, checker-backed `[RE]`, or Canon `[DOC]`.
+- **6 inferred:** `[SIBLING]` or `[COMMUNITY]` only.
+- **9 unknown.**
+
+The only CF startup route that is established is the menu-launched FIR. No Canon document
+describes a card autoload. All five offline checkers reproduce.
+
+New gap (G1, R-28): the planned read-only bootloader dump "to the card" has no output channel,
+because the flasher has no CF driver or FAT (R-23). Prerequisites N1–N8 are in the doc's §6.
+
 ## 4f. Display surface and input for the 30D adapter `[RE]` `[EMU]`
 
 Traced 2026-12-01 for the Platform Contract v0.2 adapter (`runtime/sl_30d.c`). The adapter
@@ -216,9 +231,302 @@ traced above.
   is checked against Canon's own relay for all 32 key codes, and advertises only UP/DOWN/SET.
 - **Storage.** The updater context has no filesystem (R-23, §4b'), so the adapter advertises
   no file capability and refuses every file call. `has_cf` reflects the physical slot only.
+  In normal operation the evidenced FIO shape is available; the adapter serves it through
+  `sl_fio` when the service supplies it (§4g).
 
 The adapter itself is `[SRC]`; its tests are `[HOST]` against an emulated body
 (`docs/PLATFORM_ADAPTER_30D.md`). No result here is camera evidence.
+
+## 4g. Normal-operation memory ownership and allocator interfaces `[RE]` `[SRC]` `[HOST]`
+
+Question: where can a resident extension put code and data while Canon's shooting application
+runs, and what must it call to allocate? Method: decode the 1.0.6 image on every run with
+`tools/memory_map_check.py` (9 facts, 17 one-word negative controls) and check
+`runtime/sl_30d_memmap.h` against it. Full derivation: `docs/MEMORY_ARCHITECTURE.md`.
+
+- **The map is contiguous and every byte has an owner.** `.data` `[0x1900,0xEEF0)` and `.bss`
+  `[0xEEF0,0x2CE70)`; the VxWorks system partition `[0x2CE70,0x180000)` (pool end is
+  `sysMemTop()` = `0x180000`, and the boot `.data` word at `0x1994` is 0, so the default path
+  boots); two app-init buffers `[0x180000,0x1C0000)` and `[0x1C0000,0x200000)` given to
+  `0xFFB1F238`; the Canon application heap `[0x200000,0x800000)`. Nothing above `0x800000` is
+  attributed: the FIR load address is a bootloader/flasher fact, not normal-operation memory.
+- **Two allocator families.** The pool is VxWorks 5.5.1's system partition (the ROM carries
+  `VxWorks5.5.1` and the `memPartAlloc`/`memPartFree`/`memPartRealloc`/`memPartShow` strings).
+  The 6 MB region is Canon's own `../Memory/Memory.c`: create `0xFFB17E84` ->
+  `0xFFB18174` (id at `0xDFA8`), allocate `0xFFB17F1C` -> `0xFFB18524` (first-fit, 12-byte
+  header, 4-byte alignment, **returns 0 when full**), free `0xFFB17F38` -> `0xFFB186AC`
+  (**asserts** on a foreign or misaligned block, lines 0x207/0x210), realloc `0xFFB17EF8` ->
+  `0xFFB182E8`, logged `AllocateMemory` `0xFFB1E6B0`. The list walk is bracketed by
+  `intCpuLock`/`intCpuUnlock` (`0xFFB2CF80`/`0xFFB2CF94`), so it cannot sleep.
+- **The heap is in use from init and subdivided.** `0xFF811158` -> `0xFFB1F238` allocates a
+  `0x5C` control block before the shooting screen; FileCache allocates `0x25800` and `0x15400`
+  byte sub-heaps through `AllocateMemory`; PackHeap and SharedBuffer do the same.
+  Counts: 353 direct alloc call sites, 278 `AllocateMemory`, 10 partition creations, 704 frees.
+- **No region is spare, and no grant exists.** The 8 KB `[0x17E000,0x180000)` "reserve" is a
+  `kernelInit memPoolEnd` patch on the retired warm-restart path (and is documented elsewhere
+  as 64 KB at `[0x170000,0x180000)`); it takes memory from Canon's pool rather than being
+  granted. In normal operation there is no loader and no granted range.
+- **The runtime's requirement is ~200 KiB of arenas, not 64 KB.** Session 9,664 B plus a job
+  arena that scales with width. At the 3596-sample CR2 width: 167,856 B PPM, 195,456 B CR2
+  (the `sl_cr2src` share is 27,600 B), so the peak is 205,120 B; at the largest image the
+  runtime accepts (8192) it is 430,224 B. Add 5,136 B of static `.bss`, a stack (worst frame
+  920 B, total unmeasured) and 105,390 B of ARM text before `--gc-sections`.
+- **Offline validation found a real allocator defect.** The adapter's free-range search moved
+  the candidate only past grants that contained its start, so a request larger than a hole was
+  placed across the following grant (two live arenas aliasing). `a_arena_init` now re-tests the
+  whole range; the churn invariant is the regression. Budget boundary: exactly 177,520 B is
+  admitted for a 3596-wide PPM job and 177,519 B is refused with every byte returned.
+
+## 4h. Normal-operation GUI services `[RE]` `[EMU]`
+
+Traced 2026-12-01 in Canon's 1.0.6 `MAIN_FIRMWARE` (`docs/handover/NATIVE_GUI_NORMAL.md`,
+checked by `tools/verify_native_gui.py`, 19 checks and 11/11 controls).
+
+- **Same library, different globals.** The main firmware's GUI core is the flasher's code
+  linked at another base. Globals: magic `*0x5C18`, flag `*0x5C2C`, ctx pointer `*0x5C34`,
+  current window `*0x5C58`, GUI task `*0x5C5C`, colour magic `*0x5C78`. `gui_redraw`
+  `0xFF9309BC` sets window/task, clips, calls `win->draw(win,user,x-win.x,y-win.y,w,h)` at
+  `win+0x20`, then clears both globals to 7 and restores the clip. `box_fill` `0xFF9303A4`
+  refuses with `0xD` unless task and window match; the fast fill is `0xFF926CB0`.
+- **Lifetime.** The `GUI_CTX` and the draw window exist only inside the callback. A guest
+  must re-check ownership per row because `GuiMainTask` (priority 24) preempts a guest task.
+- **Palette.** The 4-bit pixel is an index, not luma: the fast fill uses `colour&0xF` to read
+  the 64-byte table at `0x1B908`. Canon programs that table with
+  `SetYUVPaletteToDisplayDevice 0xFFA1173C` or `SetRGBPaletteToDisplayDevice 0xFFA119B0`
+  (16 × 4 B `{flag,Y,U,V}` / `{flag,R,G,B}`). The conversion is BT.601 and was exercised
+  under Unicorn. The default table is Canon runtime data, not in the image, so the adapter
+  takes the live palette from its service and maps RGB to the nearest entry; it does not
+  assume a grey ramp.
+- **Ownership.** The guest owns its window, not the screen. It clips to the window, keeps no
+  framebuffer pointer, releases the lock on every path, and leaves a partial frame to
+  Canon's next `gui_redraw` rather than restoring stock pixels itself.
+- **Shared pixel path, no new address.** The callback-side GUI adapter
+  (`runtime/sl_gui_d30.c`, `docs/GUI_DISPLAY_30D.md`) and the contract adapter now use one
+  RGB888 → packed-4bpp module (`runtime/sl_30d_pixel.c`): nearest live-palette entry by
+  2R + 5G + 1B, even x low nibble, odd x high nibble. It introduces no new firmware address;
+  the callback installation and window lifecycle are not traced and are not implemented.
+
+## 4i. File interface for the normal-operation CF adapter `[RE]` `[SRC]`
+
+Traced 2026-12-01 for `runtime/sl_fio.c` (`docs/PLATFORM_ADAPTER_CF.md`). No new address is
+used; the shape is the `FIO_*` set already traced in §4b'.
+
+- **Calls.** `FIO_OpenFile(path, 0)` for a read-only open, `FIO_CreateFile` for a
+  create/truncate write open, `FIO_ReadFile`, `FIO_WriteFile`, `FIO_SeekFile` (used as seek
+  and as tell), `FIO_CloseFile`, `FIO_GetFileSize` for existence/size, and `FIO_RemoveFile`.
+  The contract's `read_at` is `lseek(SET) + read + lseek(SET, saved)` because the evidence
+  contains no `pread`. `file_sync` stays unsupported: the evidence has no sync wrapper.
+- **Return conventions.** fd/bytes/0 or −1. The contract needs `SL_ERR_NOT_FOUND`,
+  `SL_ERR_NO_SPACE`, `SL_ERR_EXISTS` and `SL_ERR_IO` to be distinguishable, which a bare −1
+  cannot carry. The service boundary therefore adds an SL status beside each call — an SL
+  design decision, not a Canon fact. Deriving that status on a real body (errno or `DrvMgr`
+  state) is untraced (R-30).
+- **Concurrency.** The wrappers take no lock (§2.1). The adapter keeps one Canon fd per SL
+  handle and never shares one, so no two callers can interleave a position. Whether a foreign
+  task's `FIO_*` call is safe while Canon's `FR_*`/`FW_*` jobs run (blocker B5) is still
+  untraced.
+- **Arbitration.** `runtime/sl_store.c` adds SL-side serialisation against Canon's capture
+  path: a capture signal blocks every card call, writes are queued whole (4 KB) and drained
+  in order. That is an SL design, not a Canon fact: nothing in the image shows `SRec_Cf` (25)
+  yielding to or locking with a guest (R-29), and the hook that would raise the signal is
+  untraced (R-32). It is tested in simulation only; the policy still withholds storage.
+- **Scope.** SL names are flat and mapped under a service-supplied root. A bare `A:/` root is
+  refused, so SL code cannot address Canon's own card files; the directory's existence and
+  the card's case/length rules are the service body's responsibility and are untraced.
+- **Offsets.** The evidenced `lseek` is 32-bit, so the adapter refuses offsets above
+  `0x7FFFFFFF` even though FAT32 allows larger files.
+
+The adapter and its emulated card are `[SRC]`/`[HOST]`; no camera call has been made.
+
+## 4j. Guest-policy paths audited against the main image `[RE]`
+
+Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run by
+`tools/coexist_check.py` (K8–K10; 11 facts, 19 controls).
+
+- **Power switch.** `MainCtrl`'s type-1 message loop (`0xFF822C10`) calls the class dispatcher
+  `0xFF822920` for MPU classes `0x50..0x62`. The second dispatcher (`0xFF823F74`) copies the
+  15-word table at `0xFF823E98` and indexes it by `class - 0x50`; class `0x5C` is
+  `0xFF824340`. That function is a normal `push {r4,r5,lr}` / `pop {r4,r5,pc}` body, and its
+  direct calls are `0xFF81CDD0`, `0xFF823128`, `0xFF81F17C`, `0xFF81F16C`, `0xFF81EE78`,
+  `0xFF821238`, `0xFF811630`, `0xFF811780` and `0xFF82103C`; none of them is `SleepTask` or
+  `msgQReceive`. It therefore runs to completion in `MainCtrl` (priority 21), and SL at 30
+  cannot clean up between the switch and the cut. The policy's cleanup entry
+  (`sl_cx_power_off`) is called from that handler before it returns.
+- **Capture.** `SCap_Power` (`CreateTask` at `0xFF816A2C`, priority 19, entry `0xFF8164B0`)
+  loops on `CaptureEventFlag` (`0x286E0`) with bits 1 and `0xE`. The flag is created at
+  `0xFF816A04` and set by `0xFF816B98` (bits 1 and 2). The shutter is polled at
+  `0xFF822100`: `0xC0220098` bit `0x200`, then `SleepTask(10)`, then `0xFF816B98`. The
+  `0xA0..0xBF` key callback (`0xFF81DA68`) does not reach that poll. The poll is the only
+  capture trigger found; that it is the shutter switch is inferred from function, not from a
+  wiring trace. So "shutter key always passes" is not a property of `MainCtrl`'s key dispatch;
+  capture priority has to come from a `SHOOT_BEGIN` notification on the capture path, and a
+  half press cannot imply a shot.
+- **Storage.** `SRec_Cf` (priority 25) writes the card; no shared file/card lock between it and
+  a guest is visible. Concurrent storage is withheld (R-29), as in the updater context (R-23).
+
+## 4k. Normal-operation button input (trace) `[RE]` `[EMU]`
+
+Traced 2026-12-01 on the 1.0.6 main firmware, because the updater path above sees only the
+keys Canon's flasher relay forwards. Normal operation has a full map: MPU dispatcher
+`0xFFA6684C` → callback `0xFF81DA68` → `{2, class, param}` ring `0xFA20` → `MainMessQueue`
+`*0x2AF20` → MainCtrl `0xFF81B470` (priority 21), type 2 → `0xFF823010` → `0xFF822E84`
+(class switch `0xA2..0xB7`, table `0xFF822EBC`) → `0xFF81B8A4` (GUI table `0xFF81B904`) →
+event sink `0xFF82A954` → GUI queue `*0x2A000` → `0xFF8252C8` (event table `0xFF825368`)
+→ command `0xFF90F0F4` → `0xFF8249E8` → mode `0xFF825930`.
+
+Canon's own strings name four controls: `0xA0` → event 4 → command `0x80F` → MENU mode 2
+(`[GUI] request MENU mode`), `0xA1` → event 6 → `0x829` → INFO mode 4, `0xA4` → event
+`0x0A` → `0x10000000` → PLAY mode 1, and `0xA6` → event 2 (SET). `0xA9`/`0xAA` are dials
+(next/previous by detent count), `0xA3` is a 10-position selector (events `0x30..0x39`),
+`0xA7`/`0xA8` are press/release buttons (`0x20/21`, `0x22/23`), and `0xB0`/`0xB5`/`0xB8` are
+guarded single buttons. `0xA5`, `0xAB`, `0xAC`, `0xAE`, `0xAF`, `0xB6`, `0xB7` are
+intercepted as status/MPU signals before the GUI map; `0xAD`, `0xB1..0xB4`, `0xB9..0xBF`
+produce no GUI event. Physical labels beyond MENU/INFO/PLAY/SET and the dials are not
+established; `0xA9` is the Main Dial only by elimination.
+
+`tools/normal_input_check.py` re-derives every table and runs the real callback, type-2
+dispatch, event handler and command handler under Unicorn (64 class/parameter cases, 16
+event → command, 6 command → mode; 7/7 one-word controls rejected). `runtime/test_input_30d.c`
+drives the real coexist policy and GUI model from raw classes. Details:
+`docs/NORMAL_INPUT_30D.md`. No normal-operation hardware key log exists, so this stays
+`[RE]`/`[EMU]`; MENU is still unknown in the updater (R-17), and a resident context still
+needs its loader (R-14, R-20).
+
+**JUMP is `0xA2` (traced 2026-12-01, `input/jump-toggle-7a31`).** The image carries Canon's
+playback jump UI (`[GUI] StartPlJumpNApp` at `0xFF854908`, `Jump 10 images`/`Jump 100
+images`/`Jump shot date`). Its only starter with argument 1 in the playback command switch
+`0xFF82D6A8` is the `0x810` case (`0xFF82D6C0` `mov r1, #0x810` → `0xFF82D7FC` →
+`0xFF82D86C` `bl 0xFF854920`, in single-image playback). Emulating `0xFF8252C8` for events
+`0x00..0x61` gives `0x810` only for event 8; emulating the callback and MainCtrl for every
+class `0xA0..0xBF` (params 0 and 1) gives event 8 only for `0xA2`. `0xA2` takes MainCtrl's
+`0xFF822FCC` (MPU `0x72` send, then `bl 0xFF81B8A4` at `0xFF822FE8`) and the GUI-map handler
+`0xFF81B9C4`, which posts event 8 once per message whatever the parameter, guarded by the
+word at `0x1C64`. So the earlier "status/MPU signal" reading of `0xA2` was incomplete: it is
+both. `tools/normal_input_check.py` F5/E5 pin the chain with two controls (9/9). Not
+hardware-logged (R-59).
+
+## 4l. Normal-startup loader mechanisms and blockers `[RE]`
+
+Reviewed 2026-12-01 (`docs/LOADER_MECHANISMS_30D.md`, checked by `tools/loader_check.py`,
+13 checks + 12 mutation controls + 1 logic control).
+
+**Boot chain.** `0xFF810000` -> `0xFF81008C` (cold start) -> `usrInit 0xFF810B6C` ->
+`kernelInit(usrRoot 0xFF810A10, stack 0x4000)` -> `usrRoot` -> `0xFF8112E4` (heap
+`[0x200000,0x800000)`) -> `CreateTask("Startup", prio 25, stack 0x2000, entry 0xFF810F9C)` at
+`0xFF811328`. `Startup` then installs the flash at `0xF8000000` and creates `ShootMain` and
+`MainCtrl`. The hook therefore runs in the root task before `Startup` installs the flash device
+and creates Canon's main tasks.
+
+**Blocker closures.** The 30D has no VxWorks shell task; `Startup` is the only `usrRoot` task,
+so the 5Dc `create_task_cmd_shell` hijack has no name-identifiable 30D counterpart. A `bl` at
+`0xFF811328` reaches `0x00800000` through the 32-bit wrap, so branch reach is not a constraint.
+Canon's c9 lockdown sequence *does* exist, at `0xFF81017C` in the uncalled warm-reset block; it
+locks what is already cached before self-refresh and gives no way to install new instructions.
+The bootflag address is built only by `EnableBootDisk`/`DisableBootDisk`; no other code reads
+it. A previously unrecorded dispatcher at `0xFF810408` can continue at `0xFF810004` or a
+`0x00810000` image selected by a two-word header check (`0x00810000`, `+8`); no writer of that
+image exists in the image.
+
+**Consequences.** The cache hook is withdrawn from the 30D normal-boot critical path. As a
+mechanism it was never evidenced; as a primitive it needs an instruction-side install path that
+nothing in the image provides. Route B (bootloader transfer + replay Canon's cold start) stays
+the only normal-boot candidate, still behind B-R1/B-R3 and M4. The `0x00800000`+`0x30` base is
+FIR-only and does not evidence the `AUTOEXEC.BIN` base.
+
+## 4m. Normal-startup lifecycle against Canon's real code `[SRC]` `[EMU]`
+
+Reviewed 2026-12-01 (`docs/NORMAL_STARTUP_ALPHA.md`, checked by
+`tools/startup_lifecycle_emu.py`; payload `payload/startup/`). This adds an execution-level
+check of Canon's 1.0.6 code instead of relying only on a scheduler model:
+
+- The payload's cold-start replay runs at the FIR-observed layout (`0x00800000` + `0x30`),
+  copies Canon's `.data`, clones `usrInit` with its two documented changes, and reaches
+  `kernelInit` with `memPoolEnd = 0x0017E000` (8 KB reserve).
+- Canon's real `usrRoot` reaches `0xFF810B40 -> 0xFF8104B0 -> 0xFF8112E4`, and its own
+  instructions call `CreateTask("Startup", 25, 0x2000, 0xFF810F9C)`.
+- The payload creates `SilverLantern` at priority 30 with a 4 KB stack. Canon's real
+  `CreateTask` accepts it and rejects priority 0/33 and entry 0.
+- Canon's real `Startup` body reaches its wrappers and its own instructions call
+  `CreateTask("ShootMain", 21, ...)` and `CreateTask("MainCtrl", 21, 0x4000, ...)`, with the
+  same trace before and after the payload ran.
+- The real coexistence policy's first step is `WAIT_CANON`, with zero platform calls and a
+  100 ms delay. The payload makes zero writes to ROM or flash.
+- 14 checks; 7/7 controls rejected (SL priority 20, Startup priority 24, corrupted root
+  literal, missing reserve, wrong SL name, missing Canon first task, broken payload entry).
+
+This does **not** change the loader verdict. The only normal-boot candidate that could
+become supportable is route B
+(bootflag + bootloader + `AUTOEXEC.BIN`), and the bootloader is not in any image the project
+holds (`docs/CF_STARTUP_LOADING.md`, `docs/NORMAL_BOOT_FEASIBILITY.md`). The cache-fake hook
+is a sibling mechanism whose only 30D run crashed undiagnosed (`docs/SKEPTIC_REVIEW_RESIDENT.md`,
+`docs/RUNTIME_FAILURE_DIAGNOSIS.md` §9a2), so it is not an evidenced install path. The
+normal-context adapter, the readiness/key-filter wiring and the runtime's 105 KB text against
+the 8 KB reserve remain open (R-23, R-24, R-26). Everything here is `[EMU]`; no `[EXEC]`.
+
+## 4n. Route-B autoload artifact `[SRC]` `[HOST]` `[EMU]`
+
+Built 2026-12-01 (`payload/autoload/`, `tools/autoload_card.py`, `tools/autoload_check.py`;
+`docs/AUTOLOAD_PATH.md`). This is the normal-boot form of the startup payload, not another
+updater FIR:
+
+- The image is linked at `0x0017E000`, loaded at the sibling `AUTOEXEC.BIN` base
+  `0x00800000`, and copies itself with memmove semantics. Entry points at 0x00/0x30/0x40 make
+  it tolerant of the observed entry conventions.
+- The real image and Canon's real 1.0.6 startup path execute at six load bases
+  (`0x00800000`, `0x00100000`, `0x0017C000`, `0x0017DE00`, `0x0017E000`, `0x00180000`): 14 checks each,
+  including Canon's `Startup`, SL at priority 30, the unchanged shooting task trace and zero
+  ROM/flash writes.
+- Six payload mutations and two ROM mutations are rejected at every base.
+- The host-built card is an MBR/FAT16 image with `EOS_DEVELOP` at 0x2B and `BOOTDISK` at 0x40
+  in the VBR and a byte-exact root `AUTOEXEC.BIN`: 32 checks, 14/14 mutations rejected.
+- The loading gate remains `WITHHELD`: the seven required route-B prerequisites are not
+  `[EXEC]`, and 7/7 gate controls hold, including a synthetic all-`[EXEC]` route that passes.
+
+This closes no blocker. The `0x00800000` base and marker offsets are `[SIBLING]`; the 30D
+bootloader (B-R1/B2), the M4 flag write, B-R3, R-22 and the normal-context adapter/RAM remain
+open. No `[EXEC]`.
+
+## 4o. Bootloader fact probe: the R-50 channel `[RE]` `[SRC]` `[HOST]` `[EMU]`
+
+Built 2026-12-01 (`payload/text/bootprobe.c`, `tools/bootprobe_fir.py`;
+`docs/BOOTLOADER_PROBE_30D.md`). Traces used, all from the 1.0.6 images:
+
+- Canon's flasher type-5 item handler `0x8029D4` (called by the item driver at `0x8045E4`)
+  digests `0xF8000000 + 0x7F0000`, length `0x10000`, through `0x801D28` before deciding to
+  rewrite the bootloader (`0x8029F4`–`0x802A00`). The probe reads exactly that window, so it
+  needs neither the sibling `0xFFFF0000` mirror rule nor a new access pattern.
+- The flasher configures the ARM946 protection unit through VxWorks-style region setters
+  (`0x8D96AC` writes c6 regions 0–7; `0x8FE9D8`/`0x8FEACC` build them). **Traced in the M1
+  review (2026-12-01, `tools/bootprobe_m1_review.py` B, every address asserted on each run):**
+  - The flasher never enables the PU on its own. The enable routine `0x8D9684` (`c1 |= 1`) is
+    called only from stateSet, gated on the "PU already on" flag `0x11234` (`0x8FE938`), and
+    from `vmEnable(TRUE)` (`0x8FEC00`).
+  - The only `vmEnable` call passes FALSE (`0x8005B4`). It is in the restart stub
+    `0x800580`–`0x8005D0`, which flushes, clears PU+I/D cache (`0x8D9698`) and jumps to
+    `+0x30`/`+0x34`.
+  - The masked setter `0x8D6C7C` runs only with bit 0 already set (`0x8FFE2C`). Of the seven
+    `c1` writes, `0x8D9354`, `0x8D945C` and `0x8D9698` only clear bits.
+  - The `c1 = 0x78` / cache-invalidate routine `0x8001E8` and the shadow setter `0x8D6CA4`
+    have no branch, no literal and no fall-through. The loader's `+0x30` entry
+    (`0x800030 → 0x800084 → 0x8000BC → usrInit 0x800F98`) never touches c1, so the PU state
+    at entry is the card loader's. This corrects the premise of `docs/SKEPTIC_REVIEW_SL_TEXT.md`
+    F3. Its coherence conclusion stands on the `[EXEC]` SL FIR runs, not on `0x8001E8`.
+  - `[EMU]`: with `c1 = 0x78` at entry, `usrMmuInit` writes neither c1 nor c6 and `0x11234 = 0`.
+    With an inherited `c1 = 0x79`, the flasher reads the live c6 regions back (`0x8D96DC`,
+    also used by `globalMapInit` `0x8E6DC8`), fills the first free region (`0x8FE95C`) and
+    re-enables. It extends the inherited map; it never establishes one. `sysPhysMemDesc`
+    holds the window (`[0xF8000000, 0xF8800000)`, state 5) but `globalMapInit` ignores it.
+  - Task `tStartup` (step `0x801180`) reads flash `0xF8004002` at `0x8CD918` before the FIR
+    check `0x8012C4` and the error dialog `0x801314`.
+- After `StartFirmup` the main firmware resets by watchdog and has no FIR reader (P2–P4), yet
+  every SL FIR ran from `0x00800000` (`[EXEC]`). So the 30D's card loader lives outside the main
+  firmware and the FIR. That is the `.FIR` anchor on the probe's pages 0E–10.
+
+The probe shows on 32 QCD-stepped pages: a CRC-32 and the used bytes of the window, the vectors,
+the four route-B strings with their literal references and code windows, and five keys
+(`0x00800000`, `0x00810000`, `0xF0000004`, `0xF8000000`, `0xF8000004`) with their first
+uses. It reads nothing before the first key, so Canon's `{0x61,1}` handshake is not delayed.
+Offline only: the ROMs are synthetic, and nothing here is evidence about the 30D bootloader.
 
 ## 4g. Bootloader facts from the physical 30D `[EXEC]` `[RE]`
 
@@ -231,26 +539,342 @@ The three autoload strings are present. The probe found no matching aligned abso
 to them, so their callers and the card marker offsets need a complete ROM image. See the
 bootloader fact probe entry in `VERIFICATION.md` for the photo locations and decoded words.
 
-## 4h. Normal-operation coexistence on EOS 30D 1.0.6 [RE] [EMU]
+## 4p. The flasher's message task during a capture burst (R-61 review) `[RE]` `[EMU]`
 
-`4c8408f` showed the post-ack MainCtrl dispatch site, synchronous power
-handler and capture trigger going through ROM. Following the decoded key
-into CtrlSrv exposed a caller-settable RAM observer after the acknowledgement.
-Canon's GUI creates and removes windows through task-callable ROM services.
-Canon's capture object has a non-destructive getter that copies the flag bits
-with IRQs masked. MainCtrl and ShootMain already publish shutdown state.
-`docs/R78_COEXISTENCE_30D.md` ties each interface to its image addresses
-and emulator checks.
+Traced 2026-12-02 for the review of `7369929` (`docs/BOOTLOADER_CAPTURE_30D.md` §9), from the
+decrypted 1.0.6 FIR. Items marked D are asserted on every run of `tools/bootcap_m1_review.py`.
 
-R-78 uses the CtrlSrv observer only for activation. Canon's factory callback
-result passes every command through the usual hold and stock dispatch checks.
-The task owns one short-lived window, keeps no CF work, samples capture and
-shutdown state, and requires no capture waiter or synchronous teardown hook.
-See R-78 for the remaining hardware evidence.
+- **Queue (D).** The error path makes the message task's queue with `CreateMessageQueue
+  0x8C01A8(0x801284, 0x28)` and stores it at `0x1BDC` (`0x801348`–`0x80135C`, again at
+  `0x8014F4`). The object is 0x34 bytes: `+0` type 4, `+4` name, `+0x8`/`+0x10` list heads,
+  `+0x18` waiting-message count, `+0x1C` capacity, `+0x20` buffer, `+0x24`/`+0x28` write/read
+  index (`0x8C023C`–`0x8C02A8`). `PostMessageQueue 0x8C0C4C` returns `0xD` when count ==
+  capacity (`0x8C0CAC`), otherwise stores and counts up (`0x8C0CD8`–`0x8C0CE0`), and hands the
+  message on at once if a receiver waits. `ReceiveMessageQueue 0x8C0568` counts down
+  (`0x8C0614`–`0x8C0624`). Canon's own accessor `0x8C0DB4` checks type 4 and returns `+0x18`.
+  `[EMU]`: Canon's create/post/accessor on the booted flasher kernel agree with this layout.
+- **Who posts to it on the error path.** Startup `0x805944` (message 1, once, from
+  `0x801558`); the MPU key callback `0x805D7C` (message 7); the MPU command handler `0x805EBC`
+  (slot `0x4530`, SIO3 interrupt): `TERMINATE 0x5C` → `0x805C14` (message 5) and `SHUT_DOWN
+  0x52` → `0x805CC8` (message 6). Both call `assert 0x8D286C` if the post fails (lines `0x73A`,
+  `0x740`+). The handler acknowledges the MPU in the interrupt (`0x805F98` → `0x8B9BC8` →
+  `0x8B9EB8`). The other posters (`0x8059F8`, `0x805AAC`, `0x805B60`) are called only from the
+  update item driver (`0x804964`, `0x804970`, `0x804BB8`, `0x804CA4`). No periodic poster.
+- **Message-task cases.** 5 (`0x8063CC`) sends `COM_CMD_SHUT_DOWN 0x52` through `0x8B9B84`;
+  6 (`0x8063F0`) runs the shutdown sequence, `0x88F8F4` and `0x8B9BC8`, and ends the task. The
+  flasher's ICU→MPU sends (`0x8B9B84`) are only at `0x8013B8` and in cases 1, 2 and 5.
+- **Watchdog.** The main firmware's SelfReset `0xFFB289A0` clears bit 0 of `0xC0410008`, writes
+  `0x70` to `0xC0410000` and sets its bit 0. Over the flasher (`0x800000`–`0x9049B0`) there is
+  no literal in `0xC0410000`–`0xC0410FFF` and no `#0x410000` operand on a `0xC0000000` base (the
+  three `add rX, rX, #0x410000` at `0x8E2560`, `0x8E29CC`, `0x8E3028` build errno values for
+  `0x8F1804`). The flasher's `0xC0400000` uses (`0x800084`, `0x800278`–`0x8002A4`,
+  `0x8D3008`–`0x8D3184`) are clock-controller words `+0`/`+4`/`+8`. No flasher code services a
+  watchdog.
+- **Flush.** The static call graph of `0x88F6D0` (direct calls, depth 6) contains no queue post.
+  Its waits are the GUI mutexes `*0x9268`, `*0x926C`, `*0x9278` (given back on every exit),
+  and, when bit 0 of `*(*0x108E0)` (`0xC0220038`) is clear, a GPIO sequence on `0xC0220104`–
+  `0x10C` with a wait on `*0x4648`, which the timer callback `0x8BBA4C` gives (`0x8BDDA8`
+  schedules it). The present path then runs in the caller.
+- **Tasks.** `CreateTask 0x8C1F28` callers: Startup (`0x801140`, `0x19`), the message task
+  (`0x801378`/`0x801524`, `0x19`), PowerMgr (`0x8D2DB8`, `0x20`, entry `0x8D2F30`) and the spawn
+  wrapper `0x8CBFE8` (entry `0x8CC2F8`). With CtrlSrv (`0x870258`, `0x19`), none of PowerMgr,
+  `0x8CC2F8` or CtrlSrv reaches GUI/display code (`0x88B000`–`0x891000`, `0x8A1000`–`0x8A2400`,
+  `0x8BA800`–`0x8BC000`) by direct calls. This is a reachability heuristic; indirect calls are
+  not followed.
 
-## 5. Other research threads
+## 4q. The 30D bootloader, traced from this body's image `[RE]` `[EMU]` (2026-12-02)
 
-- Pin the 30D cache-patch site and flasher load base (needs a ROM dump + QEMU or hardware).
+Source: the 64 KB window read on the camera (`docs/BOOTLOADER_CAPTURE_30D.md` §10, SHA-256
+`8b0ec62d…1080e`). Every address below is re-derived by `tools/bootloader_check.py` (check in
+brackets). The assessment is `docs/BOOTLOADER_ASSESSMENT_30D.md`.
+
+- **Layout [BL2].**
+  - Reset `0xFFFF0000` → `0xFFFF0044`.
+  - Stage 2 is copied by `0xFFFF0F9C` from ROM `+0x26F0` to `0x100000`–`0x10C3D4`, with bss
+    to `0x141BB0`, and called with the mode in `r0`.
+  - Banners at window `+0x3D4`/`+0x424`/`+0x448`: `<K234 Board>`, `Boot loader Ver 0.51`,
+    `[K234-DD2 FROM-8M SDRAM-256M]`.
+- **Reset set-up [BL12].** `0xFFFF0158` calls the PU set-up `0xFFFF1E04`:
+  - c6 regions 0–5: `0x3F`, `0x3B`, `0xF8000035`, `0xC0000039`, `0xFF80002D`, `0x35`;
+  - c2 = c3 = c2.1 = `0x30` (regions 4 and 5 cacheable/bufferable);
+  - c5 = `0xFFF`;
+  - c1 \|= `0xC001107D`.
+
+  Then `0xFFFF015C`–`0xFFFF01B0` sets ITCM `c9,c1,1 = 6`, copies 16 vector words to 0,
+  clears V, sets DTCM `c9,c1,0 = 0x40000006` and enables the DTCM.
+- **Decision [BL3].** In order:
+  1. `0xFFFF01B4`: `[0xC0410008] & 1` → `0xFFFF0258` (`System reset by WDT`, modes 5 then 0,
+     then the menu `0xFFFF02F0`).
+  2. `0xFFFF01C8`: `[0xC0220080] & 1` → factory program `0xFFFF15C8`.
+  3. `0xFFFF01E0`: `[0xF8000004] == -1` → IO init `0xFFFF0B4C` and mode 1.
+  4. `0xFFFF01FC`: `[0xF8000008] != -1` → the same.
+  5. `0xFFFF020C`: `[0xF8000000] == -1` → mode 5; else `mov pc, #0xFF810000` (`0xFFFF0220`).
+
+  After mode 1, `r10 == 0` → mode 6 (`0xFFFF0294`). Otherwise `0xFFFF0224` re-tests the RAM
+  flag: `!= -1` → `mov pc, #0x800000` (`0xFFFF0238`); else the marker test.
+- **Stage 2 dispatcher `0x100000` [BL7].** Mode 1 (`0x100034`): CF power `0x101BE0`, then
+  `BOOTDISK(1)` `0x101CC4`. Mode 5 (`0x1000D8`), mode 6 (`0x10027C`). Mode 0 and failures go
+  to `FROMUTILITY` `0x1004B0` (UART). Modes 2–4 and 7–10 are not passed by stage 1.
+- **Flag sector [BL6, BL7].**
+  - `FLAG_READ` `0x103B40`, `FLAG_WRITE` `0x103A50`: `r0 = 0` covers `0xF8000000` (8
+    halfwords); `r0 = 1` covers `0xF8002000` (64 halfwords).
+  - The write sequence is: pre-call `0x101BAC`, sector erase `0x101740`, bypass on
+    `0x1017CC`, program `0x1017BC` per halfword, bypass off `0x1017F4`, `0x101BD0`, then a
+    verify compare.
+  - Mode 5 runs `FLAG_READ(0)`, `str -1 → +0xC`, `FLAG_WRITE(0)` at `0x1000E0`–`0x1000F8`,
+    unconditionally.
+- **Card check [BL4].** In `BOOTDISK` `0x101CC4`, the `EOS_DEVELOP` compare is at
+  `0x101E48`. The marker offsets are FAT12/16 `0x2B`/`0x40` and FAT32 `0x47`/`0x5C`.
+  Messages: `CF LOAD OK.`, `CF is not a startup disk.`, `CF LOAD NG. <<< ERRORNO=%x >>>`.
+- **Loader `0x101FD8` (check_only, name, &entry) [BL5].**
+  - A `.FIR` name ends in `F`,`I`,`R` (`0x102060`).
+  - The board ID is `[0xF8002014]`; erased → `0x234` (`0x102094`), then `| 0x80000000`, then
+    compared with FIR word 0 (`0x1020A0`).
+  - Decrypt `0x10139C(0x10800020, …)`. Entry: FIR `0x10800030`, `AUTOEXEC.BIN` `0x00800000`.
+  - RAM `0x1000`–`0xFFFFF` is zeroed. Whole-file reads go through `0x102160`, header reads
+    through `0x10233C`.
+- **Update mode [BL6].** `0x102408` builds the FIR directory (names `0x10700000`, flags
+  `0x10780000`, count `0x10BD78`). Names are tried highest first (`0x100168`–`0x1001A8`); the
+  ID-only load is at `0x1001D8`, the full load at `0x100214`. Screens go through
+  `0x104064(0/1/2)`.
+- **Jump [BL6, BL11].**
+  - `0x10133C` prints `Now jump to %s!!`, then `0x10BBAC` runs: vectors copied to 0,
+    `0x10BB78` clears V, `0x10BA4C` invalidates the I-cache, `0x10BA6C` invalidates the D-cache
+    (no clean), `0x10BAD8`.
+  - Then `0x10BBF8` executes `mov pc, r1` with `lr = 0x10BBE4`. On return, `0x10BB90` sets V
+    and the message `Now returned from %s!!` is printed.
+  - Mode 6 passes `"AUTOEXEC.BIN"` (`0x1003C8`).
+- **Writes [BL7].** 21 write sinks. Stage 1 and modes 0, 1 and 6 reach none of them. Mode 5
+  reaches only `FLAG_WRITE(0)`. Every `fopen` is mode 1, so the `fclose` write-back `0x108778`
+  stays off. The 18 indirect calls reach only sprintf's callbacks `0x10AC74`/`0x10AC88`/
+  `0x10AC90`. The menus `0xFFFF02F0` and `0x1004B0` read the UART before any write.
+- **No MPU traffic [BL8].** SIO set-up `0x103014` is called for channels 0/1 only, and no
+  constant falls in SIO3 `0xC0820300`–`0x3FF`.
+- **Main firmware agreement [BL9].** `EnableBootDisk` `0xFF9373C8` stores `-1` and
+  `DisableBootDisk` `0xFF9374AC` stores `0` at `0xF8000004`.
+- **Not in this image.** The constant `0x00810000` (F9). Canon's FAT reader drives the CF
+  controller's DMA (`0xC0500000`, `0xC0608000`), which is not emulated.
+
+## 4r. D-FLAGS review, R-62 tears, and the runtime's entry state `[RE]` `[EMU]` (2026-12-02)
+
+Review: `docs/DFLAGS_REVIEW_30D.md`. Checks named in brackets: `tools/dflags_check.py` (DF),
+`tools/loader_contract_check.py` (LC). Bootloader addresses are on this body's image; main-firmware
+addresses on 1.0.6 `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`). VxWorks names are inferred from
+behaviour.
+
+- **Flag write, bootloader [DF1, DF2].**
+  - Mode 5 runs `0x1000E0` `FLAG_READ(0)`, then `0x1000EC` `str -1 → +0xC`, then `0x1000F8`
+    `FLAG_WRITE(0)`. The return value is unused at `0x1000FC`.
+  - `FLAG_WRITE`: the count is set at `0x103A70` (`moveq r8, #8`, for `r0 = 0`). The erase is
+    called at `0x103A7C` and its status is not read. The verify length at `0x103ACC` is
+    `mov r2, r8` (8 bytes).
+  - Commands: unlock `0x555`/`0x2AA`, then `0x80`/`0x30` sector erase, `0x20` bypass, `0xA0`
+    program, `0x90`/`0x00` bypass reset.
+- **Stage-1 order that makes the RAM-exec tear unrecoverable [DF3].** The card check runs, then
+  the RAM-flag re-test `beq` at `0xFFFF0230`, then the RAM jump `0xFFFF0234`/`0x238`, and only
+  after those the marker test `0xFFFF020C`. Update mode copies word 2 (a launch from
+  `[+8] = 0` keeps 0).
+- **Loader callers [DF6].** `0x101FD8` is called from `0x1001D8` (mode 5 ID check), `0x100214`
+  (mode 5 load), `0x10029C` (mode 6, `"AUTOEXEC.BIN"` via `add r1, pc` at `0x100294`) and
+  `0x10105C` (a mode stage 1 never passes).
+- **Main-firmware cold path [LC2].** `0xFF810000` `mov r0, #2` → `0xFF810054` (`r0 = 0xC0400000`,
+  `[+8] = 0x430005`), then `0xFF810060` (`r0 = 0xC0000000`, `[+0x10] = 0xD9C50000`), then
+  `sp = 0x1900`, `fp = 0`, then `0xFF81008C` (`r4 = r0`; DMA copy `0xFF8100BC(0xFFB58FD0,
+  0x1900, 0x357C)`), then `usrInit 0xFF810B6C(r4 = 0xC0000000)`.
+  - The DMA routine's only CP15 operation is `0xFF810138` `mcr p15, 0, r0, c15, c8, 2`
+    (wait for interrupt).
+  - `usrInit` stores the start type at `0x2AB20` (`0xFF810B94`; also `0xFF810EA8`). Its only
+    reader is `0xFF8105A8` (`tst #2`; empty or `0xFF` bootline at `0x1000` → `0xFF8105E4`).
+- **The block `entry.S` transcribes.** `0xFF81017C`–`0xFF810254` has no branch or literal
+  reference [LC2]. `sysToMonitor` `0xFF810408`:
+  - calls `[vmLibInfo 0xEA40 + 0x14]` with `r0 = 0` (`0xFF810430` → `0xFF810468`);
+  - jumps to `0xFF810004` (formed at `0xFF810448`–`0xFF810450` when `[0xFF810000] = 0xE3A00002`
+    and `[0xFF810008] = "Copy"`), otherwise `0xFF810000`.
+- **mmuLib / cacheLib [LC3].**
+  - `c1` writers (7): `0xFF810180` (`0x78`); `0xFFB2D244` (RMW `0xFFB2D228`, installed at
+    `[0xE298]` by `0xFFB57024`); `0xFFB2D274` (`0xFFB2D250`, unreferenced); `0xFFB2FE84`
+    (`bic 4`); `0xFFB2FF58` (`bic 0x1000`); `0xFFB30178` (`0xFFB3016C`: `orr #1`, the only PU
+    setter); `0xFFB3018C` (`0xFFB30180`: `bic 5`, `bic 0x1000`).
+  - `[0xE294] = 0xFFB2D214`, which is `mrc p15, 0, r0, c1, c0, 0; mov pc, lr` (the .data
+    initial value, re-stored by `0xFFB57040`).
+  - `mmuLibInit` `0xFFB56F5C`: runs once (`[0xEED0]`) and needs page size `0x1000`. It copies
+    the mmu table `0xEDA0` → `0x26C00`, then `0xFFB56FD8` calls `[0xE294]` and stores `c1 & 1`
+    in `0x25334` (.bss).
+  - Restore `0xFFB56BB0`–`0xFFB56BC8`: if `[0x25334]` → `0xFFB3016C([0xEEBC])`. The disable
+    side is at `0xFFB569E0`–`0xFFB56A10`.
+  - `vmArchEnable` `0xFFB56E28` (`.data 0xEDAC` → `0x26C0C`): TRUE → `0xFFB56E78` `[0xE298]`
+    and `0xFFB56E90` `0xFFB3016C`; FALSE → `0xFFB56EC0` `0xFFB30180`. It stores the argument in
+    `0x25334` (`0xFFB56EE8`).
+  - `vmEnable` `0xFFB3E858` tail-calls `[0x26C0C]`. It is installed at `vmLibInfo+0x14` by
+    `0xFFB3EC74` (literal `0xFFB3ECBC`). The only reader is `0xFF810458`.
+  - `cacheEnable` `0xFFB58060` (literal `0xFFB582F8`): sets the shadow `0xEEBC` (`|0xC` data,
+    `|0x1000` instruction). Then `0xFFB580BC` calls the PU test `0xFFB57B94` (`[0xE294]() & 1`);
+    if it is zero, it skips to `0xFFB580EC`. Otherwise it sets `cacheDataEnabled 0xECCC = 1`,
+    calls `0xFFB4AAE4`, and writes c1 through `[0xE298]` at `0xFFB580E8`.
+- **Runtime at its `usrInit` clone [LC4].** `c1 = 0x78`, c9 regions `0x40000006`/`6`. The MMIO
+  writes are the ROM's two, plus `0xC020000C`–`0xC020010C` (17 × `-1`), plus `0xC0400004 |= 2`.
+  `r0 = 2`, `sp = 0x18F8`. The clone is at `0x17F040`: 16 branches retargeted, changes at
+  `0xFF810C0C` and `0xFF810C60`.
+- **DTCM-window literals in the main image.** There are 23 (19 × `0x40000000`, plus
+  `0x40000BF0` at `0xFF8DBD9C`, `0x40000B00` at `0xFF8DBDC0`, `0x40000F0F` at `0xFF8EF94C` and
+  `0x400000E0` at `0xFF90A1F4`). Their users were not traced.
+
+## 4s. CF boot configuration reassessment: reconciled entry, fallback, R-62 exposure `[RE]` `[EMU]` (2026-12-02)
+
+Branch `research/cf-boot-config-reassess`, from `cf7a033`. Full write-up in
+`docs/CF_BOOT_CONFIG_REASSESSMENT_30D.md`. Everything here is offline.
+
+**Stage 2's jump routine.** `0x10BBAC`, whose only caller is `0x10135C`. LC1 checks every
+call and word.
+- It copies 16 vector words from `[0x10BC04]` = `0xFFFF0000` to address 0.
+- It then calls:
+  - `0x10BB78`: clear V (`c1 &= ~0x2000`);
+  - `0x10BA4C`: invalidate the I-cache (`c7, c5, 0`);
+  - `0x10BA6C`: invalidate the D-cache with no clean (`c7, c6, 0`);
+  - `0x10BAD8`: `c7, c10, 1` on address 0.
+- It enters through `0x10BBF8` (`mov pc, r1`).
+- On a return, `0x10BBE8` calls `0x10BB90`, which sets V. Nothing else calls it.
+
+**Stage 2's cache library.** `c7` operations exist only here.
+
+| Routine | Operation |
+|---|---|
+| `0x10BA60` | I line invalidate (`c7, c5, 1`) |
+| `0x10BA80` | D line invalidate (`c7, c6, 1`) |
+| `0x10BA8C` | D line clean (`c7, c10, 1`) |
+| `0x10BA98` | clean and invalidate by index (`c7, c14, 2`): segment in bits 31:30, index `0`–`0xFE0` in steps of `0x20` |
+| `0x10BACC` | line clean and invalidate (`c7, c14, 1`) |
+| `0x10BAEC` | WFI (`c7, c0, 4`) |
+
+Each address form does `bic #0x1F`, so lines are 32 bytes.
+
+**The main image's c7 operations.** A scan over every `mcr p15, 0, Rd, c7, …`:
+- the library at `0xFFB2FE60`–`0xFFB2FF60`, with line clean `0xFFB2FE90`, drain `0xFFB2FE78`,
+  and I-invalidate `0xFFB2FEE0`/`0xFFB2FF60`;
+- `0xFFB299C0`;
+- the unreferenced block's drain, I- and D-invalidate at `0xFF810188`–`0xFF810190`.
+
+**Mode 1's end.** `0x101CA8` forms `0xC0220000` arithmetically and writes `[+0x84] = 0` and
+`[+0x88] = 0x40`. Its callers are `0x100050`, `0x100224`, `0x100260` and `0x101098`.
+
+**Stage 2's MMIO literals.**
+- In `0xC020xxxx`/`0xC022xxxx`:
+  - `0xC0201000` at `0x103C10`: the IRQ dispatcher `0x103BC8` reads the IRQ number there.
+  - `0xC0203000` and `0xC022F000` at `0x107474`–`0x107478`: the CF driver's pool. `0x1073E4`
+    writes `[0xC0203054] = 4`.
+- The main image holds `0xC0203054` at `0xFFB63BFC`.
+- Emulated modes 1 and 6, with CF and FAT stubbed, write only `0xC02200A0` (lamp `0x46`/`0x44`),
+  `0xC0220084` and `0xC0220088` (LC6).
+
+**Flash primitives that stay resident while an `AUTOEXEC.BIN` runs.**
+- `0x1017CC` unlock-bypass on: `0xF8000AAA = 0xAA`, `0xF8000554 = 0x55`, `0xF8000AAA = 0x20`.
+- `0x1017BC` bypass program: `[r0] = 0xA0`, then `[r0] = r1`, then the poll at `0x10162C`.
+- `0x1017F4` bypass reset: `0x90`, `0`.
+- Their use by an erase-free flag clear is a design only. The calling context, timing and the
+  poll's exit are not traced.
+
+**The reconciled runtime at its `usrInit` clone (LC4).**
+- `c1 = 0xC005107D`, c9 `0x40000006`/`6`.
+- MMIO: the ROM's two writes, in order. `r0 = 0xC0000000`, `sp = 0x18F8`.
+- The clone is at `0x17EFE0`: 16 branches retargeted, with changes at `0xFF810C0C` and
+  `0xFF810C60`.
+- LC5: 135 lines cleaned, 2 I-invalidates, and the DMA target `[0x1900, 0xEEF0)` free of lines.
+
+## 4t. Native startup runtime against Canon's stock environment `[RE]` `[EMU]` (2026-12-02)
+
+Branch `review/native-startup-stock-env-6a2f`, from `f7e872d`. Full write-up in
+`docs/NATIVE_STARTUP_REVIEW_30D.md` (defects D1–D5). Everything here is offline. Each address
+below was re-read from the 1.0.6 main image or this body's bootloader window, and the image's
+integrity gate or an emulated check re-reads it on every run.
+
+**`CreateTask` `0xFFB171C0` results.** Failure returns odd codes: `0xFFB171F8` `mov r0, #3`
+(bad priority or entry), `0xFFB1725C` `moveq r0, #5` (no 0x68-byte task object, after
+`0xFFB17258` `subs r5, r0, #0`) and `0xFFB17320` `mov r0, #5` (not started). Success returns
+the task object: `0xFFB17380` `mov r0, r5`. A scan of every `bl 0xFFB171C0` finds 7 callers that
+test bit 0 of the result (`tst`/`ands rN, #1` within three words). `rc == 0` is never success.
+
+**The root task.** `kernelInit` creates `tRootTask` (name literal `0xFFB31620`) through
+`bl 0xFFB37DC8` at `0xFFB3B22C`, with `r2 = r8 = 0` (`0xFFB3B158` `mov r8, #0`) as its priority
+and `r3 = 6` as its options. SL's `sl_root` runs as that task, above every Canon task.
+
+**CF-lamp routines.** Both write bit 1 of `0xC02200A0` and take `r0` = hold.
+- On `0xFFACD70C` (first word `mov r2, #0xA0`, `0xE3A020A0`); off `0xFFACD6D0`
+  (`mov r1, #0xA0`, `0xE3A010A0`). Their literals `0xFFACD734` and `0xFFACD708` both name the
+  hold word `0xD254`.
+- With hold 1, "on" sets the hold word and "off" clears it. "Off" with hold 0 clears bit 1 only
+  while the word is 0 (test `cmp r2, #0` at `0xFFACD6F4`).
+- Wrappers: `0xFFACD7E8` (off, `mov r0, #0`) and `0xFFACD7F8` (on, `mov r0, #0`);
+  `0xFFAD121C` and `0xFFAD1228` pass the caller's `r0`. Which callers pass 1 is not traced.
+
+**Mode 1's exit against mode 6's entry.** Stage 2's mode 1 ends at `0x101CA8`
+(`[0xC0220084] = 0`, `[0xC0220088] = 0x40`) before stage 1 jumps to `0xFF810000`. Mode 6 calls
+`CF_POWER` `0x101BE0` (`0x46`, `0x48`) and jumps to the image without `0x101CA8`. Executed with
+`CF_POWER` live (CF controller and FAT stubbed), stage 2 writes 5 registers. After the fix both
+paths hold `[0x84] = 0`, `[0x88] = 0x40`, `[0xA0] = 0x44`, `[0xA4] = 0x44` and
+`[0xC0400008] = 0x430005` at `usrInit` (LC7).
+
+**Hook points the coexistence policy assumes.**
+- Key filter: Canon's key callback `0xFF81DA68` (slot `0xB9A4`, RAM) runs in the MPU/SIO
+  interrupt and tail-calls `0xFF81B5E4`. MainCtrl's MPU `0x72` send is `0xFF822FCC`–`0xFF822FE0`
+  (`mov r0, #0x72`; `bl 0xFFA66A18`). The point after it is `0xFF822FE8` `bl 0xFF81B8A4`, whose
+  class dispatch is a ROM jump table (`0xFF81B8FC` `ldrls pc, [pc, r3, lsl #2]`). The traced
+  instructions from the send to the dispatch load no code pointer from RAM. The rest of the path
+  is not traced.
+- Power switch: the `0x5C` handler `0xFF824340` (`push {r4, r5, lr}`) runs in MainCtrl.
+- Heap: `0xFFB17F1C` (returns `NULL` on failure).
+These are the reachability classes of `docs/NATIVE_STARTUP_REVIEW_30D.md` §7 (R-78).
+
+### 4u. R-78 normal-context coexistence on 30D 1.0.6 [RE][SRC][EMU]
+
+The task-level CtrlSrv dispatch at `0xFF90F424` reads callback slot `0x13C4C`.
+The stock installer at `0xFF90FB80` writes that slot. The observer preserves the
+factory result (1), including Canon's command hold check, after the stock MPU
+acknowledgement and JUMP event-to-command conversion. The IDLE path supplies
+native show/delete (`0xFF930130`/`0xFF92F0DC`) and a background-window identity
+(`0x1EA0`, callback `0xFF825D18`). Canon's general window constructor at
+`0xFF92FD38` holds the window lock (`0xFF930AE0` checking `0x5C5C` != `GetTaskSelf`
+`0xFFB1794C` then taking `[0x5C54]` via `0xFFB16944`, released via `0xFFB16B44`)
+but allocates its 48-byte (`0x30`) record via `AllocateMemory` (`0xFFB1E6B0`),
+which calls Canon's fatal handler `0xFFB1E270` on exhaustion while `0xFF92FDB0`
+writes the record without a NULL check. `0xFFB1E6B0` itself wraps the underlying
+application-heap allocator `0xFFB17F1C` (`SL_MM_FN_ALLOC` → `0xFFB18524` over
+partition `[0xDFA8]`), which returns `0` cleanly at `0xFFB18640` on exhaustion or
+invalid partition and pairs directly with `DeleteWindow`'s free call
+`0xFFB17F38` (`SL_MM_FN_FREE` → `0xFFB186AC`). For the single supported shooting
+stack shape (`HEAD == TAIL == background`, `layer == 0`, `deleting == 0`,
+`previous == next == 0`), the guest locks the window list via `0xFF930AE0`,
+allocates 48 bytes from `0xFFB17F1C`, rechecks stock eligibility and frees via
+`0xFFB17F38` if cancelled, initializes the exact 48-byte stock layout with a
+monotonic `user` request token, links ahead of `background`, and releases via
+`0xFFB16B44`. The kernel event-flag getter `0xFFB151B8` samples Canon's capture
+bits without a second waiter. The storage-free panel polls the shutdown state and
+does not call into MainCtrl's shutdown handler. The full ABI and ROM traces are
+in `docs/R78_COEXISTENCE_30D.md`.
+
+## 5. Open research threads
+
+- ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
+  H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
+  (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02
+  (§4r):* the zero-write D-FLAGS-0 comes first. D-FLAGS crosses R-62.
+- ~~The runtime's entry state (R-63). Do Canon's DTCM-window literals address the DTCM? What do
+  `0xC0400004` bit 1 and the `0xC0200000` masks do? And how much does an uncached session cost
+  against a stock boot?~~ The entry was reconciled offline (§4s), so the DTCM question and the
+  uncached cost no longer apply. Still open:
+  - the meaning of the dropped `0xC0400004` bit 1 and the `0xC0200000` masks;
+  - ~~the CF interface state that stage 2 leaves~~ matched to the flag-set fallback at the GPIO
+    level (§4t, LC7); the CF controller block `0xC0203000` is still not compared;
+  - boot time with the flag set, with and without a card (R-76).
+- R-78 (§4u): verify on-camera task and window lifetime, LCD and palette state, and capture
+  and shutdown timing before route-B use. The offline read-only profile uses CtrlSrv
+  observation, and retains no storage state that would require a synchronous hook.
+- Which Canon callers hold the CF lamp (pass 1 to `0xFFAD121C`/`0xFFAD1228`), and whether the
+  routines run with interrupts masked.
+- The erase-free flag clear (R-62, R-76): trace the calling context of the bypass primitives,
+  and the exit and timeout of the poll at `0x10162C`.
+- The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):
+  the bootloader sends nothing to the MPU, so this needs MPU-side evidence.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style
   LUT hardware for Phase 3 instead of a pure software pipeline.
 - Confirm RAM budget on the 30D (less than the 5Dc's; affects full-res tiling in Phase 5).
+- Establish an instruction-side install path for a cached hook, or keep it withdrawn.
