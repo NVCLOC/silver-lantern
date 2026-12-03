@@ -11,7 +11,7 @@ Built in WSL Ubuntu 24.04 with `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 202310
 
 | Artifact | Path | Gate | Flash writes | `.bin` size / SHA-256 | `.elf` size / SHA-256 | Static `.su` max | Dynamic DTCM stack peak |
 |---|---|---|---|---|---|---|---|
-| **Q1 D-FLAGS-0 card** | `tools/autoload_card.py build-dflags0` | Q1 (zero-write) | **0** | 64 MiB FAT16 image (empty root, unallocated FAT, `EOS_DEVELOP`/`BOOTDISK` VBR markers) | n/a | n/a | n/a |
+| **Q1 D-FLAGS-0 card** | `tools/autoload_card.py build-dflags0` | Q1 (zero-write) | **0** | 64 MiB FAT16 image (empty root, unallocated FAT, `EOS_DEVELOP`/`BOOTDISK` VBR markers); 67,108,864 B, SHA-256 `22d5f55cb38660617fcb0775996af18018f9356dd16ab82dbd5740514f431669` (pinned in `tools/q1_readiness_check.py` QR1) | n/a | n/a | n/a |
 | **Q3 Passthrough** | `payload/recovery/passthrough/` | Q3 (M1 before hardware) | **0** | 216 B (`e4142c40667e713e15821b28a3703508fba4b81684a649efd3d30cbe3a3f9b3b`) | 5,016 B (`c7a2bdb43f7901e5fd19485d77a2d99e3f2da132fe72326fc3ccf2ad1a0c6bdd`) | 0 B (asm) | 0 B |
 | **M4 RAM-exec repair** | `payload/recovery/repair_ramexec/` | **M4** (withheld) | 1 erase + 8 halfword programs | 508 B (`82072183ac47e4e07607382a3f277dab35716c263d6dbf45fe02047d82791875`; was `36be4ad0…320f` before the §8 correction) | 5,604 B (`364de7d8ccac7277440b880f4bf753304d0f812030556555596006c2911aaaf3`; was `a19dc330…200c`) | 40 B (`recovery_main`) | **104 B** |
 | **M4 Erase-free clear** | `payload/recovery/clear_bootflag/` | **M4** (withheld) | **0 erases**, 2 halfword programs | 524 B (`73bd05a1e5f262f894df8e52fce7c730ea6d9619e69709a5640a5071b8fd83cc`) | 5,616 B (`c4591eae383529e1878f4b5ec271aaecff41796a7d094855edb651be6c810a1e`) | 24 B (`recovery_main`) | **56 B** |
@@ -23,6 +23,7 @@ All three `AUTOEXEC.BIN` binaries are linked at `0x00800000` (`payload/recovery/
 `build-dflags0` constructs a standard 64 MiB MBR/FAT16 CF image carrying the EOS 30D VBR markers (`"EOS_DEVELOP"` at `0x2B`, `"BOOTDISK"` at `0x40`) with an **empty root directory** (no `AUTOEXEC.BIN`, no `.FIR`) and **zero allocated FAT data clusters**.
 
 - `verify-dflags0` enforces 24 independent structural checks including `fat-unallocated` and `root-empty`.
+- `check-dflags0-card --readback FILE --stage before|after-blank|after-stock` judges a raw read of the physical card (whole-card reads accepted). The boot region must be exact; the file system may gain only `SYSTEM~1` (host) and, after a stock boot, `DCIM`/`MISC`. `self-test-readback`: 7 positives, 10/10 controls (`docs/Q1_DFLAGS0_READINESS_30D.md` §7).
 - `self-test-dflags0` rejects 9/9 card mutations (including `root-has-autoexec`, `root-has-fir`, `fat-cluster-allocated`, `fat-copy-mismatch`, and marker/MBR/VBR corruptions).
 - Under Canon's real stage 1 + stage 2 (`tools/recovery_payloads_check.py` RP2):
   - Bootflag set `(0, -1, -1, -1)` + D-FLAGS-0 card -> modes `[1, 6]` -> silent UART menu, **0 flash writes, 0 CF writes, 0 LCD screens**.

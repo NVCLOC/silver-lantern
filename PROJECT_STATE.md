@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-02 for the independent offline qualification review of `96176b6` (`review/r78-offline-qual-11aa`): RAM-exec repair target corrected, readiness verdict re-issued._
+_Last updated 2026-12-02 for the final readiness assessment of the earliest supervised, non-writing physical diagnostic (Q1 D-FLAGS-0, `review/q1-readiness-e5d2`, from `87a235c`): **GO** for Q1, run by the user from the operator sheet; everything after Q1 stays withheld._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -23,6 +23,17 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current architectural priority and readiness verdict
+
+**Final readiness assessment: earliest supervised, non-writing physical diagnostic (2026-12-02, `review/q1-readiness-e5d2`): GO for Q1 (D-FLAGS-0), run by the user from the operator sheet; nothing deployed.**
+- **What it is.** Q1 powers the camera on with a marked FAT16 card that holds no `AUTOEXEC.BIN` (`22d5f55c…1669`). No Silver Lantern code runs, no FIR is launched, and Canon's code is asked for no flash write. Either the bootloader stops in its UART menu (no response from Canon's UI), which means the bootflag is already `-1`, or Canon boots stock, which is one-sided: the flag is clear or the markers were not accepted. Record: `docs/Q1_DFLAGS0_READINESS_30D.md`. The operator sheet is §8.
+- **Deficiencies found at `87a235c` and resolved.**
+  - Q1-D1: no M1 review or operator sheet existed.
+  - Q1-D2: the card had no pinned hash, and "card hash unchanged" could not be checked on a real card. The new `autoload_card.py check-dflags0-card` judges the boot region exactly and the file system by root entries (7 positives, 10/10 controls).
+  - Q1-D3: "blank LCD" is not a reliable discriminator on the 30D. The branch is now decided by Canon's MENU response, and the card rule is per branch.
+  - Q1-D4: the flag-set branch waits in a write-capable UART menu. `tools/q1_readiness_check.py` QR3–QR5 enumerates it by emulation, with the 1.0.6 main firmware loaded. No single line writes or leaves the menu. `B`/`C`/`D` rewrite sector 0 after *any* second line, so the shortest write-capable input is 3 bytes. `3`/`4`/`5`/`9` write only after `Y`. `0` reaches stage 1's factory, TORNADO and block-call exits. New R-79; the dwell is capped at 15 s, with nothing connected to the camera.
+- **Why GO.** It is non-writing: no input the procedure gives makes Canon's code write. The residual R-79 needs serial input that nothing in Q1 supplies, on a line with no known access. It is conditional, unlike R-62's deterministic sector-0 erase, which every route-A `[EXEC]` already accepted. The result (AC8) decides whether the M4 enabler is needed at all.
+- **Prerequisites.** All offline prerequisites are met (P1–P9). Two items rest with the operator: the common rules checked on the day (P10) and the user's go-ahead (P11).
+- **Still NO-GO.** Q2 (M4 enabler), Q3 (passthrough, its own M1 review), Q4, Q5, both M4 recovery images, and both release gates (`WITHHELD`, rerun unchanged). Q1 adds no `[EXEC]` for Silver Lantern code.
 
 **Definitive Readiness Verdict (2026-12-02, re-issued after the independent review of `96176b6`):**
 - **Independent review (`review/r78-offline-qual-11aa`).** Every reported result was reproduced from a clean export, with the same hashes. One recovery-model defect was found and corrected. The `96176b6` `repair_ramexec` wrote `{0,0,-1,-1}`, closing the update marker and the bootflag together. Because the pre-tear marker is indeterminate, a RAM-exec tear on a marker-armed body (official update interrupted) would boot a possibly torn main firmware with no card or update path. It now writes flagged stock `{0,-1,-1,-1}`, and `clear_bootflag` (0 erases) reaches stock after a card-less boot reaches Canon. `runtime/sl_r78_30d.c` had no offline-verifiable defect and is unchanged. The draw-callback context, fingerprint list and emulation boundaries were corrected in the docs. See `docs/RECOVERY_PAYLOADS_30D.md` §8, `docs/R78_COEXISTENCE_30D.md` and `RESEARCH.md` §4w.

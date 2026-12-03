@@ -24,6 +24,9 @@ Usage:
   python3 tools/autoload_card.py build-dflags0 --out /tmp/dflags0.img
   python3 tools/autoload_card.py verify-dflags0 --image /tmp/dflags0.img
   python3 tools/autoload_card.py self-test-dflags0
+  python3 tools/autoload_card.py check-dflags0-card --readback card_read.img \
+      --stage before|after-blank|after-stock
+  python3 tools/autoload_card.py self-test-readback
 
 GPLv2. Part of Silver Lantern.
 """
@@ -554,6 +557,197 @@ def self_test_dflags0(size_mb=64):
     return ok
 
 
+# ---------------------------------------------------------------------------------------
+# Q1 card read-back: compare what the physical card holds with the reference image.
+#
+# A read-back may cover the whole card; only the reference image's length is compared.
+# The boot region (MBR, the gap before the partition, the VBR with its BPB and markers) is
+# what Canon's stage 1/2 read and what the bootloader's marker writer would change: it must
+# match the reference in every stage. The file system (FATs, root, data) is judged by the
+# root entries it gains. The host may add `SYSTEM~1` (Windows' "System Volume Information"
+# on a mounted removable volume) at any stage; after a stock boot with the card inserted,
+# Canon's main firmware may add `DCIM` and `MISC`. This bootloader holds none of these
+# names. AUTOEXEC.BIN, a .FIR or any other entry is a stop (a refusal before the run).
+READBACK_STAGES = ("before", "after-blank", "after-stock")
+HOST_ENTRIES = {"SYSTEM~1"}
+CANON_ENTRIES = {"DCIM", "MISC"}
+
+
+def _dflags0_regions(ref: bytes):
+    vbr_lba = PART_START
+    fat_sectors = _u16(ref, vbr_lba * SECTOR + 0x16)
+    fat1 = vbr_lba + RESERVED
+    root = fat1 + FATS * fat_sectors
+    data = root + ROOT_SECTORS
+    return [("mbr", 0, 1), ("gap", 1, vbr_lba), ("vbr", vbr_lba, vbr_lba + 1),
+            ("fat1", fat1, fat1 + fat_sectors), ("fat2", fat1 + fat_sectors, root),
+            ("root", root, data), ("data", data, len(ref) // SECTOR)]
+
+
+BOOT_REGIONS = ("mbr", "gap", "vbr")
+
+
+def _root_names(img, root_lba):
+    names = []
+    for e in range(ROOT_ENTRIES):
+        o = root_lba * SECTOR + 32 * e
+        ent = bytes(img[o:o + 32])
+        if ent[0] == 0x00:
+            break
+        if ent[0] == 0xE5 or ent[11] == 0x0F:          # deleted, long-name fragment
+            continue
+        base, ext = ent[0:8].rstrip(b" "), ent[8:11].rstrip(b" ")
+        names.append((base + (b"." + ext if ext else b"")).decode("latin-1"))
+    return names
+
+
+def classify_dflags0_readback(readback: bytes, ref: bytes):
+    """-> (class, details). class: SHORT, IDENTICAL, FS_ONLY or BOOT_REGION_CHANGED."""
+    n = len(ref)
+    if len(readback) < n:
+        return "SHORT", {"readback_bytes": len(readback), "needed": n}
+    prefix = memoryview(readback)[:n]
+    regions = _dflags0_regions(ref)
+    boot_end = dict((r[0], r[2]) for r in regions)["vbr"] * SECTOR
+    details = {"prefix_sha256": hashlib.sha256(prefix).hexdigest(),
+               "reference_sha256": hashlib.sha256(ref).hexdigest(),
+               "boot_region_sha256": hashlib.sha256(prefix[:boot_end]).hexdigest(),
+               "reference_boot_region_sha256": hashlib.sha256(ref[:boot_end]).hexdigest(),
+               "tail_bytes_ignored": len(readback) - n}
+    if details["prefix_sha256"] == details["reference_sha256"]:
+        details["root_entries"] = []
+        return "IDENTICAL", details
+    changed = {}
+    step = 1 << 20
+    for off in range(0, n, step):
+        if prefix[off:off + step] == ref[off:off + step]:
+            continue
+        for s in range(off // SECTOR, min(n, off + step) // SECTOR):
+            a = s * SECTOR
+            if prefix[a:a + SECTOR] != ref[a:a + SECTOR]:
+                for name, lo, hi in regions:
+                    if lo <= s < hi:
+                        changed.setdefault(name, []).append(s)
+                        break
+    details["changed_sectors"] = {k: len(v) for k, v in changed.items()}
+    details["first_changed_lba"] = {k: v[0] for k, v in changed.items()}
+    details["root_entries"] = _root_names(prefix, dict((r[0], r[1]) for r in regions)["root"])
+    if any(k in changed for k in BOOT_REGIONS):
+        return "BOOT_REGION_CHANGED", details
+    return "FS_ONLY", details
+
+
+def readback_verdict(cls: str, stage: str, root_entries=()) -> str:
+    """OK, or the operator action the class requires at this stage."""
+    if stage not in READBACK_STAGES:
+        raise CardError("unknown stage %r" % stage)
+    refuse = "NOT_READY" if stage == "before" else "STOP"
+    if cls == "IDENTICAL":
+        return "OK"
+    if cls != "FS_ONLY":
+        return refuse
+    allowed = HOST_ENTRIES | (CANON_ENTRIES if stage == "after-stock" else set())
+    return "OK" if set(root_entries) <= allowed else refuse
+
+
+def run_check_readback(readback: bytes, stage: str, ref: bytes = None, total_size: int = None):
+    ref = ref if ref is not None else build_dflags0_image()
+    cls, det = classify_dflags0_readback(readback, ref)
+    if total_size is not None and "tail_bytes_ignored" in det:
+        det["tail_bytes_ignored"] = total_size - len(ref)
+    verdict = readback_verdict(cls, stage, det.get("root_entries", ()))
+    for k in sorted(det):
+        print("%-30s %s" % (k, det[k]))
+    print("%-30s %s" % ("class", cls))
+    print("check-dflags0-card %s: %s" % (stage, verdict))
+    return verdict == "OK"
+
+
+def _with_root_dir(ref: bytes, name83: bytes, attr: int, lfn: bool = False, base=None) -> bytes:
+    """Add a directory (one cluster, '.' and '..') to the root, both FAT copies updated, as a
+    host or the camera would. Used only by the self-test."""
+    b = bytearray(base if base is not None else ref)
+    regs = dict((r[0], (r[1], r[2])) for r in _dflags0_regions(ref))
+    root = regs["root"][0] * SECTOR
+    slot = next(i for i in range(ROOT_ENTRIES) if b[root + 32 * i] == 0)
+    fat = regs["fat1"][0] * SECTOR
+    cl = next(c for c in range(2, 4096) if struct.unpack_from("<H", b, fat + 2 * c)[0] == 0)
+    e = bytearray(_dirent(cl, 0))
+    e[0:11] = name83
+    e[11] = attr
+    if lfn:
+        frag = bytearray(32)
+        frag[0], frag[11] = 0x41, 0x0F
+        b[root + 32 * slot:root + 32 * slot + 32] = frag
+        slot += 1
+    b[root + 32 * slot:root + 32 * slot + 32] = e
+    for f in ("fat1", "fat2"):
+        struct.pack_into("<H", b, regs[f][0] * SECTOR + 2 * cl, 0xFFFF)
+    dot, dotdot = bytearray(e), bytearray(e)
+    dot[0:11], dotdot[0:11] = b".          ", b"..         "
+    struct.pack_into("<H", dotdot, 26, 0)
+    a = (regs["data"][0] + (cl - 2) * SECTORS_PER_CLUSTER) * SECTOR
+    b[a:a + 64] = bytes(dot) + bytes(dotdot)
+    return bytes(b)
+
+
+def self_test_readback(size_mb=64):
+    ref = build_dflags0_image(size_mb)
+    vbr = PART_START * SECTOR
+    svi = _with_root_dir(ref, b"SYSTEM~1   ", 0x16, lfn=True)
+    dcim = _with_root_dir(ref, b"DCIM       ", 0x10)
+    dcim_svi = _with_root_dir(ref, b"DCIM       ", 0x10, base=svi)
+    autoexec = bytearray(ref)
+    root = (PART_START + RESERVED + FATS * _u16(ref, vbr + 0x16)) * SECTOR
+    autoexec[root:root + 32] = _dirent(2, 64)
+    fir = bytearray(autoexec)
+    fir[root:root + 11] = b"30D00107FIR"
+
+    def patched(off, data, base=ref):
+        b = bytearray(base)
+        b[off:off + len(data)] = data
+        return bytes(b)
+
+    positives = [
+        ("exact-image/before", ref, "before", "IDENTICAL"),
+        ("whole-card-readback/before", ref + b"\x5a" * (1 << 20), "before", "IDENTICAL"),
+        ("host-svi/before", svi, "before", "FS_ONLY"),
+        ("exact-image/after-blank", ref, "after-blank", "IDENTICAL"),
+        ("host-svi/after-blank", svi, "after-blank", "FS_ONLY"),
+        ("canon-dcim/after-stock", dcim, "after-stock", "FS_ONLY"),
+        ("canon-dcim+host-svi/after-stock", dcim_svi, "after-stock", "FS_ONLY"),
+    ]
+    controls = [
+        ("canon-dcim/before", dcim, "before"),
+        ("canon-dcim/after-blank", dcim_svi, "after-blank"),
+        ("autoexec/before", bytes(autoexec), "before"),
+        ("fir/after-stock", bytes(fir), "after-stock"),
+        ("vbr-marker/after-stock", patched(vbr + MARKER1_OFF, b"X", dcim), "after-stock"),
+        ("vbr-bpb/after-blank", patched(vbr + 0x0D, b"\x40"), "after-blank"),
+        ("mbr-entry/after-stock", patched(454, b"\x00\x10", dcim), "after-stock"),
+        ("gap-sector/before", patched(SECTOR * 1, b"\x01", svi), "before"),
+        ("truncated/after-blank", ref[:-SECTOR], "after-blank"),
+        ("truncated/before", ref[:-SECTOR], "before"),
+    ]
+    ok = True
+    for name, img, stage, want in positives:
+        cls, det = classify_dflags0_readback(img, ref)
+        good = cls == want and readback_verdict(cls, stage, det["root_entries"]) == "OK"
+        print("pos %-34s %-20s %s" % (name, cls, "ok" if good else "FAIL"))
+        ok = ok and good
+    rejected = 0
+    for name, img, stage in controls:
+        cls, det = classify_dflags0_readback(img, ref)
+        v = readback_verdict(cls, stage, det.get("root_entries", ()))
+        rej = v != "OK"
+        print("ctl %-34s %-20s %s" % (name, cls, "rejected (%s)" % v if rej else "ACCEPTED"))
+        rejected += rej
+        ok = ok and rej
+    print("self-test-readback: %s (%d positives, %d/%d controls rejected)" %
+          ("PASS" if ok else "FAIL", len(positives), rejected, len(controls)))
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -574,6 +768,10 @@ def main():
     vd.add_argument("--image", required=True)
     td = sub.add_parser("self-test-dflags0")
     td.add_argument("--size-mb", type=int, default=64)
+    cr = sub.add_parser("check-dflags0-card")
+    cr.add_argument("--readback", required=True)
+    cr.add_argument("--stage", required=True, choices=READBACK_STAGES)
+    sub.add_parser("self-test-readback")
     args = ap.parse_args()
 
     if args.cmd == "build":
@@ -603,6 +801,13 @@ def main():
     if args.cmd == "verify-dflags0":
         img = open(args.image, "rb").read()
         return 0 if run_verify_dflags0(img) else 1
+    if args.cmd == "check-dflags0-card":
+        with open(args.readback, "rb") as f:
+            readback = f.read(64 * 1024 * 1024)
+        return 0 if run_check_readback(readback, args.stage,
+                                       total_size=os.path.getsize(args.readback)) else 1
+    if args.cmd == "self-test-readback":
+        return 0 if self_test_readback() else 1
     return 0 if self_test_dflags0(args.size_mb) else 1
 
 

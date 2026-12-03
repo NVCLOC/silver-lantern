@@ -3945,3 +3945,78 @@ The photography build needs a commit time. A `.git`-less export has none, so the
      - `GuiMainTask` latency while priority-30 `sl_task` holds the window lock, and whether that lock has priority inheritance;
      - the `CaptureEventFlag` `0xD` idle sample across drive modes, CF write-back and power-off;
      - the LCD-state words `0x8D68`/`0x8E78`.
+
+## 2026-12-02 — Final readiness assessment: Q1 D-FLAGS-0, the earliest supervised non-writing physical diagnostic (`review/q1-readiness-e5d2`, from `87a235c`) `[RE]` `[EMU]` `[HOST]`
+
+This is the M1 review of Q1. General development was stopped for it. Its scope was to find
+Q1's outstanding prerequisites, check them against the existing artifacts, and resolve only
+the deficiencies that prevented qualification. Nothing ran on the camera, nothing persistent
+was written, and nothing was deployed. No release gate was edited.
+
+Record: `docs/Q1_DFLAGS0_READINESS_30D.md`, which holds the verdict, the prerequisites
+P1–P11, the deficiencies Q1-D1 to Q1-D4, the operator sheet (§8), the results (§9) and the
+self-review (§10). See also `RESEARCH.md` §4x and `RISK_REGISTER.md` R-79.
+
+### Toolchain & inputs
+- WSL Ubuntu 24.04: `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, Python 3.12.3, unicorn 2.1.4, capstone 5.0.7. Windows Python 3.12.10 was used for the cross-interpreter card build.
+- Pinned Canon inputs (git-ignored, unchanged):
+  - bootloader window `8b0ec62dd00315d2e4050389e5e2700b884872fd77d9513c125f6e4c62b1080e`;
+  - 1.0.6 `item1_MAIN_FIRMWARE.bin` 3,499,456 B `0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3`;
+  - `30D00106.FIR` `1108426ed538a4b23cacb259b5d63ae258ebaca6afd4f2f72774397249493722`.
+
+### Deficiencies found at `87a235c` and resolved
+| # | Deficiency | Resolution and evidence |
+|---|---|---|
+| Q1-D1 | No M1 review or operator sheet for Q1 | `docs/Q1_DFLAGS0_READINESS_30D.md` §8 (sheet) and §10 (self-review) |
+| Q1-D2 | The card had no pinned hash, and "card hash unchanged" could not be checked on a real card | `build-dflags0` is deterministic: 67,108,864 B, `22d5f55cb38660617fcb0775996af18018f9356dd16ab82dbd5740514f431669`, identical across 2 processes, 2 directories, and WSL vs Windows Python. New `autoload_card.py check-dflags0-card` / `self-test-readback`: **7 positives, 10/10 controls** |
+| Q1-D3 | "Blank LCD" does not discriminate on this body, and the card-hash stop also fired on the stock branch | The branch is decided by Canon's MENU response (MENU at 3 s and 5 s, a half-press at 4 s, classify at 6 s). The card rule is per branch |
+| Q1-D4 | Stray UART input in the flag-set branch's `FROMUTILITY` menu was unbounded | New `tools/q1_readiness_check.py` QR3–QR5 enumerates it (below). The shortest write-capable input is 3 bytes. The dwell is now ≤ 15 s with nothing connected. New R-79 |
+
+### `tools/q1_readiness_check.py` (full scan, 13 min 48 s): **PASS, 5 checks, 8/8 controls**
+- **QR1:** the card is pinned and reproducible; `verify-dflags0` 24 checks; `self-test-dflags0` 9/9; `self-test-readback` 7 positives, 10/10.
+- **QR2:** over all 8 flag classes, a card-less stock boot happens only for {marker ≠ −1, RAM-exec = −1}. There the card gives `CARD_BOOT` iff the bootflag is −1. Control: without the precondition, 2 flag-clear classes also go dark.
+- **QR3:** `0x100570` rejects any line longer than one character before dispatch.
+- **QR4:**
+  - **One line (510):** 0 flash writes, 0 card writes, 0 sinks, 0 exits; `1` is the only state change.
+  - **Two lines (4,335):**
+    - `B`/`C`/`D`/`b`/`c`/`d` write sector 0 after any line (255/255).
+    - `3`/`4`/`5`/`9` write only after `Y`/`y`.
+    - `0` leaves the menu after 127/255 lines: `F`/`f` → `FACTORY`, `T`/`t` → `TORNADO`, `C`/`c`/`X`/`x` → blocks, and 119 of the 128 bytes ≥ `0x80`.
+  - A 127-byte unterminated line answers; a 126-byte one does not.
+  - No emulation boundaries.
+- **QR5:** the detector sees `B`/`Y`, `3`/`y`, `5`/`Y` and `9`/`Y`. Model control: with the program area erased, `5` is hidden. A patched one-line write and a patched TORNADO exit are caught.
+
+### Regression suite (rerun on this tree)
+| Check | Result |
+|---|---|
+| `autoload_card.py self-test-dflags0` | **PASS 9/9** |
+| `autoload_card.py self-test-readback` (new) | **PASS 7 positives, 10/10** |
+| `payload/autoload/check.sh` | **PASS** (`deployable: False`), `sl_autoload.bin` `345a66ffe36cb06f734d3ee97c01d263471abbfd1df444d18c92f9ec5ca05a56` |
+| `payload/startup/check.sh` | **PASS 18 positive, 9/9 controls**, `sl_startup.bin` `e2310fa8d1f5244721b3629275cb05536f41525b0c97ec6bc81772058c92b56a` |
+| `tools/loader_contract_check.py` (autoload) | **PASS** |
+| `tools/bootloader_check.py` | **PASS** |
+| `tools/dflags_check.py` | **PASS** |
+| `tools/recovery_payloads_check.py` | **PASS, 13/13 controls** |
+| `tools/lifecycle_check.py` | **PASS, 11/11 controls** |
+| `tools/fir_release.py --gate-only` | exit 2, **`WITHHELD`**, record matches gate |
+| `tools/test_fir_release.py` | **all controls ok**, real record `WITHHELD` |
+| `release/`, `payload/`, `runtime/` | unchanged against `87a235c` |
+
+### Self-review (AGENTS.md 7-item checklist, M1)
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with one deferral.** The flag decision, the zero-write branches and the menu's write conditions are traced from this body's bootloader and executed with the 1.0.6 main firmware. The rear-LCD behaviour is not used to decide. **Deferred as R-79:** the RX line's idle state. |
+| 2 | Addresses traced | **Pass.** `RESEARCH.md` §4x covers: the menu, the line reader, the guard, the dispatch, the flag prompts and `Y`/`N` stores (`C`/`Y` stores RAM-exec 0), `FLAG_WRITE` from `0x100AAC`, stage 1's `COMMAND MENU`, the prefix matcher, the 128-entry case table, the TORNADO jump, and the 1.0.6 blocks starting `C`/`X`. |
+| 3 | No related-model carry-over | **Pass.** All addresses are from 30D 1.0.6. Related-model bootflag-hang experience is named and not used. |
+| 4 | Performance measured or labelled | **Pass.** The sheet's 3, 6 and 15 s are operator bounds. The power-on time is measured on the day (step 2). |
+| 5 | Reversibility and brick safety | **Pass, residual recorded.** Q1 asks for no write. Both branches end with the switch or a battery pull, and nothing is M4. R-79 needs serial input that nothing in Q1 supplies. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Canon's stage 1, stage 2 and main firmware run on the real card image. Controls: QR 8/8, read-back 10/10, card 9/9. Modelled: the UART, flash physics, CF I/O and the file reader. |
+| 7 | Evidence tags | **Pass.** `[RE]` `[EMU]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+### Definitive verdict
+- **GO for Q1 (D-FLAGS-0)** as a supervised, non-writing physical diagnostic. The user runs it from `docs/Q1_DFLAGS0_READINESS_30D.md` §8. Reasons:
+  1. P1–P9 are met with the evidence above. P10 is checked by the sheet on the day.
+  2. No input the procedure gives makes Canon's code write, on either branch.
+  3. The one residual, R-79, needs ≥ 3 framed serial bytes that nothing supplies, on a line with no known access. The dwell is bounded to ≤ 15 s. R-79 is conditional, unlike R-62's deterministic sector-0 erase, which every route-A `[EXEC]` already accepted.
+  4. The result (AC8) is needed to decide whether the M4 enabler exists in the plan at all.
+- **NO-GO for everything after Q1:** Q2 (M4), Q3 (its own M1 review), Q4, Q5, `repair_ramexec`, `clear_bootflag`. Both release gates stay `WITHHELD`.

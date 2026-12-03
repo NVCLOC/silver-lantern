@@ -244,6 +244,15 @@ review and must not modify the image's integrity gate to pass.
 | **Q4** runtime at `WAIT_CANON` `[EXEC]` | Q3 passed; this review's autoload image | lamp, LCD, shooting | **exactly one blink** after Canon's screen comes up; then everything Q3 requires; median power-on to first shot ≤ Q3's median + 0.5 s (a chosen threshold, not a derived one) | steady lamp (refusal: record, stop); two blinks; no blink within 10 s of Canon's screen; any freeze; any behaviour Q3 did not show | power-on to first shot (5 runs); time from Canon's screen to the blink |
 | **Q5** normal-context services | Q4 passed; R-78 resolved for each hook used; R-26 (window installation), R-28 (read-only `memShow` occupancy), R-29 (interlock) as each service needs; each service a separate M1 item | per service | per service, fixed in its own review | per service | per service |
 
+*2026-12-02 (`review/q1-readiness-e5d2`):* Q1's M1 review and operator sheet are in
+`docs/Q1_DFLAGS0_READINESS_30D.md` (verdict GO; the user runs it from the sheet). That review
+refines three of Q1's criteria for this body:
+- "Blank LCD" is decided by Canon's UI response to MENU.
+- "Card hash" is judged per branch by `tools/autoload_card.py check-dflags0-card`. The boot
+  region must be exact, and only host- or Canon-made root entries are allowed.
+- In the no-response branch the battery is pulled within 15 s. The bootloader then waits in a
+  UART menu that writes sector 0 after 3 bytes of the right input (R-79).
+
 **What each stage would establish:**
 - Q3 gives the first route-B `[EXEC]`, and with it the loader leg of the R-62 repair path. It
   also gives the stock fallback edge on the camera (P11).

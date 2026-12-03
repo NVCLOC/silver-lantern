@@ -941,6 +941,54 @@ rather than resetting into update mode and its sector-0 rewrite. Not yet observe
 - The corrected target `{0, -1, -1, -1}` keeps the card check, and `clear_bootflag` (0 erases)
   then reaches stock.
 
+### 4x. The UART menus where a flag-set, image-less card power-on waits (Q1) `[RE]` `[EMU]` (2026-12-02)
+
+Traced from this body's 64 KiB window (`8b0ec62d…1080e`). Emulated by
+`tools/q1_readiness_check.py` QR3–QR5. Record: `docs/Q1_DFLAGS0_READINESS_30D.md` §6.
+
+| Address | Fact |
+|---|---|
+| `0x1004B0` | `FROMUTILITY MENU Ver 0.51` loop; menu text at `0x1005D0`–`0x100824` (`0.`–`5.`, `7.`–`9.`, `A.`–`D.`, `Z.`; `invalid input`) |
+| `0x10056C` | `bl 0x107558(sp+0xC0, 0x80)`: line read. `0x107558` takes bytes from `0x107508` (RX-ready poll `[0xC0800014]` bit 0, data `[0xC0800004]`) until CR or LF; BS (`0x08`) deletes |
+| `0x100570`–`0x10057C` | `ldrb r0,[sp,#0xC1]; cmp r0,#0; addne …; bne 0x10108C`: a line longer than one character is not dispatched |
+| `0x100588`–`0x1005C4` | dispatch: `A`/`a` → `0x101024`; `0`–`9` jump table at `0x1005A4` (`6` → invalid); `B`–`D`/`b`–`d` → `0x10096C`; `Z`/`z` → `0x100874` |
+| `0x10096C` → `0x1011D8` | flag commands: `FLAG_READ(0)`, then the prompt `Is flg written(Y=ON…/N=OFF…)? :` (`0x100BCC` for `B`/`D`: ON = `-1`; `0x100C04` for `C`: ON = `0`), then a line read. `B`: `Y`/`y` stores `-1` (`0x1009B8`), `N`/`n` stores `0`. `C`: `Y`/`y` stores `0` into RAM-exec (`0x100A1C`, the R-62 dead end), `N`/`n` stores `-1`. Any other answer keeps the value read. `0x100AAC` then calls `FLAG_WRITE(0)` (sector-0 erase and program) in every case |
+| `0x100B44` | `3`: `You chose the Erase all sectors.`, prompt `May I erase(Y/N)? :` (`0x100C50`); only `Y`/`y` reaches `0x101BAC` (write enable) and `0x1016D0` (chip erase) |
+| `0x1010C4` | `9`: CF power, then a `Y`/`y` prompt, then `BOOTDISK(0)` (`0x101CC4`): writes the markers to the VBR |
+| `0x100874` | `Z`: reads `BIND.BIN`, `BRDCHECK.BIN`, `FLASH.BIN` (`0x102160`) and erases or programs only once a read succeeds |
+| `0xFFFF02F0` | stage 1 `COMMAND MENU` (reached by `0`): `0xFFFF1F70` reads a word into `0x40000024`. `0xFFFF1140` upper-cases it through the 128-entry table at `0xFFFF135D` (bytes ≥ `0x80` index past it into code and literals). `0xFFFF1270` then matches it as a prefix of `WRITE` (`0xFFFF1518`), `READ` (`0xFFFF1478`), `FACTADJ` (`0xFFFF15C8`), `FROMUTILITY` and `TORNADO` (`0xFFFF124C`: `mov pc, 0xFF800000` unless `[0x4000001C] = 1`), in that order. Next it compares the name at the start of each 64 KiB flash block, `0xFFFE0000` down to `0xFF800000`; a match calls `block + 0x10`. In 1.0.6, blocks `0xFFA30000` and `0xFFAB0000` start with `C` and `X` |
+
+- Strings: the window holds no `SYSTEM`, `DCIM`, `MISC` or `EOS_DIGITAL`. The read-back rule's
+  allowed root entries cannot come from the bootloader.
+- Menu items (`0x100608`–`0x1007DC`):
+  - `0` exit;
+  - `1` ROM display;
+  - `2` sector erase;
+  - `3` all sectors;
+  - `4` TORNADO/command area;
+  - `5` program area `0xF8010000`–`0xF862FFFF`;
+  - `7` write from CF;
+  - `8` write from DRAM;
+  - `9` VBR markers;
+  - `A` exec from CF;
+  - `B`/`C`/`D` boot, RAM-exec and update flags;
+  - `Z` bind/brdchk/flash `.bin`.
+- Emulated (QR4, modelled UART, Canon's code otherwise unmodified, 1.0.6 main firmware in the
+  program area):
+  - No single input line (510) makes a flash bus write or a card write, reaches a
+    `bootloader_check.sinks` site, or leaves the menu.
+  - A rejected line leaves the prompt state identical, apart from the line buffer. Only `1`
+    changes it.
+  - Two lines:
+    - `B`/`C`/`D` (either case) write sector 0 after **any** second line (255/255). The
+      shortest write-capable input is 3 bytes.
+    - `3`/`4`/`5`/`9` write only after `Y`/`y`.
+    - `0` leaves the menu after 127 of the 255 second lines: `F` to factory, `T` to TORNADO,
+      `C`/`X` to block calls (either case), and 119 of the 128 bytes ≥ `0x80`.
+    - `1`, `2`, `7`, `8` and `0`/`W`, `0`/`R` wait for a third line (not enumerated).
+  - A line also ends unterminated at 127 bytes. Counts are in
+    `docs/Q1_DFLAGS0_READINESS_30D.md` §9.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
