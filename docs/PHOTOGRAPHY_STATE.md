@@ -10,15 +10,15 @@
 > with no storage capability, develop jobs are refused. Existing host results below remain
 > the evidence baseline; they are not advanced by the alpha build.
 
-## Re-freeze recommendation (2026-12-02, `integration/alpha-architecture-e5a7`)
+## EOS 30D decoder re-freeze (2026-12-03, R-38)
 
-**Recommended, not performed.** The frozen CR2 source reads EOS 30D two-slice RAWs as a plain
-raster. The [portable correction](https://github.com/NVCLOC/silver-lantern/blob/3f7c210cdd123fdc2b8bc55eb81ca3cb50be9a4f/docs/CR2_30D_PORTABLE_PROPOSAL.md)
-at `3f7c210` matches dcraw and LibRaw on all four genuine fixtures. The integration branch
-trial-merged it, and it composes with the new storage path. The freeze manifest is unchanged here
-(37/37). A re-freeze of exactly `engine/src/cr2_meta.c`, `runtime/sl_cr2src.c` and
-`runtime/sl_cr2src.h` needs explicit authorization under R-38. The conditions and trial evidence
-are in [the integration architecture §7](ALPHA_INTEGRATION_30D.md#7-photography-freeze-and-the-corrected-raw-pipeline).
+The coordinator assignment adopts `3f7c210` because the previous decoder read the two camera
+slices as a single raster and scrambled the image. The integration re-records exactly
+`engine/src/cr2_meta.c`, `runtime/sl_cr2src.c` and `runtime/sl_cr2src.h` in the 37-file manifest.
+Each of the four 30D fixtures matches dcraw and LibRaw at every stored sample and the desktop
+developed RGB byte for byte. ARM under QEMU agrees with the host on all four fixtures for both
+RAW samples and developed RGB. The ARM decoder uses a 25,800 B arena. See the
+[comparison method](CR2_30D_PORTABLE_PROPOSAL.md) and the [integration verification](../VERIFICATION.md).
 
 > **Re-freeze 2026-12-01 (R-41).** `integration/product-dep-closure-6728` adds
 > `#if !defined(SL_ENGINE_NO_HOST_IO)` guards around the JPEG encoder's FILE and heap-buffer

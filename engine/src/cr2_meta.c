@@ -22,6 +22,7 @@ static unsigned tiff_tag(sl_cr2_read_fn rd, void *f, unsigned ifd, int tag, unsi
         if (u16le(e) != (uint16_t)tag) continue;
         int type = u16le(e + 2);
         unsigned cnt = u32le(e + 4);
+        if (tag == 0xC640 && (type != 3 || cnt != 3)) return 0;   /* Canon slice SHORTs */
         if (count) *count = cnt;
         if (type == 3 && cnt <= 2) return u16le(e + 8);
         return u32le(e + 8);

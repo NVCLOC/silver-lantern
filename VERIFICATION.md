@@ -2,6 +2,50 @@
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
+## EOS 30D decoder integration and re-freeze `[SRC] [HOST] [EMU]`
+
+`integration/functional-alpha-orchestrator`, based on `d9c735d`, incorporates the portable decoder
+from `3f7c210`. Re-frozen under R-38 because the old decoder interpreted two slices as a raster
+and disagreed with the references on 301,637–8,452,029 samples per fixture. Exactly three hashes
+changed in the 37-file manifest. In the integrated tree, `tools/check_30d_cr2_slice.py --arm`
+compares 8,486,560 stored samples and 24,535,008 developed RGB bytes per fixture. All four
+agree with dcraw 9.28/LibRaw 0.21.3 and the desktop RGB oracle from `e25c033`. The QEMU ARM926
+RAW and RGB streams match the host on each fixture and the decoder uses a 25,800 B ARM arena.
+Nine malformed fixtures, one I/O failure injection and three decoder mutations were rejected.
+The 7-byte short-read scenario still produced identical samples.
+
+| Self-review item | Result |
+|---|---|
+| 30D evidence and other models | Pass. Four genuine 30D CR2 files; no facts transferred from another body. |
+| Firmware identities | No new firmware addresses or identities are used. |
+| Performance and build | GCC 13.3.0, ARM GCC 13.2.1, QEMU 8.2.2. The size gate passes at 196,604 B of 196,608 B. Two runs produced ELF SHA-256 `cfa5baa0ce08201138b42a7879cef8b4369df0113ade67798a2c5282c1e9db33`. Camera timing and heap headroom remain open. |
+| Install and persistence | Offline test executables and scratch files only. The re-freeze changes source hashes. |
+| Regression and controls | Genuine captures and independent outputs compared on both architectures. The old slice arrangement and the deliberate decoder mutations fail the oracles. |
+| Evidence | Source, host and emulator only. |
+
+## EOS 30D portable CR2 slice proposal `[SRC] [HOST] [EMU]`
+
+This evidence applies to `photo/30d-cr2-slice-proposal-68b4` from `96176b6`. Four genuine
+EOS 30D files agree with dcraw and LibRaw at every stored sample, and the developed RGB
+agrees byte for byte with the validated desktop correction at `e25c033`. The raw,
+developed RGB and end-to-end JPEG outputs on the emulated ARM path agree with the host
+on IMG_8676. Malformed input, ordering and CFA controls fail as intended. Separate ARM
+builds have identical ELF hashes. The CR2 source takes 25,800 B of ARM job arena, and the
+default full job and session request 297,784 B before adapter pool overhead.
+
+The [proposal evidence](docs/CR2_30D_PORTABLE_PROPOSAL.md) has the geometry, comparisons,
+memory accounting and review gate. The seven self-review items are recorded below.
+
+| AGENTS.md check | Result |
+|---|---|
+| 1. Camera-specific evidence | Pass for the offline format path. All four files confirm slice layout, scan, CFA and geometry. |
+| 2. Firmware identities and addresses | No new firmware addresses or function identities. |
+| 3. Related models | No sibling-model evidence used for this path. |
+| 4. Performance | Toolchain, stream sizes, stack estimates, exact arena requests and scheduler work units recorded. Physical performance remains open under R-23, R-24 and R-28. |
+| 5. Persistent state | Offline proposal. The freeze and release artifacts are preserved. No camera or card deployment. |
+| 6. Real files and negative controls | Genuine 30D captures, independent decoder outputs, existing runtime regression and decoder mutants exercised. |
+| 7. Evidence tags | Source, host and emulated ARM evidence only. R-38 approval is pending. |
+
 ## Reverse-engineering `[RE]`
 
 | Claim | How verified | Artifact |

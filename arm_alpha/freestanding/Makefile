@@ -58,6 +58,10 @@ HOST_OBJ := $(addprefix $(HOSTBUILD)/,ft_host.o $(HOST_SRC:.c=.o))
 
 all: arm
 
+# Match the ARM alpha's code-size settings for the slice proposal.
+$(BUILD)/sl_runtime.o $(BUILD)/sl_cr2src.o: ARM_CFLAGS += -Os
+$(BUILD)/sl_runtime.o $(BUILD)/sl_cr2src.o: Makefile
+
 arm: $(BUILD)/sl_rt_ft.elf
 
 $(BUILD) $(HOSTBUILD):

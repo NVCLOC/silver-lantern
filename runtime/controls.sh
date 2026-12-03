@@ -11,13 +11,18 @@ CPP="-I. -I../engine/src -I../gui -I../payload/text"
 OBJS=$(ls build/host/*.o | grep -v -E '/sl_30d(_emu)?\.o$')
 n=0
 
-mutant() {   # name, file, sed expression
+mutant() {   # name, file, sed expression, optional raw-fixture flag
     tr -d '\r' < "$2" > "$T/orig.c"   # CRLF checkouts: the expressions match LF text
     sed "$3" "$T/orig.c" > "$T/$2"
     if cmp -s "$T/orig.c" "$T/$2"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
     gcc -O2 -std=c99 -w $CPP -DPROFILE_DIR="\"$PWD/../engine/profiles\"" -o "$T/t" \
         test_runtime.c "$T/$2" $(echo "$OBJS" | grep -v "/${2%.c}\.o$") -lm
-    if timeout 600 "$T/t" "$T/store" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
+    if SL_TEST_CR2="${4:+$SL_TEST_CR2}" timeout 600 "$T/t" "$T/store" > "$T/log" 2>&1; then
+        echo "FAIL control '$1': mutant accepted"; exit 1
+    fi
+    if ! grep -q '^FAIL' "$T/log"; then
+        echo "FAIL control '$1': test did not report an assertion failure"; exit 1
+    fi
     echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
     n=$((n + 1))
 }
@@ -44,10 +49,10 @@ mutant "streaming hot-pixel threshold ignored" $D 's/#define DN_HP_THRESH 48/#de
 mutant "streaming luma edge not gated"   $D 's/#define DN_LUMA_EDGE 24/#define DN_LUMA_EDGE 255/'
 if [ -n "$SL_TEST_CR2" ]; then
     C=sl_cr2src.c
-    mutant "RAW read without read_at cap" $R 's/if (!(rt->caps.flags \& SL_CAP_FILE_READ_AT)) return SL_ERR_UNSUPPORTED;/;/'
-    mutant "CR2 input window not refilled" $C 's/if (keep >= REFILL_AT || s->next_off >= s->end_off) return SL_OK;/return SL_OK;/'
-    mutant "CR2 demosaic loses row below"  $C 's/s->ring\[next % 3\]/s->ring[y % 3]/'
-    mutant "CR2 maker-note WB ignored"     $C 's/sl_raw_dev_defaults(&s->opts, &s->meta);/sl_raw_dev_defaults(\&s->opts, NULL);/'
+    mutant "RAW read without read_at cap" $R 's/if (!(rt->caps.flags \& SL_CAP_FILE_READ_AT)) return SL_ERR_UNSUPPORTED;/;/' raw
+    mutant "CR2 input window not refilled" $C 's/if (keep >= REFILL_AT || c->next_off >= s->end_off) return SL_OK;/return SL_OK;/' raw
+    mutant "CR2 demosaic loses row below"  $C 's/s->ring\[next % 3\]/s->ring[y % 3]/' raw
+    mutant "CR2 maker-note WB ignored"     $C 's/sl_raw_dev_defaults(&s->opts, &s->meta);/sl_raw_dev_defaults(\&s->opts, NULL);/' raw
 else
     echo "skip RAW-path controls: SL_TEST_CR2 not set"
 fi

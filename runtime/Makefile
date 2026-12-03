@@ -223,6 +223,10 @@ ARM_FLAGS := -march=armv5te -mfloat-abi=soft -O2 -std=c99 -Wall -Wextra -Wno-unu
 STACK_LIMIT ?= 1024
 A_OBJ := $(addprefix $(ARM)/,$(PORTABLE:.c=.o))
 
+# Match the ARM alpha's code-size settings for the slice proposal.
+$(ARM)/sl_runtime.o $(ARM)/sl_cr2src.o: ARM_FLAGS += -Os
+$(ARM)/sl_runtime.o $(ARM)/sl_cr2src.o: Makefile
+
 $(H_OBJ) $(A_OBJ) $(IL_OBJ) $(ARM)/sl_simpf.o $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o: sl_contract.h sl_runtime.h sl_cr2src.h sl_simpf.h sl_fio.h sl_store.h sl_coexist.h $(GUI)/sl_gui_display.h sl_gui_d30.h
 $(HOST)/sl_30d.o $(HOST)/sl_30d_emu.o $(HOST)/sl_cf_emu.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o: sl_30d.h sl_30d_emu.h sl_fio.h sl_store.h sl_30d_pixel.h
 $(HOST)/sl_30d_pixel.o $(ARM)/sl_30d_pixel.o $(HOST)/sl_gui_d30.o $(ARM)/sl_gui_d30.o: sl_30d_pixel.h sl_gui_d30.h
