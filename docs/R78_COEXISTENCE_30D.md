@@ -199,6 +199,20 @@ The Q5c image: **7,740 bytes**, load + BSS **8,132 B / 8,192 B**:
 - BIN SHA-256: `1445ac9d38f601d5d514d7e3e6182ad93827e921ae051a2c6fab82378444a4aa`
 - ELF SHA-256: `e130827dd177808650494465d945ba36e1c2e0884ac2e0f87c8e25a2de6d8bd3` (14,944 B)
 
+## Q6: Interactive 4-tab menu, neutral-chroma palette, and modal CtrlSrv controller (2026-12-03) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Following Q5c's physical `[EXEC]` `[FEAT]` pass (`IMG_6061`–`IMG_6063`), Q6 upgrades `runtime/sl_r78_30d.c` from the single-banner diagnostic to an interactive 4-tab menu inside the same 8 KiB reserve `[0x0017E000, 0x00180000)`:
+- **Removes Q5c's lock-free scan-out strip (`R-83` closed):** Canon's front scan-out buffer `[0x1B900]` is no longer written directly; all UI renders exclusively through Canon's native window compositor (`REPAINT_HELPER` `0xFF92F8CC`) inside window `(64, 48, 592, 384)` (back-buffer rows `24..215`).
+- **Fixes INFO-mode neon-green palette (`R-26`, `RESEARCH.md` §4ab):** `visible_inks()` filters `[0x1B908]` entries using Canon `0xFFA114AC`'s offset-128 chroma encoding (`|U - 0x80| + |V - 0x80| <= 24`), selecting neutral dark charcoal and white regardless of whether Canon MENU or INFO loaded the palette.
+- **Modal `CtrlSrv` controller stack (`[0x5958]` under `[0x5950]`):** while open, `ctrl_stack_op(1)` links `S.ctrl` (`menu_controller`) ahead of Canon's `IDLEHandler` (`0xFF8249E8`) under recursive semaphore `[0x5950]` (`0xFFB162E0`/`0xFFB16408`). Returning `0` consumes `DIAL` (`0x82B`/`0x82C`), `SET` (`0x812`/`0x10000034`), `INFO.` (`0x829` = switch tab), `MENU` (`0x80F` = close cleanly), and `JUMP` (`0x810` = close cleanly) without leaking to Canon; any other command (such as `PLAY` `0x10000000`) dismisses the menu and returns `1` so Canon receives it. `ctrl_stack_op(0)` always unlinks `S.ctrl` on close or retirement.
+- **Four interactive tabs:** `FILM` (`STOCK`, `GRAIN`, `HILIGHT`, `CONTR`, locked `KEEP CR2`), `EXP` (`HDR`, `MULTI-EXP`, `NR`, `ISO`), `SYS` (read-only live Canon app-heap free RAM `[0xDFA8]+0x20` for `R-28`, buffers `B:`/`V:`, mode/LCD/capture/command counters), and `PAL` (all 16 live `[0x1B908]` color swatches + `AAYYUUVV` hex).
+- **ARMv5TE ROM-boundary enforcement (`payload/r78/build.sh`):** pure-C UI/validation helpers compile as Thumb (`-mthumb-interwork -Wl,--use-blx`) while every Canon entry point and ROM-calling wrapper stays ARM with `no-optimize-sibling-calls` (checked by an automated build-time disassembly gate + control `arm_rom_boundary_gate`). ROM fingerprint expanded to 23 words (adding `DISPATCH_CTRL`, `TAKE_RECURSIVE`, `GIVE_RECURSIVE`).
+
+The Q6 image builds byte-identically to **7,556 bytes**, load + BSS **7,968 B / 8,192 B** (224 B spare), worst static frame **56 B** (`paint_panel_row`), dynamic peaks `sl_task` **388 B / 4,084 B**, `ctrl_observer` **80 B**, `gui_draw` **160 B**:
+- BIN SHA-256: `23896a15b6c98d862e3bba166964f54ae9f2a1750ba266d6872dcd7cd9d2a137`
+- ELF SHA-256: `51a5ca039144f560d98fbb1bf31b28f88e1f865689deae807ef5fe8080eccf79` (15,960 B)
+- Verified offline: `tools/r78_check.py` **19/19 groups, 34/34 controls**; `tools/loader_contract_check.py` **LC1–LC8, 17/17 controls**; `tools/autoload_card.py self-test` **33/33 checks, 15/15 controls**.
+
 ## Independent qualification review (2026-12-02, `review/r78-offline-qual-11aa`)
 
 The review rebuilt and re-ran everything from a clean export of `96176b6`. It reproduced:

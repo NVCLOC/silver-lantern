@@ -4294,3 +4294,34 @@ Supervised physical run of `Q5c_r78_fat16.img` (`a63037ed3b76493f9516ec6b4e5fa32
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, card, or MPU writes. |
 | 6 | Real behaviour and negative controls | **Pass.** Real EOS 30D hardware execution (`IMG_6061`–`IMG_6063`) backed by 18/18 Unicorn groups + 33/33 controls + LC1–LC8 17/17 controls. |
 | 7 | Evidence tags and scope | **Pass.** `[EXEC]` `[FEAT]` scoped strictly to Q5c R-78 IDLE status panel & coexistence; interactive multi-page menu, heap capacity (`R-28`), and on-camera photography (`[PHOTO]`) remain open; both release gates stay `WITHHELD`. |
+
+## 2026-12-03 — Q6 interactive 4-tab menu, neutral-chroma palette fix, and modal CtrlSrv controller (`platform/q2-bootflag-fir-c4e1`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+### Changes (`runtime/sl_r78_30d.c`, `payload/r78/build.sh`, `tools/r78_check.py`)
+- **Neutral-chroma YUV ink selection (`R-26`, `RESEARCH.md` §4ab):** Disassembly of Canon `0xFFA114AC` (`0xFFA114FC`–`0xFFA11510`) proved `[0x1B908]` stores `U`/`V` as unsigned offset-128 bytes (`0x80` = neutral; `0x00, 0x00` = `U=-128, V=-128` neon green), refining the earlier Q5c note. `visible_inks()` now prefers top-level (`> 0xEF`) neutral entries (`|U - 0x80| + |V - 0x80| <= 24`), rendering crisp charcoal/white after both Canon MENU and Canon INFO.
+- **Modal `CtrlSrv` controller stack (`[0x5958]` under `[0x5950]`):** While open, `ctrl_stack_op(1)` links `S.ctrl` (`menu_controller`) ahead of Canon's `IDLEHandler` (`0xFF8249E8`) under recursive semaphore `[0x5950]`. Consumes (returns `0`) `DIAL` (`0x82B`/`0x82C`), `SET` (`0x812`/`0x10000034`), `INFO.` (`0x829` = switch tab), `MENU` (`0x80F` = close cleanly), and `JUMP` (`0x810` = close cleanly); forwards non-menu commands (`PLAY` `0x10000000`, etc.) to Canon while dismissing the menu. Unlinks cleanly on every close/retirement path.
+- **Four interactive tabs inside Canon's native window `(64, 48, 592, 384)`:** `FILM` (`STOCK`, `GRAIN`, `HILIGHT`, `CONTR`, locked `KEEP CR2`), `EXP` (`HDR`, `MULTI-EXP`, `NR`, `ISO`), `SYS` (live read-only Canon app-heap free RAM `[0xDFA8]+0x20` for `R-28`, `B:`/`V:` buffers, mode/LCD/capture/command counters), and `PAL` (all 16 live `[0x1B908]` swatches + `AAYYUUVV` hex). Q5c's lock-free scan-out strip (`R-83`) is removed completely.
+- **ARMv5TE ROM-boundary gate (`payload/r78/build.sh`):** Pure-C UI/validation helpers compile as Thumb (`-mthumb-interwork -Wl,--use-blx`) to fit the 8 KiB reserve, while every Canon entry point (`sl_root`, `sl_boot_c`, `sl_task`, `observe_command`, `menu_controller`, `draw_panel`) and every ROM-calling wrapper (`ARM_ROM`) stays ARM with `no-optimize-sibling-calls` so Canon ROM never observes a Thumb `lr`. Enforced by a disassembly gate in `build.sh` and negative control `arm_rom_boundary_gate`.
+
+### Offline verification & reproducible build (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7. ROM `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`, bootloader `30D_F87F0000_64K.bin` `8b0ec62d…`.
+
+| Check | Result |
+|---|---|
+| `payload/r78/build.sh` (×2 independent out dirs `/tmp/q6a`, `/tmp/q6b`, plus ×2 inside `r78_check.py`) | Byte-identical: `r78.bin` **7,556 B** SHA-256 `23896a15b6c98d862e3bba166964f54ae9f2a1750ba266d6872dcd7cd9d2a137`; `r78.elf` **15,960 B** SHA-256 `51a5ca039144f560d98fbb1bf31b28f88e1f865689deae807ef5fe8080eccf79`; load + BSS **7,968 B / 8,192 B** (224 B spare); worst static frame **56 B** (`paint_panel_row`; `draw_panel` 48 B, `observe_command` 16 B, `menu_controller` 16 B, `sl_task` 8 B, `sl_r78_30d_step` 32 B); zero undefined symbols, zero linker veneers, ARMv5TE ROM-boundary gate PASS |
+| `tools/r78_check.py` | **PASS 19 scenario groups, 34 controls rejected** (incl. `neutral_chroma_palette`, `interactive_menu`, `q6_green_info_palette`, `q6_ctrl_leaks_menu_to_canon`, `q6_ctrl_not_detached_on_close`, `q6_keep_cr2_mutable`, `arm_rom_boundary_gate`); dynamic stack peaks `sl_task` **388 B / 4,084 B** (3,696 B headroom), `ctrl_observer` **80 B**, `gui_draw` **160 B** |
+| `tools/loader_contract_check.py` (Q6 `r78.bin` + `r78.syms`) | **PASS LC1–LC8, 17/17 controls rejected** (LC5: 245 D-cache lines cleaned, 2 I-cache invalidates; entered at `0x800000`, 7,556 B) |
+| `tools/autoload_card.py self-test --payload r78.bin` | **PASS 33/33 checks, 15/15 controls rejected** |
+| Staged & flashed Q6 CF card (outside Git, authorized by operator) | `D:\SilverLantern_Qual_014cfbf\card\Q6_menu_fat16.img` (**67,108,864 B**, `spc=16`, **8,057 clusters** strict FAT16, SHA-256 `f5a3899221ad64c9126c653004e8f52db84e6258c1f2d2ba5a57f9682bee7965`, `verify` 33/33 PASS, `card_readback_check` `IDENTICAL / OK`). Flashed to `/dev/sdb` (`ICSI IC1210 CF`, 2,004,516,864 B) on `pioneerpad` (`oflag=direct conv=fsync` + `blockdev --flushbufs`) with direct physical read-back (`iflag=direct`, 67,108,864 B) byte-identical (`READBACK_IDENTICAL_OK`). |
+
+### Self-review (AGENTS.md 7-item checklist, M1 for Q6 physical test)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Offset-128 YUV palette encoding (`0xFFA114AC`), `CtrlSrv` controller list (`0xFF90ECA4`, `[0x5958]`/`[0x5950]`), `MainCtrl` key map (`0xFF81B968`/`0xFF81BA44`), and app-heap free-bytes field (`[0xDFA8]+0x20`) are all traced on EOS 30D 1.0.6 ROM (`RESEARCH.md` §4ab). Note: `SET` in IDLE (`0xFF81BA44`) is gated by Canon C.Fn-01 = 2 unless `[0x1C7C]` is 2 or 5; documented for operator test. |
+| 2 | Addresses traced | **Pass.** Every ROM entry point is traced in `RESEARCH.md` §4z–§4ab and verified by the 23-word `ROM_WORDS` fingerprint before installing the observer. |
+| 3 | No related-model carry-over | **Pass.** All addresses and semantics are 30D 1.0.6 specific. |
+| 4 | Performance measured or labelled | **Labelled.** Full 192-row menu repaint executes in ~1M instructions in Unicorn (~10 ms estimate on 100 MHz ARM946E-S; not yet timed on physical hardware). |
+| 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, CF card, or MPU writes; reversible by removing the CF card. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real Canon 1.0.6 startup, GUI init, window compositor, `CtrlSrv` dispatch (`0xFF90F424` → `0xFF90ECA4`), app heap (`0xFFB17E84`/`0xFFB17F1C`/`0xFFB17F38`), and ARM↔Thumb interworking executed in Unicorn; 34/34 R-78 controls, 17/17 loader controls, and 15/15 card controls rejected. |
+| 7 | Evidence tags and scope | **Pass.** Q6 carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only until tested on physical hardware; both release gates remain `WITHHELD`. |

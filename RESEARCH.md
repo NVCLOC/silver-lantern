@@ -1121,6 +1121,44 @@ It also draws a three-line diagnostic strip into the scan-out buffer while the L
 instead of failing silently. Two of the facts above (`0xFF8250B4`, `0xFFA11CC8`) join the
 ROM fingerprint (20 words).
 
+### 4ab. Q6 interactive menu: CtrlSrv controller stack, offset-128 YUV palette encoding, and live app-heap free RAM (2026-12-03, `[RE]` `[EMU]`)
+
+Following the Q5c physical run (`IMG_6061`–`IMG_6063`, `[EXEC]` `[FEAT]`), three additional
+30D 1.0.6 ROM mechanisms were traced on `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`) for Q6:
+
+1. **Why Q5c rendered neon green after INFO mode (`0xFFA114AC` → `0xFFA112F8`, `R-26`):**
+   - `0xFFA114D0` loads literal `0x1B908` (`LIVE_YUV_PALETTE`, 16 × 4-byte entries `{alpha, Y, U, V}`).
+   - `0xFFA114F4`–`0xFFA11510` reads `U = byte[2]` and `V = byte[3]` as **unsigned offset-128**
+     bytes and subtracts `0x80` (`sub r2, r2, #0x80`; `sub r3, r3, #0x80`), sign-extending to
+     `int8_t` before calling encoder `0xFFA112F8(alpha, Y, U_signed, V_signed)`.
+   - Neutral greys/black/white therefore have `U ≈ 0x80, V ≈ 0x80` (`|U-0x80| + |V-0x80| <= 24`),
+     whereas an entry with `U = 0x00, V = 0x00` encodes `U = -128, V = -128` (**bright neon green**).
+     Because Q5c picked only the lowest `Y` without filtering chroma, INFO mode's low-Y green/zero-UV
+     entry beat neutral charcoal. Q6's `visible_inks()` prioritizes top-level (`> 0xEF`) neutral
+     entries (`|U-0x80| + |V-0x80| <= 24`), falling back cleanly only if fewer than two exist.
+2. **Modal `CtrlSrv` controller stack (`0xFF90ECA4`, `[0x5958]`, `[0x5950]`):**
+   - `0xFF90ECA4` (`DISPATCH_CTRL`, word 0 `0xE92D47F0`) walks the singly-linked controller list
+     headed at `[0x5958]` (`CTRL_HEAD`; 16-byte nodes `{handler, priv, next, gen}`, current node
+     at `[0x5954]`, generation at `[0x595C]`) under recursive semaphore `[0x5950]` (`TAKE_RECURSIVE`
+     `0xFFB162E0`, `GIVE_RECURSIVE` `0xFFB16408`).
+   - A controller callback `int handler(priv, cmd, a1, a2)` that returns **`0`** consumes the
+     command and stops the walk (so Canon's `IDLEHandler` at `0xFF8249E8` never sees it); returning
+     **`1`** (`0xFF90ED68: cmp r0, #1`) passes it through to the next controller.
+   - `MainCtrl` key dispatch (`0xFF81B968`–`0xFF81BA88`): dials `0xA9`/`0xAA` (`0x82B`/`0x82C`),
+     `MENU` (`0x80F`), `INFO.` (`0x829`), `JUMP` (`0x810`), and `PLAY` (`0x10000000`) are emitted
+     unconditionally in IDLE; `SET` (`0xA6`, `0xFF81BA44`) emits `0x812` only when `[0x1C7C]` is 2
+     or 5, and `0x10000034` (`ev 0x3A`) in IDLE when `[0x265E0] <= 6 && [0x265E0 + 0x94] == 2`
+     (C.Fn-01 `SET button func = Change quality`).
+3. **Live Canon app-heap free-bytes readout (`[0xDFA8] + 0x20`, `R-28`):**
+   - `0xFFB17F1C` reads the active app-heap partition pointer from `[0xDFA8]`; its live free byte
+     count sits at offset `+0x20`. Q6's `SYS` tab displays `HEAP <8-hex> KB:<4-hex>` read-only.
+4. **ARMv5TE ARM/Thumb ROM boundary (`payload/r78/build.sh`):**
+   - Pure-C UI and validation helpers compile as ARMv5TE Thumb (`-mthumb-interwork -Wl,--use-blx`)
+     to keep the 4-tab menu inside the 8 KiB reserve (`7,968 B / 8,192 B`), while every Canon
+     entry point and every ROM-calling wrapper stays ARM with `no-optimize-sibling-calls` so
+     Canon ROM routines (including `mov pc, lr` leaf returns) never observe a Thumb `lr`. Enforced
+     by an automated disassembly gate in `payload/r78/build.sh` + control `arm_rom_boundary_gate`.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,

@@ -11,7 +11,7 @@ max_frame="${R78_MAX_FRAME:-128}"
 mkdir -p "$out"
 
 cflags=(
-    -march=armv5te -marm -mfloat-abi=soft -std=c99 -Os -ffreestanding
+    -march=armv5te -marm -mthumb-interwork -mfloat-abi=soft -std=c99 -Os -ffreestanding
     -fno-builtin -fno-common -fno-stack-protector -ffunction-sections -fdata-sections
     -fstack-usage -Wall -Wextra -Werror
     -DSL_TASK_PRIO=30 -DSL_TASK_STACK=0x1000 -DSL_NATIVE_ENTRY
@@ -27,8 +27,8 @@ fi
 "${cross}gcc" "${cflags[@]}" -c "$src_r78" -o "$out/sl_r78_30d.o"
 "${cross}gcc" "${cflags[@]}" -c gui/sl_gui_render.c -o "$out/sl_gui_render.o"
 
-( cd "$out" && "${cross}gcc" -nostdlib -Wl,--gc-sections -Wl,--build-id=none \
-    -T "$OLDPWD/payload/autoload/link.ld" \
+( cd "$out" && "${cross}gcc" -march=armv5te -nostdlib -Wl,--gc-sections -Wl,--build-id=none \
+    -Wl,--use-blx -T "$OLDPWD/payload/autoload/link.ld" \
     entry.o boot.o sl_r78_30d.o sl_gui_render.o -o r78.elf )
 
 "${cross}nm" -n "$out/r78.elf" > "$out/r78.syms"
@@ -94,4 +94,36 @@ with open(su_out, "w", encoding="utf-8") as f:
 worst_fn = max(frames, key=frames.get)
 if frames[worst_fn] > max_frame:
     raise SystemExit(f"ERROR: stack frame {worst_fn}={frames[worst_fn]} B exceeds {max_frame} B")
+PY
+
+# ARMv5TE interwork boundary gate: every Canon callback must be ARM, zero non-lr
+# bx tail-calls (prevents Thumb lr leaking into Canon ROM), and zero indirect
+# calls (blx r*) inside Thumb functions.
+python3 - "$out/r78.elf" "$cross" <<'PY'
+import re, subprocess, sys
+elf, cross = sys.argv[1:3]
+canon_entries = {"sl_root", "sl_boot_c", "sl_task", "observe_command", "menu_controller", "draw_panel"}
+sym_out = subprocess.check_output([cross + "readelf", "-sW", elf], text=True)
+thumb_fns = set()
+for line in sym_out.splitlines():
+    parts = line.split()
+    if len(parts) >= 8 and parts[3] == "FUNC":
+        addr, name = int(parts[1], 16), parts[7]
+        if addr & 1:
+            thumb_fns.add(name)
+            if name in canon_entries:
+                raise SystemExit(f"ERROR: Canon entry {name} compiled as Thumb ({addr:#x})")
+dis = subprocess.check_output([cross + "objdump", "-d", elf], text=True)
+cur = None
+for line in dis.splitlines():
+    m = re.match(r"^[0-9a-f]+ <([^>]+)>:$", line)
+    if m:
+        cur = m.group(1)
+        continue
+    if cur in ("_start", "sl_entry") or not cur:
+        continue
+    if re.search(r"\bbx\s+(?!lr\b)r", line):
+        raise SystemExit(f"ERROR: indirect bx tail-call in {cur}: {line.strip()}")
+    if cur in thumb_fns and re.search(r"\bblx\s+r", line):
+        raise SystemExit(f"ERROR: indirect blx in Thumb function {cur}: {line.strip()}")
 PY
