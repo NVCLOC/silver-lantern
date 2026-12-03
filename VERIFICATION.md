@@ -4358,3 +4358,28 @@ Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, card, or MPU writes (`R-20` clean). |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** 20/20 Unicorn scenario groups and 36/36 controls rejected; LC1–LC8 17/17; card 33/33 + 15/15. |
 | 7 | Evidence tags and scope | **Pass.** Q6 observed controls carry `[EXEC]` `[FEAT]`; Q6b carries `[SRC]` `[RE]` `[EMU]` `[HOST]` until tested on hardware. Both release gates stay `WITHHELD`. |
+
+## 2026-12-03 — Q6b physical run PASSED on EOS 30D 1.0.6 (`platform/q2-bootflag-fir-c4e1`) `[EXEC]` `[FEAT]`
+
+Supervised physical run of `Q6b_menu_fat16.img` (`0fd767571048fd1e4d5bcb0c7e1769e48a49d93372ce751cb696a34828b5aef9`, `r78_q6b.bin` `776f9cd3…9bde1`, `7,732` B) on the operator's Canon EOS 30D (fw 1.0.6). Flashed to `/dev/sdb` (`ICSI IC1210 CF`, `2,004,516,864` B) on `pioneerpad` (`oflag=direct conv=fsync` + `blockdev --flushbufs`) with direct physical read-back (`iflag=direct`, 67,108,864 B) byte-identical (`READBACK_IDENTICAL_OK`).
+
+### Hardware observations & `IMG_6066.jpg` live readout (`[EXEC]` `[FEAT]`)
+- **Full interactive menu via `MENU` → Trash (`DELETE`):** Operator confirmed the interactive menu works fully when opened from inside Canon's Menu (rear Quick Control Dial, top Main Dial, `SET` editing, `INFO.` 4-tab switching, clean close back to Canon Menu, crisp white-on-charcoal neutral-chroma palette over Canon's Menu). Standalone `JUMP`-from-IDLE remains read-only for dial/SET by Canon MPU design (`GUI_MODE == 0`).
+- **Transcribed `IMG_6066.jpg` (`SYS` tab live readout):**
+  - Header: `SILVER LANTERN Q6B`, active tab `SYS` (white-on-charcoal, centered over Canon Menu)
+  - `HEAP 0020F714 KB:083D` → **`2,160,404 bytes` (`2,109 KiB` / `2.06 MiB`) free in Canon's live application heap `[0xDFA8] + 0x20`** (`R-28` measured on physical hardware; >5× the ~402 KiB frozen photography engine code+arena footprint!)
+  - `B:1033F7C0 V:1032A578` (Canon back/front surfaces)
+  - `M:2 W:0 L:10 H:1 F:10C C:0038` (`GUI_MODE=2`, `SHUTTER_STATE=0`, `LCD_ON=1/LCD_DISABLED=0`, `HALF_HEIGHT=1`, `CaptureEventFlag=0x10C`, 56 `CtrlSrv` commands)
+  - `K:00000829 T:0115 D:0016` (last command `INFO.`, 277 ticks, 22 completed panel repaints, 0 blocked draws)
+
+### Self-review (AGENTS.md 7-item checklist, M3 interactive UI + `R-28` live heap measurement)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Full interactive UI, `MENU`→`DELETE` control routing, neutral-chroma palette, and `2,160,404 B` free Canon app heap are directly observed on physical EOS 30D 1.0.6 (`IMG_6066.jpg`). |
+| 2 | Addresses traced | **Pass.** Exact Q6b binary `776f9cd3…9bde1` (`ddc1689`) executed; all 23 ROM words verified on hardware. |
+| 3 | No related-model carry-over | **Pass.** All evidence is from this physical EOS 30D 1.0.6 body. |
+| 4 | Performance measured or labelled | **Pass.** Interactive menu navigation and 22 repaints (`D:0016`) confirmed responsive on hardware; exact ms repaint latency and Q7 CR2-develop runtime remain to be timed in Q7. |
+| 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, card, or MPU writes. |
+| 6 | Real behaviour and negative controls | **Pass.** Real EOS 30D hardware execution (`IMG_6066.jpg`) backed by 20/20 Unicorn groups + 36/36 controls + LC1–LC8 17/17 controls + 33/33 card checks. |
+| 7 | Evidence tags and scope | **Pass.** `[EXEC]` `[FEAT]` scoped strictly to Q6b interactive menu coexistence and live free-heap readout (`2,160,404 B`); on-camera photography engine execution (`Q7`, `[PHOTO]`) and CF interlock (`R-29`/`R-32`) remain open; both release gates stay `WITHHELD`. |
