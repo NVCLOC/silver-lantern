@@ -3945,3 +3945,21 @@ The photography build needs a commit time. A `.git`-less export has none, so the
      - `GuiMainTask` latency while priority-30 `sl_task` holds the window lock, and whether that lock has priority inheritance;
      - the `CaptureEventFlag` `0xD` idle sample across drive modes, CF write-back and power-off;
      - the LCD-state words `0x8D68`/`0x8E78`.
+
+## Expanded six-tile interface [SRC] [HOST]
+
+Base `96176b6`, isolated branch `gui/r78-offline-ui-f427`. Emulsion, Fusion, Exposure, Low Light, Develop and System share the existing item catalog and art. The independent simulator exercises the portable C interface and its stock stand-in. The native panel function, startup, recovery and release gate files retain their baseline behavior. This work adds host evidence only.
+
+| Verification | Result |
+|---|---|
+| Input and settings | Walked every item on all six pages in both dial directions, including wrap, scrolling, read-only help, disabled controls, tentative edits, explicit saves and revocation. |
+| Stock and capture priority | Stock saw each physical input once. Playback retained JUMP. MENU, shutter, other stock controls, hold, LCD off, shutdown and revocation excluded guest draws. A stock capture completed under repeated key input in the Tk window. |
+| Work and recovery | Four bounded steps applied contrast to 16 synthetic samples. Missing or malformed input reported an error, retry succeeded, and cancellation, shutter takeover and stale tickets stopped the job. |
+| Rendering | 200 incremental frames matched independent full redraws. Thirteen distinct 320 ? 240 screenshots matched committed RGB pixels, including help, locked, processing, completion and error. A denied row aborted drawing and preserved damage for retry. |
+| Negative controls | 9/9 new compiled mutations failed at their expected assertions. The reference C GUI rejected 16/16 mutants, and the existing normal-input suite rejected 7/7. |
+| Regression | Reference C GUI/coexistence, runtime host and normal-input suites passed. The original Python simulator passed 52 tests using Windows Python. The offline core passed ASan/UBSan. |
+| Reproducibility | GCC 13.3.0 produced the same host library in two output directories, SHA-256 `f365f4c98acaa2e78c396d5c7b8f4775919113ffe7ed8434325a09adbe1519e0`. Python 3.12.3, Pillow 10.2.0 and Tk 8.6.14 exercised the graphical entry point under WSLg. |
+| Native identity | ARM GCC 13.2.1 rebuilt R-78 BIN `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9` and ELF `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89`, identical to the base. |
+| Integration budget | 64 B of UI state and a caller-owned 160 B scratch row. ARM object sizes at -Os were 13,008 B model/catalog and 5,201 B renderer/bitmaps, with zero static writable data. Largest individual static frame 128 B. Full-screen guest ownership, target storage, palette and hardware timing remain integration questions under R-78. |
+
+The [handoff](HANDOFF.md) records exact commands, and the [component guide](gui/offline/README.md) documents the host grant and palette assumptions. No camera milestone was advanced.

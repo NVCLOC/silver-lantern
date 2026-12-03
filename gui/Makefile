@@ -25,6 +25,9 @@ test_gui_coexist: test_gui_coexist.c $(OBJ)
 gui_screenshots: gui_screenshots.c $(OBJ)
 	$(CC) $(CFLAGS) -I. -o $@ gui_screenshots.c $(OBJ) $(LDFLAGS) $(LDLIBS)
 
+sl_gui_model.o: sl_gui_catalog.h
+sl_gui_render.o: sl_gui_bitmaps.h
+
 %.o: %.c sl_gui.h sl_gui_display.h sl_gui_coexist.h
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 
