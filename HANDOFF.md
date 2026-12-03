@@ -1,6 +1,6 @@
 # HANDOFF — Silver Lantern Digital Darkroom HDR + Advanced Film Integration
 
-Last updated: 2026-12-02 (integration complete; awaiting push/report)
+Last updated: 2026-12-02 (integration complete; pushed)
 
 ## 1. Objective & Scope Restrictions
 
@@ -36,6 +36,8 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
 
 - **Base commit:** `e25c03334b7675a3d51b0b8172c136fa48e4eba1` (`docs: correct the Vulkan SR and sensor calibration commit attributions`)
 - **Branch:** `integration/hdr-film-darkroom-75ac`
+- **Final integration commit:** `a6c5085fd1cddeac47c28985b94bf238ec1fcabb`
+- **Remote:** `origin/integration/hdr-film-darkroom-75ac` (verified at the same SHA)
 - **Isolated worktree:** `C:\Users\Ari\.t3\worktrees\silver-lantern\integration-hdr-film-da-42a54c8c740c2b44`
 - **WSL path:** `/mnt/c/Users/Ari/.t3/worktrees/silver-lantern/integration-hdr-film-da-42a54c8c740c2b44`
 - **Real EOS 30D CR2 fixtures (private, read-only, never committed):**
