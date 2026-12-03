@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from simulator import HERE, PALETTE, Simulator
+from camera_sim import HERE, PALETTE, Simulator
 
 GOLD = HERE.parents[1] / "docs/evidence/r78_offline_ui"
 PAGES = ("emulsion", "fusion", "exposure", "low-light", "develop", "system")
@@ -131,7 +131,7 @@ def arbitration(library):
 def window(library):
     import tkinter as tk
     from unittest.mock import patch
-    from simulator import interactive
+    from camera_sim import interactive
 
     # Let Tk construct the real controls, type into the normal window and
     # run its scheduled processing, then dismiss it and propagate failures.
@@ -146,8 +146,16 @@ def window(library):
             assert sim.owner == "Silver Lantern"
             assert sim.lib.sim_commands(sim.handle) == 4
             assert sim.image().tobytes() == Image.open(GOLD / "fusion-locked.png").tobytes()
-            root.event_generate("<KeyPress-space>")
-            assert sim.owner == "Exposing"
+            body = root.winfo_children()[0]
+            button = next(w for w in body.winfo_children()
+                          if w.winfo_class() == "TButton" and w.cget("text") == "SET")
+            button.focus_force()
+            button.event_generate("<KeyPress-space>")
+            button.event_generate("<KeyRelease-space>")
+            assert sim.owner == "Exposing" and sim.lib.sim_commands(sim.handle) == 5
+            # Dial traffic must not keep postponing the stock capture timer.
+            for delay in range(100, 1201, 100):
+                root.after(delay, lambda: root.event_generate("<KeyPress-bracketright>"))
         except BaseException as exc:
             errors.append(exc)
             root.destroy()
@@ -180,4 +188,3 @@ if __name__ == "__main__":
         window(args.library)
     print(f"Stock routing and preemption passed; {n} distinct 320x240 frames "
           f"{'exported' if args.export else 'pixel-matched'}" + ("; Tk controls passed" if args.window else ""))
-

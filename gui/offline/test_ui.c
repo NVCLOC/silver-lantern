@@ -10,6 +10,7 @@ typedef struct {
     Ui *revoke;
 } Surface;
 static Ui ui;
+static uint8_t scratch[UI_ROW_BYTES];
 static Surface lcd, fresh;
 static unsigned comparisons;
 
@@ -30,12 +31,12 @@ static bool write_row(void *ctx, uint32_t ticket, unsigned y, const uint8_t *row
 static unsigned check_frame(void)
 {
     lcd.rows = fresh.rows = 0;
-    unsigned n = ui_draw(&ui, lcd.ticket, false, write_row, &lcd);
+    unsigned n = ui_draw(&ui, lcd.ticket, false, scratch, write_row, &lcd);
     assert(n == lcd.rows && n <= UI_HEIGHT);
     memset(fresh.fb, 0xfe, sizeof(fresh.fb));
-    assert(ui_draw(&ui, lcd.ticket, true, write_row, &fresh) == UI_HEIGHT);
+    assert(ui_draw(&ui, lcd.ticket, true, scratch, write_row, &fresh) == UI_HEIGHT);
     assert(memcmp(lcd.fb, fresh.fb, sizeof(lcd.fb)) == 0);
-    assert(ui_draw(&ui, lcd.ticket, false, write_row, &lcd) == 0);
+    assert(ui_draw(&ui, lcd.ticket, false, scratch, write_row, &lcd) == 0);
     ++comparisons;
     return n;
 }
@@ -114,21 +115,21 @@ static void ownership(void)
     lcd.rows = 0;
     lcd.reject_at = 12;
     lcd.revoke = &ui;
-    assert(ui_draw(&ui, 1, true, write_row, &lcd) == 12);
+    assert(ui_draw(&ui, 1, true, scratch, write_row, &lcd) == 12);
     assert(!ui.ticket && ui.screen == UI_HOME && ui.values[0][0] == original);
     ui_window(&ui, 2);
     ui_key(&ui, 1, UI_SET);
-    assert(ui.screen == UI_HOME && ui_draw(&ui, 1, true, write_row, &lcd) == 0);
+    assert(ui.screen == UI_HOME && ui_draw(&ui, 1, true, scratch, write_row, &lcd) == 0);
     lcd.ticket = fresh.ticket = 2;
     lcd.revoke = NULL;
     lcd.rows = lcd.attempts = 0;
-    assert(ui_draw(&ui, 2, false, write_row, &lcd) == 12);
+    assert(ui_draw(&ui, 2, false, scratch, write_row, &lcd) == 12);
     assert(lcd.attempts == 13);
     lcd.reject_at = UINT32_MAX;
     assert(check_frame() == UI_HEIGHT);
     lcd.reject_at = 12;
     lcd.rows = 0;
-    assert(ui_draw(&ui, 2, true, write_row, &lcd) == 12);
+    assert(ui_draw(&ui, 2, true, scratch, write_row, &lcd) == 12);
     lcd.reject_at = UINT32_MAX;
     assert(check_frame() == UI_HEIGHT);
 }
@@ -166,7 +167,7 @@ int main(void)
 {
     ui_init(&ui);
     assert(sizeof(ui) <= 80 && UI_ROW_BYTES == 160);
-    assert(ui_draw(&ui, 0, true, write_row, &lcd) == 0);
+    assert(ui_draw(&ui, 0, true, scratch, write_row, &lcd) == 0);
     memset(&lcd, 0xa5, sizeof(lcd));
     lcd.revoke = NULL;
     lcd.reject_at = fresh.reject_at = UINT32_MAX;
@@ -182,4 +183,3 @@ int main(void)
            comparisons, sizeof(ui), UI_ROW_BYTES);
     return 0;
 }
-

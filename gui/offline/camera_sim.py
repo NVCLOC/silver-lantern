@@ -93,26 +93,37 @@ def interactive(sim):
 
     def send(cmd):
         nonlocal timer
-        if timer is not None:
-            root.after_cancel(timer)
-            timer = None
         old = sim.owner
         rows = sim.command(cmd)
         if rows or old != sim.owner or cmd != "tick":
             refresh()
-        if sim.lib.sim_working(sim.handle) or sim.owner in ("Exposing", "Writing to card"):
-            timer = root.after(350, lambda: send("tick"))
+        active = sim.lib.sim_working(sim.handle) or sim.owner in ("Exposing", "Writing to card")
+        if active and timer is None:
+            timer = root.after(350, tick)
+        elif not active and timer is not None:
+            root.after_cancel(timer)
+            timer = None
+
+    def tick():
+        nonlocal timer
+        timer = None
+        send("tick")
 
     for i, (caption, command, key) in enumerate(bindings):
         ttk.Button(body, text=caption, command=lambda c=command: send(c)).grid(
             row=2 + i // 6, column=i % 6, sticky="ew")
-        root.bind(f"<KeyPress-{key}>", lambda event, c=command: (send(c), "break")[1])
+        # Physical keyboard shortcuts take precedence over a focused Tk button's
+        # default Space/Return binding, so stock receives exactly one event.
+        root.bind_class("CameraKeys", f"<KeyPress-{key}>",
+                        lambda event, c=command: (send(c), "break")[1])
     fixture = tk.BooleanVar(value=True)
     ttk.Checkbutton(body, text="Tone-strip reference loaded", variable=fixture,
                     command=lambda: send("reference-on" if fixture.get() else "reference-off")).grid(
                         row=4, column=0, columnspan=3, sticky="w", pady=6)
     ttk.Button(body, text="Revoke window", command=lambda: send("revoke")).grid(row=4, column=3)
     ttk.Button(body, text="LCD on/off", command=lambda: send("lcd")).grid(row=4, column=4)
+    for widget in (root, body, *body.winfo_children()):
+        widget.bindtags(("CameraKeys", *widget.bindtags()))
     refresh()
     root.mainloop()
 
@@ -140,4 +151,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

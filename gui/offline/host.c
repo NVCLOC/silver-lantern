@@ -12,9 +12,10 @@ typedef struct {
     Stock stock;
     Capture capture;
     bool lcd_off, hold, shutdown;
-    unsigned commands, playback_jumps, shots, rows;
+    unsigned commands, playback_jumps, shots;
     uint32_t epoch;
     bool reference_loaded;
+    uint8_t scratch[UI_ROW_BYTES];
     uint8_t display_bytes[UI_HEIGHT][UI_ROW_BYTES];
 } Sim;
 
@@ -123,8 +124,7 @@ int sim_command(Sim *s, const char *cmd)
         else s->hold = !s->hold;
         close_window(s);
     } else return -1;
-    s->rows = ui_draw(&s->ui, grant(s), expose, accept_row, s);
-    return (int)s->rows;
+    return (int)ui_draw(&s->ui, grant(s), expose, s->scratch, accept_row, s);
 }
 
 const char *sim_display(const Sim *s)
@@ -143,4 +143,3 @@ unsigned sim_commands(const Sim *s) { return s->commands; }
 unsigned sim_jumps(const Sim *s) { return s->playback_jumps; }
 unsigned sim_shots(const Sim *s) { return s->shots; }
 bool sim_working(const Sim *s) { return s->ui.job == UI_WORKING; }
-

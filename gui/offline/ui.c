@@ -187,4 +187,3 @@ void ui_step(Ui *ui, uint32_t ticket, const uint8_t *reference, unsigned size)
     }
     damage(ui, 42, UI_HEIGHT);
 }
-

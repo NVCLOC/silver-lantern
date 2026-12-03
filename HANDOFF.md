@@ -66,3 +66,53 @@ python3 gui/offline/test_simulator.py --library /tmp/f427-second/libslui.so --wi
 ```
 
 Results: 200 incremental/full comparisons, 13 exact pixel baselines, 9/9 mutants rejected, Tk keyboard/capture timer test passed on WSLg, ASan/UBSan passed. Host GCC 13.3.0 produced identical libraries in two output directories, SHA-256 a93d056bc21954e19bfedcca2741a64d825599d2f755754e41ff9c127dcfda0e. ARM object sizing flagged a 312-byte static draw frame including the borrowed packed row. Next: finish the rendering resource review, document the integration budget and run final regressions. The original R-78 native qualification and physical release decisions still govern the camera.
+
+## Final checkpoint ? verified for offline use
+
+The simulator and 13 screenshot baselines are in checkpoint `91bb01f`, confirmed on origin. Final review moved the 160-byte work row to caller-owned scratch, cached each setting across its scanlines, and removed postponement of stock capture ticks during repeated dial events. The ARM compiler reports a 128-byte largest static frame, down from 312 bytes. The simulator entry point is now `gui/offline/camera_sim.py` to coexist with the original Python simulator package. The [component guide](gui/offline/README.md) gives operator instructions and the API contract.
+
+### Final verification commands
+
+Run in WSL Bash from the isolated worktree root unless marked Windows.
+
+```sh
+make -BC gui/offline all test controls
+make -BC gui/offline BUILD=/tmp/f427-final all
+cmp /tmp/f427-final/libslui.so gui/offline/build/libslui.so
+sha256sum /tmp/f427-final/libslui.so
+python3 gui/offline/test_simulator.py --library /tmp/f427-final/libslui.so --window
+make -BC gui test controls
+make -BC runtime -j4 test
+make -C runtime normal-input normal-input-controls
+OUT=/tmp/f427-final-r78 bash payload/r78/build.sh
+sha256sum /tmp/f427-final-r78/r78.{bin,elf}
+cd gui/offline
+mkdir -p /tmp/f427-abi
+cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer ui.c draw.c test_ui.c -o /tmp/f427-abi/checked
+/tmp/f427-abi/checked
+for source in ui draw; do
+    arm-none-eabi-gcc -Os -std=c99 -march=armv5te -marm -mfloat-abi=soft -ffreestanding -fstack-usage -Wall -Wextra -Werror -c "$source.c" -o "/tmp/f427-abi/$source.o"
+done
+arm-none-eabi-size /tmp/f427-abi/{ui,draw}.o
+cat /tmp/f427-abi/{ui,draw}.su
+```
+
+Windows PowerShell from the worktree root:
+
+```powershell
+python -m pytest -q simulator/tests gui/offline/test_simulator.py
+git diff --check 96176b6
+git status --short --branch
+git rev-parse HEAD
+git ls-remote --heads origin gui/r78-offline-ui-f427
+```
+
+Final results: 200 incremental/full comparisons; 13 exact screenshot matches; 9/9 intentional component regressions rejected. The WSLg window test passed, including focus/navigation and a completed capture during repeated dial input. Original GUI, runtime, input suites and 52 original Python tests passed. WSL Python had no pytest installation, so Windows Python ran the original pytest suite. ASan/UBSan passed. The final duplicate host builds matched at f365f4c98acaa2e78c396d5c7b8f4775919113ffe7ed8434325a09adbe1519e0. Native BIN and ELF matched the hashes recorded in checkpoint 2. [Verification ledger](VERIFICATION.md#expanded-six-tile-interface-src-host)
+
+### Ownership and next actions
+
+Owned paths: `gui/offline/`, `gui/sl_gui_catalog.h`, `gui/sl_gui_bitmaps.h`, `gui/sl_gui_model.c`, `gui/sl_gui_render.c`, `gui/Makefile`, `docs/evidence/r78_offline_ui/`, `PROJECT_STATE.md`, `VERIFICATION.md` and this handoff. To resume, compare the local HEAD and remote branch using the Git commands above and run `make -C gui/offline test controls`. Launch with `make -C gui/offline simulator` and JUMP.
+
+The assigned offline work is complete. Later integration must resolve code/catalog placement (18,209 B unlinked objects versus 1,384 B remaining native reserve), actual guest window size, palette mapping, stock input coexistence and callback timing. All stock devices, capture phases and full-window grant are simulated here. Native startup, recovery, photography and both release gates are outside this component. No deployment or physical operation was performed.
+
+The final Tk check also focuses the SET widget before pressing the shutter shortcut. The capture starts with exactly one added stock command. Focused-widget keyboard routing, continuous dial traffic, and all final pixel/negative controls passed with the same host library hash.

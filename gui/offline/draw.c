@@ -2,7 +2,21 @@
 #include "../sl_gui_bitmaps.h"
 #include <string.h>
 
-typedef struct { uint8_t pixels[UI_ROW_BYTES]; unsigned y; } Line;
+typedef struct {
+    uint8_t *pixels;
+    unsigned y, cached_row;
+    UiEntry entry;
+} Line;
+
+/* A list entry spans 32 scanlines. Resolve its strings and capabilities once. */
+static const UiEntry *entry(Line *l, const Ui *ui, unsigned row)
+{
+    if (l->cached_row != row) {
+        l->entry = ui_entry(ui, row);
+        l->cached_row = row;
+    }
+    return &l->entry;
+}
 static const uint32_t *const icons[] = {
     ICON_EMULSION, ICON_FUSION, ICON_EXPOSURE, ICON_LOW_LIGHT, ICON_DEVELOP, ICON_SYSTEM
 };
@@ -106,27 +120,27 @@ static void page(Line *l, const Ui *ui)
         span(l, 315, 317, l->y >= top && l->y < bottom ? UI_DIM : UI_PANEL);
     }
     if (row >= count) return;
-    UiEntry e = ui_entry(ui, row);
+    const UiEntry *e = entry(l, ui, row);
     bool on = row == ui->row;
     panel(l, 8, y, 304, 30, on);
     if (on) label(l, 14, y + 11, ">", UI_AMBER);
-    label(l, 26, y + 11, e.label, on ? UI_AMBER : UI_TEXT);
-    if (e.value)
-        label(l, 302 - (int)strlen(e.value) * 6, y + 11, e.value, e.reason ? UI_WARN : UI_DIM);
+    label(l, 26, y + 11, e->label, on ? UI_AMBER : UI_TEXT);
+    if (e->value)
+        label(l, 302 - (int)strlen(e->value) * 6, y + 11, e->value, e->reason ? UI_WARN : UI_DIM);
 }
 
 static void detail(Line *l, const Ui *ui)
 {
-    UiEntry e = ui_entry(ui, ui->row);
-    letters(l, 12, 36, e.label, 25, 2, UI_TEXT);
-    panel(l, 10, 61, 300, 31, e.choices > 0);
-    label(l, 18, 73, e.value, e.reason ? UI_WARN : UI_AMBER);
-    if (e.choices) label(l, 218, 73, "<  Dial  >", UI_DIM);
-    label(l, 14, 105, e.reason ? "UNAVAILABLE" : e.choices ? "RECIPE SETTING" : "INFORMATION",
-          e.reason ? UI_WARN : UI_AMBER);
-    paragraph(l, 120, e.reason ? e.reason : e.what);
-    label(l, 14, 159, e.reason ? "PURPOSE" : "WHEN TO USE", UI_DIM);
-    paragraph(l, 174, e.reason ? e.what : e.when);
+    const UiEntry *e = entry(l, ui, ui->row);
+    letters(l, 12, 36, e->label, 25, 2, UI_TEXT);
+    panel(l, 10, 61, 300, 31, e->choices > 0);
+    label(l, 18, 73, e->value, e->reason ? UI_WARN : UI_AMBER);
+    if (e->choices) label(l, 218, 73, "<  Dial  >", UI_DIM);
+    label(l, 14, 105, e->reason ? "UNAVAILABLE" : e->choices ? "RECIPE SETTING" : "INFORMATION",
+          e->reason ? UI_WARN : UI_AMBER);
+    paragraph(l, 120, e->reason ? e->reason : e->what);
+    label(l, 14, 159, e->reason ? "PURPOSE" : "WHEN TO USE", UI_DIM);
+    paragraph(l, 174, e->reason ? e->what : e->when);
 }
 
 static void job(Line *l, const Ui *ui)
@@ -152,7 +166,7 @@ static void job(Line *l, const Ui *ui)
 
 static void line(Line *l, const Ui *ui)
 {
-    memset(l->pixels, 0, sizeof(l->pixels));
+    memset(l->pixels, 0, UI_ROW_BYTES);
     if (l->y < 29) {
         span(l, 0, UI_WIDTH, l->y == 28 ? UI_RULE : UI_PANEL);
         letters(l, 9, 7, "SILVER LANTERN", 14, 2, UI_AMBER);
@@ -170,7 +184,7 @@ static void line(Line *l, const Ui *ui)
             return;
         case UI_PAGE: hint = "Rear dial select    SET open    JUMP close"; break;
         case UI_DETAIL:
-            if (ui_entry(ui, ui->row).choices) hint = "Rear dial edit    SET save    JUMP discard";
+            if (entry(l, ui, ui->row)->choices) hint = "Rear dial edit    SET save    JUMP discard";
             break;
         case UI_JOB:
             if (ui->job == UI_WORKING) hint = "SET cancel    JUMP close";
@@ -192,12 +206,13 @@ static void line(Line *l, const Ui *ui)
     }
 }
 
-unsigned ui_draw(Ui *ui, uint32_t ticket, bool force, UiRowSink sink, void *ctx)
+unsigned ui_draw(Ui *ui, uint32_t ticket, bool force, uint8_t scratch[UI_ROW_BYTES],
+                 UiRowSink sink, void *ctx)
 {
-    if (!ticket || ticket != ui->ticket || !sink) return 0;
+    if (!ticket || ticket != ui->ticket || !scratch || !sink) return 0;
     unsigned first = force ? 0 : ui->dirty_first;
     unsigned end = force ? UI_HEIGHT : ui->dirty_end;
-    Line l;
+    Line l = {.pixels = scratch, .cached_row = UINT32_MAX};
     unsigned count = 0;
     for (l.y = first; l.y < end; ++l.y) {
         if (ticket != ui->ticket) return count;
@@ -211,4 +226,3 @@ unsigned ui_draw(Ui *ui, uint32_t ticket, bool force, UiRowSink sink, void *ctx)
     if (ticket == ui->ticket) { ui->dirty_first = UI_HEIGHT; ui->dirty_end = 0; }
     return count;
 }
-

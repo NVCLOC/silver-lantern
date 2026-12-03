@@ -27,7 +27,6 @@ screenshots: all
 	python3 test_simulator.py --library $(abspath $(BUILD))/libslui.so --export ../../docs/evidence/r78_offline_ui
 
 simulator: all
-	python3 simulator.py --library $(abspath $(BUILD))/libslui.so
+	python3 camera_sim.py --library $(abspath $(BUILD))/libslui.so
 
 .PHONY: all test controls screenshots simulator
-

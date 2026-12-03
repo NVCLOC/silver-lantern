@@ -35,7 +35,10 @@ typedef bool (*UiRowSink)(void *ctx, uint32_t ticket, unsigned y,
                           const uint8_t row[UI_ROW_BYTES]);
 /* Low nibble is the even pixel. The sink copies a borrowed row immediately
  * inside its own valid drawing context. False aborts and retains damage.
- * force replays all rows on a compositor expose. Returns rows accepted. */
-unsigned ui_draw(Ui *ui, uint32_t ticket, bool force, UiRowSink sink, void *ctx);
+ * force replays all rows on a compositor expose. The caller supplies a
+ * dedicated 160-byte scratch row to keep it off the draw stack. Returns
+ * rows accepted. The scratch row must not alias the destination or Ui. */
+unsigned ui_draw(Ui *ui, uint32_t ticket, bool force, uint8_t scratch[UI_ROW_BYTES],
+                 UiRowSink sink, void *ctx);
 
 #endif
