@@ -42,7 +42,7 @@ CREATE, SHOW, DELETE = 0xFF92FD38, 0xFF930130, 0xFF92F0DC
 LOCK_WINDOWS = 0xFF930AE0
 SLEEP, TASK_DELAY = 0xFFB21D50, 0xFFB363C0
 WINDOW_HEAD, WINDOW_TAIL = 0x5C48, 0x5C4C
-GUI_MODE, MAIN_STATE = 0x1E90, 0x27160
+GUI_MODE, MAIN_STATE, SHUTTER_STATE = 0x1E90, 0x27160, 0x286C0
 HALF_HEIGHT, FRONT_SURFACE, FRONT_CONTEXT, SCANOUT = 0x5C2C, 0x5C1C, 0x5C30, 0x1B900
 # Canon-built surfaces. The uncached alias form (p | 0x10000000) + 0x40 is what 0xFFB28BE8
 # returns; the two allocations are stubbed at these addresses.
@@ -67,7 +67,7 @@ PALETTE = [(0x00, 0x00), (0x80, 0x10), *[(0xFF, 16 * i) for i in range(2, 7)], (
 PAPER, INK = 0x22, 0xEE
 CMD_MENU, JUMP, CMD_SET, CMD_INFO = 0x80F, 0x810, 0x812, 0x829
 CMD_DIAL_CW, CMD_DIAL_CCW = 0x82B, 0x82C
-CMD_PLAY, CMD_SET_IDLE = 0x10000000, 0x10000034
+CMD_PLAY, CMD_DELETE, CMD_SET_IDLE = 0x10000000, 0x10000001, 0x10000034
 SL_TASK_MAX_STACK = 1024
 CTRL_OBSERVER_MAX_STACK = 256
 GUI_DRAW_MAX_STACK = 256
@@ -533,8 +533,8 @@ def assert_panel(frame, paper=PAPER, ink=INK, tab=0):
     for sep in (0, 19, 35, 168, PANEL_ROWS - 1):
         assert panel_row(frame, sep) == edge, f"panel border/divider row {sep}"
     assert panel_row(frame, 20) == side, "panel paper is not the darkest neutral visible entry"
-    assert decode(frame, PANEL_ROW + 6, PANEL_X // 2 + 96, 17, paper=ink, ink=paper) == \
-        "SILVER LANTERN Q6", "panel header title"
+    assert decode(frame, PANEL_ROW + 6, PANEL_X // 2 + 93, 18, paper=ink, ink=paper) == \
+        "SILVER LANTERN Q6B", "panel header title"
     for ti, name in enumerate(("FILM", "EXP", "SYS", "PAL")):
         tp, ti_ink = (ink, paper) if ti == tab else (paper, ink)
         assert decode(frame, PANEL_ROW + 24, PANEL_X // 2 + 16 + ti * 68 + 8,
@@ -722,6 +722,85 @@ def interactive_menu(rom, built):
     f.step()
     assert m.rd(WINDOW_HEAD) == f.bg_window and m.rd(0x5958) == SCRATCH + 0x30
     assert m.rd(heap + 0x20) == baseline
+
+
+def menu_mode_and_half_shutter(rom, built):
+    """Q6b: (1) half-shutter SW1 (0x286C0 bits 0..2) immediately dismisses Silver Lantern;
+    (2) in Canon MENU (GUI_MODE == 2), DELETE (0x10000001) opens Silver Lantern over Canon's
+    Menu window with full native DIAL + SET + INFO + MENU + DELETE + SW1, while JUMP stays
+    Canon's tab-jump in MENU and DELETE stays Canon's photo-delete in PLAY (GUI_MODE == 1)."""
+    f = Fixture(rom, built)
+    m = f.m
+    f.install()
+    s_ctrl = f.symbols["S"] + S_CTRL
+
+    # 1) Half-shutter SW1 (0x286C0 bit 2 from 0xAE, bit 0 from 0xAB, bit 1 from 0xAF) closes panel.
+    for bit in (4, 1, 2):
+        guest = f.open()
+        f.wr(SHUTTER_STATE, bit)
+        m.u.mem_write(BACK_FB, BG)
+        f.redraw(guest)
+        assert f.frame() == BG, f"drew while half-shutter bit {bit:#x} was active"
+        f.step()
+        assert m.rd(WINDOW_HEAD) == f.bg_window and m.rd(0x5958) == SCRATCH + 0x30, \
+            f"half-shutter bit {bit:#x} did not close panel"
+        f.wr(SHUTTER_STATE, 0)
+        f.step()
+        assert m.rd(WINDOW_HEAD) == f.bg_window, "releasing half-shutter reopened panel"
+
+    # 2) PLAY (GUI_MODE == 1): DELETE must NOT open Silver Lantern (Canon photo delete).
+    f.wr(GUI_MODE, 1)
+    f.send(CMD_DELETE)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window, "DELETE opened Silver Lantern in PLAY mode"
+
+    # 3) Canon MENU (GUI_MODE == 2): Canon has its Menu window above bg_window.
+    menu_win = m.call(CREATE, (0, 0, VIEW_W, 480), (BACKGROUND_DRAW, 0xCAFE))
+    assert m.call(SHOW, (menu_win,)) == 0 and m.rd(WINDOW_HEAD) == menu_win
+    f.wr(GUI_MODE, 2)
+    # JUMP stays Canon's Red/Blue/Yellow menu tab jump in MENU.
+    f.send(JUMP)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == menu_win, "JUMP opened Silver Lantern in Canon MENU"
+
+    # DELETE opens Silver Lantern cleanly over Canon's Menu window.
+    f.send(CMD_DELETE)
+    f.step()
+    guest = m.rd(WINDOW_HEAD)
+    assert guest != menu_win and m.rd(guest + 0x2C) == menu_win and m.rd(menu_win + 0x28) == guest
+    assert m.rd(0x5958) == s_ctrl
+    assert_panel(f.frame(), tab=0)
+
+    # Full native DIAL + SET + INFO work over Canon MENU without leaking to Canon.
+    m.executed.clear()
+    f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
+    assert 0xFF8249E8 not in m.executed, "DIAL/SET leaked to Canon in MENU mode"
+    f.step()
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FINE"
+    f.send(CMD_INFO)
+    f.step()
+    assert_panel(f.frame(), tab=1)
+
+    # DELETE closes Silver Lantern and restores Canon's Menu window with LCD still ON.
+    m.executed.clear()
+    f.send(CMD_DELETE)
+    assert 0xFF8249E8 not in m.executed, "DELETE leaked while closing"
+    f.step()
+    assert m.rd(WINDOW_HEAD) == menu_win and m.rd(menu_win + 0x28) == 0
+    assert m.rd(0x5958) == SCRATCH + 0x30 and f.frame() == BG
+    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1, "MENU close slept Canon LCD"
+
+    # Re-open in MENU, then half-shutter exits MENU (GUI_MODE -> 0, SHUTTER_STATE -> 4).
+    f.send(CMD_DELETE)
+    f.step()
+    assert m.rd(WINDOW_HEAD) != menu_win
+    f.wr(GUI_MODE, 0)
+    f.wr(SHUTTER_STATE, 4)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == menu_win and m.rd(0x5958) == SCRATCH + 0x30
+    f.wr(SHUTTER_STATE, 0)
+    assert m.call(DELETE, (menu_win,)) == 0
 
 
 def jump_and_restore(rom, built):
@@ -1307,8 +1386,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
         cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu,
-                 jump_and_restore, playback, capture, draw_preemption, shutdown,
-                 guards_and_ownership, registration_race, background_replacement,
+                 menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
+                 shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
                  framebuffer_and_rom_guards, idle_lcd_wake_and_sleep, failed_start,
                  stack_headroom_audit)
@@ -1333,9 +1412,9 @@ def main():
               "if (0 && WORD(ROM_WORDS[i][0]) != ROM_WORDS[i][1]) return retire_guest(0);")),
             ("publication_order", jump_and_restore,
              ("S.window_request = pending;\n                S.window = (uintptr_t)record;\n"
-              "                WORD(bg + 0x28) = (uintptr_t)record;\n"
+              "                WORD(head + 0x28) = (uintptr_t)record;\n"
               "                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;",
-              "WORD(bg + 0x28) = (uintptr_t)record;\n"
+              "WORD(head + 0x28) = (uintptr_t)record;\n"
               "                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;\n"
               "                S.window_request = pending;\n                S.window = (uintptr_t)record;")),
             ("playback", playback, ("if (pending & 1u) S.request = pending + 1u;\n    return 1;",
@@ -1362,12 +1441,13 @@ def main():
              ("if (!manager_alive()) {",
               "if (!shooting_background(WORD(GUI_WINDOW_TAIL), 1)) {")),
             ("stock_modal", stock_modal,
-             ("ok = guest_window_matches(head, S.window, S.window_request) &&\n"
-              "                 WORD(head + 0x28) == 0 && WORD(head + 0x2C) == bg &&\n"
-              "                 WORD(bg + 0x28) == head && WORD(bg + 0x2C) == 0;",
-              "ok = head != 0;")),
+             ("ok = mode == S.open_mode &&\n"
+              "                 guest_window_matches(head, S.window, S.window_request) &&\n"
+              "                 WORD(head + 0x28) == 0 && WORD(head + 0x2C) == u &&\n"
+              "                 ram_object(u, sizeof(native_window)) && WORD(u + 0x28) == head;",
+              "ok = head != 0 && u != 0;")),
             ("interleaving", interleaving,
-             ("} else if (!can_open_bg(pending, bg)) {",
+             ("} else if (!can_open_head(pending, head, mode)) {",
               "} else if (pending != S.request || !capture_idle()) {")),
             # Q5c display regressions: each assumption, restored alone, loses the panel.
             ("q5b_half_height_guard", jump_and_restore,
@@ -1386,18 +1466,22 @@ def main():
             ("lower_level_ink", jump_and_restore,
              ("unsigned fl = p < 2u ? 0xEFu : 0x3Fu",
               "unsigned fl = 0x3Fu")),
-            # Q6 interactive menu & neutral-chroma controls.
+            # Q6/Q6b interactive menu, neutral-chroma, MENU+DELETE, and half-shutter controls.
             ("q6_green_info_palette", neutral_chroma_palette,
              ("mc = (p & 1u) ? 512u : 24u;", "mc = 512u;")),
             ("q6_ctrl_leaks_menu_to_canon", interactive_menu,
-             ("if (cmd == CMD_JUMP || cmd == CMD_MENU) {\n        S.request = pending + 1u;\n        return 0;",
-              "if (cmd == CMD_JUMP || cmd == CMD_MENU) {\n        S.request = pending + 1u;\n        return 1;")),
+             ("if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {\n        S.request = pending + 1u;\n        return 0;",
+              "if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {\n        S.request = pending + 1u;\n        return 1;")),
             ("q6_ctrl_not_detached_on_close", interactive_menu,
              ("ctrl_stack_op(0);\n        int rc = destroy_panel();",
               "int rc = destroy_panel();")),
             ("q6_keep_cr2_mutable", interactive_menu,
              ("static const uint8_t OPT_CNT[9]  = {7, 4,  3,  5,  1,",
               "static const uint8_t OPT_CNT[9]  = {7, 4,  3,  5,  2,")),
+            ("q6b_half_shutter_ignored", menu_mode_and_half_shutter,
+             ("(WORD(SHUTTER_STATE) & 7u) == 0", "1")),
+            ("q6b_jump_opens_in_menu", menu_mode_and_half_shutter,
+             ("(command == CMD_JUMP && mode == 0)", "(command == CMD_JUMP)")),
         ]
         dirs = [directory / f"build{i}" for i in range(len(controls) + 4)]
         for path in dirs:

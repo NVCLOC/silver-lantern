@@ -213,6 +213,12 @@ The Q6 image builds byte-identically to **7,556 bytes**, load + BSS **7,968 B / 
 - ELF SHA-256: `51a5ca039144f560d98fbb1bf31b28f88e1f865689deae807ef5fe8080eccf79` (15,960 B)
 - Verified offline: `tools/r78_check.py` **19/19 groups, 34/34 controls**; `tools/loader_contract_check.py` **LC1–LC8, 17/17 controls**; `tools/autoload_card.py self-test` **33/33 checks, 15/15 controls**.
 
+### Q6b update: `MENU`+`DELETE` full-control entry & half-shutter (`0x286C0`) dismissal `[SRC]` `[RE]` `[EMU]` `[HOST]`
+Q6 ran on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`): the 4-tab menu, `INFO.` tab switching, `MENU` clean close, and `PLAY` handoff all worked, while wheel/dial and `SET` were silent in shooting IDLE (`GUI_MODE == 0`) and half-shutter did not dismiss. ROM tracing (`RESEARCH.md` §4ab.5) proved Canon's MPU retains dials in `GUI_MODE == 0` (`0xFF81CB20`) and `0xFF81BA44` gates `SET` on `[0x1C7C] == 2`, whereas Canon `MENU` (`GUI_MODE == 2`) natively unlocks both dials + `SET` + `DELETE` (`0x10000001`, a pure no-op at `0xFF85123C`) with zero MPU messages from Silver Lantern (`R-20` clean), and half-shutter sets `WORD(0x286C0) & 7`. Q6b adds **`MENU` → `DELETE`** entry on top of Canon's Menu window (preserving `JUMP` in IDLE, `JUMP` in Canon Menu, and `DELETE` in Playback) plus the `(WORD(0x286C0) & 7u) == 0` half-shutter guard:
+- BIN SHA-256: `776f9cd324581a776494ee4ec91c77bc9ddebbe5c8fa26ec42aa9e234419bde1` (**7,732 B**, load + BSS **8,136 B / 8,192 B**, 56 B spare)
+- ELF SHA-256: `a0a88f1868f2583a8b7f4b17cf1a9b71049b97e9812208e92b8fb6663efc7046` (**16,140 B**)
+- Verified offline: `tools/r78_check.py` **20/20 groups, 36/36 controls** (adds `menu_mode_and_half_shutter` + `q6b_half_shutter_ignored` + `q6b_jump_opens_in_menu`); `tools/loader_contract_check.py` **LC1–LC8, 17/17 controls**; `tools/autoload_card.py self-test` **33/33 checks, 15/15 controls**.
+
 ## Independent qualification review (2026-12-02, `review/r78-offline-qual-11aa`)
 
 The review rebuilt and re-ran everything from a clean export of `96176b6`. It reproduced:

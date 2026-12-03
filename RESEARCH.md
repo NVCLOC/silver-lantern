@@ -1154,10 +1154,30 @@ Following the Q5c physical run (`IMG_6061`–`IMG_6063`, `[EXEC]` `[FEAT]`), thr
      count sits at offset `+0x20`. Q6's `SYS` tab displays `HEAP <8-hex> KB:<4-hex>` read-only.
 4. **ARMv5TE ARM/Thumb ROM boundary (`payload/r78/build.sh`):**
    - Pure-C UI and validation helpers compile as ARMv5TE Thumb (`-mthumb-interwork -Wl,--use-blx`)
-     to keep the 4-tab menu inside the 8 KiB reserve (`7,968 B / 8,192 B`), while every Canon
-     entry point and every ROM-calling wrapper stays ARM with `no-optimize-sibling-calls` so
-     Canon ROM routines (including `mov pc, lr` leaf returns) never observe a Thumb `lr`. Enforced
-     by an automated disassembly gate in `payload/r78/build.sh` + control `arm_rom_boundary_gate`.
+     to keep the 4-tab menu inside the 8 KiB reserve (`7,968 B / 8,192 B` in Q6; `8,136 B / 8,192 B`
+     in Q6b), while every Canon entry point and every ROM-calling wrapper stays ARM with
+     `no-optimize-sibling-calls` so Canon ROM routines (including `mov pc, lr` leaf returns)
+     never observe a Thumb `lr`. Enforced by an automated disassembly gate in `payload/r78/build.sh`
+     + control `arm_rom_boundary_gate`.
+5. **Q6 hardware feedback → Q6b `MENU`+`DELETE` entry and half-shutter `0x286C0` (`[EXEC]` + `[RE]`):**
+   - On Q6 hardware (`27bc552`), the 4-tab UI, INFO tab switching (`0x829`), `MENU` clean close
+     (`0x80F`), and `PLAY` handoff (`0x10000000`) all worked, while wheel/dial, `SET`, and
+     half-shutter did not act in shooting IDLE (`GUI_MODE == 0`).
+   - **MPU dial/SET ownership (`0xFF81CB20` → `0xFF93557C`):** `0xFF81CB20` (`[0x1E9C]` GUI mode
+     callback) sets `[0x1C7C] = 0` in IDLE (`GUI_MODE == 0`) and `[0x1C7C] = 2` in `MENU`
+     (`GUI_MODE == 2`) / `PLAY` (`GUI_MODE == 1`) while reporting `GUI_MODE` to the MPU via
+     `0xFF93557C`. In IDLE, the MPU retains both dials for exposure and `0xFF81BA44` drops `SET`;
+     in Canon `MENU` (`GUI_MODE == 2`), Canon itself unlocks dials (`0x82B`/`0x82C`), `SET`
+     (`0x812`), and `DELETE` (`0xA5` → `0x10000001`, `0xFF81BA28`).
+   - **Canon `MENU` ignores `DELETE` (`0xFF850C60` → `0xFF85123C`):** `0xFF850C60` (`cmp r4, #0x10000001`)
+     branches to `0xFF85123C: mov r0, #0; b 0xFF8514B8` — a pure no-op inside Canon Menu. Q6b
+     therefore triggers on `DELETE` (`0x10000001`) in `GUI_MODE == 2` (leaving `JUMP` to Canon's
+     Menu tabs and `DELETE` to Canon's Playback photo-delete) while preserving `JUMP` in IDLE,
+     with zero custom MPU messages (`R-20` clean).
+   - **Half-shutter `SW1` (`0x286C0`):** `MainCtrl` type-2 handlers `0xFF822F30` (`0xAB`),
+     `0xFF822F14` (`0xAF`), and `0xFF822F54` (`0xAE`) set bits `0..2` (`0x07`) of `WORD(0x286C0)`
+     without changing `CaptureEventFlag` (`0x286E0`). Q6b gates `stock_allows_panel()` on
+     `(WORD(0x286C0) & 7u) == 0` so half-shutter dismisses the menu immediately in both modes.
 
 ## 5. Open research threads
 

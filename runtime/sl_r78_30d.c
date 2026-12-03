@@ -74,6 +74,7 @@ enum {
     SCANOUT = 0x1B900,
     LIVE_YUV_PALETTE = 0x1B908,
     MAIN_STATE = 0x27160,
+    SHUTTER_STATE = 0x286C0,
     CAPTURE_FLAG = 0x286E0,
     SHOOT_SHUTDOWN = 0x2CA20,
     CMD_MENU = 0x80Fu,
@@ -82,6 +83,7 @@ enum {
     CMD_INFO = 0x829u,
     CMD_DIAL_CW = 0x82Bu,
     CMD_DIAL_CCW = 0x82Cu,
+    CMD_DELETE = 0x10000001u,
     CMD_SET_IDLE = 0x10000034u,
     LCD_WAKE_POLLS = 30,
     VIEW_W = 720,
@@ -156,15 +158,17 @@ static struct {
     uint32_t window_lock;              /* +0x28 */
     uint32_t wake_request;             /* +0x2C */
     ctrl_node ctrl;                    /* +0x30 */
-    uint32_t sys[13];                  /* +0x40 */
-    volatile uint8_t retired;          /* +0x74 */
-    volatile uint8_t menu_dirty;       /* +0x75 */
-    volatile uint8_t cur_tab;          /* +0x76 */
-    volatile uint8_t cur_row[2];       /* +0x77 */
-    volatile uint8_t opts[9];          /* +0x79 */
-    uint8_t woke_lcd;                  /* +0x82 */
-    uint8_t lcd_wait;                  /* +0x83 */
-    volatile uint8_t ctrl_linked;      /* +0x84 */
+    uint32_t sys[14];                  /* +0x40 */
+    uintptr_t under_win;               /* +0x78 */
+    volatile uint8_t retired;          /* +0x7C */
+    volatile uint8_t menu_dirty;
+    volatile uint8_t cur_tab;
+    volatile uint8_t cur_row[2];
+    volatile uint8_t opts[9];
+    uint8_t woke_lcd;
+    uint8_t lcd_wait;
+    volatile uint8_t ctrl_linked;
+    uint8_t open_mode;
 } S;
 
 static const char TABS_S[] = "FILM\0EXP\0SYS\0PAL";
@@ -187,9 +191,9 @@ static const uint8_t OPT_CNT[9]  = {7, 4,  3,  5,  1,  3,  4,  3,  2};
 static const char SYS_FMT[] =
     "HEAP \10 KB:\4\0"
     "B:\10 V:\10\0"
-    "M:\1 L:\1\1 H:\1 F:\3 C:\4\0"
+    "M:\1 W:\1 L:\1\1 H:\1 F:\3 C:\4\0"
     "K:\10 T:\4 D:\4";
-static const uint8_t SYS_VOFF[4] = {0, 2, 4, 10};
+static const uint8_t SYS_VOFF[4] = {0, 2, 4, 11};
 
 static const char GLYPHS[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ:+-/>";
 static const uint8_t FONT[sizeof GLYPHS - 1][7] = {
@@ -325,19 +329,26 @@ static THUMB_NI int guest_window_matches(uintptr_t node, uintptr_t owned, uint32
 static THUMB_NI int stock_allows_panel(void) {
     unsigned irq = lock_irq();
     uintptr_t head = WORD(GUI_WINDOW_HEAD), bg = WORD(GUI_WINDOW_TAIL);
-    unsigned hh = WORD(GUI_HALF_HEIGHT);
-    int ok = !S.retired && !powering_off() && WORD(GUI_MODE) == 0 &&
+    unsigned hh = WORD(GUI_HALF_HEIGHT), mode = WORD(GUI_MODE);
+    int ok = !S.retired && !powering_off() && (WORD(SHUTTER_STATE) & 7u) == 0 &&
+             (mode == 0 || mode == 2u) &&
              WORD(LCD_DISABLED) == 0 && WORD(GUI_SUSPENDED) == 0 &&
              WORD(GUI_BLIT_SUSPENDED) == 0 && BYTE(CTRL_COMMAND_HOLD) == 0 &&
              manager_alive() && back_context_ok(WORD(GUI_LIVE_CONTEXT)) &&
              shooting_background(bg, hh);
     if (ok) {
-        if (head == bg)
-            ok = WORD(bg + 0x28) == 0 && WORD(bg + 0x2C) == 0;
-        else
-            ok = guest_window_matches(head, S.window, S.window_request) &&
-                 WORD(head + 0x28) == 0 && WORD(head + 0x2C) == bg &&
-                 WORD(bg + 0x28) == head && WORD(bg + 0x2C) == 0;
+        if (S.window) {
+            uintptr_t u = S.under_win;
+            ok = mode == S.open_mode &&
+                 guest_window_matches(head, S.window, S.window_request) &&
+                 WORD(head + 0x28) == 0 && WORD(head + 0x2C) == u &&
+                 ram_object(u, sizeof(native_window)) && WORD(u + 0x28) == head;
+        } else if (mode == 0) {
+            ok = head == bg && WORD(bg + 0x28) == 0 && WORD(bg + 0x2C) == 0;
+        } else {
+            ok = ram_object(head, sizeof(native_window)) && WORD(head) == S.window_magic &&
+                 WORD(head + 8) == 0 && WORD(head + 0x0C) == 0 && WORD(head + 0x28) == 0;
+        }
     }
     unlock_irq(irq);
     return ok;
@@ -376,11 +387,11 @@ static THUMB int panel_active(uint32_t pending) {
 
 static THUMB_NI int is_menu_cmd(unsigned c) {
     return c == CMD_DIAL_CW || c == CMD_DIAL_CCW || c == CMD_SET || c == CMD_SET_IDLE ||
-           c == CMD_INFO || c == CMD_MENU || c == CMD_JUMP;
+           c == CMD_INFO || c == CMD_MENU || c == CMD_JUMP || c == CMD_DELETE;
 }
 
 static THUMB_NI int menu_apply_cmd(uint32_t pending, unsigned cmd) {
-    if (cmd == CMD_JUMP || cmd == CMD_MENU) {
+    if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {
         S.request = pending + 1u;
         return 0;
     }
@@ -471,7 +482,9 @@ static int observe_command(unsigned command, unsigned argument) {
         S.request = pending + 1u;
         return 1;
     }
-    if (command == CMD_JUMP && stock_allows_panel() && capture_idle()) {
+    unsigned mode = WORD(GUI_MODE);
+    int trigger = (command == CMD_JUMP && mode == 0) || (command == CMD_DELETE && mode == 2u);
+    if (trigger && stock_allows_panel() && capture_idle()) {
         int closed = pending == S.dismissed || pending == S.blocked_draw;
         S.request = pending + (closed && (pending & 1u) ? 2u : 1u);
         return 1;
@@ -529,7 +542,7 @@ static THUMB_NI void paint_panel_row(volatile uint8_t *dst, unsigned r, unsigned
     dst[PANEL_BYTES - 1u] = fg;
     if (r < 19u) {
         fill_bytes(dst + 1, PANEL_BYTES - 2u, fg);
-        if (r >= 6u && r < 13u) draw_str(dst + 96, "SILVER LANTERN Q6", r - 6u, inv);
+        if (r >= 6u && r < 13u) draw_str(dst + 93, "SILVER LANTERN Q6B", r - 6u, inv);
         return;
     }
     if (r >= 22u && r < 33u) {
@@ -611,10 +624,11 @@ static ARM_ROM void draw_panel(uintptr_t owned, unsigned user, int x, int y, int
             uint32_t hfree = ram_object(heap, 0x24) ? WORD(heap + 0x20) : 0;
             S.sys[0] = hfree; S.sys[1] = hfree >> 10;
             S.sys[2] = WORD(ctx + 0x10); S.sys[3] = WORD(SCANOUT);
-            S.sys[4] = WORD(GUI_MODE); S.sys[5] = WORD(LCD_ON);
-            S.sys[6] = WORD(LCD_DISABLED); S.sys[7] = hh;
-            S.sys[8] = sample_capture_bits(); S.sys[9] = S.cmd_count;
-            S.sys[10] = S.last_cmd; S.sys[11] = S.tick_count; S.sys[12] = S.draw_count;
+            S.sys[4] = WORD(GUI_MODE); S.sys[5] = WORD(SHUTTER_STATE);
+            S.sys[6] = WORD(LCD_ON); S.sys[7] = WORD(LCD_DISABLED);
+            S.sys[8] = hh; S.sys[9] = sample_capture_bits();
+            S.sys[10] = S.cmd_count; S.sys[11] = S.last_cmd;
+            S.sys[12] = S.tick_count; S.sys[13] = S.draw_count;
         }
         uintptr_t base = WORD(ctx + 0x10) + PANEL_ROW * ROW_BYTES + PANEL_X / 2;
         last = (unsigned)(y + h - 1) >> hh;
@@ -627,25 +641,25 @@ static ARM_ROM void draw_panel(uintptr_t owned, unsigned user, int x, int y, int
     ROM(RELEASE_CONTEXT, window_op_t)(ctx);
 }
 
-static THUMB_NI int can_open_bg(uint32_t pending, uintptr_t bg) {
+static THUMB_NI int can_open_head(uint32_t pending, uintptr_t head, unsigned mode) {
     return pending == S.request && WORD(CTRL_PREFILTER) == (uintptr_t)observe_command &&
            stock_allows_panel() && lcd_is_on() && capture_idle() &&
-           WORD(GUI_WINDOW_HEAD) == bg && WORD(GUI_WINDOW_TAIL) == bg &&
-           WORD(bg + 0x28) == 0 && WORD(bg + 0x2C) == 0;
+           WORD(GUI_MODE) == mode && WORD(GUI_WINDOW_HEAD) == head &&
+           ram_object(head, sizeof(native_window)) && WORD(head + 0x28) == 0;
 }
 
 static THUMB_NI int open_panel(uint32_t pending) {
     uintptr_t expected_lock = S.window_lock;
     if (!manager_alive() || lock_windows() != 0) return 0;
-    uintptr_t lock = WORD(GUI_WINDOW_LOCK), bg = WORD(GUI_WINDOW_TAIL);
-    unsigned hh = WORD(GUI_HALF_HEIGHT) & 1u;
+    uintptr_t lock = WORD(GUI_WINDOW_LOCK), head = WORD(GUI_WINDOW_HEAD);
+    unsigned hh = WORD(GUI_HALF_HEIGHT) & 1u, mode = WORD(GUI_MODE);
     native_window *record = 0;
-    if (lock == expected_lock && can_open_bg(pending, bg)) {
+    if (lock == expected_lock && can_open_head(pending, head, mode)) {
         record = alloc_win();
         if (record) {
-            if (!app_heap_object((uintptr_t)record, sizeof *record) || (uintptr_t)record == bg) {
+            if (!app_heap_object((uintptr_t)record, sizeof *record) || (uintptr_t)record == head) {
                 record = 0;
-            } else if (!can_open_bg(pending, bg)) {
+            } else if (!can_open_head(pending, head, mode)) {
                 free_win(record);
                 record = 0;
             } else {
@@ -660,11 +674,13 @@ static THUMB_NI int open_panel(uint32_t pending) {
                 record->draw = draw_panel;
                 record->user = pending;
                 record->previous = 0;
-                record->next = bg;
+                record->next = head;
                 unsigned irq = lock_irq();
+                S.open_mode = (uint8_t)mode;
+                S.under_win = head;
                 S.window_request = pending;
                 S.window = (uintptr_t)record;
-                WORD(bg + 0x28) = (uintptr_t)record;
+                WORD(head + 0x28) = (uintptr_t)record;
                 WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;
                 unlock_irq(irq);
                 repaint_win((uintptr_t)record, 0,

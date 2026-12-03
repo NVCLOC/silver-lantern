@@ -4325,3 +4325,36 @@ Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, CF card, or MPU writes; reversible by removing the CF card. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real Canon 1.0.6 startup, GUI init, window compositor, `CtrlSrv` dispatch (`0xFF90F424` → `0xFF90ECA4`), app heap (`0xFFB17E84`/`0xFFB17F1C`/`0xFFB17F38`), and ARM↔Thumb interworking executed in Unicorn; 34/34 R-78 controls, 17/17 loader controls, and 15/15 card controls rejected. |
 | 7 | Evidence tags and scope | **Pass.** Q6 carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only until tested on physical hardware; both release gates remain `WITHHELD`. |
+
+## 2026-12-03 — Q6 physical run (`[EXEC]` `[FEAT]`) and Q6b (`MENU`+`DELETE` + half-shutter `0x286C0`) (`platform/q2-bootflag-fir-c4e1`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+### Q6 hardware observations (operator report, `[EXEC]` `[FEAT]`)
+- `Q6_menu_fat16.img` (`f5a38992…7965`, `r78_q6.bin` `23896a15…a137`) ran cleanly on the physical EOS 30D 1.0.6 (confirming the ARMv5TE ARM↔Thumb ROM boundary and modal `[0x5958]` controller on real hardware):
+  - **`INFO.` (`0x829`):** switched tabs cleanly without opening Canon INFO.
+  - **`MENU` (`0x80F`):** closed Silver Lantern cleanly without opening Canon MENU.
+  - **`PLAY` (`0x10000000`):** closed Silver Lantern and entered Canon Playback.
+  - **Findings:** wheel/dial and `SET` did not respond in IDLE (`GUI_MODE == 0`), and half-shutter (`SW1`) did not close the menu.
+
+### Q6b fix & offline verification (`[SRC]` `[RE]` `[EMU]` `[HOST]`, `RESEARCH.md` §4ab.5)
+- Added **`MENU` (`GUI_MODE == 2`) → `DELETE` (`0x10000001`)** entry on top of Canon's Menu window (`0xFF85123C` swallows `0x10000001` as a no-op in Menu while Canon itself unlocks both dials and `SET` via `0xFF81CB20(2)`, zero MPU writes from Silver Lantern), preserving `JUMP` in IDLE, `JUMP` in Canon Menu, and `DELETE` in Playback.
+- Added **`(WORD(0x286C0) & 7u) == 0`** half-shutter guard (`0xFF822F14`/`0xFF822F30`/`0xFF822F54`) so half-shutter (`SW1`) dismisses Silver Lantern immediately in both IDLE and MENU modes, plus live `W:` readout on `SYS`.
+
+| Check | Result |
+|---|---|
+| `payload/r78/build.sh` (×2 independent out dirs `/tmp/q6ba`, `/tmp/q6bb`, plus ×2 inside `r78_check.py`) | Byte-identical: `r78_q6b.bin` **7,732 B** SHA-256 `776f9cd324581a776494ee4ec91c77bc9ddebbe5c8fa26ec42aa9e234419bde1`; `r78_q6b.elf` **16,140 B** SHA-256 `a0a88f1868f2583a8b7f4b17cf1a9b71049b97e9812208e92b8fb6663efc7046`; load + BSS **8,136 B / 8,192 B** (56 B spare); worst static frame **56 B** (`paint_panel_row`); ARMv5TE ROM-boundary gate PASS |
+| `tools/r78_check.py` | **PASS 20 scenario groups, 36 controls rejected** (adds `menu_mode_and_half_shutter`, `q6b_half_shutter_ignored`, `q6b_jump_opens_in_menu`); dynamic peaks `sl_task` **388 B / 4,084 B**, `ctrl_observer` **80 B**, `gui_draw` **160 B** |
+| `tools/loader_contract_check.py` (Q6b `r78.bin` + `r78.syms`) | **PASS LC1–LC8, 17/17 controls rejected** (LC5: 250 D-cache lines cleaned, 2 I-cache invalidates) |
+| `tools/autoload_card.py self-test --payload r78.bin` | **PASS 33/33 checks, 15/15 controls rejected** |
+| Staged Q6b card image (outside Git, not yet flashed) | `D:\SilverLantern_Qual_014cfbf\card\Q6b_menu_fat16.img` (**67,108,864 B**, `spc=16`, **8,057 clusters** strict FAT16, SHA-256 `0fd767571048fd1e4d5bcb0c7e1769e48a49d93372ce751cb696a34828b5aef9`, `verify` 33/33 PASS, `card_readback_check` `IDENTICAL / OK`) |
+
+### Self-review (AGENTS.md 7-item checklist, M1 for Q6b physical test)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** `0xFF81CB20`, `0xFF81BA44`, `0xFF850C60`→`0xFF85123C` (`DELETE` no-op in Menu), and `0x286C0` bits `0..2` (`0xFF822F14`/`0xFF822F30`/`0xFF822F54`) are traced directly on EOS 30D 1.0.6 ROM (`RESEARCH.md` §4ab.5). |
+| 2 | Addresses traced | **Pass.** Every address traced in `RESEARCH.md` §4z–§4ab and gated by `ROM_WORDS`. |
+| 3 | No related-model carry-over | **Pass.** 30D 1.0.6 specific. |
+| 4 | Performance measured or labelled | **Labelled.** Same ~1M-instruction menu paint as Q6 (~10 ms estimate); unmeasured on hardware. |
+| 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, card, or MPU writes (`R-20` clean). |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** 20/20 Unicorn scenario groups and 36/36 controls rejected; LC1–LC8 17/17; card 33/33 + 15/15. |
+| 7 | Evidence tags and scope | **Pass.** Q6 observed controls carry `[EXEC]` `[FEAT]`; Q6b carries `[SRC]` `[RE]` `[EMU]` `[HOST]` until tested on hardware. Both release gates stay `WITHHELD`. |
