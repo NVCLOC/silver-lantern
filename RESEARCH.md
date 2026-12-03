@@ -1179,6 +1179,90 @@ Following the Q5c physical run (`IMG_6061`–`IMG_6063`, `[EXEC]` `[FEAT]`), thr
      without changing `CaptureEventFlag` (`0x286E0`). Q6b gates `stock_allows_panel()` on
      `(WORD(0x286C0) & 7u) == 0` so half-shutter dismisses the menu immediately in both modes.
 
+### 4ac. Q7 card session: Canon's own CF permit, the recorder's park points, FIO/dirLib and cache primitives (2026-12-03, `[RE]` `[EMU]`)
+
+All addresses are EOS 30D 1.0.6 (`item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`). They are traced in the
+ROM and fingerprinted at run time by the resident (`ROM_ADDR`, 39 words) and the module
+(`MODULE_ROM_WORDS`, 20 words). Nothing here is carried over from another model.
+
+1. **Canon's CF permit is bit 0 of `RecordCfEventFlag`.** `[0x280E0]` is created by
+   `CreateEventFlag` `0xFFB149D0` with initial bits `1`. Object layout from the creator: type `5` at `+0`,
+   bits at `+8`, waiter ring head at `+0xC`. `CfProtectOn` `0xFF81A8C0` clears bit 0 with ClearEventFlag
+   `0xFFB15168`, and `CfProtectOff` `0xFF81A8A4` sets it with SetEventFlag `0xFFB14FA4`. The only
+   direct caller of `CfProtectOn` is Canon's protect handler `0xFF812570`. That handler also calls
+   `CancelWriteOperation` `0xFF81A5B8`, increments the byte generation counter `[0x1BEC]` (`0xFF812590`),
+   and posts `0xFFFFFF00|gen` to `[0x29AC0]`. The only other reference is a factory event-procedure
+   table entry (`0xFF81D96C`/`0xFF81D970`, name `"CfProtectOn"`, next to `"ExitDTMode"` and
+   `"StartTestTask"`). So any Canon protection reached in normal operation moves `[0x1BEC]`.
+2. **`SRec_Cf` (priority 25, `0xFF818EB0`) has exactly two park points.**
+   - **Park point 1:** it waits in `ReceiveMessageQueue` `0xFFB15800` on `[0x27700]`. The queue is
+     type `4`, its receiver ring head is at `+0x10`, and its message count is at `+0x18`.
+   - **Park point 2:** for a job, it AND-waits on mask `3` of `RecordCfEventFlag` at `0xFF818F78`.
+     A control message (`msg & ~0xFF == 0xFFFFFF00`) waits on mask `1` at `0xFF818F00` instead. The job
+     wait is followed by `"[SRC] Start CF Record"`, ClockSaver `0xFFB27068`, `SyncWriteDcfFile`
+     (`bl` at `0xFF819080`), and the completion event.
+   - **Wait records:** they come from `AttachTask` `0xFFB17B64` and are hashed by task id at `0x273DC`
+     (`0xFFB15300`). The ring node is `rec+0x28` (next `+0`, prev `+4`, mask `+8`), inserted at the head
+     by `0xFFB1452C`. The only other flag waiter is `0xFF819214` (mask 8, USB). So a flag waiter with
+     `mask & 1` is `SRec_Cf`.
+   - **Consequence:** `CfProtectOn` before the gate keeps a job out of `SyncWriteDcfFile`. After the
+     gate it does not stop a write already in progress.
+3. **The resident's card session** (`card_lock`/`card_session_held`/`card_unlock` in
+   `runtime/sl_r78_30d.c`):
+   - **Lock preconditions:** bit 0 set, capture idle (`0x286E0`), no half-shutter (`0x286C0 & 7`),
+     not powering off.
+   - **Lock:** snapshot `[0x1BEC]`, then `CfProtectOn`. Then, with IRQs locked, prove that `SRec_Cf` is
+     parked: either the queue count is 0 with a receiver linked, or a flag waiter has `mask & 1` while
+     bit 0 is clear. Also prove that the generation is unchanged. On failure the resident calls
+     `CfProtectOff` only if the generation is unchanged.
+   - **Per-call check:** before every card call and every developed row, the module calls `check()`.
+     It returns `GO`, `CANCEL` (menu closed, MENU/JUMP/DELETE/PLAY, half-shutter, capture: cleanup
+     allowed) or `LOST` (generation moved, recorder unparked, or power-off: no further card call).
+   - **Unlock:** `CfProtectOff` only while the generation is unchanged, so Canon's own protection
+     (card door) is never released by Silver Lantern.
+   - **Why the proof holds:** the camera is a uniprocessor and `SRec_Cf` (25) outranks `sl_task`
+     (30). When `sl_task` runs, `SRec_Cf` is blocked: at one of the two park points (safe), or
+     elsewhere, such as inside the write (refused).
+4. **Task priorities** (CreateTask `0xFFB171C0` and CtrlSrv init `0xFF90F938(0x19)`):
+   - **Above `sl_task` (30):** CtrlSrv 25, GuiMainTask 24, tGraphics 24, SRec_Cf 25,
+     WDTResetCounterTask 25, the SCap tasks 19, and MainCtrl and ShootMain 21. MENU input and repaints
+     therefore preempt a develop job.
+   - **Below it:** `PowerMgr` is 32. A develop job therefore sleeps one tick (`msleep(10)`,
+     `0xFFB21D50`) every 8 rows inside `check()`.
+5. **Card I/O primitives** used by `ENGINE.BIN`, each fingerprinted:
+   - **FIO wrappers:** `FIO_OpenFile` `0xFFAAEBA4` → `open` `0xFFB4715C` with mode `0x1A4`;
+     `FIO_CreateFile` `0xFFAAEBB4` → `creat` `0xFFB4716C`; `FIO_RemoveFile` `0xFFAAEBC4` → `0xFFB46F08`;
+     `FIO_ReadFile` `0xFFAAEBDC` → `read` `0xFFB46CD4`; `FIO_SeekFile` `0xFFAAEBE8` → `lseek` `0xFFB46B90`;
+     `FIO_WriteFile` `0xFFAAEBF4` → `write` `0xFFB46C5C`; `FIO_CloseFile` `0xFFAAEC00` → `close`
+     `0xFFB46DC8`; `FIO_GetFileSize` `0xFFAAEC18` → `stat` `0xFFB4A268`, size at `+0x14`.
+   - **dirLib:** `opendir` `0xFFB4A324`; `readdir` `0xFFB4A2F8` (`ioctl(fd, FIOREADDIR=0x25, dir)`,
+     returns `DIR+8`, `d_name` at `+0`); `closedir` `0xFFB4A2C0`.
+   - **App heap:** `0xFFB17F1C`/`0xFFB17F38` on `[0xDFA8]`, free bytes at `+0x20`. The app heap
+     returns `NULL` through `0xFFB18640` when no block fits.
+6. **ARM946E-S cache routines:**
+   - **Whole-cache operations:** `0xFFB2FEF4` cleans and invalidates the whole D-cache with IRQs
+     masked, then drains. `0xFFB2FE98` cleans the whole D-cache and drains. `0xFFB2FEDC` invalidates
+     the I-cache.
+   - **Routines not to use:** `0xFFB2FE40` and `0xFFB2FF44` disable the caches.
+   - **How the resident uses them:** it reads `ENGINE.BIN` through the uncached alias `|0x10000000`
+     into a 32-byte-aligned block, then cleans and invalidates the D-cache. It verifies SHA-256,
+     relocates, and zeroes BSS, then cleans the D-cache and invalidates the I-cache before the first
+     call. The module's 4 KiB bounce buffer is 32-byte-isolated and used only through the uncached
+     alias.
+7. **Evidence (`[EMU]`):**
+   - **`tools/q7_rom_check.py`** creates the flag and queue with Canon's own creators and runs the
+     real `SRec_Cf` body under a priority scheduler with Canon's Receive, Post, Wait and Set code.
+     Against the built resident it shows four results. A job posted under the lock stops at the gate,
+     and only the unlock lets it reach `SyncWriteDcfFile`. A lock attempted mid-write is refused and
+     bit 0 is restored. A write that starts between the precheck and `CfProtectOn` is caught by the
+     re-check. After Canon's protect handler has run, the unlock leaves Canon's bit 0 alone. Each of
+     the 6 scenarios has a resident source mutant that it rejects.
+   - **`tools/r78_check.py develop_session`** runs `DEV` → `SET` through Canon's CtrlSrv, then the
+     module's ROM-table I/O through Canon's FIO and dirLib wrappers. Every card call asserts that
+     bit 0 is clear.
+   - **Not shown:** this is not evidence about the camera's actual timing or its DMA behaviour. That
+     needs `[EXEC]`.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,

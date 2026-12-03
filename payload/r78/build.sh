@@ -10,13 +10,19 @@ src_r78="${R78_TEST_SOURCE:-runtime/sl_r78_30d.c}"
 max_frame="${R78_MAX_FRAME:-128}"
 mkdir -p "$out"
 
+pair_dir="${Q7_PAIR_DIR:-}"
+if [[ -z "$pair_dir" ]]; then
+    pair_dir="$out/q7_mod"
+    OUT="$pair_dir" CROSS="$cross" bash payload/q7/build.sh --module-only
+fi
+
 cflags=(
     -march=armv5te -marm -mthumb-interwork -mfloat-abi=soft -std=c99 -Os -ffreestanding
     -fno-builtin -fno-common -fno-stack-protector -ffunction-sections -fdata-sections
     -fstack-usage -Wall -Wextra -Werror
     -DSL_TASK_PRIO=30 -DSL_TASK_STACK=0x1000 -DSL_NATIVE_ENTRY
-    -Ipayload/runtime -Igui -Iruntime -Iengine/src
-    "-ffile-prefix-map=$PWD=."
+    -I"$pair_dir" -Ipayload/q7 -Ipayload/runtime -Igui -Iruntime -Iengine/src
+    "-ffile-prefix-map=$PWD=." "-ffile-prefix-map=$pair_dir=."
 )
 if [[ "$src_r78" != "runtime/sl_r78_30d.c" ]]; then
     cflags+=("-ffile-prefix-map=$(dirname "$src_r78")=.")
@@ -102,7 +108,7 @@ PY
 python3 - "$out/r78.elf" "$cross" <<'PY'
 import re, subprocess, sys
 elf, cross = sys.argv[1:3]
-canon_entries = {"sl_root", "sl_boot_c", "sl_task", "observe_command", "menu_controller", "draw_panel"}
+canon_entries = {"sl_root", "sl_boot_c", "sl_task", "observe_command", "menu_controller", "draw_panel", "q7_check"}
 sym_out = subprocess.check_output([cross + "readelf", "-sW", elf], text=True)
 thumb_fns = set()
 for line in sym_out.splitlines():

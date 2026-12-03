@@ -219,6 +219,82 @@ Q6 ran on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`): the 4-tab menu, `INFO.` ta
 - ELF SHA-256: `a0a88f1868f2583a8b7f4b17cf1a9b71049b97e9812208e92b8fb6663efc7046` (**16,140 B**)
 - Verified offline: `tools/r78_check.py` **20/20 groups, 36/36 controls** (adds `menu_mode_and_half_shutter` + `q6b_half_shutter_ignored` + `q6b_jump_opens_in_menu`); `tools/loader_contract_check.py` **LC1–LC8, 17/17 controls**; `tools/autoload_card.py self-test` **33/33 checks, 15/15 controls**.
 
+## Q7: staged photography engine and CR2 → JPEG develop on the card (2026-12-03) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Q6b passed on the camera (`IMG_6066.jpg`, 2,160,404 B free in Canon's app heap with `MENU` open).
+Q7 keeps route B and keeps the resident inside the same 8 KiB reserve. It moves everything that
+does not have to stay resident into a second file on the card, `A:/SL/ENGINE.BIN`.
+
+The design is RAM-only: no flash, bootflag, NVRAM or MPU writes. Card writes are limited to
+Silver Lantern's own `A:/SL/Snnnn_kk.JPG` outputs. Original CR2s are only opened read-only, and
+`KEEP CR2` cannot be switched off. Details are in `payload/q7/README.md` and `RESEARCH.md` §4ac.
+
+- **Two files, one pair.** `AUTOEXEC.BIN` (`runtime/sl_r78_30d.c`) keeps:
+  - boot and coexistence;
+  - the CtrlSrv observer and controller;
+  - the window and LCD power;
+  - the card session;
+  - loading and freeing the module.
+
+  `ENGINE.BIN` holds the menu logic, the rendering, DCF discovery and the frozen engine:
+  - raw decode (`lj92`, `raw_dev`, `sl_cr2src`);
+  - 13 film stocks plus `STD`, with grain, highlight and contrast;
+  - 3-frame HDR (1 EV / 2 EV);
+  - 2X–4X multi-exposure (ADD/AVG/LIGHTEN/DARKEN);
+  - streaming NR;
+  - baseline JPEG.
+
+  The resident accepts only the module whose SHA-256 it was built with (`pair.inc`).
+- **Canon's heap, bounded and released.**
+  - **Allocation:** every byte comes from Canon's app-heap allocator `0xFFB17F1C` and goes back
+    through `0xFFB17F38`. A request is refused unless `[0xDFA8]+0x20` stays at or above
+    `Q7_CANON_RESERVE` = 512 KiB afterwards.
+  - **Lifetime:** the module image is loaded when the menu opens and freed when it closes. The job
+    arena is allocated only for one develop and freed before the menu closes, so shooting runs with
+    0 B of Silver Lantern in Canon's heap.
+  - **Size:** the worst-case arena over all 1,008 option combinations is 655,192 B (`CineStill 800T`
+    + `4X` + `NR HIGH`). The peak measured under qemu-arm was 647,000 B, about 30 % of the 2.06 MiB
+    measured free.
+- **Card interlock (R-29).**
+  - **Lock:** `card_lock` takes Canon's own CF permit (`CfProtectOn`, bit 0 of `RecordCfEventFlag`
+    `[0x280E0]`). It does so only after proving, with IRQs locked, that `SRec_Cf` is parked in its
+    receive queue or at the flag gate.
+  - **During the job:** every card call and every developed row goes through `check()`, which
+    returns `GO`, `CANCEL` or `LOST`.
+  - **Unlock:** the permit is released only while Canon's protect generation `[0x1BEC]` is
+    unchanged.
+  - **Interruptions:** a shot (half-shutter or capture), MENU/JUMP/DELETE/PLAY or the menu closing
+    cancels the job and removes the partial output. A card door or power-off makes no further card
+    call.
+- **Scheduling.** The develop runs on `sl_task` (30), below CtrlSrv, GUI, `SRec_Cf` and the capture
+  tasks, so their input, repaints and recording preempt it. It sleeps one tick every 8 rows so that
+  `PowerMgr` (32) keeps running.
+- **DEV tab.** It has `> DEVELOP LATEST` and live state, code, row and output name. While the job
+  runs it shows progress every 64 rows; MENU and half-shutter remain live. On an error the panel
+  stays up and shows the code (`0x101`–`0x10B`, `payload/q7/q7.h`).
+
+Build hashes (`arm-none-eabi-gcc 13.2.1 20231009`, two independent output directories,
+byte-identical):
+- `AUTOEXEC.BIN` SHA-256 `64976dc0c48df5902a8b59197c52d568071a89032a662e70b5a31d2cd2695c20` (**7,680 B**, load + BSS **8,104 B / 8,192 B**)
+- `r78.elf` SHA-256 `62203c609464d7da6cfefa124a7eb6f02519d9d1dc10021d6c3a8e8566235c3d` (**16,040 B**)
+- `SL/ENGINE.BIN` SHA-256 `9584084b5a3748ad6861b21c9a98e93f9c3fa0ff36b1bbc947af0f58697ed392` (**48,636 B**)
+
+Verified offline:
+- `tools/r78_check.py`: **21 groups, 42 controls**, including `develop_session`.
+- `tools/q7_rom_check.py`: 6 scenarios plus `recorder_gate`, 6/6 mutants.
+- `tools/q7_photo_check.py`: 15 modes and 11 controls on two real CR2s.
+- `tools/loader_contract_check.py`: LC1–LC8, 17/17.
+- `tools/autoload_card.py self-test`: 33/33, 15/15.
+- `tools/q7_card.py self-test`: 35 checks, 5/5.
+
+Answerable only on the camera (Q7 physical test, M1 first):
+1. The develop time per frame, and `PowerMgr`/WDT behaviour while a develop runs (R-85).
+2. Canon's handling of a shot taken while the permit is held. The design cancels the job on SW1
+   before Canon records, but the deferral is unmeasured (R-32).
+3. The real stack depth of `sl_task` with the module and a nested repaint. The estimate is about
+   2.4 KiB of 4,084 B.
+4. Canon's app heap with `MENU` open and the module loaded, read on the `SYS` tab.
+
 ## Independent qualification review (2026-12-02, `review/r78-offline-qual-11aa`)
 
 The review rebuilt and re-ran everything from a clean export of `96176b6`. It reproduced:

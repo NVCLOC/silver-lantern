@@ -10,6 +10,7 @@ Only allocators, semaphores and display-register helpers are stubbed. GPLv2.
 Part of Silver Lantern.
 """
 import argparse
+import ctypes
 import hashlib
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import re
 import subprocess
 import tempfile
 
-from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_PROT_EXEC, UC_PROT_READ, UcError
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, UcError
 from unicorn.arm_const import UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 from unicorn.arm_const import UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R8, UC_ARM_REG_SP
@@ -30,8 +31,14 @@ ROOT = Path(__file__).resolve().parent.parent
 ROM_HASH = "0eb3bf7f0138d5f3398e1e4436b284537685efff2ac7549960da9402d88488e3"
 LOAD = 0x800000
 WINDOW = 0x220000
+MOD_HEAP = 0x240000
+HEAP_MOCK = 0x210000
 CAPTURE = 0x110000
 DISPLAY_POWER = 0x110040
+REC_FLAG = 0x110080
+REC_QUEUE = 0x1100C0
+REC_WAITER = 0x110120
+DIR_BASE = 0x138000
 SCRATCH = 0x130000
 TASK_STACK = 0x160000
 TASK_STACK_SIZE = 0x1000
@@ -57,8 +64,9 @@ FRONT_BG = b"\x33" * FB_BYTES
 PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 64, 48, 592, 384
 PANEL_ROW, PANEL_ROWS, PANEL_BYTES = 24, 192, 296
 # State block offsets in `S` (runtime/sl_r78_30d.c).
-S_WINDOW, S_WINDOW_REQUEST, S_BLOCKED_DRAW = 0x00, 0x04, 0x08
-S_CTRL, S_CUR_TAB, S_CUR_ROW, S_OPTS, S_CTRL_LINKED = 0x30, 0x76, 0x77, 0x79, 0x84
+S_WINDOW, S_WINDOW_REQUEST, S_BLOCKED_DRAW, S_CTRL = 0x00, 0x04, 0x08, 0x30
+# q7_ui_state (payload/q7/q7.h) lives at S+0x44: dev_code +0x44, dev_state +0x4E, dev_busy +0x4F.
+S_DEV_CODE, S_DEV_STATE, S_DEV_BUSY = 0x44 + 0x44, 0x44 + 0x4E, 0x44 + 0x4F
 # Palette {flag, Y}: flag <= 0x3F is transparent to Canon's encoder 0xFFA112F8 and > 0xEF
 # is its top level. Entry 0 (darkest) and 15 (lightest) are transparent, entries 1 and 7
 # are lower levels, so the top-level pair is 2 (paper) and 14 (ink); 12 top-level entries.
@@ -82,23 +90,56 @@ def read_su(path):
     return out
 
 
-def build(out, mutant=None):
+def build_module(out, mutant=None):
+    """Build SL/ENGINE.BIN. mutant = (unit, before, after) edits payload/q7/<unit>.c for
+    the build only; the source is restored even if the build fails."""
+    env = dict(os.environ, OUT=str(out))
+    orig_ui = None
+    try:
+        if mutant:
+            unit, before, after = mutant
+            ui_path = ROOT / f"payload/q7/{unit}.c"
+            orig_ui = ui_path.read_text(encoding="utf-8")
+            assert orig_ui.count(before) == 1, before
+            ui_path.write_text(orig_ui.replace(before, after), encoding="utf-8")
+        subprocess.run(["bash", "payload/q7/build.sh", "--module-only"],
+                       cwd=ROOT, env=env, check=True, timeout=60)
+    finally:
+        if orig_ui is not None:
+            ui_path.write_text(orig_ui, encoding="utf-8")
+    return (out / "SL/ENGINE.BIN").read_bytes()
+
+
+def build(out, mutant=None, pair_dir=None):
     env = dict(os.environ, OUT=str(out))
     env.pop("R78_TEST_SOURCE", None)
-    if mutant:
-        before, after = mutant
-        code = (ROOT / "runtime/sl_r78_30d.c").read_text()
-        assert code.count(before) == 1, before
-        source = out / "mutant.c"
-        source.write_text(code.replace(before, after))
-        env["R78_TEST_SOURCE"] = str(source)
-    subprocess.run(["bash", "payload/r78/build.sh"], cwd=ROOT, env=env, check=True, timeout=30)
+    mod_dir = pair_dir
+    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main"):
+        mod_dir = out / "q7_mod"
+        mod_dir.mkdir(exist_ok=True)
+        engine = build_module(mod_dir, mutant)
+    else:
+        if mod_dir is None:
+            mod_dir = out / "q7_mod"
+            mod_dir.mkdir(exist_ok=True)
+            engine = build_module(mod_dir)
+        else:
+            engine = (mod_dir / "SL/ENGINE.BIN").read_bytes()
+        if mutant:
+            before, after = mutant
+            code = (ROOT / "runtime/sl_r78_30d.c").read_text(encoding="utf-8")
+            assert code.count(before) == 1, before
+            source = out / "mutant.c"
+            source.write_text(code.replace(before, after), encoding="utf-8")
+            env["R78_TEST_SOURCE"] = str(source)
+    env["Q7_PAIR_DIR"] = str(mod_dir)
+    subprocess.run(["bash", "payload/r78/build.sh"], cwd=ROOT, env=env, check=True, timeout=60)
     return ((out / "r78.bin").read_bytes(), (out / "r78.elf").read_bytes(),
-            startup.read_syms(out / "r78.syms"), read_su(out / "r78.su"))
+            startup.read_syms(out / "r78.syms"), read_su(out / "r78.su"), engine)
 
 
 def boot(rom, built, create_rc=startup.CANON_TASK_HANDLE):
-    code, _, symbols, _ = built
+    code, _, symbols, _, _ = built
     m, err = startup.payload_trace(rom, code, symbols, LOAD, create_rc)
     assert not err and m.returned and not m.refused, "native root did not return"
     assert not m.entered and not m.rom_writes, "invalid native startup"
@@ -157,11 +198,25 @@ class Fixture:
     """Run Canon window/dispatch/flag code; stand in for kernel and display device I/O."""
 
     def __init__(self, rom, built, lcd_on=True):
-        code, _, self.symbols, self.su = built
+        code, _, self.symbols, self.su, self.engine = built
         uc, self.task_entry = boot(rom, built)
         m = self.m = gui.base_machine(rom, uc=uc)
         m.u.mem_protect(gui.ROM, 0x400000, UC_PROT_READ | UC_PROT_EXEC)
         assert bytes(uc.mem_read(self.symbols["_start"], len(code))) == code, "relocation mismatch"
+        # App heap [0x200000, 0x400000) for Canon's partition, ENGINE.BIN and the job arena,
+        # mapped twice over one host buffer: cached at 0x200000 and DIGIC II's uncached alias
+        # at 0x10200000, so a write through either view is visible through the other.
+        keep = {}
+        for b, e, _ in list(m.u.mem_regions()):
+            lo, hi = max(b, 0x200000), min(e + 1, 0x400000)
+            if lo < hi:
+                keep[lo] = bytes(m.u.mem_read(lo, hi - lo))
+                m.u.mem_unmap(lo, hi - lo)
+        self.app_ram = ctypes.create_string_buffer(0x200000)
+        for alias in (0x200000, 0x10200000):
+            m.u.mem_map_ptr(alias, 0x200000, UC_PROT_ALL, ctypes.addressof(self.app_ram))
+        for lo, data in keep.items():
+            m.u.mem_write(lo, data)
         # Fill sl_task's 4 KiB stack with VxWorks's 0xEE watermark + 12 B task-name slot.
         m.u.mem_write(TASK_STACK - TASK_STACK_SIZE, b"SilverLanter")
         m.u.mem_write(TASK_STACK - TASK_STACK_SIZE + VX_NAME_RESERVE,
@@ -173,6 +228,7 @@ class Fixture:
         for i, (flag, luma) in enumerate(PALETTE):
             m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((flag, luma, 128, 128)))
         self.next_alloc = WINDOW
+        self.mod_alloc = MOD_HEAP
         self.freed = []
         self.live = set()
         self.fail_alloc = False
@@ -184,10 +240,33 @@ class Fixture:
         self.sleep_ticks = None
         self.on_alloc = lambda: None
         self.reject_window_lock = False
+        self.cache_ops = []
+        # Fake FAT16 card behind Canon's FIO wrappers: path -> bytes. Every call below the
+        # wrappers asserts that CfProtectOn holds Canon's recorder off the card.
+        self.card = {"A:/SL/ENGINE.BIN": bytes(self.engine)}
+        self.fds, self.dirs, self.next_fd = {}, {}, 31
+        self.card_log = []
+        self.card_lost = False      # Canon's own protect handler has taken the card
+        self.on_create = lambda path: None
+        self.paused = False
 
         for addr in (0xFFB21A10, 0xFFB21CD8, 0xFFB21D08,
                      0xFFB15C88, 0xFFB16408, 0xFFB1F4C0, 0xFFB162E0, 0xFF8120DC):
             m.stubs[addr] = lambda _: 0
+        m.stubs[0xFFB2FE98] = lambda _: (self.cache_ops.append("DC_CLEAN_ALL"), 0)[1]
+        m.stubs[0xFFB2FEDC] = lambda _: (self.cache_ops.append("IC_INV_ALL"), 0)[1]
+        m.stubs[0xFFB2FEF4] = lambda _: (self.cache_ops.append("DC_CLEAN_INV_ALL"), 0)[1]
+        m.stubs[0xFFB4715C] = self._fio_open
+        m.stubs[0xFFB46CD4] = self._fio_read
+        m.stubs[0xFFB46DC8] = self._fio_close
+        m.stubs[0xFFB4716C] = self._fio_creat
+        m.stubs[0xFFB46C5C] = self._fio_write
+        m.stubs[0xFFB46B90] = self._fio_lseek
+        m.stubs[0xFFB46F08] = self._fio_remove
+        m.stubs[0xFFB4A268] = self._fio_stat
+        m.stubs[0xFFB4A324] = self._opendir
+        m.stubs[0xFFB46C50] = self._readdir_ioctl   # real readdir 0xFFB4A2F8 calls this
+        m.stubs[0xFFB4A2C0] = self._closedir
         m.stubs[0xFFB2B7F0] = lambda _: 100  # fixture clock, not a 30D timing measurement
         m.u.hook_add(UC_HOOK_CODE, self.note_sleep, begin=SLEEP, end=SLEEP)
         m.u.hook_add(UC_HOOK_CODE, self.pause_guest, begin=TASK_DELAY, end=TASK_DELAY)
@@ -202,6 +281,25 @@ class Fixture:
         m.stubs[0xFF928770] = lambda _: 0
         m.stubs[0xFF854920] = lambda _: self.jumps.append(self.reg(UC_ARM_REG_R0))
         m.stubs[0xFF90F5B4] = self.end_dispatch
+        # Mock app-heap object at [0xDFA8] reporting 2.0 MiB free (matches Q6b hardware).
+        m.wr(0xDFA8, HEAP_MOCK)
+        m.wr(HEAP_MOCK + 0x20, 0x00200000)
+        # Parked SRec_Cf recorder objects: [0x280E0] flag (bit 0 set) + [0x27700] queue (recv waiter).
+        m.wr(0x1BEC, 0)
+        m.wr(0x280E0, REC_FLAG)
+        m.wr(REC_FLAG, 5)
+        m.wr(REC_FLAG + 8, 3)
+        m.wr(REC_FLAG + 0x0C, REC_FLAG + 0x0C)
+        m.wr(REC_FLAG + 0x10, REC_FLAG + 0x0C)
+        m.wr(0x27700, REC_QUEUE)
+        m.wr(REC_QUEUE, 4)
+        m.wr(REC_QUEUE + 0x08, REC_QUEUE + 0x08)
+        m.wr(REC_QUEUE + 0x0C, REC_QUEUE + 0x08)
+        m.wr(REC_QUEUE + 0x10, REC_WAITER)
+        m.wr(REC_QUEUE + 0x14, REC_WAITER)
+        m.wr(REC_QUEUE + 0x18, 0)
+        m.wr(REC_WAITER, REC_QUEUE + 0x10)
+        m.wr(REC_WAITER + 4, REC_QUEUE + 0x10)
         m.wr(0x5950, 0x110100)  # CtrlSrv controller-list semaphore
         m.wr(0x5978, 0x110104)  # CtrlSrv command semaphore
         m.wr(0x5958, SCRATCH + 0x30)
@@ -312,23 +410,143 @@ class Fixture:
     def reg(self, register):
         return self.m.u.reg_read(register)
 
+    @property
+    def fio_open(self):
+        return bool(self.fds or self.dirs)
+
+    def _cstr(self, addr):
+        return bytes(self.m.u.mem_read(addr, 96)).split(b"\0")[0].decode("ascii")
+
+    def _card_call(self, name):
+        assert (self.m.rd(REC_FLAG + 8) & 1) == 0, f"{name} without CfProtectOn"
+        assert not self.card_lost, f"card call {name} after the session was lost"
+        self.card_log.append(name)
+
+    def _fio_open(self, _):
+        self._card_call("open")
+        path = self._cstr(self.reg(UC_ARM_REG_R0))
+        assert self.reg(UC_ARM_REG_R1) == 0, f"{path} opened for writing"
+        if path not in self.card:
+            return 0xFFFFFFFF
+        fd, self.next_fd = self.next_fd, self.next_fd + 1
+        self.fds[fd] = [path, 0, False]
+        return fd
+
+    def _fio_creat(self, _):
+        self._card_call("creat")
+        path = self._cstr(self.reg(UC_ARM_REG_R0))
+        assert re.fullmatch(r"A:/SL/S\d{4}_\d{2}\.JPG", path), f"created {path}"
+        assert path not in self.card, f"output {path} was not exclusive"
+        assert self.reg(UC_ARM_REG_R1) == 0x1A4
+        self.card[path] = b""
+        fd, self.next_fd = self.next_fd, self.next_fd + 1
+        self.fds[fd] = [path, 0, True]
+        self.on_create(path)
+        return fd
+
+    def _fio_read(self, _):
+        self._card_call("read")
+        fd, dst, want = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        path, pos, writing = self.fds[fd]
+        assert not writing and 0 < want <= 4096
+        assert (dst & 0x10000000) == 0x10000000, "FIO_ReadFile did not use uncached DMA alias"
+        chunk = self.card[path][pos:pos + want]
+        if chunk:
+            self.m.u.mem_write(dst & ~0x10000000, chunk)
+            self.fds[fd][1] += len(chunk)
+        return len(chunk)
+
+    def _fio_write(self, _):
+        self._card_call("write")
+        fd, src, n = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        path, pos, writing = self.fds[fd]
+        assert writing and path.startswith("A:/SL/S"), f"write to {path}"
+        assert (src & 0x10000000) == 0x10000000, "FIO_WriteFile did not use uncached DMA alias"
+        self.card[path] += bytes(self.m.u.mem_read(src & ~0x10000000, n))
+        return n
+
+    def _fio_lseek(self, _):
+        self._card_call("lseek")
+        fd, off, whence = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        assert whence == 0 and not self.fds[fd][2]
+        self.fds[fd][1] = off
+        return off
+
+    def _fio_close(self, _):
+        self._card_call("close")
+        self.fds.pop(self.reg(UC_ARM_REG_R0))
+        return 0
+
+    def _fio_remove(self, _):
+        self._card_call("remove")
+        path = self._cstr(self.reg(UC_ARM_REG_R0))
+        assert re.fullmatch(r"A:/SL/S\d{4}_\d{2}\.JPG", path), f"removed {path}"
+        assert not any(p == path for p, _, _ in self.fds.values()), "removed an open file"
+        del self.card[path]
+        return 0
+
+    def _fio_stat(self, _):
+        self._card_call("stat")
+        path, buf = self._cstr(self.reg(UC_ARM_REG_R0)), self.reg(UC_ARM_REG_R1)
+        if path not in self.card:
+            return 0xFFFFFFFF
+        self.wr(buf + 0x14, len(self.card[path]))
+        return 0
+
+    def _opendir(self, _):
+        self._card_call("opendir")
+        path = self._cstr(self.reg(UC_ARM_REG_R0)).rstrip("/")
+        names = sorted({k[len(path) + 1:].split("/")[0] for k in self.card
+                        if k.startswith(path + "/")})
+        if not names:
+            return 0
+        handle = DIR_BASE + 0x100 * len(self.dirs)
+        assert handle not in self.dirs and len(self.dirs) < 4
+        self.wr(handle, 0x400 + len(self.dirs))
+        self.dirs[handle] = [".", ".."] + names
+        return handle
+
+    def _readdir_ioctl(self, _):
+        fd, request, handle = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        assert request == 0x25 and self.m.rd(handle) == fd, "unexpected ioctl"
+        self._card_call("readdir")
+        if not self.dirs[handle]:
+            return 0xFFFFFFFF
+        self.m.u.mem_write(handle + 8, self.dirs[handle].pop(0).encode() + b"\0")
+        return 0
+
+    def _closedir(self, _):
+        self._card_call("closedir")
+        self.dirs.pop(self.reg(UC_ARM_REG_R0))
+        return 0
+
     def allocate(self, _):
-        assert self.reg(UC_ARM_REG_R0) == 0x30
-        self.on_alloc()
+        sz = self.reg(UC_ARM_REG_R0)
+        if sz == 0x30:
+            self.on_alloc()
+            if self.fail_alloc:
+                return 0
+            result = self.next_alloc
+            assert result not in self.live
+            self.live.add(result)
+            self.next_alloc += 0x40
+            return result
         if self.fail_alloc:
             return 0
-        result = self.next_alloc
+        result = self.mod_alloc
         assert result not in self.live
         self.live.add(result)
-        self.next_alloc += 0x40
         return result
 
     def free(self, _):
         record = self.reg(UC_ARM_REG_R0)
-        assert record in self.live, "free of foreign or released window"
+        assert record in self.live, "free of foreign or released block"
         self.live.remove(record)
-        self.freed.append(record)
-        self.m.u.mem_write(record, bytes([0xa5]) * 0x30)
+        if record < MOD_HEAP:
+            self.freed.append(record)
+            self.m.u.mem_write(record, bytes([0xa5]) * 0x30)
+        else:
+            self.m.u.mem_write(record, bytes([0xa5]) * 0x40)
 
     def acquire(self, _):
         lock = self.reg(UC_ARM_REG_R0)
@@ -371,7 +589,9 @@ class Fixture:
         uc.reg_write(UC_ARM_REG_R0, 0)
         uc.emu_stop()
 
-    def step(self):
+    def step(self, pause=False):
+        """Run sl_task to its next msleep. With pause=True a stub has stopped it mid-step
+        (as a higher-priority Canon task would preempt it); the context is kept for resume."""
         uc = self.m.u
         if self.guest_context is None:
             uc.reg_write(UC_ARM_REG_SP, TASK_STACK)
@@ -381,8 +601,16 @@ class Fixture:
             uc.context_restore(self.guest_context)
             pc = self.reg(UC_ARM_REG_PC)
         self.sleep_ms = self.sleep_ticks = None
-        uc.emu_start(pc, 0, count=3_000_000)
+        uc.emu_start(pc, 0, count=200_000_000)
         assert self.pub_violation is None, self.pub_violation
+        if pause:
+            assert self.paused and self.sleep_ms is None, "guest was not preempted mid-step"
+            self.paused = False
+            self.guest_context = uc.context_save()
+            return None
+        if not self.card_lost:
+            assert not self.fio_open, "guest leaked FIO file descriptor"
+            assert (self.m.rd(REC_FLAG + 8) & 1) == 1, "guest leaked CF protection bit 0"
         assert self.sleep_ms in (100, 1000) and self.sleep_ticks == self.sleep_ms // 10, \
             "guest task did not yield through Canon msleep"
         assert self.reg(UC_ARM_REG_CPSR) & 0x80 == 0, "guest left IRQs masked"
@@ -480,8 +708,8 @@ class Fixture:
 
 
 def font_table():
-    """The runtime's own glyph table, parsed from source (data, not behaviour)."""
-    src = (ROOT / "runtime/sl_r78_30d.c").read_text(encoding="utf-8")
+    """The Q7 UI module's own glyph table, parsed from source (data, not behaviour)."""
+    src = (ROOT / "payload/q7/ui.c").read_text(encoding="utf-8")
     chars = re.search(r'GLYPHS\[\] = "([^"]+)"', src).group(1)
     body = src[src.index("FONT[sizeof GLYPHS - 1][7] = {"):]
     rows = re.findall(r"\{((?:0x[0-9A-F]{2},?){7})\}", body[:body.index("};")])
@@ -533,9 +761,9 @@ def assert_panel(frame, paper=PAPER, ink=INK, tab=0):
     for sep in (0, 19, 35, 168, PANEL_ROWS - 1):
         assert panel_row(frame, sep) == edge, f"panel border/divider row {sep}"
     assert panel_row(frame, 20) == side, "panel paper is not the darkest neutral visible entry"
-    assert decode(frame, PANEL_ROW + 6, PANEL_X // 2 + 93, 18, paper=ink, ink=paper) == \
-        "SILVER LANTERN Q6B", "panel header title"
-    for ti, name in enumerate(("FILM", "EXP", "SYS", "PAL")):
+    assert decode(frame, PANEL_ROW + 6, PANEL_X // 2 + 93, 17, paper=ink, ink=paper) == \
+        "SILVER LANTERN Q7", "panel header title"
+    for ti, name in enumerate(("FILM", "EXP", "SYS", "DEV")):
         tp, ti_ink = (ink, paper) if ti == tab else (paper, ink)
         assert decode(frame, PANEL_ROW + 24, PANEL_X // 2 + 16 + ti * 68 + 8,
                       len(name), paper=tp, ink=ti_ink) == name, f"tab {name}"
@@ -603,8 +831,8 @@ def neutral_chroma_palette(rom, built):
 
 
 def interactive_menu(rom, built):
-    """Exercise the full Q6 4-tab interactive menu through Canon's real CtrlSrv dispatch
-    (0xFF90F424 -> 0xFF90ECA4 -> menu_controller) and real Canon app-heap [0xDFA8]+0x20."""
+    """Exercise the full Q7 4-tab interactive menu through Canon's real CtrlSrv dispatch
+    (0xFF90F424 -> 0xFF90ECA4 -> menu_controller -> ENGINE.BIN) and real Canon app heap."""
     f = Fixture(rom, built)
     m = f.m
     heap = 0x200000
@@ -612,13 +840,15 @@ def interactive_menu(rom, built):
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
     m.wr(0xDFA8, 5)
-    assert m.call(0xFFB17E84, (heap, heap + 4096)) == 0
+    assert m.call(0xFFB17E84, (heap, heap + 0x100000)) == 0
     baseline = m.rd(heap + 0x20)
     f.install()
 
-    # Open with JUMP -> modal CtrlSrv controller linked ahead of IDLEHandler.
+    # Open with JUMP -> loads ENGINE.BIN via CfProtectOn + SHA-256 + cache flush, links controller.
     f.press_jump()
     f.step()
+    assert f.cache_ops == ["DC_CLEAN_INV_ALL", "DC_CLEAN_INV_ALL", "DC_CLEAN_ALL", "IC_INV_ALL"], \
+        f"unexpected cache coherence sequence: {f.cache_ops}"
     guest = m.rd(WINDOW_HEAD)
     s_ctrl = f.symbols["S"] + S_CTRL
     assert guest != f.bg_window
@@ -679,6 +909,12 @@ def interactive_menu(rom, built):
     f.send(CMD_SET)
     f.step()
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 6, paper=INK, ink=PAPER) == "3F 1EV"
+    # Selecting MULTI-EXP clears HDR automatically (mutual exclusion).
+    f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
+    f.step()
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3) == "OFF"
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 2, paper=INK, ink=PAPER) == "2X"
 
     # INFO switches to SYS tab; verify live Canon app-heap free RAM [0xDFA8]+0x20 readout (R-28).
     f.send(CMD_INFO)
@@ -690,18 +926,15 @@ def interactive_menu(rom, built):
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 21) == \
         f"B:{BACK_FB:08X} V:{FRONT_FB:08X}", "SYS buffer readout mismatch"
 
-    # INFO switches to PAL tab; verify all 16 live [0x1B908] swatches + AAYYUUVV labels.
+    # INFO switches to DEV tab; verify live develop trigger + state + frames readout.
     f.send(CMD_INFO)
     f.step()
     assert_panel(f.frame(), tab=3)
-    for pi in range(16):
-        r = PANEL_ROW + 42 + (pi % 8) * 16
-        x = PANEL_X // 2 + (150 if pi >= 8 else 8)
-        swatch = f.frame()[r * ROW + x:r * ROW + x + 16]
-        assert swatch == bytes([pi * 0x11]) * 16, f"PAL swatch {pi} mismatch"
-        flag, luma = PALETTE[pi]
-        expected_hex = f"{pi:X}:{flag:02X}{luma:02X}8080"
-        assert decode(f.frame(), r, x + 20, 10) == expected_hex, f"PAL label {pi} mismatch"
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 10) == "STATE:IDLE"
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 18) == "CODE:0000 ROW:0000"
+    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 12) == "OUT:S0000-00"
+    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 20) == "FRAMES:2 KEEP CR2:ON"
 
     # MENU closes Silver Lantern cleanly WITHOUT leaking 0x80F to Canon IDLEHandler.
     m.executed.clear()
@@ -710,18 +943,121 @@ def interactive_menu(rom, built):
     f.step()
     assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "MENU did not close panel"
     assert m.rd(0x5958) == SCRATCH + 0x30, "menu controller left linked after MENU close"
-    assert m.rd(heap + 0x20) == baseline, "interactive menu leaked heap"
+    assert m.rd(heap + 0x20) == baseline, "interactive menu leaked heap (window or ENGINE.BIN)"
 
-    # Re-open -> settings persisted; PLAY dismisses AND reaches Canon IDLEHandler.
+    # Re-open -> settings persisted across module reload; PLAY dismisses AND reaches Canon IDLEHandler.
     f.press_jump()
     f.step()
     assert m.rd(0x5958) == s_ctrl
+    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 20) == "FRAMES:2 KEEP CR2:ON"
     m.executed.clear()
     f.send(CMD_PLAY)
     assert 0xFF8249E8 in m.executed, "PLAY was swallowed instead of forwarded to Canon"
     f.step()
     assert m.rd(WINDOW_HEAD) == f.bg_window and m.rd(0x5958) == SCRATCH + 0x30
-    assert m.rd(heap + 0x20) == baseline
+    assert m.rd(heap + 0x20) == baseline, "PLAY close leaked heap"
+
+
+def develop_session(rom, built):
+    """DEV tab SET runs ENGINE.BIN's develop job on sl_task inside the resident's card
+    session, through Canon's own FIO and dirLib wrappers (services == NULL: the module's
+    1.0.6 ROM table, fingerprinted on this ROM). Every card call asserts CfProtectOn. The
+    job is interrupted at the output create: half-shutter (cancel, partial output removed),
+    MENU through Canon's CtrlSrv while sl_task is preempted mid-job (cancel), and Canon's
+    protect handler taking the card (lost: no further card call, Canon keeps bit 0). The
+    fourth card has no CR2 at all. No pixel is developed here; that is q7_photo_check."""
+    cr2 = b"II*\0\x10\0\0\0CR\x02\0" + bytes(8192)
+    for mode in ("half_shutter", "menu", "lost", "no_input"):
+        f = Fixture(rom, built)
+        m = f.m
+        heap = 0x200000
+        del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+        for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+            m.stubs[addr] = lambda _: 0
+        m.wr(0xDFA8, 5)
+        assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
+        baseline = m.rd(heap + 0x20)
+        f.card["A:/DCIM/100CANON/IMG_0002.JPG"] = b"\xff\xd8 not raw"
+        f.card["A:/DCIM/099CANON/IMG_9999.CR2"] = cr2
+        if mode != "no_input":
+            f.card["A:/DCIM/100CANON/IMG_0001.CR2"] = cr2
+            f.card["A:/DCIM/100CANON/IMG_0003.CR2"] = cr2
+        originals = dict(f.card)
+        f.install()
+        f.press_jump()
+        f.step()
+        assert m.rd(WINDOW_HEAD) != f.bg_window
+        for _ in range(3):
+            f.send(CMD_INFO)
+        f.step()
+        assert_panel(f.frame(), tab=3)
+        s = f.symbols["S"]
+        created = []
+
+        def on_create(path):
+            created.append(path)
+            if mode == "half_shutter":
+                f.wr(SHUTTER_STATE, 4)
+            elif mode == "menu":
+                f.paused = True
+                m.u.emu_stop()
+            elif mode == "lost":               # Canon 0xFF812570: CfProtectOn + [0x1BEC]++
+                m.u.mem_write(0x1BEC, bytes([(m.u.mem_read(0x1BEC, 1)[0] + 1) & 0xFF]))
+                m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) & ~1)
+                f.card_lost = True
+
+        f.on_create = on_create
+        f.card_log.clear()
+        f.send(CMD_SET)                          # "> DEVELOP LATEST"
+        if mode == "menu":
+            f.step(pause=True)
+            assert created == ["A:/SL/S0003_00.JPG"] and len(f.fds) == 2
+            assert m.u.mem_read(s + S_DEV_BUSY, 1)[0] == 1
+            m.executed.clear()
+            f.send(CMD_DIAL_CW)                  # absorbed while busy
+            f.send(CMD_MENU)                     # CtrlSrv (25) preempts sl_task (30)
+            assert 0xFF8249E8 not in m.executed, "MENU leaked to Canon during a develop"
+        f.step()
+        code = m.rd(s + S_DEV_CODE)
+        state, busy = m.u.mem_read(s + S_DEV_STATE, 2)
+        assert busy == 0 and state == 3, (mode, state, busy)
+        if mode == "no_input":
+            assert code == 0x105 and not created, f"no-CR2 card gave {code:#x}"
+        else:
+            assert created == ["A:/SL/S0003_00.JPG"], created
+        if mode in ("half_shutter", "menu"):
+            assert code == 0x107, f"{mode}: develop returned {code:#x}, not Q7_E_CANCEL"
+            tail = f.card_log[f.card_log.index("creat") + 1:]
+            assert sorted(tail) == ["close", "close", "remove"], tail
+            assert f.card == originals, "cancelled develop left output or changed an original"
+        if mode == "lost":
+            assert code == 0x108, f"lost session returned {code:#x}"
+            assert f.card_log[-1] == "creat", f"card calls after loss: {f.card_log}"
+            assert m.rd(REC_FLAG + 8) & 1 == 0, "unlock released Canon's own protection"
+            assert len(f.fds) == 2
+        if mode in ("lost", "no_input"):
+            # Panel stays up with the failure on the DEV tab.
+            assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 9) == "STATE:ERR"
+            assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 9) == \
+                f"CODE:{code:04X}"
+            if mode == "lost":                   # card door closed again: Canon's CfProtectOff
+                m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) | 1)
+                f.card_lost = False
+                f.fds.clear()
+                del f.card["A:/SL/S0003_00.JPG"]
+            f.send(CMD_MENU)
+            f.step()
+        if mode == "half_shutter":
+            f.step()
+            f.wr(SHUTTER_STATE, 0)
+            f.step()
+        if mode == "menu":
+            f.step()
+        assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, f"{mode}: panel left open"
+        assert m.rd(0x5958) == SCRATCH + 0x30, f"{mode}: controller left linked"
+        assert m.rd(heap + 0x20) == baseline, f"{mode}: develop leaked heap"
+        assert {k: v for k, v in f.card.items()} == originals, f"{mode}: card changed"
+        assert m.rd(REC_FLAG + 8) & 1 == 1 and not f.fio_open
 
 
 def menu_mode_and_half_shutter(rom, built):
@@ -1052,27 +1388,53 @@ def native_session(rom, built):
     m.wr(CTRL_SLOT, CTRL_DEFAULT)
     f.install()
 
-    # Exhaust a small real Canon partition; retain the stock window fixture.
+    # One real 1.5 MiB Canon partition (0xFFB17E84). Two refusals are exercised against it:
+    # the Q7_CANON_RESERVE floor, and fragmentation that 0xFFB17F1C reports via 0xFFB18640.
     heap = 0x200000
     del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
     m.wr(0xDFA8, 5)
-    assert m.call(0xFFB17E84, (heap, heap + 4096)) == 0
+    assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
     baseline = m.rd(heap + 0x20)
-    pressure = m.call(0xFFB17F1C, (baseline - 12,))
-    assert pressure and m.rd(heap + 0x20) == 0
+    # 1) Leave less than Q7_CANON_RESERVE (512 KiB) free: the guest must refuse before
+    #    allocating anything, and must not reach Canon's fatal allocator path.
+    pressure = m.call(0xFFB17F1C, (baseline - 0x40000,))
+    assert pressure and m.rd(heap + 0x20) < 0x80000
+    m.executed.clear()
+    f.press_jump()
+    f.step()
+    assert 0xFFB18640 not in m.executed, "reserve floor did not refuse before allocating"
+    assert 0xFFB1E6B0 not in m.executed and 0xFFB1E270 not in m.executed, "fatal allocator"
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "OOM published a window"
+    assert m.rd(heap + 0x20) < 0x80000 and not f.fio_open
+    m.call(0xFFB17F38, (pressure,))
+    f.step()
+    assert m.rd(heap + 0x20) == baseline and m.rd(WINDOW_HEAD) == f.bg_window
+
+    # 2) Fragment it: about 768 KiB free in 16 KiB holes passes the reserve sum check
+    #    (512 KiB + ENGINE.BIN storage), but no single hole fits ENGINE.BIN, so Canon's
+    #    0xFFB17F1C returns NULL through 0xFFB18640 and the guest refuses cleanly.
+    blocks = []
+    while blk := m.call(0xFFB17F1C, (16384,)):
+        blocks.append(blk)
+    for blk in blocks[0::2]:
+        m.call(0xFFB17F38, (blk,))
+    assert m.rd(heap + 0x20) > 0x80000 + 0x10000 + len(f.engine)
+    fragmented = m.rd(heap + 0x20)
     m.executed.clear()
     f.press_jump()
     f.step()
     assert 0xFFB18640 in m.executed, "guest missed real allocation exhaustion"
     assert 0xFFB1E6B0 not in m.executed and 0xFFB1E270 not in m.executed, "fatal allocator"
-    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "OOM published a window"
-    m.call(0xFFB17F38, (pressure,))
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "fragmented OOM published a window"
+    assert m.rd(heap + 0x20) == fragmented and not f.fio_open, "fragmented refusal leaked"
+    for blk in blocks[1::2]:
+        m.call(0xFFB17F38, (blk,))
     f.step()
-    assert m.rd(heap + 0x20) == baseline and m.rd(WINDOW_HEAD) == f.bg_window
+    assert m.rd(heap + 0x20) == baseline
 
-    # Busy window lock on open must fail cleanly before allocating any heap record.
+    # Busy window lock on open must fail cleanly and free ENGINE.BIN with zero leak.
     f.reject_window_lock = True
     f.press_jump()
     f.step()
@@ -1082,7 +1444,7 @@ def native_session(rom, built):
         "busy lock on open allocated or published a window"
 
     # Mid-repaint capture during atomic open_panel must stop after row 0, mark
-    # dismissed, and reclaim the record with zero leak on the next idle step.
+    # dismissed, and reclaim both window and ENGINE.BIN with zero leak on the next idle step.
     row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
 
     def trigger_capture_once(*_):
@@ -1094,10 +1456,10 @@ def native_session(rom, built):
     m.u.hook_del(cap_hook)
     assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], \
         "open_panel kept drawing after mid-repaint capture"
-    assert m.rd(heap + 0x20) == baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
+    assert m.rd(heap + 0x20) < baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
     m.call(0xFF816B98)
     f.step()
-    assert m.rd(heap + 0x20) == baseline, "mid-repaint dismissal leaked native window"
+    assert m.rd(heap + 0x20) == baseline, "mid-repaint dismissal leaked window or ENGINE.BIN"
     assert m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window and f.frame() == BG
 
     prior = None
@@ -1105,7 +1467,7 @@ def native_session(rom, built):
         f.press_jump()
         f.step()
         guest = m.rd(WINDOW_HEAD)
-        assert heap <= guest < heap + 4096 and m.rd(heap + 0x20) == baseline - 60
+        assert heap <= guest < heap + 0x180000 and m.rd(heap + 0x20) < baseline - len(f.engine)
         assert f.frame() != BG and m.rd(guest + 0x2c) == f.bg_window
         token = m.rd(guest + 0x24)
         if prior:
@@ -1132,7 +1494,7 @@ def native_session(rom, built):
         else:
             f.press_jump()
         f.step()
-        assert m.rd(heap + 0x20) == baseline, "native window allocation leaked"
+        assert m.rd(heap + 0x20) == baseline, "native window or ENGINE.BIN allocation leaked"
         assert m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window and f.frame() == BG
     f.press_jump()
     f.step()
@@ -1154,10 +1516,10 @@ def delete_recycled_window_race(rom, built):
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
     m.wr(0xDFA8, 5)
-    assert m.call(0xFFB17E84, (heap, heap + 4096)) == 0
-    baseline = m.rd(heap + 0x20)
+    assert m.call(0xFFB17E84, (heap, heap + 0x100000)) == 0
     guest = f.open()
-    assert heap <= guest < heap + 4096 and m.rd(heap + 0x20) == baseline - 60
+    open_free = m.rd(heap + 0x20)
+    assert heap <= guest < heap + 0x100000
 
     # Dismiss so the next sl_task step enters destroy_panel -> LOCK_WINDOWS.
     # Pause sl_task right at LOCK_WINDOWS entry (real preemptive context switch),
@@ -1190,7 +1552,7 @@ def delete_recycled_window_race(rom, built):
     assert m.rd(guest) == 0x1234, "destroy_panel zeroed Canon's recycled window tag"
     assert m.rd(guest + 0x20) == BACKGROUND_DRAW and m.rd(guest + 0x24) == 0xCAFE, \
         "destroy_panel corrupted Canon's recycled window"
-    assert m.rd(heap + 0x20) == baseline - 60, "destroy_panel freed Canon's recycled window"
+    assert m.rd(heap + 0x20) == open_free, "destroy_panel freed Canon's recycled window"
     assert m.rd(CTRL_SLOT) == CTRL_DEFAULT, "retired task did not restore factory observer"
 
 
@@ -1240,14 +1602,17 @@ def framebuffer_and_rom_guards(rom, built):
 
 def stack_headroom_audit(rom, built):
     """Check static .su frame bounds and verify observed dynamic watermarks."""
-    _, _, _, su = built
-    assert su["draw_panel"][0] <= 80, f"draw_panel frame {su['draw_panel'][0]} B > 80 B"
-    assert su["paint_panel_row"][0] <= 80, f"paint_panel_row frame {su['paint_panel_row'][0]} B > 80 B"
+    _, _, _, su, _ = built
+    assert su["draw_panel"][0] <= 32, f"draw_panel frame {su['draw_panel'][0]} B > 32 B"
+    assert su["draw_panel_body"][0] <= 104, f"draw_panel_body frame {su['draw_panel_body'][0]} B > 104 B"
     assert su["observe_command"][0] <= 32, f"observe_command frame {su['observe_command'][0]} B > 32 B"
     assert su["menu_controller"][0] <= 32, f"menu_controller frame {su['menu_controller'][0]} B > 32 B"
+    assert su["q7_check"][0] <= 32, f"q7_check frame {su['q7_check'][0]} B > 32 B"
+    assert su["q7_verify_relocate"][0] <= 96, f"q7_verify_relocate frame {su['q7_verify_relocate'][0]} B > 96 B"
+    assert su["q7_load_module"][0] <= 80, f"q7_load_module frame {su['q7_load_module'][0]} B > 80 B"
+    assert su["card_lock"][0] <= 80, f"card_lock frame {su['card_lock'][0]} B > 80 B"
     assert su["sl_task"][0] <= 80, f"sl_task frame {su['sl_task'][0]} B > 80 B"
     assert su["sl_r78_30d_step"][0] <= 80, f"sl_r78_30d_step frame {su['sl_r78_30d_step'][0]} B > 80 B"
-    assert su["glyph_row"][0] <= 32, f"glyph_row frame {su['glyph_row'][0]} B > 32 B"
     assert su["sl_boot_c"][0] <= 16, f"sl_boot_c frame {su['sl_boot_c'][0]} B > 16 B"
     assert su["sl_root"][0] <= 64, f"sl_root frame {su['sl_root'][0]} B > 64 B"
     assert all(kind == "static" and sz <= 128 for sz, kind in su.values()), f"bad .su: {su}"
@@ -1365,9 +1730,9 @@ def require_rejection(case, name, rom, built):
         raise AssertionError(f"accepted control for {name}")
 
 
-def require_build_rejection(name, directory, mutation):
+def require_build_rejection(name, directory, mutation, pair_dir=None):
     try:
-        build(directory, mutation)
+        build(directory, mutation, pair_dir=pair_dir)
     except subprocess.CalledProcessError:
         print(f"REJECTED {name}: build.sh rejected control")
     else:
@@ -1385,7 +1750,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
-        cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu,
+        cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu, develop_session,
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
@@ -1408,8 +1773,8 @@ def main():
              ("if ((fb & 0xE0000003u) || phys < SL_MM_SYS_POOL_START",
               "if (fb == 0 || phys < 0x1000u")),
             ("rom_fingerprint_bypass", framebuffer_and_rom_guards,
-             ("if (WORD(ROM_WORDS[i][0]) != ROM_WORDS[i][1]) return retire_guest(0);",
-              "if (0 && WORD(ROM_WORDS[i][0]) != ROM_WORDS[i][1]) return retire_guest(0);")),
+             ("if (!rom_verified()) return retire_guest(0);",
+              "if (0 && !rom_verified()) return retire_guest(0);")),
             ("publication_order", jump_and_restore,
              ("S.window_request = pending;\n                S.window = (uintptr_t)record;\n"
               "                WORD(head + 0x28) = (uintptr_t)record;\n"
@@ -1417,8 +1782,8 @@ def main():
               "WORD(head + 0x28) = (uintptr_t)record;\n"
               "                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;\n"
               "                S.window_request = pending;\n                S.window = (uintptr_t)record;")),
-            ("playback", playback, ("if (pending & 1u) S.request = pending + 1u;\n    return 1;",
-                                    "if (pending & 1u) S.request = pending + 1u;\n    return 0;")),
+            ("playback", playback, ("if (pending & 1u) S.ui.request = pending + 1u;\n    return 1;",
+                                    "if (pending & 1u) S.ui.request = pending + 1u;\n    return 0;")),
             ("capture", capture, ("(b & 0x0Du) == 0x0Cu", "(b & 0x0Du) != 0")),
             ("q5_capture_polarity_inverted", idle_lcd_wake_and_sleep,
              ("(b & 0x0Du) == 0x0Cu", "(b & 0x0Fu) == 0x0Du")),
@@ -1448,7 +1813,7 @@ def main():
               "ok = head != 0 && u != 0;")),
             ("interleaving", interleaving,
              ("} else if (!can_open_head(pending, head, mode)) {",
-              "} else if (pending != S.request || !capture_idle()) {")),
+              "} else if (pending != S.ui.request || !capture_idle()) {")),
             # Q5c display regressions: each assumption, restored alone, loses the panel.
             ("q5b_half_height_guard", jump_and_restore,
              ("return hh <= 1 && WORD(GUI_BACKGROUND)", "return hh == 0 && WORD(GUI_BACKGROUND)")),
@@ -1458,36 +1823,60 @@ def main():
               "WORD(ctx + 4) != 320 || WORD(ctx + 8) != 320 ||\n"
               "        WORD(ctx + 0xC) != 240")),
             ("full_height_rows", jump_and_restore,
-             ("last = (unsigned)(y + h - 1) >> hh;\n        for (row = (unsigned)y >> hh;",
-              "last = (unsigned)(y + h - 1);\n        for (row = (unsigned)y;")),
+             ("last = (unsigned)(y + h - 1) >> hh;\n        q7_paint_arg pa = {0, 0, ink, &S.ui};\n        for (row = (unsigned)y >> hh;",
+              "last = (unsigned)(y + h - 1);\n        q7_paint_arg pa = {0, 0, ink, &S.ui};\n        for (row = (unsigned)y;")),
             ("q5b_palette_rule", jump_and_restore,
-             ("if (e[0] <= fl) continue;",
+             ("ui", "if (e[0] <= fl) continue;",
               "if (((void)fl, e[0] != 0 && e[0] != 0xFF)) continue;")),
             ("lower_level_ink", jump_and_restore,
-             ("unsigned fl = p < 2u ? 0xEFu : 0x3Fu",
+             ("ui", "unsigned fl = p < 2u ? 0xEFu : 0x3Fu",
               "unsigned fl = 0x3Fu")),
-            # Q6/Q6b interactive menu, neutral-chroma, MENU+DELETE, and half-shutter controls.
+            # Q6/Q6b/Q7 interactive menu, neutral-chroma, MENU+DELETE, half-shutter, and loader controls.
             ("q6_green_info_palette", neutral_chroma_palette,
-             ("mc = (p & 1u) ? 512u : 24u;", "mc = 512u;")),
+             ("ui", "mc = (p & 1u) ? 512u : 24u;", "mc = 512u;")),
             ("q6_ctrl_leaks_menu_to_canon", interactive_menu,
-             ("if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {\n        S.request = pending + 1u;\n        return 0;",
-              "if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {\n        S.request = pending + 1u;\n        return 1;")),
+             ("ui", "if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {\n        u->request = pending + 1u;\n        return 0;",
+              "if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {\n        u->request = pending + 1u;\n        return 1;")),
             ("q6_ctrl_not_detached_on_close", interactive_menu,
              ("ctrl_stack_op(0);\n        int rc = destroy_panel();",
               "int rc = destroy_panel();")),
             ("q6_keep_cr2_mutable", interactive_menu,
-             ("static const uint8_t OPT_CNT[9]  = {7, 4,  3,  5,  1,",
-              "static const uint8_t OPT_CNT[9]  = {7, 4,  3,  5,  2,")),
+             ("ui", "static const uint8_t OPT_CNT[9]  = {14, 4,  3,  5,  1,",
+              "static const uint8_t OPT_CNT[9]  = {14, 4,  3,  5,  2,")),
             ("q6b_half_shutter_ignored", menu_mode_and_half_shutter,
              ("(WORD(SHUTTER_STATE) & 7u) == 0", "1")),
             ("q6b_jump_opens_in_menu", menu_mode_and_half_shutter,
              ("(command == CMD_JUMP && mode == 0)", "(command == CMD_JUMP)")),
+            ("q7_module_heap_leak", interactive_menu,
+             ("if (rc > 0) { q7_unload_module(1); sleep_lcd_if_woke(); }",
+              "if (rc > 0) { q7_unload_module(0); sleep_lcd_if_woke(); }")),
+            ("q7_menu_does_not_cancel", develop_session,
+             ("if (req != S.ui.request || !panel_active(req)", "if (!panel_active(req)")),
+            ("q7_lost_session_released", develop_session,
+             ("    int restore = BYTE(CF_PROTECT_GEN) == S.cf_gen;\n", "    int restore = 1;\n")),
+            # The per-call poll is the module's loss latch: taking LOST for GO lets the job read
+            # the CR2s after Canon took the card. (Cleanup's close/remove guards are a second,
+            # redundant layer, so mutating only one of them is an equivalent mutant.)
+            ("q7_module_io_after_loss", develop_session,
+             ("main", "    if (st == Q7_LOST) { io->lost = 1; return Q7_LOST; }",
+              "    if (st == Q7_LOST) st = Q7_GO;")),
+            ("q7_partial_output_kept", develop_session,
+             ("main", "            else svc->remove(g_io.out_path);", "            else (void)0;")),
+            ("q7_skip_icache_inv", interactive_menu,
+             ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
+              "rc0(R_DC_CLEAN_ALL);")),
         ]
-        dirs = [directory / f"build{i}" for i in range(len(controls) + 4)]
+        dirs = [directory / f"build{i}" for i in range(len(controls) + 6)]
         for path in dirs:
             path.mkdir()
-        built = build(dirs[0])
-        built2 = build(dirs[1])
+        mod_a, mod_b = dirs[0] / "mod", dirs[1] / "mod"
+        mod_a.mkdir()
+        mod_b.mkdir()
+        eng_a = build_module(mod_a)
+        eng_b = build_module(mod_b)
+        assert eng_a == eng_b, "SL/ENGINE.BIN did not reproduce byte-for-byte"
+        built = build(dirs[0], pair_dir=mod_a)
+        built2 = build(dirs[1], pair_dir=mod_b)
         assert built[0] == built2[0], "r78.bin did not reproduce byte-for-byte"
         assert built[1] == built2[1], "r78.elf did not reproduce byte-for-byte"
         assert built[2] == built2[2] and built[3] == built2[3], "symbols/.su did not reproduce"
@@ -1495,36 +1884,39 @@ def main():
             case(rom, built)
             print(f"PASS {case.__name__}")
 
-        # Build-time stack gate control: a 192-byte local row buffer must fail build.sh.
+        # Build-time stack gate control: a 192-byte local buffer must fail build.sh.
         require_build_rejection(
             "stack_frame_budget", dirs[2],
-            ("    uint8_t bg = (uint8_t)ink, fg = (uint8_t)(ink >> 8);\n",
-             "    volatile uint8_t row_copy[192];\n"
-             "    row_copy[r & 191u] = (uint8_t)ink;\n"
-             "    uint8_t bg = row_copy[r & 191u], fg = (uint8_t)(ink >> 8);\n"))
+            ("    uint32_t pending;\n    S.tick_count++;\n",
+             "    volatile uint8_t pad[192];\n    pad[S.tick_count & 191u] = 1;\n"
+             "    uint32_t pending;\n    S.tick_count += pad[0];\n"),
+            pair_dir=mod_a)
         # Build-time ARMv5TE ROM-boundary control: tail-calling ROM must fail build.sh.
         require_build_rejection(
             "arm_rom_boundary_gate", dirs[3],
             ("static ARM_ROM unsigned lock_irq(void)",
-             "static NOINLINE unsigned lock_irq(void)"))
+             "static NOINLINE unsigned lock_irq(void)"),
+            pair_dir=mod_a)
 
         # Mutate only the mapped copies. The source firmware file stays read-only.
         require_rejection(jump_and_restore, "dispatch bypasses the observer",
                           keys.patch(rom, 0xFF90F438, 0xE3A00001), built)
         require_rejection(jump_and_restore, "window deletion skips stock repaint",
                           keys.patch(rom, 0xFF92F984, 0xE1A00000), built)
-        for path, (name, case, mutation) in zip(dirs[4:], controls, strict=True):
-            require_rejection(case, name, rom, build(path, mutation))
-        code, elf, symbols, su = built
+        for path, (name, case, mutation) in zip(dirs[4:4 + len(controls)], controls, strict=True):
+            require_rejection(case, name, rom, build(path, mutation, pair_dir=mod_a))
+        code, elf, symbols, su, eng = built
         version = subprocess.check_output([os.getenv("CROSS", "arm-none-eabi-") + "gcc",
                                            "--version"], text=True, timeout=10).splitlines()[0]
         print(f"{version}")
         print(f"reproduced BIN {len(code)} B (SHA-256 {hashlib.sha256(code).hexdigest()})")
         print(f"reproduced ELF {len(elf)} B (SHA-256 {hashlib.sha256(elf).hexdigest()})")
+        print(f"reproduced ENGINE.BIN {len(eng)} B (SHA-256 {hashlib.sha256(eng).hexdigest()})")
         print(f"load + BSS {symbols['_bss_end'] - symbols['_start']} B / 8192 B reserve")
         print("static stack worst frame:", max((v[0], k) for k, v in su.items()),
-              f"draw_panel={su['draw_panel'][0]} B observe_command={su['observe_command'][0]} B "
-              f"menu_controller={su['menu_controller'][0]} B sl_task={su['sl_task'][0]} B "
+              f"draw_panel={su['draw_panel'][0]} B draw_panel_body={su['draw_panel_body'][0]} B "
+              f"observe_command={su['observe_command'][0]} B menu_controller={su['menu_controller'][0]} B "
+              f"q7_check={su['q7_check'][0]} B sl_task={su['sl_task'][0]} B "
               f"sl_r78_30d_step={su['sl_r78_30d_step'][0]} B")
         print(f"dynamic stack peaks: sl_task={STACK_PEAKS['sl_task']} B / {TASK_STACK_SIZE - VX_NAME_RESERVE} B "
               f"(headroom {TASK_STACK_SIZE - VX_NAME_RESERVE - STACK_PEAKS['sl_task']} B), "

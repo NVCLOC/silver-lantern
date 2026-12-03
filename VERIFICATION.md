@@ -4383,3 +4383,58 @@ Supervised physical run of `Q6b_menu_fat16.img` (`0fd767571048fd1e4d5bcb0c7e1769
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, card, or MPU writes. |
 | 6 | Real behaviour and negative controls | **Pass.** Real EOS 30D hardware execution (`IMG_6066.jpg`) backed by 20/20 Unicorn groups + 36/36 controls + LC1–LC8 17/17 controls + 33/33 card checks. |
 | 7 | Evidence tags and scope | **Pass.** `[EXEC]` `[FEAT]` scoped strictly to Q6b interactive menu coexistence and live free-heap readout (`2,160,404 B`); on-camera photography engine execution (`Q7`, `[PHOTO]`) and CF interlock (`R-29`/`R-32`) remain open; both release gates stay `WITHHELD`. |
+
+## 2026-12-03 — Q7 staged photography engine: CR2 → JPEG develop on the card inside Canon's CF permit (`platform/q7-staged-develop-3f7c`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Base: `1758512` (Q6b `[EXEC]` `[FEAT]`, 2,160,404 B free app heap with `MENU` open). Not run on a camera. Design and evidence: `payload/q7/README.md`, `docs/R78_COEXISTENCE_30D.md` (Q7), `RESEARCH.md` §4ac.
+
+### Changes
+- **Route-B pair, RAM-only.**
+  - **Resident (`runtime/sl_r78_30d.c`):** the 8 KiB `AUTOEXEC.BIN` keeps coexistence, CtrlSrv, the window, the LCD, the card session, SHA-256 pairing, and relocating and freeing the module. The ROM fingerprint grows to 39 words.
+  - **Module (`payload/q7/`):** `A:/SL/ENGINE.BIN` holds the menu commands, rendering, DCF discovery and the frozen engine: `lj92`/`raw_dev`/`sl_cr2src`, 13 `.film` stocks + `STD`, grain, `sl_hdr`, bracket/multi-exposure blending, streaming NR and JPEG. Its own ROM table (20 words) is fingerprinted.
+  - **No persistent writes:** no flash, bootflag, NVRAM or MPU writes. The only card writes are exclusive `A:/SL/Snnnn_kk.JPG` creates.
+- **Heap (R-28).**
+  - **Allocation:** only through `0xFFB17F1C`/`0xFFB17F38`. A request is refused unless `[0xDFA8]+0x20` stays at or above 512 KiB afterwards. Canon's `NULL` path (`0xFFB18640`) is handled as a refusal.
+  - **Lifetime:** the module is loaded on menu open and freed on close. The job arena is freed when the job ends.
+  - **Size:** the worst-case arena is 655,192 B over all 1,008 option combinations.
+- **Card session (R-29, R-32).**
+  - **Lock:** Canon's `CfProtectOn` is taken only with `SRec_Cf` proven parked (IRQ-locked re-check), and with protect generation `[0x1BEC]` recorded.
+  - **Per-call check:** `check()` runs before every card call and every row and returns `GO`/`CANCEL`/`LOST`. Half-shutter, capture, MENU/JUMP/DELETE/PLAY and menu close cancel the job and remove the partial output. A generation move or power-off makes no further card call.
+  - **Unlock:** `CfProtectOff` is called only with the generation unchanged.
+  - **Scheduling:** the job sleeps one tick every 8 rows for `PowerMgr` (32).
+- **DEV tab:** `> DEVELOP LATEST`, state, code, row and output name. `KEEP CR2` stays locked on.
+- **Tools.**
+  - `tools/q7_rom_check.py`: Canon kernel objects and the `SRec_Cf` body in Unicorn.
+  - `tools/q7_photo_check.py`: `ENGINE.BIN` under qemu-arm on real CR2s.
+  - `tools/q7_card.py`: FAT16 card with `SL/ENGINE.BIN`.
+  - `tools/r78_check.py`:
+    - new `develop_session`;
+    - `native_session` on a single partition, with reserve and fragmentation refusals;
+    - a fake card filesystem behind Canon's FIO and dirLib wrappers;
+    - app RAM aliased at `|0x10000000`;
+    - module mutants.
+
+### Offline verification & reproducible build (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7, qemu-arm 8.2.2. ROM `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`, bootloader `30D_F87F0000_64K.bin` `8b0ec62d…`.
+
+| Check | Result |
+|---|---|
+| `payload/q7/build.sh` (×2 independent out dirs `$HOME/sl-q7f1`, `$HOME/sl-q7f2`) | Byte-identical. `AUTOEXEC.BIN` **7,680 B** SHA-256 `64976dc0c48df5902a8b59197c52d568071a89032a662e70b5a31d2cd2695c20`; `r78.elf` **16,040 B** `62203c609464d7da6cfefa124a7eb6f02519d9d1dc10021d6c3a8e8566235c3d`; load + BSS **8,104 B / 8,192 B**; `SL/ENGINE.BIN` **48,636 B** `9584084b5a3748ad6861b21c9a98e93f9c3fa0ff36b1bbc947af0f58697ed392`; `pair.inc` pins that hash. Static frames ≤ 128 B gate and ARMv5TE ROM-boundary gate PASS (`q7_check` ARM). |
+| `tools/r78_check.py` | **PASS 21 scenario groups, 42 controls rejected.** Adds `develop_session` (half-shutter, MENU-preempts-job, card-lost and no-CR2 modes through Canon's FIO/dirLib wrappers; every card call asserts bit 0 clear) and controls `q7_menu_does_not_cancel`, `q7_lost_session_released`, `q7_module_io_after_loss`, `q7_partial_output_kept`. Dynamic peaks `sl_task` **776 B / 4,084 B** (3,308 B headroom; here the module stops at the synthetic CR2, so the full-develop stack is the qemu figure below), `ctrl_observer` **104 B**, `gui_draw` **192 B**; worst static frame **88 B** (`draw_panel_body`; `q7_check` 8 B, `q7_check_body` 16 B). The first `q7_module_io_after_loss` mutant (cleanup's outer `!g_io.lost` guard) was accepted: it was an equivalent mutant, because `session_alive()` re-checks before each close/remove. The control now targets the per-call loss latch in `poll_session()` and is rejected (`card call read after the session was lost`). |
+| `tools/q7_rom_check.py` | **PASS `recorder_gate` + 6 scenarios** (`parked_gate`, `mid_write`, `preempted_lock`, `canon_takes_card`, `already_protected`, `refusal_restores_bit`) on Canon's real `SRec_Cf`, `CreateEventFlag`/`CreateMessageQueue`, Receive/Post/Wait/Set and protect handler `0xFF812570`; **6/6 resident mutants rejected** |
+| `tools/q7_photo_check.py` (`ENGINE.BIN` `9584084b…d392` under qemu-arm, two private EOS 30D CR2s) | **PASS 15 modes, 11 controls rejected**. Covers: STD, Tri-X, HP5, CineStill + NR, NR, 2X ADD/AVG/LIGHTEN/DARKEN with order invariance, 4X, 4X CineStill + NR, and HDR 1 EV/2 EV with order invariance. Controls: HDR spacing, same exposure, `KEEP CR2` unlocked, HDR+multi, low arena, fewer inputs, unpaired module, short original, cancel mid-row, loss mid-row, full slots. Peak arena **647,000 B**, peak stack **1,848 B / 4,084 B**, original CR2 hashes unchanged. |
+| `tools/loader_contract_check.py` (final `r78.bin` + `r78.syms`) | **PASS LC1–LC8, 17/17 controls rejected** (LC5: 248 D-cache lines cleaned, 2 I-cache invalidates; mode 6 enters the 7,680 B image at `0x800000`) |
+| `tools/autoload_card.py self-test --payload AUTOEXEC.BIN` | **PASS 33/33 checks, 15/15 controls rejected** |
+| `tools/q7_card.py self-test` / `build` + `verify` | **self-test PASS, 35 checks, 5/5 controls rejected** (`engine-byte`, `engine-size`, `fat-copy`, `fat-both`, `sl-name`). Card image `D:\SilverLantern_Qual_014cfbf\card\Q7_staged_fat16.img` (outside Git, not flashed; `r78_q7.bin`/`r78_q7.elf`/`ENGINE_q7.BIN` staged beside it): **67,108,864 B**, SHA-256 `410a2db84319e03caad88bde85cf88da9eed6290bef1d761cbcfe04a61c68813`. `verify` **35/35**: 33 strict-FAT16 boot checks, plus `AUTOEXEC.BIN` and `SL/ENGINE.BIN` read back byte-identical through the FAT chains. |
+
+### Self-review (AGENTS.md 7-item checklist, M1 for the Q7 physical test)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with labelled estimates.** The CF permit, park points, priorities, FIO/dirLib and cache routines are traced on the 1.0.6 ROM (`RESEARCH.md` §4ac). The 2,160,404 B free heap was measured on this body (Q6b). Labelled estimates: develop duration, `sl_task` stack with a nested repaint (~2.4 KiB of 4,084 B), and Canon's tolerance of a deferred write (R-85, R-32). |
+| 2 | Addresses traced | **Pass.** Every address is traced in §4ac and fingerprinted at run time: 39 resident words (`ROM_FP_H1`/`H2`) and 20 module words. A mismatch refuses to load or develop (`Q7_E_ROM`). |
+| 3 | No related-model carry-over | **Pass.** All addresses and object layouts come from the 30D 1.0.6 ROM and its own creators. |
+| 4 | Performance measured or labelled | **Labelled.** Arena and stack figures are measured under qemu-arm (ARM926). On-camera develop time is unmeasured (R-85). |
+| 5 | Reversibility and brick safety | **Pass.** RAM-only route-B `AUTOEXEC.BIN` + module. No flash, bootflag, NVRAM or MPU writes. Card writes are confined to new `A:/SL/Snnnn_kk.JPG` files, with exclusive create, and originals are opened read-only. Removing the card restores stock. A `LOST` session can leave an orphaned directory entry in `A:/SL` (R-85). |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Canon's real kernel, `SRec_Cf`, CtrlSrv, GUI, heap, FIO and dirLib code runs in Unicorn, and the real module runs on real CR2s under qemu-arm. Each check has paired controls (42 + 6 + 11 + 17 + 15 + 5). Hand-built fixtures are limited to the `r78_check` recorder objects; their layout is proven by `q7_rom_check` with Canon's creators. |
+| 7 | Evidence tags and scope | **Pass.** Q7 carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim until the physical test. Both release gates stay `WITHHELD`. |
