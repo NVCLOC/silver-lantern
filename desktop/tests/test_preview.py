@@ -354,6 +354,41 @@ class RealRawPreviewTests(unittest.TestCase):
             _, _, before_pixels = _read_ppm(preview_before)
             self.assertGreater(_mae(before_pixels, preview_pixels, pw, ph), 1.0)
 
+    def test_hdr_preview_matches_the_hdr_export(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p1 = root / "p1.ppm"
+            p2 = root / "p2.ppm"
+            self.bridge.collect(self.bridge.cache_args(self.fixture, p1, 800, 600))
+            self.bridge.collect(self.bridge.cache_args(self.fixture, p2, 800, 600))
+            overrides = {"grain_intensity": 0.0, "halation_intensity": 0.0, "bloom": 0.0,
+                         "push_pull": 0.2, "contrast": 1.05}
+            preview_out = root / "hdr-preview.ppm"
+            self.bridge.collect(self.bridge.preview_args(
+                [p1, p2], preview_out, self.profile, "average", 1.0, 13, 480, 360,
+                overrides, fusion="hdr", before_out=root / "hdr-before.ppm",
+                mask_out=root / "hdr-mask.ppm", reg_cache=root / "hdr-reg.txt",
+                reference=0, film_engine="advanced", look="neutral",
+                hdr_tonemap="reinhard", hdr_white=4.0, hdr_deghost=True))
+            final_preview = root / "hdr-final-preview.ppm"
+            developed = self.bridge.collect(self.bridge.develop_args(
+                [self.fixture, self.fixture], root / "hdr-final.tif", "tiff", 90,
+                self.profile, "average", 1.0, 13, final_preview, 480, 360, overrides,
+                fusion="hdr", reference=0, ram_budget_mb=256, work_root=root / "work",
+                film_engine="advanced", look="neutral",
+                hdr_tonemap="reinhard", hdr_white=4.0, hdr_deghost=True))
+            self.assertEqual(developed["fusion"], "hdr")
+            self.assertEqual(developed["frames_used"], 2)
+            pw, ph, a = _read_ppm(preview_out)
+            fw, fh, b = _read_ppm(final_preview)
+            self.assertEqual((pw, ph), (fw, fh))
+            mean = _mae(a, b, pw, ph, border=2)
+            p99 = _percentile_abs(a, b, 99.0)
+            print(f" [real CR2 HDR preview/final: mean {mean:.3f}, p99 {p99} sRGB codes]",
+                  end="", flush=True)
+            self.assertLess(mean, 4.0)
+            self.assertLess(p99, 40)
+
     def test_unaligned_preview_still_matches_the_blend_export(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

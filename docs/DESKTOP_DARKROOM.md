@@ -1,18 +1,25 @@
 ﻿# Desktop Digital Darkroom â€” design and verification
 
 **Status:** `[SRC]` `[HOST]` (host-side desktop application; no camera claim)
-**Branch:** `photo/registered-preview-09` (registered preview; base `5c81b25`,
-which carries `integration/photo-darkroom-07`)
-**Base:** `5c81b25`
+**Branch:** `integration/hdr-film-darkroom-75ac` (HDR + advanced film integration;
+base `e25c033`, which carries the desktop photography integration)
+**Base:** `e25c033`
 **Date:** 2026-12-02
 
 ## Development paths
 
 | Input | Workflow |
 |---|---|
-| Loose CR2 | Develop 1-64 selected exposures on the desktop: linear-light blend, registered denoise or registered super-resolution (2-64 for registration), or the 16-bit TIFF / linear DNG path. |
+| Loose CR2 | Develop 1-64 selected exposures on the desktop: linear-light blend, registered denoise, registered super-resolution, exposure-normalized HDR reconstruction (2-64), or the 16-bit TIFF / linear DNG path. |
 | Loose CR2 | Optionally export 2-64 selected exposures as an SLN container for archiving or later development. |
-| One SLN | Verify and expose indexed CR2 entries, read embedded EXIF, then use blend, registered denoise, or registered super-resolution. |
+| One SLN | Verify and expose indexed CR2 entries, read embedded EXIF, then use blend, registered denoise, registered super-resolution, HDR, or the 16-bit path. |
+
+The Film tab keeps the existing recipe sliders; the Advanced tab adds the advanced film
+engine controls (toe, shoulder, pivot, hue, exposure-dependent grain, halation, two-scale
+bloom, shadow/highlight tints) and the HDR controls (tone map, exposure, white point,
+deghosting, optional exposure override). Values that are left untouched follow the
+`.film` profile; explicit values are stored in the JSON sidecar. A linear DNG preview and
+export bypass LUT and film to preserve the C1 scene-linear contract.
 
 The desktop is not bound by the camera's eight-exposure policy: ordinary desktop development
 takes up to 64 exposures, the module limit of registration, multi-frame fusion,
@@ -42,6 +49,20 @@ the remainder. The final pass streams the film render into JPEG or RGB TIFF
 and publishes the image from a sibling `.part` file. A registered worker
 holds the work directory lock for the lifetime of the job.
 
+## HDR reconstruction
+
+`desktop/native/hdr_seq.c` composes the read-only CR2 frame decoder, the EXIF
+exposure parser (`cr2_exif.c`), the bounded scratch tile store, the sub-pixel
+registration estimator and `engine/experimental/hdr`. Sensor-order 16-bit Bayer
+rows are staged in a storage-backed tile store; exposure-normalized luma planes
+drive translation + rotation registration; `sl_hdr_process` consumes the frames
+band-by-band through a bilinear RGGB demosaic row source. Local-motion tiles and
+reference-based deghosting reject moving content. The output contract is
+explicit: 8-bit and 16-bit TIFF end in C2 sRGB (after `sl_hdr_tonemap_linear`),
+while a linear DNG stores C1 scene-linear data and refuses LUT and film. The
+reference exposure is selected from EXIF (or the explicit override); exposure
+ratios are `t * ISO / N^2` relative to the reference.
+
 ## Registered preview
 
 The recipe preview runs on the same reduced-resolution proxies used for the
@@ -53,6 +74,12 @@ light. Moving tiles are excluded per frame, so a moving subject falls back to
 the reference rather than ghosting. Film overrides are applied after the
 composite and never enter the transform cache: changing a slider reuses the
 cached registration and rewrites only the preview pixels.
+
+In `hdr` mode the proxies are exposure-normalized with the same relative
+exposures as the final (EXIF-derived, or the explicit override), registered,
+then fused by `sl_preview_composite_hdr` and tone-mapped to C2 sRGB before the
+LUT and film stages. The preview transform cache includes the exposure ratios,
+so changing the bracket invalidates stale transforms.
 
 Each preview job writes the neutral composite (`BEFORE`) and the film-rendered
 result (`AFTER`). The canvas shows a draggable split, and a resize re-renders at
@@ -68,6 +95,11 @@ resolution; the reconstruction itself runs on export.
   (p99 13, p99.5 17), measured on the slice-correct decode (2026-12-02); the
   earlier 1.9-code figure was measured on the tiled decode of R-72. Proxy
   averaging before the nonlinear film curve accounts for the isolated edge tail.
+- The HDR proxy preview matched the 8-bit HDR export to mean 1.957 sRGB codes
+  (p99 17) on a full-resolution EOS 30D pair. The 16-bit HDR TIFF carries the
+  advanced film engine (`sl_fx16_stream`) and the LUT at full precision; the
+  linear DNG bypasses both by contract. The full-resolution HDR peak RSS is
+  reported by the native test and stays under the 1.5 GiB gate.
 - CR2 frames are reconstructed by `desktop/native/cr2_frame.c` (slice table,
   SensorInfo active area 3504x2334 at (84,20)); the frozen decoder's raster
   order produced a 2x2 tiling (R-72). Custom LUTs and a sensor calibration

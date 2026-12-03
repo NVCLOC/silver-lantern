@@ -1,8 +1,9 @@
 # Experimental 16-bit TIFF and linear DNG export
 
-Branch: `photo/hidpi-export-16bit` (from `5c81b25`). Status: `[SRC]` `[HOST]` —
-desktop export only. It is not a camera payload, does not touch flash or the
-bootflag, and does not advance any `[EXEC]`, `[FEAT]` or `[PHOTO]` claim.
+Integrated on `integration/hdr-film-darkroom-75ac` from `e25c033` (original branch
+`photo/hidpi-export-16bit`). Status: `[SRC]` `[HOST]` — desktop export only. It is
+not a camera payload, does not touch flash or the bootflag, and does not advance any
+`[EXEC]`, `[FEAT]` or `[PHOTO]` claim.
 
 ## Why a separate path
 
@@ -20,7 +21,9 @@ CR2 rows (12-bit sensor samples)
   -> bilinear RGGB reconstruction  hidpi_dev.c (same maths as raw_dev.c)
   -> Q16 linear scene RGB          no 8-bit intermediate
   -> Q16 linear blend (1-64 CR2)   engine expo.c, one stage per row
-  -> 16-bit sRGB TIFF [-> float LUT]   or   16-bit linear DNG
+     or exposure-normalized HDR      desktop/native/hdr_seq.c
+  -> 16-bit sRGB TIFF [-> float LUT -> sl_fx16_stream]
+     or 16-bit linear DNG (C1, LUT and film refused)
 ```
 
 Nothing in `engine/src` is edited; the path only calls exported engine
@@ -69,15 +72,25 @@ darkroom_bridge develop16 --out out.tif --format tiff16 \
   -- /path/IMG_8676.CR2
 
 darkroom_bridge develop16 --out out.dng --format dng ... -- /path/IMG_8676.CR2
+
+darkroom_bridge develop16 --out hdr.tif --format tiff16 --fusion hdr \
+  --profile engine/profiles/portra400.film --film-engine advanced --look warm \
+  --hdr-tonemap reinhard --hdr-white 4.0 --hdr-deghost 1 \
+  --work-root /tmp/hdr-work --ram-budget-mb 512 \
+  -- /path/a.CR2 /path/b.CR2
 ```
 
-Limits: 1-64 CR2 exposures (the desktop policy; `--camera-policy 1` applies the
-camera's 8), identical dimensions, outputs written to `<out>.part` and renamed
-only after a complete encode. An output that aliases a source is refused.
+Limits: 1-64 CR2 exposures or SLN entries (the desktop policy; `--camera-policy 1`
+applies the camera's 8), identical dimensions, outputs written to `<out>.part` and
+renamed only after a complete encode. An output that aliases a source is refused.
 `--lut <file.cube|file.sl3d>` grades the 16-bit sRGB TIFF in floating point
 (`engine/experimental/film/sl_lutf.c`) and is refused for DNG, which stores
-scene-linear camera data. SLN container entries, film rendering, denoise and
-super-resolution are not part of this path (R-68).
+scene-linear camera data. `--fusion hdr` runs the exposure-normalized reconstruction
+(2-64 exposures) with `--hdr-tonemap`, `--hdr-exposure`, `--hdr-white`,
+`--hdr-deghost` and an optional `--exposures` override; it needs `--work-root`.
+`--profile` + `--film-engine advanced` apply the 16-bit streaming advanced film
+engine to TIFF16; the legacy 8-bit film engine is refused for 16-bit output. DNG
+refuses both LUT and film. Denoise and super-resolution remain 8-bit paths (R-68).
 
 ## Desktop UI
 
@@ -85,12 +98,16 @@ The sequence tab's **Output format** list now offers `TIFF (16-bit,
 experimental)` and `Linear DNG (16-bit, experimental)` next to JPEG and 8-bit
 TIFF. Selecting either:
 
-* disables the JPEG quality control and the registered-fusion list, and the
-  policy note says the film recipe/fusion are bypassed;
-* passes the reference exposure's shutter, aperture, ISO and capture time;
-* does not request a preview PPM (the full-resolution export still completes
-  and reports its peak RSS and encoding in the status line);
-* keeps the source CR2 read-only.
+* keeps the JPEG quality control disabled and limits fusion to `blend` or `hdr`
+  (denoise/super-resolution remain 8-bit);
+* passes the reference exposure's shutter, aperture, ISO and capture time, or the
+  explicit `--exposures` override;
+* for TIFF16, passes the `.film` profile, the advanced film engine, the look
+  preset, the LUT and the advanced overrides; for DNG it passes no profile, LUT
+  or look, because the DNG is C1 scene-linear;
+* requests a preview PPM for TIFF16 (not for DNG) and reports the encoding, HDR
+  tone map, baseline exposure and peak RSS in the status line;
+* keeps the source CR2/SLN read-only.
 
 ## Measurements
 

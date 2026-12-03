@@ -1,9 +1,10 @@
 # Desktop photography pipeline (experimental, host-only)
 
-Status: `[SRC]` `[HOST]`. Integrated on `integration/desktop-photography-10` from `5c81b25`,
-consolidating `b732054` (16-bit export), `90898a8` (registered preview), `614cabc` (film
-engine), `25cfa66` (HDR), `c55732b` (Vulkan SR), `902e45f` (sensor calibration) and `7a5cce6`
-(Film Lab). Nothing here is camera evidence; the frozen camera alpha
+Status: `[SRC]` `[HOST]`. Integrated on `integration/hdr-film-darkroom-75ac` from
+`e25c033`, consolidating `b732054` (16-bit export), `90898a8` (registered preview),
+`614cabc` (film engine), `25cfa66` (HDR), `c55732b` (Vulkan SR), `902e45f` (sensor
+calibration), `7a5cce6` (Film Lab) and the HDR/advanced-film bridge integration in this
+branch. Nothing here is camera evidence; the frozen camera alpha
 (`docs/PHOTOGRAPHY_FREEZE.sha256`, 37 files) is unchanged.
 
 ## End-to-end workflow
@@ -15,17 +16,20 @@ CR2 (read-only)
      → optional calibration: defect repair, measured black re-referenced
         │
         ├─ cache ── 8-bit develop → 1200x900 proxy (preview, registration)
-        │             └─ preview: [registration] → composite → LUT → film → display
+        │             └─ preview: [registration] → composite/HDR → LUT → film → display
         │
         ├─ develop (8-bit JPEG/TIFF)
         │     blend: 1..64 exposures, sRGB8 → Q16 linear → composite → sRGB8
         │     denoise / superres: 2..64 exposures, registration + fusion bands
-        │     → LUT → film → encode            (+ output preview, same order)
+        │     hdr: 2..64 exposures, exposure-normalized radiance + deghost
+        │          → adjustable tone map → C2 sRGB8
+        │     → LUT → advanced/legacy film → encode (+ output preview, same order)
         │
         └─ develop16 (16-bit TIFF / linear DNG)
               RAW rows → Q16 linear demosaic → 1..64-exposure Q16 blend
-              TIFF16: WB + CCM + sRGB OETF → float LUT → 16-bit sRGB + ICC
-              DNG:    scene-linear camera data (no look, LUT refused)
+              or hdr: exposure-normalized radiance (registration + deghost)
+              TIFF16: WB + CCM + tone map → C2 sRGB16 → float LUT → sl_fx16 → ICC
+              DNG:    scene-linear C1 camera data (LUT and film refused)
 ```
 
 ## Colour-space contract
@@ -60,12 +64,13 @@ within 1 and more than 256 distinct levels (`test_hidpi`).
 
 | Context | Exposures | Enforced by |
 |---|---|---|
-| Desktop CR2 development (blend, denoise, super-resolution, 16-bit) | 1..64 (2..64 for registered fusion) | `policy_check` in `bridge.c`, `seq_run`, `desktop_outputs()` |
+| Desktop CR2 development (blend, denoise, super-resolution, HDR, 16-bit) | 1..64 (2..64 for registered fusion and HDR) | `policy_check` in `bridge.c`, `seq_run`, `hdr_seq_run`, `desktop_outputs()` |
 | SLN export (optional on the desktop) | 2..64 | `sl_seq_check(SL_SEQ_OUT_SLN_EXPORT)` |
-| Camera policy | 1..8, SLN export mandatory above 8 | `sl_seq_policy` (unchanged, 431 tests); bridge `--camera-policy 1`, `seq_job_t.camera` |
+| Camera policy | 1..8, SLN export mandatory above 8 | `sl_seq_policy` (unchanged, 431 tests); bridge `--camera-policy 1`, `seq_job_t.camera`, `SL_HDR_CAMERA_MAX_FRAMES` |
 
-64 is the module limit of SLN, multi-frame fusion and super-resolution
-(`SL_SEQ_SLN_MAX_EXPOSURES`, asserted against the module constants at compile time).
+64 is the module limit of SLN, multi-frame fusion, super-resolution and the desktop HDR
+path (`SL_SEQ_SLN_MAX_EXPOSURES`, asserted against the module constants at compile time).
+The camera HDR limit is 8 (`SL_HDR_CAMERA_MAX_FRAMES`), matching the sequence policy.
 
 ## CR2 reconstruction (R-72)
 
@@ -109,14 +114,35 @@ of the proxy-cache name and the sequence-journal identity. The profile's limits
 (`docs/SENSOR_CALIBRATION_30D.md`) apply: ISO 100/640/1600 only, provisional defect map, no
 measured white level or colour matrix.
 
-## Not yet integrated
+## HDR and advanced film integration
 
-- **HDR fusion** (`engine/experimental/hdr`) is tested standalone (528 tests) but has no bridge
-  path: it needs per-frame exposure ratios from EXIF, a registered random-access row source
-  over the C0 frames and a tone-mapping stage ending in C2 sRGB (its own display curve is a
-  2.2 gamma, not sRGB). Recorded under R-74.
+- **HDR fusion** (`engine/experimental/hdr`) is now driven by `desktop/native/hdr_seq.c`:
+  `desktop/native/cr2_exif.c` reads `ExposureTime`/`FNumber`/`ISOSpeedRatings` (APEX
+  fallbacks) from the read-only CR2 (or an SLN-extracted temp CR2), and computes
+  `E_i = t_i * ISO_i / N_i^2` relative to the reference. An explicit `--exposures` CSV
+  overrides EXIF; missing required metadata is refused with a clear message. The bridge
+  stages sensor-order 16-bit Bayer rows in a bounded storage-backed tile store, builds
+  exposure-normalized luma planes for sub-pixel translation + rotation registration, and
+  feeds `sl_hdr_process` band-by-band through a bilinear RGGB demosaic row source.
+- **Tone mapping and colour space**: `sl_hdr_tonemap_linear` returns display-linear `[0,1]`
+  before the exact IEC 61966-2-1 sRGB encode. 8-bit and 16-bit TIFF outputs share the same
+  C2 sRGB contract; a linear DNG stores C1 scene-linear data and refuses LUT and film.
+- **Advanced film**: `sl_fx_stream` (8-bit) and `sl_fx16_stream` (16-bit) provide bounded
+  memory, band-streaming rendering of the tonal curve, exposure-dependent grain, halation,
+  two-scale bloom and shadow/highlight tints. `develop16 --format tiff16` applies the
+  advanced engine at 16 bits; `--format dng` refuses it. The legacy 8-bit film engine remains
+  available for 8-bit output only.
+- **Preview-to-final consistency**: HDR preview registration uses the same exposure ratios
+  and a cached transform, then `sl_preview_composite_hdr` + `sl_fx`; the final path uses
+  `hdr_seq_run` + `sl_fx_stream`/`sl_fx16_stream` with the same LUT-then-film order.
+
+## Remaining limitations
+
 - **Vulkan super-resolution** (`engine/experimental/superresolution/gpu/vulkan`) is measured
   standalone (RTX 4060 / Radeon iGPU / lavapipe); the bridge links the CPU path only. R-75.
-- **Advanced film engine** (`engine/experimental/film/sl_fx`) renders 8-bit images and has no
-  streaming form for the sequence path; the bridge keeps the engine film renderer. R-73.
-- **16-bit film and fusion**: the 16-bit path has the LUT but no film or registered fusion. R-68.
+- **Genuine bracketed capture**: the repository has no same-scene multi-exposure bracket.
+  Full-resolution HDR validation uses the same EOS 30D capture duplicated (a pipeline and
+  numerical test) plus synthetic brackets with known shifts and a moving object. This is not
+  a genuine handheld HDR bracket claim. R-74.
+- **Camera HDR** is implemented in the host bridge only; no camera runtime or ARM HDR claim
+  is made. The photography freeze is unchanged.

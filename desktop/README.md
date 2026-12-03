@@ -23,13 +23,18 @@ evidence of on-camera behaviour.
   caches and follows the selected fusion. Registered modes estimate subpixel
   translation and rotation once, cache the transforms by proxy content, and reuse
   them while film sliders change. Local-motion tiles are masked so a moving
-  subject falls back to the reference instead of ghosting.
+  subject falls back to the reference instead of ghosting. `hdr` also
+  exposure-normalizes the proxies (EXIF-derived ratios or an explicit override),
+  fuses them and applies the selected tone map before the LUT and film stages.
 - **Before / after comparison**: each preview job writes the neutral composite and
   the film-rendered result. Drag the vertical split or turn the comparison off;
   the canvas re-renders at the new size.
 - **Non-destructive film settings**: choose one of the engine's existing `.film`
   profiles and adjust push/pull, grain, halation, saturation, contrast and bloom.
-  Overrides are sent to the engine for each render; the CR2 is never modified.
+  The Advanced tab adds the advanced film engine controls (toe, shoulder, pivot,
+  hue, exposure-dependent grain shape, halation threshold/red shift, two-scale
+  bloom, shadow/highlight tints) and the HDR controls. Overrides are sent to the
+  engine for each render; the CR2 is never modified.
 - **Sequence development**: develop the selected exposure only, or all accepted
   exposures with the engine's existing linear-light blend modes (`average`, `add`,
   `lighten`, `darken`, `weighted`).
@@ -42,8 +47,9 @@ evidence of on-camera behaviour.
 - **Experimental high-precision export**: 16-bit TIFF and 16-bit linear DNG,
   reconstructed directly from the RAW rows in Q16 linear light (never from the
   8-bit engine output), with an embedded sRGB ICC profile or DNG colour /
-  white-balance metadata and EXIF exposure records. See
-  `docs/HIGH_PRECISION_EXPORT.md`.
+  white-balance metadata and EXIF exposure records. 16-bit TIFF can run the HDR
+  reconstruction and the 16-bit advanced film stream; a linear DNG stays C1
+  scene-linear and refuses LUT/film. See `docs/HIGH_PRECISION_EXPORT.md`.
 - **SLN import, export and recovery**: keep 2-64 original CR2 payloads byte for
   byte in one checksummed container. An interrupted container with at least two
   intact entries can be recovered into a new file.
@@ -91,16 +97,19 @@ does.
    before the film recipe) and a sensor calibration profile (`profile.json`
    from `tools/sensor_calibration`) in the Film tab.
 3. Choose **blend** for the linear-light compositor, **denoise** for registered
-   noise reduction or **superres** for registered reconstruction. The
+   noise reduction, **superres** for registered reconstruction, or **hdr** for
+   exposure-normalized fusion (2-64 exposures). HDR reads the CR2 EXIF shutter,
+   aperture and ISO, or the explicit exposure override in the Advanced tab. The
    recipe preview follows that choice on the proxy caches; the final preview
    shows the developed output pixels. A new preview request cancels a
    superseded preview job, so dragging a slider does not build a backlog.
    Super-resolution preview shows the registered source at proxy resolution;
    the reconstruction itself runs on export.
 4. Export JPEG, 8-bit TIFF, 16-bit TIFF or linear DNG, or save the selected CR2
-   sequence as an SLN. The two 16-bit formats use the experimental linear path
-   (no film render and no registered fusion). When registered export is
-   interrupted, retry with the same inputs, reference and fusion settings to
+   sequence as an SLN. 16-bit TIFF supports the blend and HDR fusions, the LUT
+   and the advanced film engine; a linear DNG is C1 scene-linear and refuses
+   LUT/film. Denoise and super-resolution remain 8-bit. When registered export
+   is interrupted, retry with the same inputs, reference and fusion settings to
    reuse verified output bands.
 
 ## Non-destructive data
@@ -133,12 +142,15 @@ desktop/
     profiles.py        engine .film catalog
   native/
     bridge.c           CLI: import, recovery, output policy, previews and export
-    preview_reg.c/h    registered proxy preview, cached transforms, motion masks
+    preview_reg.c/h    registered proxy preview, cached transforms, motion masks, HDR
     sequence.c/h       registration, storage-backed fusion and resumable export
+    hdr_seq.c/h        exposure-normalized HDR reconstruction for CR2/SLN
+    cr2_exif.c/h       read-only CR2 EXIF exposure parser
     tiff_writer.c/h    8-bit uncompressed RGB TIFF output
     hidpi_dev.c/h      16-bit Q16 linear RAW reconstruction (experimental)
     hidpi_writer.c/h   16-bit sRGB TIFF / linear DNG writer (experimental)
     test_hidpi.c       host tests for the 16-bit path
+    test_hdr_seq.c     host tests for EXIF, HDR sequence and HDR preview
     msvc_compat.h      MSVC-only include shim for the unmodified engine
   vendor/tkinterdnd2/  TkDND runtime (TkDND permissive / wrapper MIT), win-x64/arm64 and linux-x64/arm64
   tests/               unit + real-engine integration tests
@@ -164,10 +176,11 @@ session, EXIF display and subprocesses.
   codes (99th percentile 13) on the slice-correct decode; isolated high-contrast
   edges differ more because the proxy is averaged before the nonlinear film curve.
 - The ordinary TIFF writer emits uncompressed 8-bit RGB. The experimental
-  16-bit TIFF / linear DNG path is separate: it bypasses the film render and
-  registered fusion, uses the engine's identity CCM (so the DNG declares sRGB
-  primaries rather than a measured camera matrix), and does not compress.
-  Details and measurements: `docs/HIGH_PRECISION_EXPORT.md`.
+  16-bit TIFF path supports blend/HDR and the advanced film stream; the linear
+  DNG path is C1 scene-linear, uses the engine's identity CCM (so the DNG
+  declares sRGB primaries rather than a measured camera matrix), refuses LUT
+  and film, and does not compress. Details and measurements:
+  `docs/HIGH_PRECISION_EXPORT.md`.
 - CR2 files are reconstructed in sensor order from their slice table by
   `desktop/native/cr2_frame.c`; on the four 30D fixtures this equals
   `dcraw -E -4 -t 0` sample for sample. The frozen engine decoder is unchanged

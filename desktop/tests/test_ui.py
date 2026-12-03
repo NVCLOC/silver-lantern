@@ -7,7 +7,7 @@ from pathlib import Path
 
 from desktop.darkroom import paths
 from desktop.darkroom.engine import Bridge
-from desktop.darkroom.model import Exposure, MODE_SEQUENCE
+from desktop.darkroom.model import Exposure, MODE_SEQUENCE, Project
 
 
 class UiSmokeTests(unittest.TestCase):
@@ -72,6 +72,61 @@ class UiSmokeTests(unittest.TestCase):
                 app._preview_compare.set(False)
                 app._render_preview_canvas()
                 self.assertIsNone(app._preview_before_item)
+                app.close()
+            finally:
+                if old_home is None:
+                    os.environ.pop("SL_DARKROOM_HOME", None)
+                else:
+                    os.environ["SL_DARKROOM_HOME"] = old_home
+                if old_build is None:
+                    os.environ.pop("SL_DARKROOM_BUILD", None)
+                else:
+                    os.environ["SL_DARKROOM_BUILD"] = old_build
+
+    def test_hdr_and_advanced_controls_persist(self):
+        old_home = os.environ.get("SL_DARKROOM_HOME")
+        old_build = os.environ.get("SL_DARKROOM_BUILD")
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as build:
+            os.environ["SL_DARKROOM_HOME"] = home
+            os.environ["SL_DARKROOM_BUILD"] = build
+            try:
+                paths.ensure_dirs()
+                bridge = Bridge(Path(build) / ("darkroom_bridge.exe" if os.name == "nt" else "darkroom_bridge"))
+                bridge.ensure_built()
+                from desktop.darkroom.app import _create_root
+                from desktop.darkroom.ui import DarkroomApp
+                try:
+                    root, dnd = _create_root()
+                except Exception as exc:
+                    self.skipTest(f"no Tk display: {exc}")
+                app = DarkroomApp(root, bridge, dnd)
+                app.format_var.set("TIFF (16-bit, experimental)")
+                app._on_format()
+                app.fusion_var.set("hdr")
+                app._on_fusion()
+                root.update_idletasks()
+                self.assertEqual(app.project.settings.fusion, "hdr")
+                self.assertEqual(str(app.hdr_tonemap_box.cget("state")), "readonly")
+                self.assertEqual(str(app.exposures_entry.cget("state")), "normal")
+                app._on_scale("toe", "0.25")
+                app.hdr_tonemap_var.set("filmic")
+                app._on_hdr_tonemap()
+                app._on_hdr_exposure("1.5")
+                app._on_hdr_white("8.0")
+                app.hdr_deghost_var.set(False)
+                app._on_hdr_deghost()
+                app.exposures_var.set("0.25,1,4")
+                app._on_exposures()
+                app._save_settings()
+                loaded = Project.load()
+                self.assertEqual(loaded.settings.fusion, "hdr")
+                self.assertEqual(loaded.settings.format, "tiff16")
+                self.assertAlmostEqual(loaded.settings.toe or 0.0, 0.25)
+                self.assertEqual(loaded.settings.hdr_tonemap, "filmic")
+                self.assertAlmostEqual(loaded.settings.hdr_exposure, 1.5)
+                self.assertAlmostEqual(loaded.settings.hdr_white, 8.0)
+                self.assertFalse(loaded.settings.hdr_deghost)
+                self.assertEqual(loaded.settings.exposures, "0.25,1,4")
                 app.close()
             finally:
                 if old_home is None:

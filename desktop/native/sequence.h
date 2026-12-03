@@ -36,6 +36,8 @@
 
 #include "film.h"
 #include "cr2_frame.h"
+#include "sl_fx.h"
+#include "sl_fx16.h"
 #include "sl_lutf.h"
 #include "raw_dev.h"
 #include "sl_multiframe.h"
@@ -72,7 +74,8 @@ typedef struct {
     int keep_work;                   /* keep the journal after a successful export */
 
     const sl_lutf_t *lut;            /* NULL: no LUT; graded before the film stage */
-    const sl_film_t *film;           /* NULL: no film rendering */
+    const sl_fx_t *fx;               /* NULL: no advanced film; takes priority over `film` */
+    const sl_film_t *film;           /* NULL: no legacy film rendering */
     uint32_t seed;
     const char *out_path;
     const char *format;              /* "jpeg" | "tiff" */

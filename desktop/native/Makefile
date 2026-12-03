@@ -23,13 +23,17 @@ test_hidpi: test_hidpi.c $(SRCS) $(HEADERS)
 test_cr2_frame: test_cr2_frame.c $(SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(INCS) -o $@ test_cr2_frame.c $(SRCS) -lm
 
+test_hdr_seq: test_hdr_seq.c $(SRCS) $(HEADERS)
+	$(CC) $(CFLAGS) $(INCS) -o $@ test_hdr_seq.c $(SRCS) -lm
+
 # SL_TEST_CR2_DIR=<dir of CR2s> adds the genuine dcraw comparison.
-test: test_sequence test_hidpi test_cr2_frame
+test: test_sequence test_hidpi test_cr2_frame test_hdr_seq
 	./test_sequence
 	./test_hidpi
 	./test_cr2_frame
+	./test_hdr_seq
 
 clean:
-	rm -f test_sequence test_hidpi test_cr2_frame hidpi_test.tif hidpi_test.dng
+	rm -f test_sequence test_hidpi test_cr2_frame test_hdr_seq hidpi_test.tif hidpi_test.dng
 
 .PHONY: test clean

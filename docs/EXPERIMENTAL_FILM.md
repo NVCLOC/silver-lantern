@@ -1,8 +1,9 @@
 # Experimental film look engine
 
-**Status: experimental, `[SRC]` `[HOST]` only.** Branch `photo/experimental-film-9d31`,
-based on `5c81b25`. This module is not part of the offline ARM alpha, is not linked into any
-release product, and makes no camera claim. It changes no file in
+**Status: experimental, `[SRC]` `[HOST]` only.** Integrated on
+`integration/hdr-film-darkroom-75ac` from `e25c033` (original branch
+`photo/experimental-film-9d31`). This module is not part of the offline ARM alpha, is not
+linked into any release product, and makes no camera claim. It changes no file in
 `docs/PHOTOGRAPHY_FREEZE.sha256`: `tools/arm_alpha_build.py` `check_freeze()` reports
 **37/37 frozen photography files match their recorded hashes** after the change.
 
@@ -41,6 +42,25 @@ Per pixel, in linear light unless noted:
 8. deterministic grain from absolute coordinates.
 
 Steps 6–7 use an immutable `S` plane, which is what makes tiling exact.
+
+### 2.0 Desktop integration: 8-bit and 16-bit streaming
+
+The desktop bridge exposes the advanced engine as `--film-engine advanced` (the default)
+and the legacy frozen renderer as `--film-engine legacy` for 8-bit output. `--look`
+selects one of the five presets; the CLI flags (`--toe`, `--shoulder`, `--pivot`,
+`--hue`, `--grain-shadow-boost`, `--grain-highlight-falloff`, `--halation-threshold`,
+`--halation-red-shift`, `--bloom-radius`, `--bloom-threshold`, `--bloom-veil`,
+`--bloom-veil-radius`, `--bloom-veil-threshold`, `--shadow-strength`,
+`--highlight-strength`, `--shadow-tint r,g,b`, `--highlight-tint r,g,b`) override the
+profile non-destructively.
+
+`sl_fx_stream` (8-bit) and `sl_fx16_stream` (16-bit) render band-by-band with a bounded
+halo, so a full-resolution export never holds a full-frame float image. They are
+bit-identical to `sl_fx_render_image` / `sl_fx16_render_image` across band heights and
+tiny images below the halo; `test_fx` checks both, plus >2000 distinct 16-bit codes and
+>95% non-257-divisible interior samples (the negative control against an 8-bit expansion).
+The 16-bit path ends in C2 sRGB16 and is available only for TIFF16; a linear DNG refuses
+film by contract.
 
 ### 2.1 Tone curve
 

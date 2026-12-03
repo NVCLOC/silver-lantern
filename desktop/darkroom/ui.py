@@ -28,9 +28,10 @@ from .importers import (
 )
 from .jobs import Job, JobManager
 from .model import (
-    BLEND_MODES, DESKTOP_MAX_EXPOSURES, FORMATS, FUSIONS, HIGH_PRECISION_FORMATS, MODE_SEQUENCE,
-    MODE_SINGLE, OUTPUT_DEVELOP, OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES,
-    Exposure, FilmSettings, Project, desktop_outputs, new_project,
+    BLEND_MODES, DESKTOP_MAX_EXPOSURES, FILM_ENGINES, FORMATS, FUSIONS, HDR_TONEMAPS,
+    HIGH_PRECISION_FORMATS, LOOKS, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_DEVELOP, OUTPUT_SLN,
+    SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES, Exposure, FilmSettings, Project,
+    desktop_outputs, new_project,
 )
 from .profiles import ProfileCatalog
 
@@ -67,6 +68,30 @@ FILM_SLIDERS = (
     ("saturation", "Saturation", 0.25, 1.75, 0.01),
     ("contrast", "Contrast", 0.4, 1.6, 0.01),
     ("bloom", "Highlight bloom", 0.0, 0.6, 0.01),
+)
+
+ADVANCED_SLIDERS = (
+    ("toe", "Toe", 0.0, 1.0, 0.01),
+    ("shoulder", "Shoulder", 0.0, 1.0, 0.01),
+    ("pivot", "Tonal pivot", 0.02, 0.50, 0.01),
+    ("hue_shift", "Hue shift", -1.0, 1.0, 0.01),
+    ("grain_shadow_boost", "Grain shadow boost", 0.0, 1.0, 0.01),
+    ("grain_highlight_falloff", "Grain highlight falloff", 0.0, 1.0, 0.01),
+    ("halation_threshold", "Halation threshold", 0.0, 0.999, 0.01),
+    ("halation_red_shift", "Halation red shift", 0.0, 1.0, 0.01),
+    ("bloom_radius", "Bloom radius", 0.0, 32.0, 0.1),
+    ("bloom_threshold", "Bloom threshold", 0.0, 0.999, 0.01),
+    ("bloom_veil", "Bloom veil", 0.0, 1.0, 0.01),
+    ("bloom_veil_radius", "Bloom veil radius", 0.0, 32.0, 0.1),
+    ("bloom_veil_threshold", "Bloom veil threshold", 0.0, 0.999, 0.01),
+    ("shadow_strength", "Shadow tint strength", 0.0, 1.0, 0.01),
+    ("highlight_strength", "Highlight tint strength", 0.0, 1.0, 0.01),
+    ("shadow_tint_r", "Shadow tint R", 0.5, 1.5, 0.005),
+    ("shadow_tint_g", "Shadow tint G", 0.5, 1.5, 0.005),
+    ("shadow_tint_b", "Shadow tint B", 0.5, 1.5, 0.005),
+    ("highlight_tint_r", "Highlight tint R", 0.5, 1.5, 0.005),
+    ("highlight_tint_g", "Highlight tint G", 0.5, 1.5, 0.005),
+    ("highlight_tint_b", "Highlight tint B", 0.5, 1.5, 0.005),
 )
 
 
@@ -340,9 +365,11 @@ class DarkroomApp:
 
         film = ttk.Frame(nb, padding=10)
         seq = ttk.Frame(nb, padding=10)
+        adv = ttk.Frame(nb, padding=10)
         mods = ttk.Frame(nb, padding=10)
         nb.add(film, text="Film")
         nb.add(seq, text="Sequence")
+        nb.add(adv, text="Advanced")
         nb.add(mods, text="Modules")
 
         film.columnconfigure(0, weight=1)
@@ -418,6 +445,8 @@ class DarkroomApp:
                 b.grid(row=0, column=col, padx=(0, 6))
                 self._buttons.append(b)
         self._sync_look_labels()
+
+        self._build_advanced_tab(adv)
 
         # Sequence tab
         seq.columnconfigure(0, weight=1)
@@ -530,6 +559,147 @@ class DarkroomApp:
                      justify=tk.LEFT, wraplength=300,
                      font=("Segoe UI", 8, "bold")).grid(row=r, column=0, sticky="ew", pady=(0, 6))
             r += 1
+
+    def _add_slider(self, parent, row: int, key: str, label: str,
+                    lo: float, hi: float) -> int:
+        ttk.Label(parent, text=label, style="Muted.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(6, 0))
+        row += 1
+        line = ttk.Frame(parent)
+        line.grid(row=row, column=0, sticky="ew")
+        line.columnconfigure(0, weight=1)
+        var = tk.DoubleVar(value=0.0)
+        value_var = tk.StringVar(value="0.00")
+        scale = ttk.Scale(line, from_=lo, to=hi, orient=tk.HORIZONTAL, variable=var,
+                          command=lambda v, k=key: self._on_scale(k, v))
+        scale.grid(row=0, column=0, sticky="ew")
+        ttk.Label(line, textvariable=value_var, style="Muted.TLabel", width=7,
+                  anchor=tk.E).grid(row=0, column=1, padx=(6, 0))
+        self._scale_vars[key] = var
+        self._scale_value_vars[key] = value_var
+        setattr(self, f"_scale_{key}", scale)
+        return row + 1
+
+    def _build_advanced_tab(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(0, weight=1)
+        canvas = tk.Canvas(parent, bg=BG, highlightthickness=0)
+        scroll = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        window = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>",
+                   lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>",
+                    lambda e: canvas.itemconfigure(window, width=e.width))
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        inner.columnconfigure(0, weight=1)
+
+        row = 0
+        ttk.Label(inner, text="Film engine", style="Accent.TLabel").grid(
+            row=row, column=0, sticky="w")
+        row += 1
+        self.film_engine_var = tk.StringVar(value=self.project.settings.film_engine)
+        self.film_engine_box = ttk.Combobox(
+            inner, textvariable=self.film_engine_var, values=list(FILM_ENGINES),
+            state="readonly")
+        self.film_engine_box.grid(row=row, column=0, sticky="ew", pady=(4, 0))
+        self.film_engine_box.bind("<<ComboboxSelected>>", lambda _e: self._on_film_engine())
+        row += 1
+        ttk.Label(inner, text="Look preset (advanced engine)", style="Muted.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(8, 0))
+        row += 1
+        self.look_var = tk.StringVar(value=self.project.settings.look)
+        self.look_box = ttk.Combobox(
+            inner, textvariable=self.look_var, values=list(LOOKS), state="readonly")
+        self.look_box.grid(row=row, column=0, sticky="ew")
+        self.look_box.bind("<<ComboboxSelected>>", lambda _e: self._on_look())
+        row += 1
+        ttk.Label(
+            inner,
+            text="The advanced engine applies the tonal response, exposure-dependent grain, "
+                 "halation, two-scale bloom and shadow/highlight tints in 8-bit preview and "
+                 "in the 16-bit TIFF path. A linear DNG bypasses film and LUT.",
+            style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
+        ).grid(row=row, column=0, sticky="w", pady=(6, 0))
+        row += 1
+
+        ttk.Label(inner, text="HDR reconstruction", style="Accent.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(12, 0))
+        row += 1
+        ttk.Label(inner, text="Tone mapping", style="Muted.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(6, 0))
+        row += 1
+        self.hdr_tonemap_var = tk.StringVar(value=self.project.settings.hdr_tonemap)
+        self.hdr_tonemap_box = ttk.Combobox(
+            inner, textvariable=self.hdr_tonemap_var, values=list(HDR_TONEMAPS),
+            state="readonly")
+        self.hdr_tonemap_box.grid(row=row, column=0, sticky="ew")
+        self.hdr_tonemap_box.bind("<<ComboboxSelected>>", lambda _e: self._on_hdr_tonemap())
+        row += 1
+        ttk.Label(inner, text="Tone-map exposure (EV)", style="Muted.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(6, 0))
+        row += 1
+        line = ttk.Frame(inner)
+        line.grid(row=row, column=0, sticky="ew")
+        line.columnconfigure(0, weight=1)
+        self.hdr_exposure_var = tk.DoubleVar(value=self.project.settings.hdr_exposure)
+        self.hdr_exposure_value = tk.StringVar(value=f"{self.project.settings.hdr_exposure:.2f}")
+        self.hdr_exposure_scale = ttk.Scale(
+            line, from_=-6.0, to=6.0, orient=tk.HORIZONTAL, variable=self.hdr_exposure_var,
+            command=lambda v: self._on_hdr_exposure(v))
+        self.hdr_exposure_scale.grid(row=0, column=0, sticky="ew")
+        ttk.Label(line, textvariable=self.hdr_exposure_value, style="Muted.TLabel", width=7,
+                  anchor=tk.E).grid(row=0, column=1, padx=(6, 0))
+        row += 1
+        ttk.Label(inner, text="Tone-map white point", style="Muted.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(6, 0))
+        row += 1
+        line = ttk.Frame(inner)
+        line.grid(row=row, column=0, sticky="ew")
+        line.columnconfigure(0, weight=1)
+        self.hdr_white_var = tk.DoubleVar(value=self.project.settings.hdr_white)
+        self.hdr_white_value = tk.StringVar(value=f"{self.project.settings.hdr_white:.2f}")
+        self.hdr_white_scale = ttk.Scale(
+            line, from_=0.25, to=16.0, orient=tk.HORIZONTAL, variable=self.hdr_white_var,
+            command=lambda v: self._on_hdr_white(v))
+        self.hdr_white_scale.grid(row=0, column=0, sticky="ew")
+        ttk.Label(line, textvariable=self.hdr_white_value, style="Muted.TLabel", width=7,
+                  anchor=tk.E).grid(row=0, column=1, padx=(6, 0))
+        row += 1
+        self.hdr_deghost_var = tk.BooleanVar(value=self.project.settings.hdr_deghost)
+        self.hdr_deghost_check = ttk.Checkbutton(
+            inner, text="Deghost moving content", variable=self.hdr_deghost_var,
+            command=self._on_hdr_deghost)
+        self.hdr_deghost_check.grid(row=row, column=0, sticky="w", pady=(8, 0))
+        row += 1
+        ttk.Label(inner, text="Exposure override (linear, comma-separated; blank = EXIF)",
+                  style="Muted.TLabel", wraplength=300, justify=tk.LEFT).grid(
+            row=row, column=0, sticky="w", pady=(8, 0))
+        row += 1
+        self.exposures_var = tk.StringVar(value=self.project.settings.exposures)
+        self.exposures_entry = ttk.Entry(inner, textvariable=self.exposures_var)
+        self.exposures_entry.grid(row=row, column=0, sticky="ew")
+        self.exposures_entry.bind("<FocusOut>", lambda _e: self._on_exposures())
+        self.exposures_entry.bind("<Return>", lambda _e: self._on_exposures())
+        row += 1
+
+        ttk.Label(inner, text="Advanced film response", style="Accent.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(14, 0))
+        row += 1
+        for key, label, lo, hi, _step in ADVANCED_SLIDERS:
+            row = self._add_slider(inner, row, key, label, lo, hi)
+        reset = ttk.Button(inner, text="Reset film controls to profile",
+                           command=self._apply_profile)
+        reset.grid(row=row, column=0, sticky="w", pady=(10, 0))
+        self._buttons.append(reset)
+        ttk.Label(
+            inner,
+            text="Values marked from the profile are stored non-destructively in the session "
+                 "sidecar; the original CR2 files are never modified.",
+            style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
+        ).grid(row=row + 1, column=0, sticky="w", pady=(8, 0))
 
     # --------------------------------------------------------------- DnD
     def _bind_dnd(self) -> None:
@@ -721,6 +891,21 @@ class DarkroomApp:
                 value = float(getattr(s, key))
                 self._scale_vars[key].set(value)
                 self._scale_value_vars[key].set(f"{value:.2f}")
+            for key, *_ in ADVANCED_SLIDERS:
+                value = getattr(s, key)
+                if value is None:
+                    value = float(profile.values.get(key, 0.0))
+                self._scale_vars[key].set(float(value))
+                self._scale_value_vars[key].set(f"{float(value):.2f}")
+            self.film_engine_var.set(s.film_engine)
+            self.look_var.set(s.look)
+            self.hdr_tonemap_var.set(s.hdr_tonemap)
+            self.hdr_exposure_var.set(s.hdr_exposure)
+            self.hdr_exposure_value.set(f"{s.hdr_exposure:.2f}")
+            self.hdr_white_var.set(s.hdr_white)
+            self.hdr_white_value.set(f"{s.hdr_white:.2f}")
+            self.hdr_deghost_var.set(bool(s.hdr_deghost))
+            self.exposures_var.set(s.exposures)
             self.mode_var.set(s.mode)
             self.blend_var.set(s.blend)
             self.weight_var.set(s.weight)
@@ -730,6 +915,7 @@ class DarkroomApp:
             self.fusion_var.set(s.fusion)
             self.sr_scale_var.set(s.sr_scale)
             self._sync_look_labels()
+            self._sync_hdr_state()
             self._sync_mode_state()
         finally:
             self._loading_settings = False
@@ -749,6 +935,10 @@ class DarkroomApp:
         new.format, new.quality = old.format, old.quality
         new.output, new.fusion, new.sr_scale = old.output, old.fusion, old.sr_scale
         new.ram_budget_mb = old.ram_budget_mb
+        new.film_engine, new.look = old.film_engine, old.look
+        new.hdr_tonemap, new.hdr_exposure, new.hdr_white = (
+            old.hdr_tonemap, old.hdr_exposure, old.hdr_white)
+        new.hdr_deghost, new.exposures = old.hdr_deghost, old.exposures
         self.project.settings = new.validate()
         self._load_settings_controls()
         self._save_settings_soon()
@@ -874,6 +1064,75 @@ class DarkroomApp:
         self.project.settings.sr_scale = self.sr_scale_var.get()
         self._save_settings_soon()
 
+    def _on_film_engine(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.film_engine = self.film_engine_var.get()
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _on_look(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.look = self.look_var.get()
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _on_hdr_tonemap(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.hdr_tonemap = self.hdr_tonemap_var.get()
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _on_hdr_exposure(self, value: str) -> None:
+        if self._loading_settings:
+            return
+        try:
+            f = float(value)
+        except ValueError:
+            return
+        self.project.settings.hdr_exposure = f
+        self.hdr_exposure_value.set(f"{f:.2f}")
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _on_hdr_white(self, value: str) -> None:
+        if self._loading_settings:
+            return
+        try:
+            f = float(value)
+        except ValueError:
+            return
+        self.project.settings.hdr_white = f
+        self.hdr_white_value.set(f"{f:.2f}")
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _on_hdr_deghost(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.hdr_deghost = bool(self.hdr_deghost_var.get())
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _on_exposures(self) -> None:
+        if self._loading_settings:
+            return
+        self.project.settings.exposures = self.exposures_var.get().strip()
+        self._save_settings_soon()
+        self._schedule_preview()
+
+    def _sync_hdr_state(self) -> None:
+        enabled = self.project.settings.fusion == "hdr"
+        state = tk.NORMAL if enabled else tk.DISABLED
+        box_state = "readonly" if enabled else tk.DISABLED
+        self.hdr_tonemap_box.configure(state=box_state)
+        self.hdr_exposure_scale.configure(state=state)
+        self.hdr_white_scale.configure(state=state)
+        self.hdr_deghost_check.configure(state=state)
+        self.exposures_entry.configure(state=state)
+
     def _on_format(self) -> None:
         if self._loading_settings:
             return
@@ -915,11 +1174,14 @@ class DarkroomApp:
         self.quality_spin.configure(state=tk.NORMAL if s.format == "jpeg" else tk.DISABLED)
         fusions = list(FUSIONS)
         if high_precision:
-            fusions = ["blend"]
+            # 16-bit supports the linear blend and HDR; denoise/superres stay 8-bit.
+            fusions = ["blend", "hdr"]
+            if s.fusion not in fusions:
+                s.fusion = "blend"
+                self.fusion_var.set("blend")
         self.fusion_box.configure(
             values=fusions,
-            state="readonly" if (sequence and output != OUTPUT_SLN and not high_precision)
-            else tk.DISABLED)
+            state="readonly" if (sequence and output != OUTPUT_SLN) else tk.DISABLED)
         self.sr_scale_box.configure(
             state="readonly" if s.fusion == "superres" else tk.DISABLED)
         if kind == SOURCE_SLN:
@@ -936,13 +1198,12 @@ class DarkroomApp:
         else:
             note = ""
         if high_precision:
-            if kind == SOURCE_SLN:
-                note += (" Experimental 16-bit export reads CR2 files directly; SLN container "
-                         "entries are not supported.")
-            else:
-                note += (" Experimental 16-bit export: 16-bit linear samples are taken directly "
-                         "from the RAW; the film recipe and registered fusion are bypassed.")
+            note += (" 16-bit export reconstructs linear samples directly from the RAW. "
+                     "HDR reconstruction is available; denoise and super-resolution remain 8-bit.")
+            if s.format == "dng":
+                note += " A linear DNG is scene-linear: LUT and film are bypassed."
         self.policy_var.set(note)
+        self._sync_hdr_state()
 
     def _save_settings_soon(self) -> None:
         if self._save_after:
@@ -1102,10 +1363,11 @@ class DarkroomApp:
         material = [
             "inspect" if inspect else "recipe", s.mode, s.profile, s.blend,
             f"{s.weight:.6f}", s.fusion, s.sr_scale, str(max_w), str(max_h), s.lut,
+            s.film_engine, s.look, s.hdr_tonemap, f"{s.hdr_exposure:.6f}",
+            f"{s.hdr_white:.6f}", str(bool(s.hdr_deghost)), s.exposures,
         ]
-        for key in ("push_pull", "grain_intensity", "grain_size", "halation_intensity",
-                    "saturation", "contrast", "bloom"):
-            material.append(f"{key}={float(getattr(s, key)):.6f}")
+        for key, value in sorted(s.overrides().items()):
+            material.append(f"{key}={float(value):.6f}")
         material.extend(f"{e.fingerprint}:{e.cache_path}" for e in exposures)
         return hashlib.sha1("|".join(material).encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -1153,6 +1415,39 @@ class DarkroomApp:
             return
         self._submit_preview(exposures, inspect, key)
 
+    def _exposure_csv(self, exposures: list[Exposure], reference: int) -> str:
+        """Relative linear exposures for HDR preview proxies.
+
+        The preview bridge receives cached PPMs, not CR2s, so it cannot read
+        EXIF itself. Compute E_i = t_i * ISO_i / N_i^2 from the session's EXIF
+        and let the bridge normalise against the reference. An explicit user
+        override always wins; missing metadata leaves the bridge default.
+        """
+        s = self.project.settings
+        if s.exposures:
+            return s.exposures
+        values: list[float] = []
+        for e in exposures:
+            ex = e.exif or {}
+            t = ex.get("exposure_seconds")
+            iso = ex.get("iso")
+            fn = ex.get("fnumber")
+            try:
+                t = float(t) if t is not None else 0.0
+                iso = float(iso) if iso is not None else 0.0
+                fn = float(fn) if fn else 1.0
+            except (TypeError, ValueError):
+                return ""
+            if t <= 0.0 or iso <= 0.0 or fn <= 0.0:
+                return ""
+            values.append(t * iso / (fn * fn))
+        if len(values) != len(exposures) or not (0 <= reference < len(values)):
+            return ""
+        ref = values[reference]
+        if ref <= 0.0:
+            return ""
+        return ",".join(f"{v / ref:.6f}" for v in values)
+
     def _submit_preview(self, exposures: list[Exposure], inspect: bool, key: str) -> None:
         try:
             profile = self.catalog.get(self.project.settings.profile)
@@ -1180,12 +1475,19 @@ class DarkroomApp:
         if fusion != "blend":
             reg_cache = preview_mod.registration_cache_path(
                 paths.cache_dir(), [Path(e.cache_path) for e in exposures], reference)
+        dng = s.format == "dng"
         args = self.bridge.preview_args(
-            [e.cache_path for e in exposures], files.after, profile.path, blend,
+            [e.cache_path for e in exposures], files.after,
+            None if dng else profile.path, blend,
             s.weight, self.project.seed(), max_w, max_h, s.overrides(),
             fusion=fusion, before_out=files.before,
             mask_out=files.mask if fusion != "blend" else None,
-            reg_cache=reg_cache, reference=reference, lut=s.lut or None,
+            reg_cache=reg_cache, reference=reference,
+            lut=None if dng else (s.lut or None),
+            film_engine=s.film_engine, look=("neutral" if dng else s.look),
+            hdr_tonemap=s.hdr_tonemap, hdr_exposure=s.hdr_exposure,
+            hdr_white=s.hdr_white, hdr_deghost=s.hdr_deghost,
+            exposures=self._exposure_csv(exposures, reference) if fusion == "hdr" else "",
         )
         job = self.manager.submit(
             "preview", "Rendering preview", args,
@@ -1205,8 +1507,10 @@ class DarkroomApp:
         self._set_busy(True)
         what = ("Inspecting " + exposures[0].filename) if inspect else (
             f"Rendering preview from {len(exposures)} exposure(s)")
-        mode = "registered" if fusion != "blend" else "unaligned blend"
-        self.status_var.set(f"{what} with {profile.name} ({mode}).")
+        mode = ("HDR reconstruction" if fusion == "hdr" else
+                "registered" if fusion != "blend" else "unaligned blend")
+        film = "no film (linear DNG)" if dng else profile.name
+        self.status_var.set(f"{what} with {film} ({mode}).")
 
     def _show_preview_file(self, path: str | Path, before: str | Path | None = None,
                            resizable: bool = True) -> None:
@@ -1350,19 +1654,18 @@ class DarkroomApp:
             messagebox.showerror("Develop & Export", str(exc))
             return
         high_precision = s.format in HIGH_PRECISION_FORMATS
-        if high_precision and sln:
+        if high_precision and s.mode == MODE_SEQUENCE and s.fusion in ("denoise", "superres"):
             messagebox.showerror(
                 "Develop & Export",
-                "The experimental 16-bit export reads CR2 files directly and does not "
-                "develop SLN container entries. Use JPEG / 8-bit TIFF for this session, "
-                "or open the original CR2 files.")
-            return
-        if high_precision and s.mode == MODE_SEQUENCE and s.fusion != "blend":
-            messagebox.showerror(
-                "Develop & Export",
-                "The experimental 16-bit export supports linear-light blending only. "
-                "Choose the blend fusion, or select JPEG / 8-bit TIFF for registered "
+                "The 16-bit export supports the linear blend and HDR reconstruction. "
+                "Choose blend or HDR, or select JPEG / 8-bit TIFF for registered "
                 "denoise or super-resolution.")
+            return
+        if high_precision and s.format == "tiff16" and s.film_engine == "legacy":
+            messagebox.showerror(
+                "Develop & Export",
+                "The legacy film renderer is 8-bit. Choose the advanced film engine for "
+                "16-bit TIFF, or export JPEG / 8-bit TIFF.")
             return
         ext = {"jpeg": ".jpg", "tiff": ".tif", "tiff16": ".tif", "dng": ".dng"}[s.format]
         first = active[0]
@@ -1384,7 +1687,7 @@ class DarkroomApp:
         if out.exists() and not messagebox.askyesno("Overwrite", f"{out.name} already exists. Replace it?"):
             return
         profile = None
-        if not high_precision:
+        if not (high_precision and s.format == "dng"):
             try:
                 profile = self.catalog.get(s.profile)
             except Exception as exc:
@@ -1406,7 +1709,9 @@ class DarkroomApp:
         if self._preview_inflight and self._preview_job_id:
             self.manager.cancel(self._preview_job_id)
         job_id = uuid.uuid4().hex[:12]
-        preview_out: Path | None = None if high_precision else paths.cache_dir() / f"output-{job_id}.ppm"
+        preview_out: Path | None = (
+            None if (high_precision and s.format == "dng")
+            else paths.cache_dir() / f"output-{job_id}.ppm")
         blend = "single" if s.mode == MODE_SINGLE else s.blend
         pmax_w, pmax_h = self._preview_bounds()
         selected = self.project.selected_exposure()
@@ -1416,7 +1721,9 @@ class DarkroomApp:
             ref = active[reference]
             ex = ref.exif or {}
             args = self.bridge.develop16_args(
-                [e.path for e in active], out, s.format, blend, s.weight,
+                [e.entry for e in active] if sln else [e.path for e in active],
+                out, s.format, blend, s.weight,
+                profile=profile.path if (profile and s.format == "tiff16") else None,
                 push_pull=s.push_pull,
                 exposure_seconds=ex.get("exposure_seconds"),
                 fnumber=ex.get("fnumber"),
@@ -1425,6 +1732,23 @@ class DarkroomApp:
                 source_name=ref.filename,
                 lut=(s.lut or None) if s.format == "tiff16" else None,
                 calibration=self._calibration_args(active),
+                fusion=fusion,
+                sln=self.project.container if sln else None,
+                reference=reference,
+                ram_budget_mb=s.ram_budget_mb,
+                work_root=paths.jobs_dir(),
+                preview_out=preview_out,
+                preview_w=pmax_w,
+                preview_h=pmax_h,
+                seed=self.project.seed(),
+                overrides=s.overrides(),
+                film_engine=s.film_engine,
+                look=("neutral" if s.format == "dng" else s.look),
+                hdr_tonemap=s.hdr_tonemap,
+                hdr_exposure=s.hdr_exposure,
+                hdr_white=s.hdr_white,
+                hdr_deghost=s.hdr_deghost,
+                exposures=s.exposures if fusion == "hdr" else "",
             )
         else:
             args = self.bridge.develop_args(
@@ -1435,6 +1759,10 @@ class DarkroomApp:
                 fusion=fusion, sln=self.project.container if sln else None, sr_scale=s.sr_scale,
                 reference=reference, ram_budget_mb=s.ram_budget_mb, work_root=paths.jobs_dir(),
                 lut=s.lut or None, calibration=self._calibration_args(active),
+                film_engine=s.film_engine, look=s.look,
+                hdr_tonemap=s.hdr_tonemap, hdr_exposure=s.hdr_exposure,
+                hdr_white=s.hdr_white, hdr_deghost=s.hdr_deghost,
+                exposures=s.exposures if fusion == "hdr" else "",
             )
         cleanup = [Path(str(out) + ".part")]
         if preview_out is not None:
@@ -1450,9 +1778,11 @@ class DarkroomApp:
         }
         self._set_busy(True)
         if high_precision:
+            what = "HDR reconstruction" if fusion == "hdr" else "linear blend"
+            film = ("scene-linear DNG (LUT and film bypassed)" if s.format == "dng"
+                    else "16-bit sRGB with optional LUT and advanced film")
             self.status_var.set(
-                f"Exporting {len(active)} exposure(s) at 16 bits (linear pipeline, film recipe "
-                f"bypassed) → {out}")
+                f"Exporting {len(active)} exposure(s) at 16 bits ({what}; {film}) → {out}")
         else:
             self.status_var.set(f"Developing {len(active)} exposure(s) with {profile.name} → {out}")
         self.stage_var.set("develop")
@@ -1590,16 +1920,22 @@ class DarkroomApp:
                 r = job.result or {}
                 text = (f"Exported {out} ({r.get('width')}x{r.get('height')}, "
                         f"{r.get('frames')} frame(s), {str(r.get('format', '')).upper()}")
-                if r.get("fusion") in ("denoise", "superres"):
+                if r.get("fusion") in ("denoise", "superres", "hdr"):
                     excluded = [f"#{x['source'] + 1}: {x['reason']}" for x in r.get("registration", [])
                                 if not x.get("used") and x.get("reason")]
                     text += f", {r['fusion']}"
-                    if r["frames_used"] >= 0:
+                    if r.get("frames_used", 0) >= 0:
                         text += f", {r['frames_used']} registered"
                         if excluded:
                             text += f", excluded {', '.join(excluded)}"
-                    if r["bands_resumed"]:
+                    if r.get("bands_resumed"):
                         text += f", {r['bands_resumed']} band(s) resumed"
+                    if r["fusion"] == "hdr":
+                        hdr = r.get("hdr") or {}
+                        if hdr.get("tonemap"):
+                            text += f", {hdr['tonemap']} tone map"
+                        if r.get("format") == "dng" and hdr.get("dng_baseline_ev") is not None:
+                            text += f", BaselineExposure {hdr['dng_baseline_ev']:+.2f} EV"
                 if r.get("bits") == 16:
                     rss = int((r.get("memory") or {}).get("peak_rss", 0))
                     text += f", 16-bit {r.get('encoding', '')} data"

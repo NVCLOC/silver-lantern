@@ -1,6 +1,6 @@
 # HANDOFF — Silver Lantern Digital Darkroom HDR + Advanced Film Integration
 
-Last updated: 2026-12-02
+Last updated: 2026-12-02 (integration complete; awaiting push/report)
 
 ## 1. Objective & Scope Restrictions
 
@@ -63,7 +63,7 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
 2. **HDR Tone-Mapping Linear Output (`engine/experimental/hdr/sl_hdr.{h,c}`):**
    - Add `sl_hdr_tonemap_linear(cfg, radiance)` returning display-linear `[0, 1]` before gamma so
      the Darkroom encodes exact IEC 61966-2-1 sRGB C2 (8-bit or 16-bit) while keeping
-     `sl_hdr_tonemap_channel` and all 528 existing HDR tests 100% intact.
+     `sl_hdr_tonemap_channel` and all 785 existing HDR tests 100% intact.
 3. **CR2 EXIF Exposure Extraction (`desktop/native/cr2_exif.{h,c}` & `desktop/darkroom/exif.py`):**
    - Read `ExposureTime` (33434), `FNumber` (33437), `ISOSpeedRatings` (34855), with APEX fallback
      (37377/37378), directly from read-only CR2 files (and SLN-extracted temp CR2s).
@@ -75,7 +75,11 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
      `sl_scratch` (`channels = 2`, 3x smaller than RGB16).
    - Build exposure-normalized downsampled luma planes from the Bayer store and run
      `sl_reg_estimate` against `reference` (subpixel translation, rotation, confidence, motion
-     tiles).
+     tiles). Small planes shrink the registration tile so the estimator still has enough
+     textured tiles. A frame with a supported geometric fit (`textured >= 8`, `inliers >= 8`)
+     is accepted even when moving content/clipping depresses the whole-plane confidence; the
+     bridge keeps a 0.5 weight floor so the bright frame still supplies shadow detail, and
+     `sl_hdr` deghosts its moving tiles.
    - Feed `sl_hdr_process` band-by-band (`y_begin..y_end`) through a bilinear RGGB demosaic row
      source that handles rotation when `seq_rotation_extent > SEQ_ROT_EPS_PX` (single interpolation
      in linear camera DN).
@@ -90,7 +94,10 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
 5. **Preview-to-Final Consistency (`desktop/native/preview_reg.{h,c}`, `bridge.c`):**
    - Preview uses `sl_fx` (matching `develop` and `develop16`), LUT-before-film ordering, and for
      `fusion == "hdr"` runs exposure-normalized proxy registration + `sl_hdr_process` +
-     `sl_hdr_tonemap_linear` -> C2 sRGB -> LUT -> `sl_fx`.
+     `sl_hdr_tonemap_linear` -> C2 sRGB -> LUT -> `sl_fx`. The preview bridge receives PPM
+     proxies, so the desktop computes the same `t * ISO / N^2` ratios from the session EXIF
+     (or the explicit override) and passes them as `--exposures`; the transform cache includes
+     the ratios (cache version 2).
 6. **Non-Destructive Settings & UI (`desktop/darkroom/{model,profiles,processing,engine,preview,ui}.py`):**
    - Backward-compatible `FilmSettings` fields for advanced film controls and HDR settings.
    - `fusion="hdr"` supported across CR2/SLN and 8-bit/16-bit formats; `denoise`/`superres` remain
@@ -102,22 +109,61 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
 - `sha256sum -c docs/PHOTOGRAPHY_FREEZE.sha256`: **37/37 OK**
 - `make -C engine/experimental/hdr clean test asan`: **785 passed, 0 failed** (ASan + UBSan clean)
 - `make -C engine/experimental/film clean test asan`: **489 passed, 0 failed** (ASan + UBSan clean)
-  - 8-bit `sl_fx_stream` bit-identical to `sl_fx_render_image` across `band_h ∈ {1, 5, 16, 64, 128}` and tiny `H=3 < halo`.
-  - 16-bit `sl_fx16_render_rect` / `sl_fx16_stream` bit-identical to `sl_fx16_render_image`, >2000 distinct 16-bit codes, >95% interior samples non-257-divisible, per-pixel agreement with 8-bit <= 1 code.
-  - Stream memory footprints height-independent (< 8 MiB 8-bit, < 16 MiB 16-bit at 3504 px width).
-- Toolchains available:
-  - WSL Ubuntu 24.04: `gcc 13.3.0`, `python3 3.12.3`, `dcraw`
-  - Windows: `Python 3.12.10` with `tkinter`
+- `make -C engine/experimental/registration clean test`: **103 passed, 0 failed**
+- `make -C desktop/native test`: **86 synthetic HDR checks, 0 failed**; with genuine fixtures:
+  `SL_TEST_CR2=IMG_8676.CR2 SL_TEST_CR2_DIR=<dir> ./test_hdr_seq`: **109 passed, 0 failed**
+  - Full-resolution EOS 30D 3504x2334 TIFF16 and DNG both > 40 MB; peak RSS < 1.5 GiB gate.
+  - The two CR2 inputs are the same capture duplicated: a pipeline/numerical test, **not** a
+    genuine same-scene bracketed capture.
+  - Synthetic bracket: -2/0/+2 EV, known subpixel shift + rotation, moving object; highlight
+    radiance 3.0 recovered, shadow 0.035, deghost on/off control, wrong-exposure control,
+    DNG/TIFF16 agreement < 0.002 MAE, DNG refuses LUT/film, TIFF16 refuses legacy film.
+- `python -m unittest discover -s desktop/tests`: **68 tests OK, 9 skipped** (skips need
+  `tifffile`, not a fixture). Includes 16-bit HDR TIFF + LUT + advanced film (>1000 distinct
+  16-bit codes), linear DNG contract, argument ordering, sidecar roundtrip and Advanced-tab
+  persistence.
+- Real HDR preview vs 8-bit HDR export: **mean 1.957 sRGB codes, p99 17**.
+- `git diff --check`: clean. Toolchains: WSL Ubuntu 24.04 gcc 13.3.0 / Python 3.12.3;
+  Windows Python 3.12.10 with tkinter.
 
 ## 5. Completed Changes
 
 - Created isolated worktree from `e25c033` on branch `integration/hdr-film-darkroom-75ac`.
-- Added `sl_hdr_tonemap_linear()` to `engine/experimental/hdr/sl_hdr.{h,c}` (display-linear `[0,1]` tone-mapping helper for exact C2 sRGB encoding) + unit tests and controls in `engine/experimental/hdr/test_hdr.c`.
-- Added `engine/experimental/film/sl_fx16.{h,c}` (exact 16-bit IEC 61966-2-1 sRGB LUTs, O(1) exact sliding-window box blur, native 16-bit rectangular renderer `sl_fx16_render_rect`/`sl_fx16_render_image`, bounded-memory 8-bit `sl_fx_stream_t` and 16-bit `sl_fx16_stream_t`) + updated `engine/experimental/film/Makefile` and tests in `engine/experimental/film/test_fx.c`.
+- Added `sl_hdr_tonemap_linear()` to `engine/experimental/hdr/sl_hdr.{h,c}` (display-linear
+  `[0,1]` tone-mapping helper for exact C2 sRGB encoding) + unit tests and controls.
+- Added `engine/experimental/film/sl_fx16.{h,c}` (exact 16-bit sRGB LUTs, exact O(1)
+  sliding-window box blur, native 16-bit renderer, bounded-memory 8-bit `sl_fx_stream_t` and
+  16-bit `sl_fx16_stream_t`) + Makefile and tests.
+- Added `desktop/native/cr2_exif.{h,c}` (read-only EXIF exposure parser + relative exposure
+  computation with APEX fallbacks and refusal controls).
+- Added `desktop/native/hdr_seq.{h,c}` (bounded Bayer staging, exposure-normalized
+  registration, rotation-aware bilinear RGGB row source, `sl_hdr_process` band fusion,
+  tone mapping to C2 sRGB8/16 or C1 DNG, memory accounting, optional output preview).
+- Updated `desktop/native/{preview_reg,sequence,bridge}.{c,h}` and the Makefile: HDR preview
+  with exposure-normalized proxies and cache version 2, advanced/legacy film selection,
+  `--fusion hdr`, `--hdr-*`, `--film-engine`, `--look`, advanced overrides, SLN 16-bit/HDR
+  support and output preview.
+- Updated `desktop/darkroom/{model,profiles,processing,engine,ui}.py`: HDR/advanced-film
+  settings with sidecar persistence, Advanced tab, HDR controls, fusion validation, bridge
+  arguments and DNG look/LUT bypass.
+- Added `desktop/tests/test_hdr_film_integration.py` and HDR UI/preview tests; updated the
+  processing module count test.
+- Updated `docs/{DESKTOP_PIPELINE,DESKTOP_DARKROOM,HDR_RECONSTRUCTION,EXPERIMENTAL_FILM,HIGH_PRECISION_EXPORT,PHOTOGRAPHY_STATE}.md`, `desktop/README.md`, `RISK_REGISTER.md`,
+  `VERIFICATION.md`, `PROJECT_STATE.md`, `ROADMAP.md` and this handoff.
 
-## 6. Unresolved Work & Immediate Next Actions
+## 6. Unresolved Work & Risks
 
-- [x] Milestone 1: Implement `engine/experimental/film/sl_fx16.{h,c}` (16-bit + streaming `sl_fx`) and `sl_hdr_tonemap_linear` in `engine/experimental/hdr/sl_hdr.{h,c}`; expand unit tests & ASan checks; commit & push.
-- [ ] Milestone 2: Implement `desktop/native/cr2_exif.{h,c}`, `desktop/native/hdr_seq.{h,c}`, update `preview_reg.{h,c}`, `sequence.{h,c}`, `bridge.c`, `desktop/native/Makefile`, and add `desktop/native/test_hdr_seq.c`; verify native tests + real CR2s; commit & push.
-- [ ] Milestone 3: Update `desktop/darkroom/{exif,model,profiles,processing,engine,preview,ui}.py` and add comprehensive integration tests (`desktop/tests/test_hdr_film_integration.py`); verify on WSL & Windows; commit & push.
-- [ ] Milestone 4: Run full-resolution genuine EOS 30D + synthetic HDR validation benchmarks, generate visual inspection outputs, update docs (`DESKTOP_PIPELINE.md`, `DESKTOP_DARKROOM.md`, `HDR_RECONSTRUCTION.md`, `EXPERIMENTAL_FILM.md`, `HIGH_PRECISION_EXPORT.md`, `desktop/README.md`, `RISK_REGISTER.md`, `VERIFICATION.md`, `PROJECT_STATE.md`), run self-review checklist & final freeze/scope gates, commit & push.
+- [x] Milestone 1: 16-bit/streaming advanced film and display-linear HDR tone mapping.
+- [x] Milestone 2: native CR2 EXIF, HDR sequence bridge, registered HDR preview, native tests.
+- [x] Milestone 3: desktop model/UI/engine integration and tests.
+- [x] Milestone 4: full-resolution genuine-CR2 (duplicated pair) + synthetic validation,
+  docs, freeze/scope gates.
+- [ ] **Genuine same-scene bracketed EOS 30D capture**: none exists in the repository. The
+  full-resolution HDR result is a duplicated-capture pipeline/numerical test. Capture a real
+  handheld bracket (with EXIF shutter/ISO) before any photographic HDR claim (R-74).
+- [ ] **Camera-side HDR/film**: the bridge and desktop are host-only; no camera runtime, ARM,
+  DIGIC II timing or memory claim. The 37-file photography freeze is unchanged.
+- [ ] **Denoise/SR at 16 bits**: still 8-bit by design (R-68). The 16-bit path supports blend,
+  HDR, LUT and the advanced film stream.
+- [ ] **Sensor noise calibration** for HDR read/shot weights and a measured 30D colour matrix
+  remain open (R-67, R-74).

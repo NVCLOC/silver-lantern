@@ -21,6 +21,28 @@ NEUTRAL_VALUES: dict[str, float] = {
     "saturation": 1.0,
     "contrast": 1.0,
     "bloom": 0.0,
+    # Advanced film defaults (mirror sl_fx_defaults / sl_fx_from_profile).
+    "toe": 0.0,
+    "shoulder": 0.70,
+    "pivot": 0.18,
+    "hue_shift": 0.0,
+    "grain_shadow_boost": 0.60,
+    "grain_highlight_falloff": 0.70,
+    "halation_threshold": 0.80,
+    "halation_red_shift": 0.25,
+    "bloom_radius": 4.0,
+    "bloom_threshold": 0.65,
+    "bloom_veil": 0.0,
+    "bloom_veil_radius": 12.0,
+    "bloom_veil_threshold": 0.55,
+    "shadow_strength": 0.0,
+    "highlight_strength": 0.0,
+    "shadow_tint_r": 1.0,
+    "shadow_tint_g": 1.0,
+    "shadow_tint_b": 1.0,
+    "highlight_tint_r": 1.0,
+    "highlight_tint_g": 1.0,
+    "highlight_tint_b": 1.0,
 }
 
 
@@ -59,6 +81,12 @@ class ProfileCatalog:
             for key in NEUTRAL_VALUES:
                 if key in info and isinstance(info[key], (int, float)):
                     values[key] = float(info[key])
+            for key in ("shadow_tint", "highlight_tint"):
+                arr = info.get(key)
+                if isinstance(arr, (list, tuple)) and len(arr) == 3:
+                    for channel, value in zip("rgb", arr):
+                        if isinstance(value, (int, float)):
+                            values[f"{key}_{channel}"] = float(value)
         except engine_mod.EngineError:
             # The engine remains authoritative at render time. A failed probe
             # only means the UI cannot prefill values; it does not fake them.
