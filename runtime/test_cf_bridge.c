@@ -36,7 +36,7 @@ typedef struct {
     int recording;               /* stock is recording: every grant is denied */
     int record_after_original;   /* recording starts once the original is released */
     int record_after_create;     /* recording starts once the stage exists */
-    int held, live, original_fd, writes, creates, syncs, publications, discards;
+    int held, live, original_fd, writes, creates, syncs, publications, discards, grants;
     const sl_cf_bridge_t *bridge;
 } Card;
 
@@ -54,6 +54,7 @@ static sl_status_t c_enter(void *ctx, uint64_t generation) {
     CHECK(!c->held && generation == 7);
     if (c->recording) return SL_ERR_BUSY;
     c->held = 1;
+    c->grants++;
     return SL_OK;
 }
 static void c_leave(void *ctx) { Card *c = ctx; CHECK(c->held); c->held = 0; }
@@ -305,14 +306,15 @@ static void transparent(const uint8_t *in, size_t n, const uint8_t *want, size_t
                         const char *label) {
     setup(in, n, WORKSPACE, 32u << 20);
     int id = develop(ORIGINAL, OUTPUT);
-    run(&rig.rt, 400000);
+    int steps = run(&rig.rt, 400000);
     CHECK(rig.rt.last_job_id == id && rig.rt.last_job_status == SL_OK);
     CHECK(rig.card.creates == 1 && rig.card.publications == 1 && rig.card.discards == 0);
     same_jpeg(want, want_n);
     released(in, n);
     printf("%s: %zu B JPEG published through the policy, identical to the flat platform;"
-           " job arenas %zu B lent from the policy workspace\n", label, want_n,
-           rig.rt.job_bytes_peak);
+           " job arenas %zu B lent from the policy workspace; %d runtime steps,"
+           " %d card grants (%d writes)\n", label, want_n, rig.rt.job_bytes_peak, steps,
+           rig.card.grants, rig.card.writes);
     finish();
 }
 

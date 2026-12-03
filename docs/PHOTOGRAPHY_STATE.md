@@ -10,6 +10,16 @@
 > with no storage capability, develop jobs are refused. Existing host results below remain
 > the evidence baseline; they are not advanced by the alpha build.
 
+## Re-freeze recommendation (2026-12-02, `integration/alpha-architecture-e5a7`)
+
+**Recommended, not performed.** The frozen CR2 source reads EOS 30D two-slice RAWs as a plain
+raster. The [portable correction](https://github.com/NVCLOC/silver-lantern/blob/3f7c210cdd123fdc2b8bc55eb81ca3cb50be9a4f/docs/CR2_30D_PORTABLE_PROPOSAL.md)
+at `3f7c210` matches dcraw and LibRaw on all four genuine fixtures. The integration branch
+trial-merged it, and it composes with the new storage path. The freeze manifest is unchanged here
+(37/37). A re-freeze of exactly `engine/src/cr2_meta.c`, `runtime/sl_cr2src.c` and
+`runtime/sl_cr2src.h` needs explicit authorization under R-38. The conditions and trial evidence
+are in [the integration architecture §7](ALPHA_INTEGRATION_30D.md#7-photography-freeze-and-the-corrected-raw-pipeline).
+
 > **Re-freeze 2026-12-01 (R-41).** `integration/product-dep-closure-6728` adds
 > `#if !defined(SL_ENGINE_NO_HOST_IO)` guards around the JPEG encoder's FILE and heap-buffer
 > output branches (`engine/src/jpeg.c`) and the LJ92 file-bitstream refill

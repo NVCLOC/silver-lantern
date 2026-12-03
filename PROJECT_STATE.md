@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-02 for the independent offline qualification review of `96176b6` (`review/r78-offline-qual-11aa`): RAM-exec repair target corrected, readiness verdict re-issued._
+_Last updated 2026-12-02 for the photographic alpha integration architecture (`integration/alpha-architecture-e5a7`): GUI and CF policy merged, runtime storage bridge added, CR2 re-freeze recommended._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -23,6 +23,8 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[PHOTO]` photographic image quality validated against reference captures.
 - `[RE]`    reverse-engineering fact derived from the firmware image (addresses, strings).
 - `[DOC]`   fact from vendor documentation / manuals.
+
+**Alpha integration architecture** (`integration/alpha-architecture-e5a7`, `[SRC]` `[HOST]` `[EMU]`). Merges the offline GUI and the CF policy. Adds `runtime/sl_cf_bridge`, which runs develop jobs through the policy with job memory lent from its workspace and a commit before close. Startup reserve, R-78 and the photography freeze are unchanged. Re-freeze of the corrected CR2 decoder is recommended, not performed. Camera placement and every card service stay unavailable (R-79, R-80). See the [integration architecture](docs/ALPHA_INTEGRATION_30D.md).
 
 ## Current architectural priority and readiness verdict
 

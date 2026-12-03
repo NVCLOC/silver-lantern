@@ -14,6 +14,11 @@ corrected. The build is `arm_alpha/Makefile` (link lists), `arm_alpha/sl_alpha.c
 executable) and `tools/arm_alpha_build.py` (build, dependency and release gates). The module
 table in section 3 is read by the inventory gate: a linked module missing from it fails the build.
 
+**Integration (2026-12-02).** The photographic camera alpha's code placement, memory ownership,
+interface boundaries, budgets and storage capabilities are decided in
+[`docs/ALPHA_INTEGRATION_30D.md`](ALPHA_INTEGRATION_30D.md). The offline UI, CF policy and
+`runtime/sl_cf_bridge` are host components. None is linked into this executable or into R-78.
+
 ## 1. One application, three kinds of code
 
 ```

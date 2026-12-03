@@ -3998,3 +3998,74 @@ Host compiler was GCC 13.3.0. Exact reproduction commands are in
 | Reversibility | **Pass.** File tests use disposable host directories. No camera or card procedure was performed. |
 | Real behavior and negative controls | **Pass [HOST].** Real file bytes, publication and configuration parsing with a model grant provider. Six policy mutants failed by their expected assertion. Actual media behavior and publication durability remain R-46/R-47 gates. |
 | Evidence tags and promotion | **Pass.** Host/source evidence only. The minimal R-78 runtime, photography freeze, startup and recovery paths and release gates retain their existing qualification. |
+
+## 2026-12-02 — Photographic alpha integration architecture (`integration/alpha-architecture-e5a7`) `[SRC]` `[HOST]` `[EMU]`
+
+Offline only. No camera execution, card deployment, persistent write or release-gate change.
+Decision record: [docs/ALPHA_INTEGRATION_30D.md](docs/ALPHA_INTEGRATION_30D.md).
+
+Base `87a235c`. Merged the offline GUI `ac6de7f` (`3892558`) and the standalone CF policy
+`9a35308` (`70b460a`). Neither touches a frozen file. Added `runtime/sl_cf_bridge.[ch]`, which
+maps the runtime's Platform Contract v0.2 file calls onto the policy and lends the job arenas
+from the policy workspace (`13e8c64`). Added the runtime commit: `file_sync` on a successful
+output right before closing it (`a9fb2d6`). Reviewed the CR2 correction `3f7c210` and
+trial-merged it. It is not merged, because it changes three frozen files.
+
+### Toolchain & inputs
+
+WSL Ubuntu 24.04, host gcc 13.3.0, arm-none-eabi-gcc 13.2.1, Python 3.12.3. Every check ran on
+a clean `git archive` export of `a9fb2d6` outside the worktree. The private fixtures
+`IMG_8676`/`IMG_9013`/`IMG_9955`/`IMG_9963.CR2` were read from the main checkout's git-ignored
+`artifacts/fixtures/canonraw/`, and their SHA-256 values were unchanged after every run.
+
+### Results on `a9fb2d6`
+
+| Check | Result |
+|---|---|
+| `payload/r78/build.sh` | BIN `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9`, ELF `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89`, identical to `87a235c`. `r78.syms` has 0 `sl_cf_`/`ui_`/`sl_rt_` symbols. |
+| `make -C gui test controls` | Pass, 16/16 mutants rejected |
+| `make -BC gui/offline all test controls` | Pass, 9/9 mutants rejected |
+| `SL_TEST_CR2=IMG_8676 make -C runtime -j8 test` | test_runtime 483, test_30d 502, test_cf 567, test_integrated 1,508, test_lifecycle 204: 0 failures. CF policy 1,584 assertions, CF bridge 33,834 checks: 0 failures. |
+| `make -C runtime controls` | 18/18, 15/15, 34/34, 7/7, 13/13, 6/6 and 12/12 mutants rejected; CF policy 6 and CF bridge 7 controls rejected |
+| CF bridge, IMG_8676 (frozen decoder) | 3,587,630 B JPEG published through the policy, byte-identical to the same runtime on flat storage. 295,832 B of job arenas lent from the policy workspace. 148 runtime steps, 10,377 card grants, 3,504 writes. |
+| CF bridge controls (`make -C runtime cf-bridge-controls`) | 7/7 rejected, each at its named assertion: runtime-never-commits, commit-busy-fails-job, close-publishes, job-memory-from-base, stage-left-behind, denied-grant-is-final, no-capability-gate |
+| Bridge ARM object (`-O2`) | 3,029 B text, 0 data/BSS, largest frame 32 B. Two builds produce SHA-256 `fc13982999922e3d71f9dd29a926df0327a109419ba5d2b4b26168b5a41fc383`. |
+| `SOURCE_DATE_EPOCH=1796267472 python3 tools/arm_alpha_build.py --no-release-copy` | Two byte-identical builds, ELF `52a5aa67d92500d40979d992193b31b1c59892b4733288043d32f1c86b170523`. Text 195,996 B ≤ 196,608 B (the merges alone: 195,948 B, ELF unchanged from `87a235c`). Photography freeze 37/37. 83 checks on ARM and on host, 0 failures. |
+| `python3 tools/freestanding_check.py --gate-only` | OK, 50 checks, transcript and frame identical on host and ARM |
+| `python3 tools/fir_release.py --gate-only` | Exit 2, `WITHHELD`. The committed release record matches the gate. |
+
+### Trial merge of `3f7c210` (throwaway worktree, removed, nothing committed)
+
+| Check | Result |
+|---|---|
+| `git merge --no-commit 3f7c210` on `a9fb2d6` | Only `HANDOFF.md` conflicts |
+| `make -C runtime test` with `SL_TEST_CR2` + `SL_TEST_CR2_RGB` | Pass |
+| `make -C runtime controls` | Pass |
+| CF bridge on all four fixtures | Byte-identical to flat storage: 3,491,573 / 1,840,809 / 348,305 / 2,812,941 B. Job arenas 290,264 B each. 295 runtime steps each. 13,678 / 11,448 / 8,438 / 19,465 grants. 44,031 / 37,341 / 28,311 / 61,392 checks, 0 failures. |
+| R-78 | Unchanged BIN/ELF |
+| `tools/arm_alpha_build.py` | Text 196,604 B ≤ 196,608 B. FAIL only on freeze drift in `engine/src/cr2_meta.c`, `runtime/sl_cr2src.c`, `runtime/sl_cr2src.h`, which is expected without a re-freeze. |
+| `tools/freestanding_check.py --gate-only` | OK |
+| `tools/check_30d_cr2_slice.py --arm`, four fixtures | Pass, exit 0, run inside the git trial worktree. On every fixture: 0 samples differ from dcraw and from LibRaw (the frozen decoder differs at 301,637 to 8,452,029), and the developed RGB differs from the desktop correction by 0. ARM (qemu) IMG_8676: 2,360 RAW rows, 25,800 B arena. 9 malformed inputs and 3 decoder mutants rejected. (A first run from a tar export failed only because the checker needs `git show e25c033`.) |
+
+Before `a9fb2d6` the trial measured 196,628 B, 20 B over the ceiling. Moving the commit into
+the output-close block brought it under.
+
+**Re-freeze recommendation: YES, not performed.** Authorize under R-38 a re-freeze of exactly
+`engine/src/cr2_meta.c`, `runtime/sl_cr2src.c` and `runtime/sl_cr2src.h` by merging `3f7c210`.
+The four conditions are in `docs/ALPHA_INTEGRATION_30D.md` §7. The manifest and release
+records are untouched here.
+
+### Self-review (AGENTS.md 7-item checklist)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions | **Pass, scoped. Camera services deferred.** No new hardware claim. The extended app's placement is recorded as unavailable (R-79). Every policy callback stays a physical gate (R-29, R-30, R-35, R-44, R-46, R-47). The startup reserve is not expanded. |
+| 2 | Firmware identities and addresses | **Pass.** Only previously traced addresses are cited (`0xFFB17F1C`/`0xFFB17F38`, `docs/MEMORY_ARCHITECTURE.md` §3.2). This branch adds no ROM address or Canon status mapping. |
+| 3 | Related models | **Pass.** No compatibility transfer. |
+| 4 | Performance and resource figures | **Pass, scoped.** ARM sizes, frames, arenas, steps and grants are measured on host or ARM GCC. Camera time per step is unmeasured and labelled so (R-23, R-24, R-28, Q5). |
+| 5 | Reversibility | **Pass.** No camera or card procedure. The trial worktree was removed. Fixture hashes are unchanged. `release/` and `docs/PHOTOGRAPHY_FREEZE.sha256` are untouched. |
+| 6 | Real behaviour and negative controls | **Pass `[HOST]`.** Real files, genuine 30D CR2s, `O_EXCL`, `fsync` and `renameat2(RENAME_NOREPLACE)`. The card grant and stock recording are modelled, and are labelled so. Each of the 7 bridge mutants fails at its named assertion. All existing controls still reject. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only. No new `[EXEC]`, `[FEAT]` or `[PHOTO]`. Both release gates stay `WITHHELD`. |
+
+Unresolved: R-79 (no camera placement for the extended app) and R-80 (B3 UI→runtime, settings
+and profiles on the card), both in `RISK_REGISTER.md`.
