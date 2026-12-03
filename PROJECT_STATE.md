@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-02 for offline R-78 hardening, qualification/recovery payloads, and readiness verdict (`platform/r78-offline-qual-7be2`, continuing from `f526457`)._
+_Last updated 2026-12-02 for the independent offline qualification review of `96176b6` (`review/r78-offline-qual-11aa`): RAM-exec repair target corrected, readiness verdict re-issued._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -24,7 +24,8 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 ## Current architectural priority and readiness verdict
 
-**Definitive Readiness Verdict (2026-12-02):**
+**Definitive Readiness Verdict (2026-12-02, re-issued after the independent review of `96176b6`):**
+- **Independent review (`review/r78-offline-qual-11aa`).** Every reported result was reproduced from a clean export, with the same hashes. One recovery-model defect was found and corrected. The `96176b6` `repair_ramexec` wrote `{0,0,-1,-1}`, closing the update marker and the bootflag together. Because the pre-tear marker is indeterminate, a RAM-exec tear on a marker-armed body (official update interrupted) would boot a possibly torn main firmware with no card or update path. It now writes flagged stock `{0,-1,-1,-1}`, and `clear_bootflag` (0 erases) reaches stock after a card-less boot reaches Canon. `runtime/sl_r78_30d.c` had no offline-verifiable defect and is unchanged. The draw-callback context, fingerprint list and emulation boundaries were corrected in the docs. See `docs/RECOVERY_PAYLOADS_30D.md` §8, `docs/R78_COEXISTENCE_30D.md` and `RESEARCH.md` §4w.
 - **Offline qualification: COMPLETE (`[SRC]` `[RE]` `[EMU]` `[HOST]`).** All offline-verifiable qualification blockers on the integrated native R-78 runtime — concurrency races, resource/window/framebuffer/ROM ownership, static + dynamic stack headroom, cross-tree reproducible ELF + BIN builds, word-aligned card packaging, Q1 D-FLAGS-0 card mode, Q3 passthrough `AUTOEXEC.BIN`, and M4 RAM-exec tear repair & erase-free bootflag clear images — are resolved and verified with paired negative controls.
 - **Physical deployment / release: NOT READY / WITHHELD.** Stopped at the physical qualification boundary (Q1–Q5 + B-R2). No physical execution, card deployment, or persistent write has occurred. Both release gates (`release/fir/v0.1.0-alpha/GATE.json` and `release/autoload/v0.1.0-alpha/GATE.json`) remain `WITHHELD`, and the 37-file photography freeze and historical `payload/autoload` / `payload/startup` outputs remain intact.
 
@@ -37,9 +38,9 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 **Offline qualification and recovery artifacts (`payload/recovery/`, `tools/autoload_card.py`):**
 - **Q1 D-FLAGS-0 zero-write card (`tools/autoload_card.py build-dflags0`):** 24 checks + 9/9 card controls; flag set → UART menu (`[1, 6]`), flag clear → `MAIN` (`[]`, 0 card reads), 0 flash/CF writes.
 - **Q3 Passthrough (`payload/recovery/passthrough/`):** 216 B BIN (`e4142c40…9b3b`) / 5,016 B ELF (`c7a2bdb4…6bdd`); matches Canon's flag-set stock fallback identically (`c1=0xC005107D`, CF GPIO off, 0 CP15 ops, 0 coherence violations, 0 flash writes); 4/4 ROM-word refusal checks.
-- **M4 RAM-exec repair (`payload/recovery/repair_ramexec/`, withheld):** 508 B BIN (`36be4ad0…320f`) / 5,604 B ELF (`a19dc330…200c`), DTCM stack peak **104 B**; repairs 4/4 RAM-exec tear patterns to `{0, 0, -1, -1}` via resident `FLAG_WRITE(0)` (`0x103A50`), closes Canon's DF2 8-byte verify gap and unchecked erase, refuses non-RAM-exec/wrong-stage-2 states with 0 writes.
+- **M4 RAM-exec repair (`payload/recovery/repair_ramexec/`, withheld):** 508 B BIN (`82072183…1875`) / 5,604 B ELF (`364de7d8…aaf3`), DTCM stack peak **104 B**. It repairs 4/4 RAM-exec tear patterns to flagged stock `{0, -1, -1, -1}`, keeping the marked-card path, via resident `FLAG_WRITE(0)` (`0x103A50`), closes Canon's DF2 8-byte verify gap and unchecked erase, refuses non-RAM-exec/wrong-stage-2 states with 0 writes.
 - **M4 Erase-free bootflag clear (`payload/recovery/clear_bootflag/`, withheld):** 524 B BIN (`73bd05a1…83cc`) / 5,616 B ELF (`c4591eae…0a1e`), DTCM stack peak **56 B**; **0 erases**, 4 flash ops (`0x101BAC`/`0x1017CC`/2×`0x1017BC`/`0x1017F4`/`0x101BD0`), preserves words 0/2/3 and bytes `16..8191`, marked card boots `STOCK` (0 card reads), exhaustive power-loss and partial-bit-clear tears yield **0 `RAM_EXEC`, 0 `SECTOR0_TORN`**.
-- **Verified offline:** `tools/recovery_payloads_check.py` **RP1–RP5 PASS, 12/12 controls**; `tools/lifecycle_check.py` **PASS, 10/10 controls** (`RAMEXEC_REPAIR` and `CLEARING_ERASEFREE` at `PREDICTED`; `recoverable(EXEC only) = False`, `supported = False`). See `docs/RECOVERY_PAYLOADS_30D.md` and `VERIFICATION.md`.
+- **Verified offline:** `tools/recovery_payloads_check.py` **RP1–RP5 PASS, 13/13 controls**; `tools/lifecycle_check.py` **PASS, 11/11 controls** (`RAMEXEC_REPAIR` and `CLEARING_ERASEFREE` at `PREDICTED`; `recoverable(EXEC only) = False`, `supported = False`). See `docs/RECOVERY_PAYLOADS_30D.md` and `VERIFICATION.md`.
 
 Previous: `f526457` unified `master` (`9539dd3`), `4c8408f` (D1–D5), and `d652b86` into `payload/r78/` (`ddd68047…2f98`, 12 groups, 14 controls).
 

@@ -8,8 +8,15 @@
  *      primitives before issuing any call; refuses with 0 flash writes on mismatch.
  *   2. Requires [0xF8000008] != 0xFFFFFFFF (and FLAG_READ agreement); refuses with
  *      0 flash writes on healthy, flagged, or update-armed flash.
- *   3. Programs clean stock words {0, 0, 0xFFFFFFFF, 0xFFFFFFFF} so the body
- *      returns to pristine stock boot with bootflag clear.
+ *   3. Programs flagged-stock words {0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF}: update
+ *      marker clear, RAM-exec flag clear, bootflag kept SET. A tear inside the erase
+ *      leaves the pre-tear words indeterminate, so the repair cannot tell whether the
+ *      update marker was armed (an official update interrupted mid-write, main firmware
+ *      torn; RESEARCH.md §4d). Clearing marker and bootflag together would then boot
+ *      the torn image with no card check and no update mode. Keeping the bootflag set
+ *      leaves the marked-card path open; a card-less power-on still reaches Canon after
+ *      the card check. Pristine stock is the erase-free clear_bootflag, run only after a
+ *      card-less stock boot has been observed (docs/RECOVERY_PAYLOADS_30D.md §5).
  *   4. Verifies rc == 0, all 16 flag bytes directly (closing Canon's DF2 8-byte
  *      verify gap), and all 8,176 remaining sector-0 bytes erased to 0xFF (closing
  *      Canon's DF2 unchecked erase).
@@ -112,7 +119,7 @@ void recovery_main(void)
         halt_status(0);
 
     want[0] = 0u;
-    want[1] = 0u;
+    want[1] = 0xFFFFFFFFu;   /* bootflag kept set: the marked-card path stays open */
     want[2] = 0xFFFFFFFFu;
     want[3] = 0xFFFFFFFFu;
 

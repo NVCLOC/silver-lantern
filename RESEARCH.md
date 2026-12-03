@@ -860,7 +860,8 @@ Traced from the pinned EOS 30D 1.0.6 `MAIN_FIRMWARE` (`0eb3bf7f...88e3`) and thi
 **Window-manager lock & TOCTOU semantics (`MAIN_FIRMWARE`).**
 - `DeleteWindow` (`0xFF92F0DC`) takes `LOCK_WINDOWS` (`0xFF930AE0` → `[0x5C54]`), checks
   only `record->tag == [0x5C50]` (no callback, user-token, or list-membership check),
-  sets `draw = NOOP_DRAW (0xFF92F1BC, mov pc, lr)` and `deleting = 1`, invokes Canon's
+  sets `draw = 0xFF930E18` (`mov pc, lr`; *corrected 2026-12-02*: not `0xFF92F1BC`, which is
+  the identical `mov pc, lr` the guest installs) and `deleting = 1`, invokes Canon's
   repaint helper `0xFF92F8CC(win, win->prev, x, y, w, h)` while holding the lock, unlinks,
   gives `[0x5C54]` via `0xFFB16B44`, zeroes `tag`, and calls `SL_MM_FN_FREE (0xFFB17F38)`.
   Calling `DeleteWindow` after a separate `owns_linked_window()` check therefore has a
@@ -898,6 +899,47 @@ Traced from the pinned EOS 30D 1.0.6 `MAIN_FIRMWARE` (`0eb3bf7f...88e3`) and thi
 - Stage 2 mode 6 loads `AUTOEXEC.BIN` via the DIGIC II uncached SDRAM alias `0x10800000`
   (`BL12`) and enters `0x00800000` with its DTCM stack at `sp = 0x40000E28` (`recovery_payloads_check.py`).
 - Full specification and NOR tear verification: `docs/RECOVERY_PAYLOADS_30D.md`.
+
+### 4w. Independent qualification review of `96176b6` `[RE]` `[EMU]` (2026-12-02)
+
+Read from the same pinned images. Branch `review/r78-offline-qual-11aa`. Details are in
+`docs/R78_COEXISTENCE_30D.md` and `docs/RECOVERY_PAYLOADS_30D.md` §8.
+
+**Window manager (`MAIN_FIRMWARE`).**
+- *Lock entry.* `LOCK_WINDOWS` `0xFF930AE0` returns `0xD` without taking the lock when the caller
+  is the current draw task (`[0x5C5C] == GetTaskSelf()`). Otherwise it calls `0xFFB16944([0x5C54], 0)`
+  and returns 0, or `0x17` if the take fails.
+- *Repaint.* `0xFF92F8CC(win, prev, x, y, w, h)`, called with `prev == 0`, treats a
+  non-deleting window that covers the rect as opaque: it skips the windows below
+  (`0xFF92F760` recursion). It then walks `->prev` upward
+  and, for each intersecting window, calls `0xFF9309BC` in the caller's task.
+- *Per-window draw.* `0xFF9309BC` stores `[0x5C58] = win` and `[0x5C5C] = GetTaskSelf()`. It
+  calls `0xFF928A3C`, which acquires the context `[0x5C34]`, sets the clip and releases it. It
+  calls `win->draw(win, user, x, y, w, h)` and then `0xFF928AE0`, which acquires, resets the clip
+  and releases. Finally it writes 7 to both words.
+- *Consequences.* Draw callbacks run synchronously under the caller's window lock, with no
+  context semaphore held. The guest's `draw_panel` runs in `sl_task` during `open_panel`.
+  Emulation shows entry from `0xFF930AAC` at 156 B of `sl_task` stack.
+- *Create and show.* `CreateWindow` `0xFF92FD38` allocates with the fatal `AllocateMemory`
+  `0xFFB1E6B0` under the lock. It fills the same 12 words as the guest, with `visible = 0`, and
+  inserts above the first window whose layer is not 1. `ShowWindow` `0xFF930130` sets
+  `visible = 1` and calls `0xFF92F8CC(win, win->prev, …)` under the lock.
+- *Verdict.* `open_panel` and `destroy_panel` reproduce these sequences with stricter ownership
+  checks. Lock order is window → heap → context in both Canon and the guest.
+
+**Bootloader watchdog.** `0xC0410000` occurs once in the 64 KiB window, as the literal at
+`0xFFFF0510`. Its only user is stage 1's WDT-reset test at `0xFFFF01B4` (`[+8] & 1`). Neither
+stage 1 nor stage 2 arms the watchdog. A recovery image halted in `b .` therefore stays halted
+rather than resetting into update mode and its sector-0 rewrite. Not yet observed on the body.
+
+**RAM-exec repair target (defect, corrected).**
+- An erase-phase tear leaves words 0–2 indeterminate (DF3). Canon's flasher keeps the marker
+  armed while main firmware is written (§4d), so the repair cannot tell a healthy body from one
+  whose official update was interrupted.
+- The `96176b6` target `{0, 0, -1, -1}` reaches `0xFF810000` on every power-on with 0 card reads
+  (BL3). RP4 reproduces this with Canon's `FLAG_WRITE` tears from marker-armed pre-states.
+- The corrected target `{0, -1, -1, -1}` keeps the card check, and `clear_bootflag` (0 erases)
+  then reaches stock.
 
 ## 5. Open research threads
 

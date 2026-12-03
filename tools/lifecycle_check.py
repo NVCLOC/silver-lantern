@@ -46,10 +46,13 @@ SECTOR0_RAMEXEC = S([
      "AUTOEXEC.BIN (BL3, BL11, DF3)", "RAMEXEC_REPAIR", "PREDICTED"),
     ("power on without one: stage 1 jumps to 0x800000, undefined RAM (BL3, DF3)", "SECTOR0_RAMEXEC",
      "PREDICTED")], cold="SECTOR0_RAMEXEC")
+# The repair keeps the bootflag set ({0,-1,-1,-1}): the pre-tear marker is indeterminate, and a
+# torn main firmware behind an armed marker must keep the card path (review 2026-12-02, RP4).
+# Pristine stock is then the erase-free clear (CLEARING_ERASEFREE) after a card-less stock boot.
 RAMEXEC_REPAIR = S([
-    ("repair image (payload/recovery/repair_ramexec) rewrites sector 0 to {0,0,-1,-1} via "
+    ("repair image (payload/recovery/repair_ramexec) rewrites sector 0 to {0,-1,-1,-1} via "
      "FLAG_WRITE 0x103A50 + 16-byte/8KB verify (RP4 emulated, not run on hardware)",
-     "STOCK", "PREDICTED")], writes=True, torn=SECTOR0_TEARS)
+     "FLAGGED_OFF", "PREDICTED")], writes=True, torn=SECTOR0_TEARS)
 # Erase-free bootflag clear (payload/recovery/clear_bootflag, RP5): 1 -> 0 halfword unlock-bypass
 # programming of [0xF8000004] := 0 with zero sector erases. Every power-loss tear leaves either
 # FLAGGED_OFF (no bit cleared yet) or STOCK (any bit cleared -> != -1); never SECTOR0_TORN or
@@ -110,7 +113,11 @@ CANDIDATES = {
         **{k: v for k, v in A_BASE["states"].items() if k != "STOCK"},
         "SECTOR0_TORN": sector0_torn(False), "BL_UPDATE": BL_UPDATE, "BL_NOFIR": BL_NOFIR,
         "HUNG_UPDATE": S([], cold="SECTOR0_TORN"),
-        "FLAGGED_OFF": S(FLAGGED_OFF_EDGES, cold="FLAGGED_OFF"),
+        # Reached after the RAM-exec repair (flag kept -1); the erase-free clear returns to stock.
+        "FLAGGED_OFF": S([
+            ("power on with erase-free clear card: mode 6 runs clear_bootflag (BL3, BL11, RP5)",
+             "CLEARING_ERASEFREE", "PREDICTED")] + FLAGGED_OFF_EDGES, cold="FLAGGED_OFF"),
+        "CLEARING_ERASEFREE": CLEARING_ERASEFREE,
         "FLAGGED_STOCK": FLAGGED_STOCK, "DISABLING": DISABLING, **TEAR_STATES,
     }},
     # Route B: bootflag + bootable card + AUTOEXEC.BIN, on the 30D's own bootloader (BL3, BL4, BL11).
@@ -297,6 +304,13 @@ def main():
          and any(s == "SECTOR0_RAMEXEC" and "repair card" in lab for s, lab, _ in ram),
          "A: a tear inside the erase can leave the RAM-exec flag set; Canon's update mode is never "
          "reached from it, and its only exit is the built SL repair image (PREDICTED via RP4, not EXEC)")
+    def repair_keeps_card_path(cand):
+        g = graph(cand["states"])
+        exits = {t for lab, t, _ in g["RAMEXEC_REPAIR"] if "power lost" not in lab}
+        return exits == {"FLAGGED_OFF"} and "CLEARING_ERASEFREE" in reach(g, "RAMEXEC_REPAIR")
+    need(all(repair_keeps_card_path(CANDIDATES[k]) for k in ("A_menu_session", "B_bootflag_autoexec")),
+         "A/B: the RAM-exec repair keeps the bootflag (card path open, RP4); stock follows via the "
+         "erase-free clear")
     gb = graph(CANDIDATES["B_bootflag_autoexec"]["states"])
     ef_torn = {t for lab, t, _ in gb["CLEARING_ERASEFREE"] if "power lost" in lab}
     need(ef_torn == {"FLAGGED_OFF", "STOCK"}
@@ -361,6 +375,9 @@ def main():
     erasing_clear["states"]["CLEARING_ERASEFREE"]["torn"] = SECTOR0_TEARS
     ef_with_erase = {t for lab, t, _ in graph(erasing_clear["states"])["CLEARING_ERASEFREE"]
                      if "power lost" in lab}
+    stock_repair = copy.deepcopy(CANDIDATES["A_menu_session"])     # the 96176b6 repair target
+    stock_repair["states"]["RAMEXEC_REPAIR"]["edges"] = [
+        (l, "STOCK", ev) for l, _, ev in stock_repair["states"]["RAMEXEC_REPAIR"]["edges"]]
 
     controls = {  # each must flip the verdict it targets
         "A without battery pull is rejected": rejected_A(no_pull),
@@ -379,6 +396,8 @@ def main():
             "SECTOR0_RAMEXEC") == "no path at any evidence level",
         "re-introducing sector erase to clear_bootflag re-opens RAM_EXEC/SECTOR0_TORN tears": bool(
             ef_with_erase & {"SECTOR0_TORN", "SECTOR0_RAMEXEC"}),
+        "a repair straight to {0,0,-1,-1} fails the card-path check": not repair_keeps_card_path(
+            stock_repair),
     }
     bad = 0
     for k, ok in controls.items():

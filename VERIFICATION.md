@@ -3843,3 +3843,105 @@ Every image was exported without `.git`/artifacts to two independent source path
 | 5 | Reversibility & brick safety | **Pass (offline boundary enforced).** Zero hardware runs, zero persistent writes, zero card deployment. Both release gates stay `WITHHELD`. `repair_ramexec` and `clear_bootflag` are explicitly classified **M4** (withheld from hardware execution without user authorization), fail closed with 0 flash writes on precondition or stage-2 fingerprint mismatch, and `clear_bootflag` uses 0 sector erases. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]` / `[HOST]`.** Real compiled ARM binaries execute alongside real Canon 1.0.6 ROM and bootloader code in Unicorn against real Canon heap routines and a controller-gated AMD/JEDEC NOR flash model. Every check is backed by demonstrated failing negative controls (20 R-78 + 17 LC + 12 RP + 10 lifecycle + 9 D-FLAGS-0 + 14 card + existing suites). Kernel scheduler, CF DMA, and analogue NOR voltage transients remain labelled emulation boundaries. |
 | 7 | Evidence tags & definitive verdict | **Pass.** Strictly `[SRC]` `[RE]` `[EMU]` `[HOST]` (`[DOC]` for NOR/ARM946 rules); zero new `[EXEC]`/`[FEAT]`/`[PHOTO]` claims. **Definitive verdict:** offline qualification COMPLETE; physical deployment NOT READY / WITHHELD at the Q1–Q5 + B-R2 physical boundary. |
+
+## 2026-12-02 — Independent offline qualification review of `96176b6` (`review/r78-offline-qual-11aa`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+This is an independent review of the hardened native R-78 runtime and the recovery images
+at `96176b6` (`platform/r78-offline-qual-7be2`). It reproduced every reported result from a
+clean `git archive` export, challenged the emulator assumptions against Canon's own
+routines, and separated firmware-derived evidence from modelled behaviour. It found **one
+recovery-model defect**, corrected it with a paired negative control, and made several
+documentation corrections. `runtime/sl_r78_30d.c` and the R-78 hashes are unchanged. Nothing
+ran on hardware, nothing persistent was written, and nothing was deployed. Both release
+gates remain `WITHHELD`, and the 37-file photography freeze is intact.
+
+Details: `docs/RECOVERY_PAYLOADS_30D.md` §8, `docs/R78_COEXISTENCE_30D.md` (*Independent
+qualification review*), `RESEARCH.md` §4w, `RISK_REGISTER.md` R-62 and R-78.
+
+### Toolchain & inputs
+- WSL Ubuntu 24.04
+- `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, `Python 3.12.3`, `unicorn 2.1.4`, `capstone 5.0.7`
+- Pinned Canon inputs (git-ignored, unchanged): bootloader 64 KiB window `8b0ec62dd003…`, 1.0.6 `MAIN_FIRMWARE` `0eb3bf7f0138…`, official 1.0.6 FIR and DEC as recorded at `96176b6`
+- Baseline tree: Windows `git archive 96176b6` extracted to `/tmp/sl-base-96176b6`. Corrected tree: the same export with the nine changed paths overlaid (`/tmp/sl-mod-11aa`). Its copy `/tmp/sl-mod-11aa-b` was used for the cross-tree rebuild.
+
+### Defect found and corrected: the RAM-exec repair closed every non-main exit (R-62)
+- **Before (`96176b6`):** `repair_ramexec` wrote `{0, 0, -1, -1}`, clearing the update marker and the bootflag together.
+- **Why it is wrong:** an erase-phase tear leaves the flag words indeterminate (DF3, `[DOC]` NOR pre-program), so the repair cannot know the pre-tear marker. Canon's flasher arms the marker for the whole write and clears it only after every item succeeds (`RESEARCH.md` §4d, `[RE]`). A RAM-exec tear on a marker-armed body is Canon's own update-mode launch rewrite (BL6, DF1) failing after an interrupted official update, when the main firmware may be torn. Under Canon's real stage 1, `{0,0,-1,-1}` sends every power-on, with or without a marked card, to `0xFF810000` with 0 card reads and no update mode. With a torn main image that is a dead end at every evidence level.
+- **After:** the repair writes flagged stock `{0, -1, -1, -1}`. A plain card or no card boots Canon's main firmware after the card check, and a marked card still boots (`CARD_BOOT`). Pristine stock is the existing erase-free `clear_bootflag` (0 erases), run only after a card-less power-on has reached Canon. The common case (a healthy main firmware) gains no erase window.
+- **New evidence (RP4):** 4/4 RAM-exec patterns repair to `FLAGGED_STOCK` (plain card → `MAIN` after the card check, marked card → `CARD_BOOT`). Running `clear_bootflag` on each result gives `STOCK` `{0,0,-1,-1}` with 0 erases. Four marker-armed launch tears are generated with Canon's own `FLAG_WRITE` from `{-1,0,-1,-1}` and `{-1,-1,-1,-1}`; each is repaired and keeps the card path.
+- **Paired controls:** `repair_clears_bootflag` restores the `96176b6` target (the resulting image is byte-identical to the old BIN) and is rejected by RP4. `lifecycle_check.py` gains `repair_keeps_card_path`, whose control (a repair edge straight to `STOCK`) is rejected.
+- **New hashes:** `repair_ramexec.bin` 508 B `82072183ac47e4e07607382a3f277dab35716c263d6dbf45fe02047d82791875` (was `36be4ad0…320f`); `repair_ramexec.elf` 5,604 B `364de7d8ccac7277440b880f4bf753304d0f812030556555596006c2911aaaf3` (was `a19dc330…200c`). DTCM stack peak unchanged at **104 B**.
+
+### No defect: R-78 runtime (`runtime/sl_r78_30d.c`, unchanged)
+- `open_panel`/`destroy_panel` match Canon's `CreateWindow`/`ShowWindow`/`DeleteWindow` step for step, including the window-list lock `0x5C54`, unlink and the repaint (`RESEARCH.md` §4w, `[RE]`).
+- Lock order is window → heap → context. The context semaphore is taken and given inside `0xFF928A3C`/`0xFF928AE0` and is not held across the draw callback, so there is no nested-lock inversion.
+- The recycled-address `DeleteWindow` race stays closed: the unlink and the identity check happen under the same lock as Canon's.
+- Flash is uncached for the recovery verify reads (BL12 PU map), and the bootloader never arms the watchdog, so the refusal `b .` cannot become a WDT reset into update mode (`[RE]`).
+
+### Documentation corrections (no code change)
+- R-78 ROM fingerprint: the documented 16-address list now matches the source. The doc notes that first-word checks are weak and that version identity comes from the startup gate (Q9).
+- Draw context: callbacks run synchronously in whichever task repaints, under that task's window lock. That includes `sl_task` itself during `open_panel`, 156 B deep. The 128 B `draw_panel` peak is callback-relative; the combined depth in Canon tasks is unmeasured.
+- Heap evidence: Canon's real heap routines run only in `native_session` and `delete_recycled_window_race`. Every other scenario uses a fixture heap. The `96176b6` self-review row 6 wording ("against real Canon heap routines") applies only to those two scenarios.
+- `RESEARCH.md` §4v: `DeleteWindow` installs `0xFF930E18`, not `0xFF92F1BC`.
+- `payload/recovery/README.md`: removed a `--fir` argument that `recovery_payloads_check.py` does not accept.
+
+### Firmware-derived vs modelled (emulator assumptions challenged)
+| Element | Evidence | Basis or boundary |
+|---|---|---|
+| Stage-1 flag decision and card-check order | `[RE]` `[EMU]` | Canon stage 1 executed. Every test is an exact compare with `-1`, so a partially programmed word is decision-equivalent to `0`. |
+| Stage-2 modes 1/6, `FLAG_READ`/`FLAG_WRITE`, unlock-bypass primitives | `[RE]` `[EMU]` | Canon stage 2 executed from this body's window. |
+| Window manager, repaint, draw callbacks, heap pairing | `[RE]` `[EMU]` | Canon 1.0.6 routines executed; real heap in two scenarios only. |
+| Semaphores, scheduler, preemption | modelled | Take/give never block (the fixture asserts no double-take and no leak). `GetTaskSelf` returns `0x99` for every task. Preemption happens only at chosen points. |
+| NOR program/erase physics, DQ5, tear values, timings | `[DOC]` modelled | Part not identified. Operations complete at once, and erase tears are enumerated by decision class. |
+| CF I/O, TCM, `0xFF926070` fill | modelled / stubbed | The file read writes the payload directly, c9 writes are NOP'd, and the fill is stubbed. |
+| CF lamp GPIO after stage 2's mode 6 | not observed | `[EXEC]` only in the main-firmware context. |
+
+### Verification results
+| Check | Baseline `96176b6` (reproduced) | Corrected tree |
+|---|---|---|
+| `payload/r78/build.sh` | BIN 6,316 B `e345096c…cec9`, ELF 12,884 B `38f99b1f…bd89` (match `96176b6`) | unchanged source, same hashes |
+| `tools/r78_check.py` | **PASS 15/15 groups, 20/20 controls** | unchanged source |
+| `tools/loader_contract_check.py` (`r78.bin`) | **PASS LC1–LC8, 17/17 controls** | unchanged |
+| `tools/loader_contract_check.py` (`sl_autoload.bin`) | **PASS LC1–LC8, 17/17 controls** (rerun after `payload/autoload/check.sh` built `sl_autoload.bin` `345a66ff…5a56`; the first run failed only because the image did not exist yet) | unchanged |
+| `tools/recovery_payloads_check.py` | **PASS RP1–RP5, 12/12 controls**, RP4 → `{0,0,-1,-1}` | **PASS RP1–RP5, 13/13 controls**, RP4 → `FLAGGED_STOCK` then `STOCK` via `clear_bootflag` (0 erases); 4 marker-armed Canon tears keep `CARD_BOOT` |
+| `tools/lifecycle_check.py` | **PASS, 10/10 controls** | **PASS, 11/11 controls**; `RAMEXEC_REPAIR` → `FLAGGED_OFF` → `CLEARING_ERASEFREE` (`PREDICTED`); `recoverable(EXEC only) = False`, `supported = False` unchanged |
+| Cross-tree rebuild (2 trees, 2 output dirs) | — | `repair_ramexec` `82072183…1875` / `364de7d8…aaf3`, `clear_bootflag` `73bd05a1…83cc` / `c4591eae…a1e`, `passthrough` `e4142c40…9b3b` / `c7a2bdb4…bdd`: **3/3 match in BIN and ELF** |
+| `tools/autoload_card.py` | `self-test-dflags0` **PASS (9/9 controls)**; `self-test --payload r78.bin` **PASS (14/14 controls)** | unchanged |
+| Bootloader & firmware | `dflags_check` **DF1–DF6, 6/6 controls**; `bootloader_check` **BL1–BL12, 12/12 controls**; `normal_input_check` **10 groups, 9/9 controls**; `verify_native_gui` **19/19, 11/11**; `memory_map_check` **9/9, 17/17**; `coexist_check` **11/11, 19/19** | unchanged |
+| `payload/startup/check.sh` | **18 positive, 9/9 controls** | unchanged |
+| `payload/autoload/check.sh` | **6/6 bases × 18 checks, 8/8 payload controls, 32 card checks, 14/14 card controls, gate `WITHHELD` (`deployable: False`), 7/7 gate controls** | unchanged |
+| `make -C gui test controls cross` | **279 + 674 passed, 16/16 controls**, ARM build OK | no `gui/` change |
+| `make -C runtime test controls coexist coexist-controls arm` | **PASS**: every control suite rejected all mutants (one `controls_integrated` mutant is rejected by a segmentation fault, which counts as a failing mutant), stack budget ≤ 1,024 B, libc gate OK | no `runtime/` change |
+| `tools/arm_alpha_build.py --no-release-copy` | **PASS**: 2 byte-identical builds `dc128f4f…50e9`, **37/37 frozen photography files match**, 83 checks on ARM and host, ARM = host artifacts | **PASS**: 2 byte-identical builds `dc128f4f…50e9`, **37/37 frozen photography files match**, 83 checks on ARM and host, ARM = host artifacts |
+| `tools/freestanding_check.py --gate-only` | **FREESTANDING GATE OK** (50/50, `40f1fb63…f998`) | **OK** (50 checks) |
+| `tools/fir_release.py --gate-only` | exit 2, **`WITHHELD`**, `deployable: false`, record matches gate | same |
+| `tools/test_fir_release.py` | **all controls ok**, real record `WITHHELD` | same |
+
+The photography build needs a commit time. A `.git`-less export has none, so the first run in each tree stopped at the manifest step, after the freeze check had already passed. Both were rerun with `SOURCE_DATE_EPOCH=1796262436` (`96176b6` commit time). `test_fir_release.py` needs `--official-fir`, `--official-dec` and `--keys` from the git-ignored `artifacts/`.
+
+### Self-review (AGENTS.md 7-item checklist)
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped offline.** The defect was found and fixed using this body's bootloader (stage 1/2 executed) and Canon's `FLAG_WRITE` tears. NOR physics stays `[DOC]` and labelled. The physical questions are listed below. |
+| 2 | Addresses traced | **Pass.** The window-manager lock, repaint, per-window draw and context-semaphore routines are traced in `RESEARCH.md` §4w. §4v's `DeleteWindow` address is corrected. |
+| 3 | No related-model carry-over | **Pass.** Every address used is from EOS 30D 1.0.6. |
+| 4 | Performance and stack measured or labelled | **Pass, scoped.** Stack peaks are re-measured in emulation (repair 104 B). The combined `draw_panel` depth in Canon tasks and `GuiMainTask` latency are now explicitly labelled unmeasured (Q5). |
+| 5 | Reversibility & brick safety | **Pass; the review strengthened it.** The repair no longer closes the card path, so an interrupted-update RAM-exec tear stays recoverable through a marked card or update FIR. The return to stock adds 0 erase windows. Nothing ran on hardware or was written persistently. Both gates stay `WITHHELD`, and both recovery images stay M4 (authorization required). |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`, with the boundaries stated.** The new positive check has a demonstrated failing control in both checkers (`repair_clears_bootflag`, `stock_repair`). The emulator's non-blocking semaphores, single task ID, chosen preemption points and fixture heap are recorded as boundaries, not evidence. |
+| 7 | Evidence tags & verdict | **Pass.** Only `[SRC]` `[RE]` `[EMU]` `[HOST]` (`[DOC]` for NOR). No new `[EXEC]`/`[FEAT]`/`[PHOTO]` claim. |
+
+### Definitive readiness verdict
+- **Offline qualification: COMPLETE.** After the repair-target correction, no offline-verifiable defect remains in `runtime/sl_r78_30d.c`, `passthrough`, `repair_ramexec` or `clear_bootflag`.
+- **Physical deployment: NOT READY / WITHHELD.** No `[EXEC]` exists for route B or R-78. Both release gates remain `WITHHELD`.
+- **Questions only supervised hardware can answer:**
+  1. **Q1 (zero-write):** with the D-FLAGS-0 card, does flag-set give a blank LCD and flag-clear a stock boot? Precondition: a card-less stock boot immediately before, which excludes the RAM-exec and marker-armed states that also give a blank or update screen.
+  2. **Q3 (zero-write):** after stage 2's mode 6 and CF power-down, is the lamp bit visible? Does the `b .` halt stay halted with no watchdog reset? Does a battery pull return to a normal boot?
+  3. **M4 (only on explicit authorization):** the NOR part's identity and its unlock-bypass programming of `0xFFFF`/`0x0000`; DQ5 and `0x00F0` behaviour inside bypass; erase and program durations (the tear window); the `[0xC0000000]` bit 24 / `[0xC0000010] = 0xD9C50000` write gate.
+  4. **B-R2:** the MPU's acknowledgement in bootloader-entered update mode (`UPDATE` tear class and Canon FIR recovery).
+  5. **Q5 (R-78, zero-write):**
+     - the live framebuffer pointer and geometry, and the palette;
+     - application-heap occupancy and the 48 B allocation;
+     - `draw_panel` stack depth above Canon's repaint frames in each repainting task;
+     - `GuiMainTask` latency while priority-30 `sl_task` holds the window lock, and whether that lock has priority inheritance;
+     - the `CaptureEventFlag` `0xD` idle sample across drive modes, CF write-back and power-off;
+     - the LCD-state words `0x8D68`/`0x8E78`.

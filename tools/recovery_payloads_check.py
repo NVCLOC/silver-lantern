@@ -18,10 +18,13 @@ Unicorn with an unstubbed, controller-gated AMD/JEDEC NOR flash model:
                             mutating any of the 4 checked ROM words refuses cleanly (lamp ON)
   RP4 M4 RAM-exec repair    mode 6 -> repair_ramexec.bin repairs all 4 RAM-exec tear patterns
                             ([0xF8000008] != -1) via resident FLAG_WRITE(0) (0x103A50) to
-                            clean stock {0, 0, -1, -1}, closes Canon's DF2 8-byte verify gap
-                            and unchecked erase, boots stock card-less after repair, refuses
-                            with 0 writes on non-RAM-exec / wrong stage-2 states, and adds no
-                            new dead-end tear across all 11 flash ops
+                            flagged stock {0, -1, -1, -1}, closes Canon's DF2 8-byte verify gap
+                            and unchecked erase, boots Canon card-less after the card check
+                            and keeps the marked-card path (also for the RAM-exec tears that
+                            Canon's own launch rewrite leaves on a marker-armed body), reaches
+                            stock {0, 0, -1, -1} with clear_bootflag (0 erases), refuses with
+                            0 writes on non-RAM-exec / wrong stage-2 states, and adds no new
+                            dead-end tear across all 11 flash ops
   RP5 M4 erase-free clear   mode 6 -> clear_bootflag.bin clears [0xF8000004] (-1 -> 0) via
                             resident unlock-bypass primitives (0x101BAC/1017CC/1017BC/1017F4/
                             101BD0) with 0 erases and 2 halfword programs, leaves words 0/2/3
@@ -453,8 +456,17 @@ def rp4_repair_ramexec(d, m, art, ctx):
     bad = []
     rep = art["repair"]["bin"]
     pattern = bytes((i * 53 + 19) & 0xFF for i in range(dfc.REST))
-    want_words = (0, 0, ON, ON)
+    # Flagged stock: marker clear, bootflag kept -1, RAM-exec clear. The pre-tear words are
+    # indeterminate after an erase-phase tear, so the repair must not close the marked-card path
+    # (a torn main firmware behind an armed marker would otherwise have no exit at all).
+    want_words = (0, ON, ON, ON)
     peaks = []
+
+    def escape_hatch(label, pre, words):
+        # Card-less power-on reaches Canon after the card check; a marked card still boots.
+        plain, marked = dfc.outcome(d, words, dfc.PLAIN), dfc.outcome(d, words, dfc.MARKED)
+        if plain != "FLAGGED_STOCK" or marked != "CARD_BOOT":
+            bad.append((label, pre, [hex(x) for x in words], plain, marked))
 
     # 1. All 4 RAM-exec tear word patterns repaired end-to-end via stage 1 -> stage 2 -> mode 6.
     for w0 in (0, ON):
@@ -468,10 +480,29 @@ def rp4_repair_ramexec(d, m, art, ctx):
                     any(b != 0xFF for b in r["rest"])):
                 bad.append(("repair", pre, r["stop"], r["lamp"], r["cf_off"], r["flash_disabled"],
                             r["ungated_writes"], len(r["ops"]), [hex(x) for x in r["words"]]))
-            # Next card-less power-on boots clean STOCK (MAIN, 0 card reads).
-            post = dfc.outcome(d, r["words"], dfc.PLAIN)
-            if post != "STOCK":
-                bad.append(("post-boot", pre, post))
+            escape_hatch("post-boot", pre, r["words"])
+            # Second, erase-free step to pristine stock: clear_bootflag on the repaired sector.
+            c = run_recovery(d, art["clear"]["bin"], r["words"], rest=r["rest"], boot_via_stage1=True)
+            if (c["stop"] != "HALT" or c["lamp"] or c["words"] != (0, 0, ON, ON) or
+                    any(op[0] == "erase" for op in c["ops"]) or
+                    dfc.outcome(d, c["words"], dfc.PLAIN) != "STOCK"):
+                bad.append(("repair-then-clear", pre, c["stop"], c["lamp"], [hex(x) for x in c["words"]]))
+
+    # 1b. RAM-exec tears produced by Canon's own update-mode launch rewrite (real FLAG_WRITE) on a
+    #     marker-armed body (official update interrupted: main firmware torn, RESEARCH.md §4d).
+    #     After the repair a marked card must still boot, so the torn image is not the only exit.
+    armed_tears = set()
+    for pre in ((ON, 0, ON, ON), (ON, ON, ON, ON)):
+        for _, w in dfc.torn_states(d, pre)[1]:
+            if w[2] != ON:
+                armed_tears.add(w)
+    if not armed_tears:
+        bad.append(("no marker-armed RAM-exec tear generated",))
+    for w in sorted(armed_tears):
+        r = run_recovery(d, rep, w, rest=pattern, boot_via_stage1=True)
+        if r["stop"] != "HALT" or r["lamp"] or r["words"] != want_words:
+            bad.append(("armed-tear-repair", [hex(x) for x in w], r["stop"], r["lamp"]))
+        escape_hatch("armed-tear-hatch", w, r["words"])
 
     # 2. Refusal with 0 flash writes on non-RAM-exec states and wrong stage-2 fingerprint.
     refusals = [
@@ -531,10 +562,13 @@ def rp4_repair_ramexec(d, m, art, ctx):
     if max_sp <= 0 or max_sp > 256:
         bad.append(("stack-peak", max_sp))
 
-    return not bad, ("4/4 RAM-exec patterns -> clean STOCK {0,0,-1,-1} (11 ops, 8 KB erased); "
-                     "5/5 refusals (0 flash writes); 3/3 DF2/erase failure detections (lamp ON); "
-                     "11-op tear classes=%s; DTCM stack peak=%d B"
-                     % (sorted(seen_plain), max_sp) if not bad else "%r" % (bad[0],))
+    return not bad, ("4/4 RAM-exec patterns -> FLAGGED_STOCK {0,-1,-1,-1} (11 ops, 8 KB erased; "
+                     "plain card -> MAIN after card check, marked card -> CARD_BOOT); then "
+                     "clear_bootflag -> STOCK {0,0,-1,-1} with 0 erases; %d marker-armed launch "
+                     "tears (Canon FLAG_WRITE) keep the card path; 5/5 refusals (0 flash writes); "
+                     "3/3 DF2/erase failure detections (lamp ON); 11-op tear classes=%s; DTCM "
+                     "stack peak=%d B" % (len(armed_tears), sorted(seen_plain), max_sp)
+                     if not bad else "%r" % (bad[0],))
 
 
 # ---------------------------------------------------------------------------------------
@@ -682,6 +716,10 @@ CONTROLS = (
      "RP4 M4 RAM-exec repair",
      lambda s: _sub(s, "        if (rd32(sig[i].addr) != sig[i].word0)\n            return 0;",
                        "        if (rd32(sig[i].addr) == 0xDEADBEEFu)\n            return 0;")),
+    # The 96176b6 target {0, 0, -1, -1}: closes the marked-card path together with the marker.
+    ("repair_clears_bootflag", "repair", "payload/recovery/repair_ramexec/repair.c",
+     "RP4 M4 RAM-exec repair",
+     lambda s: _sub(s, "    want[1] = 0xFFFFFFFFu;", "    want[1] = 0u;")),
     ("clear_skip_flag_guard", "clear", "payload/recovery/clear_bootflag/clear.c",
      "RP5 M4 erase-free clear",
      lambda s: _sub(s, "    if (w0 == 0xFFFFFFFFu || w1 != 0xFFFFFFFFu || w2 != 0xFFFFFFFFu)\n        halt_status(0);",
