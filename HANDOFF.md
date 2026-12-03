@@ -36,3 +36,33 @@ sha256sum /tmp/f427-r78/r78.{bin,elf}
 ```
 
 All reference GUI and coexistence tests passed, including 16/16 rejected regression mutants. With arm-none-eabi-gcc 13.2.1 the R-78 BIN and ELF match the published baseline SHA-256 values exactly, e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9 and 38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89. Next: consume those same assets in the offline model and renderer.
+
+## Checkpoint 3 ? interactive component and host boundary
+
+The new C component uses 64 bytes for navigation, tentative and committed recipe values, work status, and the completed test strip. The renderer emits packed 4bpp rows and tracks vertical damage. The host adapter alone owns the simulated stock state, the display grant, the framebuffer, and the monotonic window ticket. Capture or window loss drops a draft and pending work. Recipe values survive reopening. Develop can apply the chosen contrast to a 16-step synthetic reference in four bounded increments. A missing reference enters a recoverable error state.
+
+WSL commands just run:
+
+```sh
+make -BC gui/offline all build/test_ui
+gui/offline/build/test_ui
+python3 gui/offline/simulator.py --events jump --png /tmp/f427-home.png
+python3 -c 'import tkinter as t; from PIL import ImageTk; w=t.Tk(); w.withdraw(); print(w.tk.call("info","patchlevel")); w.destroy()'
+```
+
+Result: 200 incremental displays match fresh full renders, including all settings, draft/save, scrolling, denied draws and stale tickets. Ui = 64 bytes, packed row = 160 bytes. The headless simulator emitted Home and counted the JUMP once; Tk 8.6.14 can open on WSLg. The shared-assets checkpoint 4972039 is confirmed on origin. Next: add independent host routing and screenshot oracles, exercised negative controls, and test the normal interactive entry point. Finish documentation, verify and push.
+
+## Checkpoint 4 ? end-to-end simulator and evidence
+
+Completed the six pages, host stock/guest adapter, interactive Tk simulator and headless command path. The test oracle includes 13 native-size LCD PNGs under docs/evidence/r78_offline_ui/. Tests open every page, edit or inspect every setting, and compare incremental output against a fresh render after each event. Stock/capture tests exercise MENU, playback JUMP, both dials, half/full shutter, LCD, hold, shutdown, window revocation and interrupted processing. Mutation builds must first compile, then fail at the expected assertion.
+
+```sh
+make -BC gui/offline screenshots test
+make -BC gui/offline test controls
+make -BC gui/offline BUILD=/tmp/f427-second all
+cmp /tmp/f427-second/libslui.so gui/offline/build/libslui.so
+python3 gui/offline/test_simulator.py --library /tmp/f427-second/libslui.so --window
+(cd gui/offline && cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer ui.c draw.c test_ui.c -o /tmp/f427-abi/checked && /tmp/f427-abi/checked)
+```
+
+Results: 200 incremental/full comparisons, 13 exact pixel baselines, 9/9 mutants rejected, Tk keyboard/capture timer test passed on WSLg, ASan/UBSan passed. Host GCC 13.3.0 produced identical libraries in two output directories, SHA-256 a93d056bc21954e19bfedcca2741a64d825599d2f755754e41ff9c127dcfda0e. ARM object sizing flagged a 312-byte static draw frame including the borrowed packed row. Next: finish the rendering resource review, document the integration budget and run final regressions. The original R-78 native qualification and physical release decisions still govern the camera.
