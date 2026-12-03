@@ -1,9 +1,16 @@
 # HANDOFF — Vulkan SR in the native desktop architecture
 
-Status: **implementation complete; verification and documentation in progress** (read
-this file before resuming; it is the authoritative record for this assignment).
+Status: **complete and pushed** (read this file before resuming; it is the
+authoritative record for this assignment). Branch `photo/sr-vulkan-native`,
+implementation commit `6f4a49f` (pushed and verified with `git ls-remote`); the
+HANDOFF/RESULTS reproduction notes are a following docs checkpoint.
 
 ## Milestone log
+
+- **2026-12-02, milestone 2 — verified and pushed.** Full matrix passed; one
+  commit `6f4a49f` pushed to `origin/photo/sr-vulkan-native` and verified with
+  `git ls-remote`. Camera engine, release gates and the 37-file photography
+  freeze unchanged.
 
 - **2026-12-02, milestone 1 — backend integration implemented.** Capability
   enumeration, VRAM budgeting, last-error diagnostics, desktop adapter,

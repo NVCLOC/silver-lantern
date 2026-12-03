@@ -48,3 +48,17 @@ CPU run at the same scale and tile plan.
   CPU backend, not to an analytic reference.
 - A duplicated frame is not a multi-frame capture: it measures the GPU/CPU
   path, resource use and numerical agreement, not an SR detail gain.
+
+## Reproduce
+
+```sh
+python tools/bench_sr_desktop.py \
+  --cr2 IMG_8676.CR2 --duplicate 2 \
+  --scales 1x,1.5x,2x,3x --backends cpu,auto,vulkan:1 \
+  --ram-budget-mb 1024 --vram-budget-mb 256 \
+  --report engine/experimental/superresolution/gpu/vulkan/RESULTS_DESKTOP.md
+```
+
+For a genuine burst or SLN container, pass `--sln sequence.sln` (all entries)
+or list the CR2 files with `--cr2 ...`; the report then labels the input as a
+caller-supplied multi-frame sequence instead of a duplicated frame.
