@@ -112,7 +112,7 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
 - `make -C engine/experimental/hdr clean test asan`: **785 passed, 0 failed** (ASan + UBSan clean)
 - `make -C engine/experimental/film clean test asan`: **489 passed, 0 failed** (ASan + UBSan clean)
 - `make -C engine/experimental/registration clean test`: **103 passed, 0 failed**
-- `make -C desktop/native test`: **86 synthetic HDR checks, 0 failed**; with genuine fixtures:
+- `make -C desktop/native test`: **87 synthetic HDR checks, 0 failed**; with genuine fixtures:
   `SL_TEST_CR2=IMG_8676.CR2 SL_TEST_CR2_DIR=<dir> ./test_hdr_seq`: **109 passed, 0 failed**
   - Full-resolution EOS 30D 3504x2334 TIFF16 and DNG both > 40 MB; peak RSS < 1.5 GiB gate.
   - The two CR2 inputs are the same capture duplicated: a pipeline/numerical test, **not** a
@@ -120,7 +120,7 @@ and advanced film look (`engine/experimental/film`) modules into Silver Lantern 
   - Synthetic bracket: -2/0/+2 EV, known subpixel shift + rotation, moving object; highlight
     radiance 3.0 recovered, shadow 0.035, deghost on/off control, wrong-exposure control,
     DNG/TIFF16 agreement < 0.002 MAE, DNG refuses LUT/film, TIFF16 refuses legacy film.
-- `python -m unittest discover -s desktop/tests`: **68 tests OK, 9 skipped** (skips need
+- `python -m unittest discover -s desktop/tests`: **70 tests OK, 9 skipped** (skips need
   `tifffile`, not a fixture). Includes 16-bit HDR TIFF + LUT + advanced film (>1000 distinct
   16-bit codes), linear DNG contract, argument ordering, sidecar roundtrip and Advanced-tab
   persistence.

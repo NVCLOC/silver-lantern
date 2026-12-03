@@ -55,7 +55,7 @@ higher one without the stated evidence (see `VERIFICATION.md`).
   advanced film engine is host-only and uncalibrated (R-73); HDR has no genuine same-scene
   bracket (R-74). Duplicate risk IDs reconciled (R-69–R-75; the platform keeps R-62/R-63).
 - HDR/advanced-film evidence: 785 HDR core tests, 489 film tests, 109 native bridge checks,
-  68 desktop tests, full-resolution 3504x2334 HDR TIFF/DNG >40 MB, HDR preview/final mean
+  70 desktop tests, full-resolution 3504x2334 HDR TIFF/DNG >40 MB, HDR preview/final mean
   1.957 sRGB codes (p99 17), photography freeze 37/37. The full-resolution pair duplicates one
   capture; synthetic brackets carry the known-shift/moving-object controls. No genuine
   bracketed EOS 30D capture exists in the repository.
