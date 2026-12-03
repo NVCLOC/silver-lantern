@@ -1,5 +1,29 @@
 ﻿# VERIFICATION
 
+## Current evidence index (2026-12-03, documentation reconciliation)
+
+This index summarizes recorded results on pinned development branches. It is not a new test run, hardware observation, or promotion of the older master source. The source branches retain detailed artifacts, self-reviews, commands and evidence tags; private camera photos and card backups remain local.
+
+| Evidence | Recorded outcome | Pinned source |
+| --- | --- | --- |
+| S0/Q1-Q4 physical qualification | Backup/readback, Q2 successful configuration change and independent bootflag confirmation, native startup, nine Q3 and six Q4 stock JPEGs, stock fallback | [1758512 hardware ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) |
+| Q5c/Q6b physical UI | Native JUMP panel; interactive four tabs from Canon MENU; 2,160,404 B live free heap; Q6b 7,732 B BIN, 8,136 B load+BSS | [1758512 hardware ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) |
+| Q6b offline | 20 scenario groups, 36 controls rejected; LC1-LC8 / 17 controls; 33 card checks / 15 controls | [1758512 hardware ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) |
+| Bounded camera RAW | Four genuine CR2s match dcraw/LibRaw and desktop-developed RGB; ARM decoder arena 25,800 B | [3f7c210 proposal](https://github.com/NVCLOC/silver-lantern/blob/3f7c210/docs/CR2_30D_PORTABLE_PROPOSAL.md) |
+| CF policy follow-up | 24,088 genuine-fixture assertions; 115/115 mutations; signed-shift proposal A/B 3,173,049 cases; baseline not changed | [846b1ba handoff](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md) |
+| Six-tile simulator | 200 full/incremental comparisons, 13 exact screenshots, 9/9 controls | [4fcb0f9 handoff](https://github.com/NVCLOC/silver-lantern/blob/4fcb0f9/HANDOFF.md) |
+| Offline architecture | CF bridge trial on all four RAWs, 196,604 B text under 196,608 B limit, no physical backend | [d9c735d](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md) |
+| Functional alpha | Host real-develop GUI, reported engine/runtime/ARM/gui tests, decoder re-freeze and desktop consolidation; different R-78 binary | [a57eda5 commit](https://github.com/NVCLOC/silver-lantern/commit/a57eda5), [photography state](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md) |
+| HDR and film | 785 HDR, 489 film and 109 native checks; 70 desktop tests, 9 skipped; duplicate full-res pair and synthetic bracket | [31145c2](https://github.com/NVCLOC/silver-lantern/blob/31145c2/HANDOFF.md) |
+| Vulkan | Windows RTX 4060/Radeon and Linux lavapipe checks; max 1 sRGB code difference; full pipeline 2.98-11.50 s RTX for duplicated full-res input | [81a0d17](https://github.com/NVCLOC/silver-lantern/blob/81a0d17/engine/experimental/superresolution/gpu/vulkan/RESULTS_DESKTOP.md) |
+| Library/batch | 104 desktop tests, 9 skipped with fixtures; actual denoise resume after 9 bands, original hashes unchanged | [8da2207](https://github.com/NVCLOC/silver-lantern/blob/8da2207/HANDOFF.md) |
+
+The exact tested Q6b is not the functional-alpha R-78. No Q7 camera development or genuine photographic-quality validation is asserted. Both release gates remain WITHHELD. The older entries below remain historical evidence, not current readiness statements.
+
+
+---
+
+
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
 ## Reverse-engineering `[RE]`
