@@ -1,5 +1,12 @@
 # RESEARCH — prior art, reuse, and the Live View question
 
+## Current research boundary (2026-12-03)
+
+The historical startup feasibility questions below are superseded in part by [the hardware-tested branch's research](https://github.com/NVCLOC/silver-lantern/blob/1758512/RESEARCH.md) and [physical verification ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md). Q1-Q6b established CF configuration, native startup, task residency and interactive menu operation on one EOS 30D. Q7 engine placement, CF capture interlock, photographic correctness and full physical recovery remain open. Keep the functional-alpha branch's separate R-78 variant and its corrected photography decoder distinct from the tested platform. Live View is still research only. Older experiments below are retained as historical evidence.
+
+---
+
+
 ## 1. Reusable projects (surveyed, licensed, cloned)
 
 | Project | Camera / OS | What we reuse | License |
