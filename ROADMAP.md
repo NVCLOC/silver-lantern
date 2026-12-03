@@ -1,5 +1,31 @@
 # Silver Lantern development roadmap
 
+## Active roadmap (2026-12-03)
+
+The old scored milestone inventory below remains a historical snapshot; its percentages are not a current progress estimate. This table tracks the current hardware and integration milestones without double-counting offline implementations.
+
+| Milestone | State | Evidence / acceptance still required |
+| --- | --- | --- |
+| Q1-Q2 CF boot configuration | DONE on development body | [Physical record](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md); interrupted-write recovery unverified |
+| Q3-Q4 normal startup and residency | DONE on development body | Stock shooting, playback, shutdown and card-less startup observed |
+| Q5c status panel | DONE on development body | Native IDLE wake/JUMP |
+| Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted |
+| Q7 engine loading and actual CR2 development | OPEN | Preserve Q6b, correct RAW geometry, qualify runtime memory and stock-safe CF access, verify JPEG with preserved source |
+| Q7 support: portable RAW | DONE offline on orchestrator | [Three-file re-freeze](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md); hardware integration not established |
+| Q7 support: offline GUI and CF policy | DONE scoped host | [Orchestrator](https://github.com/NVCLOC/silver-lantern/commit/a57eda5), [CF policy](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md); target backend unavailable |
+| Camera settings and film recipes | OPEN | Connect UI values to real engine and safe settings/profile services |
+| Camera multi-exposure, SLN, low light, HDR and Fusion | OPEN | Measured per-mode resource and photographic acceptance; 8-exposure develop cap and SLN export above 8 remain target policy |
+| Desktop consolidated source | DONE scoped source | [Pipeline](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md); verify combined HDR, Vulkan, library/batch, cancellation and high-precision paths |
+| Desktop real burst / bracket validation | OPEN | Matched captures, detail gain, motion and calibration evidence |
+| Live View | RESEARCH ONLY | Genuine sensor feed and verified operating conditions |
+| Formal FIR/autoload release | WITHHELD | Review of all release criteria; no routine deployment claim |
+
+Current evidence is indexed in [VERIFICATION.md](VERIFICATION.md) and described in [FEATURES.md](FEATURES.md).
+
+
+---
+
+
 **Status snapshot: 2026-12-01 (Central time), master consolidation integration.** This document is based on reported commits and host test results on `integration/master-consolidation`, not a fresh camera validation. Reconcile with current branches before publishing. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
 
 ## Status and scoring
