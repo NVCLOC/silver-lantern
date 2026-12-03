@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Negative controls for the CF bridge and the runtime's commit. Each control changes one rule
 # in sl_cf_bridge.c or sl_runtime.c; the real-file test must then fail at its named assertion.
-# Needs the host objects from `make cf-bridge` (build/host). GPLv2.
+# Run through `make cf-bridge-controls`, which passes the test's objects minus sl_runtime.o
+# in OBJS. GPLv2.
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 unset SL_TEST_CR2
-objs=$(ls build/host/*.o | grep -v -e '/sl_runtime\.o$' -e '/test_')
+objs=${OBJS:?run through make cf-bridge-controls}
 
 control() {
     local name=$1 file=$2 old=$3 replacement=$4 expected=$5
@@ -37,13 +38,15 @@ PY
 }
 
 control runtime-never-commits sl_runtime.c \
-    'if (job->out >= 0 && job->result == SL_OK && (rt->caps.flags & SL_CAP_FILE_SYNC)) {' \
-    'if (0) {' \
+    'if (job->result == SL_OK) {
+            st = pf->file_sync(pf->ctx, job->out);' \
+    'if (0) {
+            st = pf->file_sync(pf->ctx, job->out);' \
     'rig.card.publications == 1'
 control commit-busy-fails-job sl_runtime.c \
     'if (st == SL_ERR_BUSY) return st;
-        if (st != SL_OK) job->result = st;' \
-    'if (st != SL_OK) job->result = st;' \
+            if (st != SL_ERR_UNSUPPORTED) job->result = st;' \
+    'if (st != SL_ERR_UNSUPPORTED) job->result = st;' \
     'sl_rt_idle(&rig.rt) && rig.rt.last_job_id == id && rig.rt.last_job_status == SL_OK'
 control close-publishes sl_cf_bridge.c \
     '(void)sl_cf_policy_cancel(b->policy);    /* uncommitted: never publish it */

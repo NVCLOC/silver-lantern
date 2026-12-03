@@ -199,7 +199,7 @@ cf-bridge: $(HOST)/test_cf_bridge
 	    ./$(HOST)/test_cf_bridge "$$scratch"
 
 cf-bridge-controls: $(HOST)/test_cf_bridge
-	CC="$(CC)" bash controls_cf_bridge.sh
+	CC="$(CC)" OBJS="$(filter-out $(HOST)/sl_runtime.o,$(H_OBJ))" bash controls_cf_bridge.sh
 
 .PHONY: cf-bridge cf-bridge-controls
 

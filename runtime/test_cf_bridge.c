@@ -34,7 +34,7 @@ static char scratch_root[256];
 typedef struct {
     char root[320];
     int recording;               /* stock is recording: every grant is denied */
-    int record_after_eoi;        /* recording starts after the write that ends a JPEG */
+    int record_after_original;   /* recording starts once the original is released */
     int record_after_create;     /* recording starts once the stage exists */
     int held, live, original_fd, writes, creates, syncs, publications, discards;
     const sl_cf_bridge_t *bridge;
@@ -95,8 +95,6 @@ static sl_status_t c_write(void *ctx, sl_file_t fd, const void *buf, size_t n, s
     if (r < 0) return err();
     *put = (size_t)r;
     c->writes++;
-    if (c->record_after_eoi && n >= 2 && ((const uint8_t *)buf)[n - 2] == 0xFF &&
-        ((const uint8_t *)buf)[n - 1] == 0xD9) c->recording = 1;
     return SL_OK;
 }
 static sl_status_t c_sync(void *ctx, sl_file_t fd) {
@@ -129,7 +127,11 @@ static sl_status_t c_close(void *ctx, sl_file_t fd, int *released) {
     Card *c = ctx;
     CHECK(c->held);
     /* The workspace goes back to the policy before the original is released. */
-    if (fd == c->original_fd) { CHECK(c->bridge->arenas == 0); c->original_fd = -1; }
+    if (fd == c->original_fd) {
+        CHECK(c->bridge->arenas == 0);
+        c->original_fd = -1;
+        if (c->record_after_original) c->recording = 1;
+    }
     CHECK(close(fd) == 0);
     c->live--;
     *released = 1;
@@ -338,17 +340,17 @@ static void over_ceiling(const uint8_t *in, size_t n) {
     finish();
 }
 
-/* Stock recording starts as the encoder writes its last byte: the commit waits for the card. */
+/* Stock recording starts as the finished job releases its original: the commit waits. */
 static void commit_waits(const uint8_t *in, size_t n, const uint8_t *want, size_t want_n) {
     setup(in, n, WORKSPACE, 32u << 20);
-    rig.card.record_after_eoi = 1;
+    rig.card.record_after_original = 1;
     int id = develop(ORIGINAL, OUTPUT);
     for (int i = 0; i < 400000 && !rig.card.recording; i++) CHECK(sl_rt_step(&rig.rt) == SL_OK);
-    CHECK(!sl_rt_idle(&rig.rt) && rig.card.recording);
+    CHECK(!sl_rt_idle(&rig.rt) && rig.card.recording && rig.bridge.output);
     run(&rig.rt, 50);
     CHECK(!sl_rt_idle(&rig.rt) && rig.card.publications == 0 && !exists(rig.final));
     rig.card.recording = 0;
-    rig.card.record_after_eoi = 0;
+    rig.card.record_after_original = 0;
     run(&rig.rt, 10);
     CHECK(sl_rt_idle(&rig.rt) && rig.rt.last_job_id == id && rig.rt.last_job_status == SL_OK);
     CHECK(rig.card.publications == 1);

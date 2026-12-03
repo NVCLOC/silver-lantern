@@ -176,8 +176,9 @@ typedef struct {
     /* Positional read (SL_CAP_FILE_READ_AT, v0.2 S6): bounded CR2 parsing needs random access.
      * Reading at or past EOF is SL_OK with *out_read 0. */
     sl_status_t (*file_read_at)(void *ctx, sl_file_t fd, uint64_t offset, void *buf, size_t len, size_t *out_read);
-    /* The runtime syncs a job output only after the encoder completed, before closing it: a
-     * platform may treat that sync as the output's commit. SL_ERR_BUSY there is retried. */
+    /* The runtime syncs a job output only after the encoder completed, right before closing it:
+     * a platform may treat that sync as the output's commit. SL_ERR_BUSY there is retried;
+     * SL_ERR_UNSUPPORTED (no sync service) leaves the job successful. */
     sl_status_t (*file_sync)(void *ctx, sl_file_t fd);
     sl_status_t (*file_exists)(void *ctx, const char *path);
     sl_status_t (*file_remove)(void *ctx, const char *path);
