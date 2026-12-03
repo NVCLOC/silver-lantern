@@ -64,6 +64,10 @@ typedef struct {
     seq_fusion_t fusion;
     sl_sr_scale scale;               /* SEQ_FUSION_SUPERRES only */
     int allow_3x;
+    sl_sr_backend sr_backend;        /* super-resolution backend: auto (default),
+                                        cpu or vulkan; Vulkan falls back to CPU */
+    int sr_gpu_index;                /* Vulkan device index, <0: automatic */
+    size_t vram_budget;              /* GPU allocation cap; 0: backend default */
     int mf_hot_repair;               /* 1: default hot-pixel repair; 0: disabled */
 
     size_t ram_budget;               /* bytes for the whole job */
@@ -80,6 +84,11 @@ typedef struct {
     const char *preview_path;        /* PPM, or NULL */
     int preview_w, preview_h;
     seq_progress_fn progress;
+
+    /* Cooperative cancellation (the bridge installs a signal handler and
+     * points this at its flag). Checked between output bands and, during
+     * super-resolution, between tiles; finished bands stay journaled. */
+    volatile int *cancel;
 
     /* Host-test seam (the bridge never sets it): when set, frame i is produced
      * row by row through `row` instead of being developed from its CR2. The
@@ -111,6 +120,17 @@ typedef struct {
     uint64_t signature;
     char work_dir[1024];
     double mf_noise_sigma;
+    /* Super-resolution backend actually used and its diagnostics. */
+    char sr_backend[16];             /* "cpu" or "vulkan" */
+    char sr_backend_requested[16];   /* "auto", "cpu" or "vulkan" */
+    char sr_backend_reason[320];     /* why the GPU was refused, or empty */
+    char sr_device[128];             /* Vulkan device name, or empty */
+    char sr_device_type[24];         /* "discrete", "integrated", ... */
+    size_t sr_device_peak;           /* peak device allocation, bytes */
+    size_t sr_device_heap;           /* device-local heap, bytes */
+    size_t sr_device_budget;         /* applied GPU budget, bytes */
+    unsigned long long sr_transfer_bytes;
+    double sr_transfer_seconds;
     /* Memory plan and measurement, bytes. */
     size_t mem_frame_window, mem_registration, mem_fusion, mem_output_window;
     size_t mem_film;                 /* film + encode + preview stage */

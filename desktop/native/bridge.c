@@ -13,6 +13,7 @@
  *   profile <file.film>
  *   thumb <in.ppm> <out.ppm> <max_w> <max_h>
  *   policy <n>
+ *   gpu-probe                      Vulkan backend/devices as JSON (no device is created)
  *   sln-info <file.sln>
  *   sln-export --out <file.sln> -- <cr2...>
  *   sln-recover <in.sln> <out.sln>
@@ -23,6 +24,7 @@
  *           --profile <file|none> --blend <mode> --weight <0..1> --seed <n>
  *           --preview <ppm|none> --preview-max-w <w> --preview-max-h <h>
  *           [--fusion blend|denoise|superres] [--sr-scale native|1.5x|2x|3x]
+ *           [--sr-backend auto|cpu|vulkan] [--sr-gpu <i>] [--vram-budget-mb <n>]
  *           [--allow-3x 1] [--reference <i>] [--ram-budget-mb <n>]
  *           [--work-root <dir>] [--reg-downsample 1|2|4] [--hot-repair 0|1]
  *           [--keep-work 1] [--sln <file>] [overrides] -- <cr2...|entry...>
@@ -63,6 +65,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
+#include <signal.h>
 
 #include "image.h"
 #include "color.h"
@@ -79,6 +82,7 @@
 #include "bridge_util.h"
 #include "preview_reg.h"
 #include "sequence.h"
+#include "sr_gpu.h"
 #include "sl_scratch.h"
 #include "sl_seq_policy.h"
 #include "sln_format.h"
@@ -119,6 +123,26 @@ static void progress(double p, const char *stage) {
     if (p > 1.0) p = 1.0;
     printf("PROGRESS %.4f %s\n", p, stage ? stage : "");
     fflush(stdout);
+}
+
+/* Cooperative cancellation: the sequence adapter checks this between bands
+ * and between super-resolution tiles, so finished bands stay journaled.
+ * Process termination remains a valid (harsher) cancel path; a killed run
+ * resumes from the same journal. */
+static volatile int g_cancel;
+
+static void cancel_signal_handler(int sig) {
+    (void)sig;
+    g_cancel = 1;
+}
+static void install_cancel_handlers(void) {
+    /* SIGINT is Ctrl+C on Windows and POSIX. SIGTERM is a normal termination
+     * request on POSIX; Windows callers that must stop a job terminate the
+     * process, and the journal resumes the run. */
+    signal(SIGINT, cancel_signal_handler);
+#ifdef SIGTERM
+    signal(SIGTERM, cancel_signal_handler);
+#endif
 }
 
 static int fail(const char *message) {
@@ -475,6 +499,16 @@ static int cmd_policy(int argc, char **argv) {
            SL_DESKTOP_MAX_EXPOSURES, (n >= 1 && n <= SL_DESKTOP_MAX_EXPOSURES) ? 1 : 0,
            (allowed & SL_SEQ_OUT_CAMERA_DEVELOP) ? 1 : 0, (allowed & SL_SEQ_OUT_SLN_EXPORT) ? 1 : 0,
            required == SL_SEQ_OUT_SLN_EXPORT ? "\"sln\"" : "null");
+    return 0;
+}
+
+/* ---------- gpu-probe: Vulkan capability detection ---------- */
+static int cmd_gpu_probe(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    printf("OK ");
+    if (sr_gpu_probe_json(stdout) != 0) return fail("cannot render the GPU probe");
+    printf("\n");
     return 0;
 }
 
@@ -908,6 +942,19 @@ static int develop_sequence(int argc, char **argv, const char *sln, char **sourc
     job.allow_3x = opt_int(argc, argv, "--allow-3x", 0) == 1;
     job.mf_hot_repair = opt_int(argc, argv, "--hot-repair", 1) != 0;
     job.ram_budget = (size_t)clampd(opt_double(argc, argv, "--ram-budget-mb", 512.0), 16.0, 65536.0) * 1024u * 1024u;
+    job.sr_backend = SL_SR_BACKEND_AUTO;
+    {
+        int backend = SL_SR_BACKEND_AUTO;
+        const char *name = opt(argc, argv, "--sr-backend");
+        if (sr_gpu_parse_backend(name, &backend) != 0)
+            return fail("--sr-backend must be auto, cpu or vulkan");
+        job.sr_backend = (sl_sr_backend)backend;
+    }
+    job.sr_gpu_index = opt_int(argc, argv, "--sr-gpu", -1);
+    if (job.sr_gpu_index < -1) return fail("--sr-gpu must be -1 (auto) or a device index");
+    job.vram_budget = (size_t)clampd(opt_double(argc, argv, "--vram-budget-mb", 256.0),
+                                     1.0, 65536.0) * 1024u * 1024u;
+    job.cancel = &g_cancel;
     job.reg_downsample = opt_int(argc, argv, "--reg-downsample", 2);
     job.work_root = work_root;
     job.keep_work = opt_int(argc, argv, "--keep-work", 0) == 1;
@@ -935,12 +982,34 @@ static int develop_sequence(int argc, char **argv, const char *sln, char **sourc
            rep.frames_used);
     json_string(format);
     printf(",\"fusion\":\"%s\",\"bands\":%d,\"bands_resumed\":%d,\"bands_rendered\":%d,"
-           "\"signature\":\"%016llx\",\"noise_sigma\":%.6f,\"memory\":{\"budget\":%llu,"
-           "\"frame_window\":%llu,\"registration\":%llu,\"fusion\":%llu,\"output_window\":%llu,"
-           "\"film\":%llu,\"develop_peak\":%llu,\"peak_rss\":%llu},\"registration\":[",
+           "\"signature\":\"%016llx\",\"noise_sigma\":%.6f",
            fusion == SEQ_FUSION_DENOISE ? "denoise" : "superres", rep.bands_total,
            rep.bands_resumed, rep.bands_rendered, (unsigned long long)rep.signature,
-           rep.mf_noise_sigma, (unsigned long long)job.ram_budget,
+           rep.mf_noise_sigma);
+    if (fusion == SEQ_FUSION_SUPERRES) {
+        printf(",\"sr_backend\":{\"requested\":");
+        json_string(rep.sr_backend_requested);
+        printf(",\"used\":");
+        json_string(rep.sr_backend[0] ? rep.sr_backend : "unknown");
+        printf(",\"device\":");
+        json_string(rep.sr_device);
+        printf(",\"device_type\":");
+        json_string(rep.sr_device_type);
+        printf(",\"device_peak_bytes\":%llu,\"device_heap_bytes\":%llu,"
+               "\"budget_bytes\":%llu,\"transfer_bytes\":%llu,"
+               "\"transfer_seconds\":%.6f,\"fallback_reason\":",
+               (unsigned long long)rep.sr_device_peak,
+               (unsigned long long)rep.sr_device_heap,
+               (unsigned long long)rep.sr_device_budget,
+               (unsigned long long)rep.sr_transfer_bytes,
+               rep.sr_transfer_seconds);
+        json_string(rep.sr_backend_reason);
+        printf("}");
+    }
+    printf(",\"memory\":{\"budget\":%llu,"
+           "\"frame_window\":%llu,\"registration\":%llu,\"fusion\":%llu,\"output_window\":%llu,"
+           "\"film\":%llu,\"develop_peak\":%llu,\"peak_rss\":%llu},\"registration\":[",
+           (unsigned long long)job.ram_budget,
            (unsigned long long)rep.mem_frame_window, (unsigned long long)rep.mem_registration,
            (unsigned long long)rep.mem_fusion, (unsigned long long)rep.mem_output_window,
            (unsigned long long)rep.mem_film, (unsigned long long)rep.mem_develop_peak,
@@ -1463,6 +1532,8 @@ static int cmd_develop(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     char cal_err[160];
+    g_cancel = 0;
+    install_cancel_handlers();
     sl_color_init();
     if (parse_calibration(argc, argv, cal_err, sizeof cal_err) != 0) return fail(cal_err);
     if (opt(argc, argv, "--lut")) {
@@ -1470,12 +1541,13 @@ int main(int argc, char **argv) {
             return fail("cannot load the LUT (.cube or .sl3d; declared colour spaces must be sRGB)");
         g_have_lut = 1;
     }
-    if (argc < 2) return fail("usage: darkroom_bridge <probe|profile|thumb|policy|sln-info|sln-export|"
+    if (argc < 2) return fail("usage: darkroom_bridge <probe|profile|thumb|policy|gpu-probe|sln-info|sln-export|"
                               "sln-recover|cache|preview|develop|develop16> ...");
     if (strcmp(argv[1], "probe") == 0) return cmd_probe(argc, argv);
     if (strcmp(argv[1], "profile") == 0) return cmd_profile(argc, argv);
     if (strcmp(argv[1], "thumb") == 0) return cmd_thumb(argc, argv);
     if (strcmp(argv[1], "policy") == 0) return cmd_policy(argc, argv);
+    if (strcmp(argv[1], "gpu-probe") == 0) return cmd_gpu_probe(argc, argv);
     if (strcmp(argv[1], "sln-info") == 0) return cmd_sln_info(argc, argv);
     if (strcmp(argv[1], "sln-export") == 0) return cmd_sln_export(argc, argv);
     if (strcmp(argv[1], "sln-recover") == 0) return cmd_sln_recover(argc, argv);

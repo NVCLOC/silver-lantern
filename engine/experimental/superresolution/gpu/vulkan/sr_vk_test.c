@@ -15,6 +15,7 @@
 
 #include "sr.h"
 #include "sr_eval.h"
+#include "sr_vk.h"
 #include "color.h"
 #include "image.h"
 
@@ -81,8 +82,8 @@ int main(int argc, char **argv) {
     sl_sr_transform tr[8];
     sl_sr_frame sf[8];
     sl_sr_opts o;
-    sl_sr_stats st_cpu, st_gpu, st_refuse;
-    sl_image *cpu, *gpu, *refused;
+    sl_sr_stats st_cpu, st_gpu, st_refuse, st_budget;
+    sl_image *cpu, *gpu, *refused, *budget;
     int maxd, rc = 0;
     double psnr, mad;
 
@@ -90,6 +91,25 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--require-gpu") == 0) require_gpu = 1;
         else if (strcmp(argv[i], "--gpu") == 0 && i + 1 < argc)
             gpu_index = atoi(argv[++i]);
+    }
+
+    /* Capability probe: enumerate before any device is created. */
+    {
+        sr_vk_device devs[8];
+        char why[192];
+        int n = sr_vk_enumerate(devs, 8, why, sizeof(why));
+        printf("  probe: %d device(s)%s%s\n", n,
+               why[0] ? " reason=" : "", why);
+        CHECK(n >= 0 || (n == -1 && why[0] != '\0'),
+              "device enumeration returns a count or a reason");
+        if (n > 0) {
+            CHECK(devs[0].name[0] != '\0', "enumerated device has a name");
+            CHECK(devs[0].device_type != NULL, "enumerated device has a type");
+            if (!devs[0].supported)
+                CHECK(devs[0].reason[0] != '\0', "unsupported device carries a reason");
+            if (require_gpu && gpu_index >= 0 && gpu_index < n)
+                CHECK(devs[gpu_index].supported, "requested device passes capability checks");
+        }
     }
 
     memset(frames, 0, sizeof(frames));
@@ -213,6 +233,30 @@ int main(int argc, char **argv) {
           "impossible device refusal carries a reason");
     if (refused && cpu) CHECK(max_abs_diff(cpu, refused) == 0,
                               "refused run matches the CPU reference");
+
+    /* Resource budget: an allocation cap below the tile requirement must be
+     * refused with an actionable reason, not a crash or a partial image. */
+    {
+        int gpu_was_used = strcmp(st_gpu.backend, "vulkan") == 0;
+        o.vram_budget = 64u << 10;
+        o.backend = SL_SR_BACKEND_VULKAN;
+        o.gpu_index = -1;
+        budget = sl_sr_reconstruct_image(sf, NFR, SL_SR_2X, &o, &st_budget);
+        CHECK(budget != NULL, "over-budget GPU run still yields a CPU image");
+        CHECK(strcmp(st_budget.backend, "cpu") == 0,
+              "over-budget GPU run selects the CPU backend");
+        CHECK(st_budget.backend_reason[0] != '\0',
+              "over-budget refusal carries a reason");
+        if (gpu_was_used)
+            CHECK(strstr(st_budget.backend_reason, "budget") != NULL ||
+                      strstr(st_budget.backend_reason, "memory") != NULL,
+                  "over-budget refusal names the memory limit");
+        if (budget && cpu) CHECK(max_abs_diff(cpu, budget) == 0,
+                                 "over-budget run matches the CPU reference");
+        o.vram_budget = 0;
+        sr_vk_set_budget(0);
+        sl_image_free(budget);
+    }
 
     printf("== %d passed, %d failed ==\n", g_pass, g_fail);
     rc = g_fail ? 1 : 0;

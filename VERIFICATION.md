@@ -4097,10 +4097,11 @@ of 4). All four CR2 SHA-256 values were unchanged after every run.
 
 ### Not integrated (remaining work)
 
-HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film engine (R-73) and 16-bit
-film/fusion (R-68) are tested standalone but have no bridge path; the 2x super-resolution row
-above is CPU. No HDR or GPU desktop benchmark is claimed. The frozen decoder and
-`runtime/sl_cr2src.c` still carry R-72.
+HDR fusion (R-74), the `sl_fx` film engine (R-73) and 16-bit film/fusion (R-68) are
+tested standalone but have no bridge path; the 2x super-resolution row above is CPU.
+The Vulkan SR backend is now wired into the bridge on `photo/sr-vulkan-native`; see
+its section at the end of this file. No HDR or GPU desktop benchmark is claimed here.
+The frozen decoder and `runtime/sl_cr2src.c` still carry R-72.
 
 ### Self-review: desktop photography integration
 
@@ -4118,3 +4119,107 @@ above is CPU. No HDR or GPU desktop benchmark is claimed. The frozen decoder and
 grades with LUTs at the output's precision in one documented order, and applies sensor
 calibration. It advances no camera, release or photographic claim; the camera alpha and its
 release gates are unchanged.
+
+## Vulkan SR in the desktop bridge (2026-12-02, `photo/sr-vulkan-native`): `[SRC]` `[HOST]`
+
+Branch `photo/sr-vulkan-native`, isolated worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/sr-vulkan-native-3518`, from
+`e25c033` (`docs: correct the Vulkan SR and sensor calibration commit
+attributions`). The camera engine, `runtime/`, `release/` and the 37-file
+photography freeze are untouched.
+
+**Scope.** The optional Vulkan backend is now compiled into the desktop bridge
+and driven by `--sr-backend auto|cpu|vulkan`, `--sr-gpu N` and
+`--vram-budget-mb N`. New `desktop/native/sr_gpu.[ch]` is the bridge-side
+adapter; `sequence.[ch]` carries backend/budget plumbing, report fields,
+per-tile progress and cooperative cancellation; `bridge.c` adds the
+`gpu-probe` command and the flags; `engine.py` contributes the sources, include
+paths and `SL_SR_ENABLE_VULKAN`. Capability enumeration, the last-error reason
+and the allocation budget live beside `sr_vk.c`; no Vulkan type enters
+`engine/src` or any embedded build.
+
+### Results
+
+| Check | Command | Result |
+|---|---|---|
+| CPU regression | `make test` (engine SR) | **61 passed, 0 failed** |
+| Vulkan suite, lavapipe | `VK_ICD_FILENAMES=.../lvp_icd.json make test-vk` | `sr_test_vk` **61/61**; `sr_vk_test` **24/24**; max 1 code, 95.74 dB |
+| No ICD | `VK_ICD_FILENAMES=/nonexistent ./sr_vk_test` | **13/13**; refused with `vkCreateInstance failed (-9) (no compatible Vulkan ICD/driver is installed or discoverable)`; CPU image byte-identical |
+| ASan/UBSan, lavapipe | `-fsanitize=address,undefined`, `ASAN_OPTIONS=detect_leaks=0` | **24/24**, no sanitizer diagnostic |
+| Windows RTX 4060 | `sr_vk_test.exe --require-gpu --gpu 0` | **26/26**; probe 2 devices; max 1 code, 90.96 dB; stage A 0; masked 1 |
+| Windows Radeon iGPU | `sr_vk_test.exe --require-gpu --gpu 1` | **26/26**; max 1 code, 89.71 dB; stage A 1; masked 1 |
+| Desktop native suites | `SL_TEST_CR2=IMG_8676.CR2 make test` in `desktop/native` | `test_sequence` **36/36** (incl. genuine denoise/SR), `test_hidpi` all checks, `test_cr2_frame` **15/15** (dcraw comparison skipped without `SL_TEST_CR2_DIR`) |
+| Desktop Python, Windows | `python -m unittest discover -s desktop/tests` | **61 tests, OK** (9 fixture/optional-dependency skips) |
+| Desktop Python, Linux | same under WSL with lavapipe | **61 tests, OK** (9 skips) |
+| Cancellation | SIGINT at `PROGRESS 0.4618 superres band 2/73` | exited with `ERR super-resolution cancelled at band 2 of 73`; no output; rerun reported `bands_resumed: 2` and completed |
+| Probe, Windows | `darkroom_bridge.exe gpu-probe` | RTX 4060 (discrete) + Radeon iGPU (integrated), both supported |
+| Probe, Linux | `VK_ICD_FILENAMES=/nonexistent ... gpu-probe` | `available:false` with the ICD reason; no crash |
+| Impossible device | `--sr-backend vulkan --sr-gpu 9999` | `used:"cpu"`, reason `requested Vulkan device 9999 does not exist (2 found)`, TIFF byte-identical to CPU |
+| Over-budget run | `sr_vk_test` with a 64 KiB cap | refused, reason names the budget, CPU image byte-identical |
+| Frozen photography gate | `tools/arm_alpha_build.py check_freeze()` | **37 frozen photography files match** |
+
+**Full-resolution agreement through the desktop bridge.** Two exposures of
+genuine `IMG_8676.CR2` (active crop 3504x2334), 1.5x unless stated, CPU vs GPU,
+same tile plan and journal settings:
+
+| scale | device | max abs code | mean abs code | PSNR |
+|---|---|---:|---:|---:|
+| 1x | RTX 4060 | 1 | 0.000004 | 102.44 dB |
+| 1.5x | RTX 4060 | 1 | 0.000025 | 94.07 dB |
+| 2x | RTX 4060 | 1 | 0.000001 | 106.81 dB |
+| 3x | RTX 4060 | 1 | 0.000035 | 92.68 dB |
+| 1x | Radeon iGPU | 1 | 0.000004 | 102.03 dB |
+| 1.5x | Radeon iGPU | 1 | 0.000119 | 87.39 dB |
+| 2x | Radeon iGPU | 1 | 0.000001 | 109.18 dB |
+| 3x | Radeon iGPU | 1 | 0.000040 | 92.16 dB |
+| 1.5x | lavapipe (Linux) | 1 | 0.000006 | 100.54 dB |
+
+**Full-resolution wall time through the bridge** (complete RAW develop,
+registration, all bands, film, TIFF encode; 2 duplicated genuine frames):
+
+| scale | CPU s | RTX 4060 s | Radeon iGPU s |
+|---|---:|---:|---:|
+| 1x | 34.99 | 2.98 | 5.51 |
+| 1.5x | 50.55 | 4.54 | 5.51 |
+| 2x | 57.52 | 7.02 | 8.50 |
+| 3x | 100.89 | 11.50 | 11.07 |
+
+Peak device allocation was 2.9/1.7/1.3/1.1 MiB at 1x/1.5x/2x/3x; staging
+traffic was 456.7/663.4/886.7/1631.7 MiB per run. The full table and limits are
+in `engine/experimental/superresolution/gpu/vulkan/RESULTS_DESKTOP.md`.
+
+**Reproducible builds.**
+
+```
+4a8398ff8bfd0cdfd43bd34c84cf3753eef228c24a8fb2fadfbb3b383d99ba36  desktop/build/darkroom_bridge   (Linux, two clean builds)
+7B62CAF8AAAB0824C736A5BC0CED3C36E0B3CE20A94145F66968FD2E4D9EC0BB  desktop/build/darkroom_bridge.exe (MSVC /Brepro, two clean builds)
+6d97374992d74f3963d4573c968060fef52618a5d591b842a38dabbc1ad3df8f  sr_test
+58a1875915658021ea14864638c9ce48134d39dbc080c07fc0355086d0c1f9f1  sr_bench
+d3babaefdccf8195a5adc248bef381c291cc632867223867c415ee6d63c1a1b7  sr_cli
+abe099d43e043879645b2f8bcbbff1461e0a0dfec14d6ce74aeb2fae503a2240  sr_vk_test
+6feec6c4fbf0084aac564d322cdc5eb4101f398748409c701eb9f281d1cd9565  sr_test_vk
+```
+
+Toolchain: gcc 13.3.0 (Ubuntu 24.04/WSL2), MSVC 19.x Build Tools (/std:c11,
+/O2, /Brepro), x86_64-w64-mingw32-gcc 13 for the standalone Windows tools.
+
+### Self-review: Vulkan SR desktop integration
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions supported by evidence | **Pass, scoped to GPUs.** The actual RTX 4060 and Radeon integrated device were enumerated and exercised. No DIGIC II, camera or ARM claim. |
+| 2 | Firmware identities/addresses traced | **Not applicable.** No firmware, register or address work. |
+| 3 | Related-model compatibility labelled | **Not applicable to cameras.** Vulkan capability comes from the named devices/drivers; no other GPU is assumed. The CPU contract is unchanged. |
+| 4 | Performance backed by measurement | **Pass, scoped.** Full-resolution wall time and RSS measured through the real bridge; no extrapolation. The GPU figure includes first-context creation. |
+| 5 | Install/flash reversibility | **Not applicable.** Host-only; no camera, card or flash access. Outputs still use `<out>.part` + rename; a cancelled job keeps its journal. |
+| 6 | Real behaviour, not mocks | **Pass.** Real bridge, real CR2 fixtures through `cr2_frame`, real Vulkan devices and real TIFF output. Negative controls: no ICD, impossible device, over-budget cap, ASan/UBSan. The benchmark duplicates a genuine frame because no genuine burst exists; this is labelled and not presented as a detail-gain result. |
+| 7 | Evidence tag matches evidence | **Pass.** `[SRC]` `[HOST]` only. No `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The optional Vulkan backend is integrated into the desktop bridge
+with capability detection, automatic device selection, enforced device-memory
+budgeting, automatic CPU fallback, tile-level progress, cooperative
+cancellation and actionable refusal diagnostics. CPU and GPU output agree
+within 1 sRGB code at every tested scale on real 30D RAW content. The camera
+engine, release gates and frozen photography surface are unchanged. Residual
+risk R-75 remains host-only and driver-scoped; no camera or release claim
+advances.

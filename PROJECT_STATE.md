@@ -45,9 +45,43 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - Genuine full-resolution benchmarks (3504x2334): develop16 TIFF16 0.47 s / 18.7 MiB; 16
   exposures 6.17 s / 112 MiB; denoise of 9 frames 10.3 s / 245 MiB; 2x super-resolution of 4
   frames 105 s / 118 MiB (CPU). Photography freeze 37/37.
-- Not yet in the bridge: HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film
-  engine (R-73) and 16-bit film/fusion (R-68). Duplicate risk IDs reconciled (R-69–R-75; the
-  platform keeps R-62/R-63).
+- Vulkan super-resolution is wired into the desktop bridge (`--sr-backend auto|cpu|vulkan`,
+  `--sr-gpu`, `--vram-budget-mb`, `gpu-probe`); the default is auto with CPU fallback and
+  byte-identical refusal output. Full-resolution 1x/1.5x/2x/3x CPU/GPU agreement is at most
+  1 sRGB code (R-75, `RESULTS_DESKTOP.md`).
+- Not yet in the bridge: HDR fusion (R-74), the `sl_fx` film engine (R-73) and 16-bit
+  film/fusion (R-68). Duplicate risk IDs reconciled (R-69-R-75; the platform keeps
+  R-62/R-63).
+
+**2026-12-02, Vulkan SR desktop integration `[SRC]` `[HOST]`, offline; no camera claim.**
+- `photo/sr-vulkan-native` (isolated worktree from `e25c033`) compiles the optional
+  backend into the desktop bridge instead of leaving it standalone. New
+  `desktop/native/sr_gpu.[ch]` is the only bridge-side translation layer; `sequence.c`
+  gained backend/budget plumbing, report fields, per-tile progress and cooperative
+  cancellation; `bridge.c` gained `gpu-probe` and the three SR backend flags.
+- Capability detection: `sr_vk_enumerate()` reports each physical device's type,
+  API/driver, heap, compute limits, supported state and exclusion reason. `gpu-probe`
+  renders it as JSON; `--sr-gpu` selects an index and auto prefers discrete then
+  integrated.
+- CPU fallback: `auto` (desktop default) and explicit `vulkan` requests complete on the
+  CPU when the loader, ICD, device, limits, allocation or budget refuse. The reason is
+  in `sr_backend.fallback_reason`; an impossible device and an over-budget run produce
+  the byte-identical CPU image.
+- Resource budget: `--vram-budget-mb` (default 256) is checked before every device
+  allocation and against the device-local heap; a tile that does not fit is refused
+  with its projected size and completed on the CPU.
+- Progress/cancel: progress advances per reconstruction tile within journaled bands;
+  Ctrl+C/SIGTERM stops at a band/tile boundary and keeps finished bands for resume.
+- Measured full-resolution 30D content (2 duplicated genuine frames; no genuine burst is
+  present), 1x/1.5x/2x/3x: CPU 34.99/50.55/57.52/100.89 s; RTX 4060
+  2.98/4.54/7.02/11.50 s; Radeon iGPU 5.51/5.51/8.50/11.07 s. CPU/GPU max difference
+  1 code at every scale; PSNR 102.44/94.07/106.81/92.68 dB (RTX) and
+  102.03/87.39/109.18/92.16 dB (Radeon).
+- Tests: engine suite 61/61; Vulkan agreement/probe/budget suite 26/26 on the RTX 4060
+  and Radeon iGPU, 24/24 on lavapipe, 13/13 with no ICD; desktop bridge probe and
+  full-resolution agreement/refusal tests pass on Windows and Linux. Photography freeze
+  37/37; camera policy and release gates untouched. Residual R-75;
+  `engine/experimental/superresolution/gpu/vulkan/RESULTS_DESKTOP.md`.
 
 **2026-12-02, experimental HDR reconstruction `[SRC]` `[HOST]`, offline; no camera claim.**
 - `photo/hdr-reconstruction-7c3a` (isolated worktree from `5c81b25`) adds

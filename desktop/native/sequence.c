@@ -243,6 +243,12 @@ typedef struct {
     int band_rows;
     uint8_t *band;                  /* pinned output tile while rendering */
     int band_y0;
+    int band_index;
+    int tile_done, tile_total;
+    double last_progress;
+    int force_cpu;                  /* a GPU tile failed; keep later bands on CPU */
+    volatile int *cancel;           /* set only while a band is rendering */
+    int cancelled;
     fx_t *warp_buf;                 /* source adapter scratch */
     uint8_t *row8;
     /* output */
@@ -339,9 +345,27 @@ static int sr_read_row(void *user, int y, int x0, int count, uint8_t *rgb, uint8
 static int sr_tile_cb(void *user, int x, int y, int w, int h, const uint8_t *rgb) {
     seq_ctx *c = (seq_ctx *)user;
     int row;
+    if (c->cancel && *c->cancel) {
+        c->cancelled = 1;
+        return 1;
+    }
     for (row = 0; row < h; row++)
         memcpy(c->band + ((size_t)(y - c->band_y0 + row) * (size_t)c->out_w + (size_t)x) * 3,
                rgb + (size_t)row * (size_t)w * 3, (size_t)w * 3);
+    c->tile_done++;
+    if (c->tile_total > 0 && c->rep->bands_total > 0) {
+        double p = 0.45 + 0.43 *
+                   (((double)c->band_index + (double)c->tile_done / (double)c->tile_total) /
+                    (double)c->rep->bands_total);
+        if (p >= c->last_progress + 0.01 || c->tile_done == c->tile_total) {
+            char stage[64];
+            c->last_progress = p;
+            snprintf(stage, sizeof stage, "%s band %d/%d",
+                     c->job->fusion == SEQ_FUSION_DENOISE ? "denoise" : "superres",
+                     c->band_index + 1, c->rep->bands_total);
+            seq_progress(c->job, p, stage);
+        }
+    }
     return 0;
 }
 
@@ -357,24 +381,74 @@ static int render_band(void *vctx, sl_job *job, sl_scratch *cache, int tile, int
     if (sl_scratch_tile(cache, tile, SL_TILE_WRITE, &px) != SL_SCR_OK) return SL_SCR_EIO;
     c->band = px;
     c->band_y0 = y0;
+    c->band_index = tile;
+    c->tile_done = 0;
+    c->tile_total = 0;
+    c->last_progress = 0.45 + 0.43 * (double)tile / (double)(c->rep->bands_total > 0
+                                                                 ? c->rep->bands_total
+                                                                 : 1);
     if (c->job->fusion == SEQ_FUSION_DENOISE) {
         c->mf.y_begin = y0;
         c->mf.y_end = y1;
         rc = sl_mf_process(&c->mf, c->mff, &(sl_mf_source_t){c, mf_read_row},
                            &(sl_mf_sink_t){c, mf_write_row}) == SL_MF_OK ? 0 : -1;
     } else {
+        sl_sr_stats st;
+        int tw = c->sro.tile_w > 0 ? c->sro.tile_w : c->out_w;
+        int th = c->sro.tile_h > 0 ? c->sro.tile_h : c->band_rows;
         c->sro.out_y0 = y0;
         c->sro.out_y1 = y1;
-        rc = sl_sr_reconstruct(c->srf, c->nused, c->job->scale, &c->sro, sr_tile_cb, c, NULL);
+        if (c->force_cpu) c->sro.backend = SL_SR_BACKEND_CPU;
+        c->tile_total = ((c->out_w + tw - 1) / tw) * ((y1 - y0 + th - 1) / th);
+        c->cancelled = 0;
+        c->cancel = cancel;
+        memset(&st, 0, sizeof st);
+        rc = sl_sr_reconstruct(c->srf, c->nused, c->job->scale, &c->sro,
+                               sr_tile_cb, c, &st);
+        c->cancel = NULL;
+        if (st.backend[0]) {
+            if (!c->rep->sr_backend[0] ||
+                (!strcmp(st.backend, "cpu") && strcmp(c->rep->sr_backend, "cpu") != 0)) {
+                snprintf(c->rep->sr_backend, sizeof c->rep->sr_backend, "%s", st.backend);
+                if (st.backend_reason[0])
+                    snprintf(c->rep->sr_backend_reason, sizeof c->rep->sr_backend_reason,
+                             "%s", st.backend_reason);
+            }
+            if (st.device[0])
+                snprintf(c->rep->sr_device, sizeof c->rep->sr_device, "%s", st.device);
+            if (st.device_type[0])
+                snprintf(c->rep->sr_device_type, sizeof c->rep->sr_device_type, "%s",
+                         st.device_type);
+            if (st.device_peak_bytes > c->rep->sr_device_peak)
+                c->rep->sr_device_peak = st.device_peak_bytes;
+            if (st.device_heap_bytes > c->rep->sr_device_heap)
+                c->rep->sr_device_heap = st.device_heap_bytes;
+            c->rep->sr_device_budget = st.device_budget_bytes;
+            c->rep->sr_transfer_bytes += st.transfer_bytes;
+            c->rep->sr_transfer_seconds += st.transfer_seconds;
+            if (!strcmp(st.backend, "cpu") && c->job->sr_backend != SL_SR_BACKEND_CPU)
+                c->force_cpu = 1;
+        }
+        if (c->cancelled) rc = -2;
     }
     sl_scratch_release(cache, tile);
     c->band = NULL;
+    if (c->cancelled) return SL_SCR_ECANCEL;
+    if (rc == -2) return SL_SCR_ECANCEL;
     if (rc != 0) return c->frames.io_error ? SL_SCR_EIO : SL_SCR_EINVAL;
     c->rep->bands_rendered++;
     snprintf(stage, sizeof stage, "%s band %d/%d",
              c->job->fusion == SEQ_FUSION_DENOISE ? "denoise" : "superres",
              tile + 1, c->rep->bands_total);
-    seq_progress(c->job, 0.45 + 0.43 * (double)(tile + 1) / (double)c->rep->bands_total, stage);
+    {
+        double done_p = 0.45 + 0.43 * (double)(tile + 1) / (double)c->rep->bands_total;
+        /* The super-resolution tile callback reports finer progress; do not
+         * repeat its final value when the band commits. */
+        if (done_p > c->last_progress + 1e-9) {
+            c->last_progress = done_p;
+            seq_progress(c->job, done_p, stage);
+        }
+    }
     return SL_SCR_OK;
 }
 
@@ -688,7 +762,7 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
     char path[1200];
     seq_lock lock = SEQ_UNLOCKED;
     size_t B, reg_mem, fus_mem, out_win, emit_mem, frame_window, phase;
-    int i, k, is_temp, resumed = 0, rc = -1, policy, ds, cancel = 0, st;
+    int i, k, is_temp, resumed = 0, rc = -1, policy, ds, st;
     sl_sr_opts so;
     sl_job_ops ops;
 
@@ -697,6 +771,20 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
     c.job = job; c.rep = rep; c.err = err; c.errcap = errcap;
     if (err && errcap) err[0] = 0;
     sl_color_init();
+
+    if (job) {
+        switch (job->sr_backend) {
+        case SL_SR_BACKEND_CPU:
+            snprintf(rep->sr_backend_requested, sizeof rep->sr_backend_requested, "cpu");
+            break;
+        case SL_SR_BACKEND_VULKAN:
+            snprintf(rep->sr_backend_requested, sizeof rep->sr_backend_requested, "vulkan");
+            break;
+        default:
+            snprintf(rep->sr_backend_requested, sizeof rep->sr_backend_requested, "auto");
+            break;
+        }
+    }
 
     /* ---- policy ---------------------------------------------------------- */
     if (!job || job->n < 2 || job->n > SL_SEQ_SLN_MAX_EXPOSURES || !job->out_path ||
@@ -823,6 +911,9 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
         sl_sr_defaults(&so);
         so.allow_3x = job->allow_3x;
         so.ram_budget = B / 8;
+        so.backend = job->sr_backend;
+        so.gpu_index = job->sr_gpu_index;
+        so.vram_budget = job->vram_budget;
         if (sl_sr_tile_plan(c.w, c.h, job->n, job->scale, &so, &tw, &th) != 0) {
             seq_fail(err, errcap, "cannot plan super-resolution tiles");
             goto done;
@@ -1026,11 +1117,22 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
             }
         }
         seq_progress(job, 0.45, job->fusion == SEQ_FUSION_DENOISE ? "denoise" : "superres");
-        st = sl_job_run(c.jnl, &cancel);
+        {
+            int cancel_local = 0;
+            int *cancel_ptr = job->cancel ? (int *)job->cancel : &cancel_local;
+            st = sl_job_run(c.jnl, cancel_ptr);
+        }
         if (st != SL_SCR_OK) {
-            seq_fail(err, errcap, "fusion stopped at band %d of %d (%s); the finished bands are kept "
-                     "and the next run resumes there", sl_job_done(c.jnl), rep->bands_total,
-                     sl_scratch_status_name(st));
+            if (st == SL_SCR_ECANCEL)
+                seq_fail(err, errcap,
+                         "%s cancelled at band %d of %d; the finished bands are kept "
+                         "and the next run resumes there",
+                         job->fusion == SEQ_FUSION_DENOISE ? "denoise" : "super-resolution",
+                         sl_job_done(c.jnl), rep->bands_total);
+            else
+                seq_fail(err, errcap, "fusion stopped at band %d of %d (%s); the finished bands are kept "
+                         "and the next run resumes there", sl_job_done(c.jnl), rep->bands_total,
+                         sl_scratch_status_name(st));
             goto done;
         }
         fs_close(&c.frames);   /* frames are transient; release them before encoding */

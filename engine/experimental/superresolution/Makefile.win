@@ -46,7 +46,7 @@ $(BUILD)/vk_loader.o: gpu/vulkan/vk_loader.c gpu/vulkan/vk_loader.h | $(BUILD)
 $(BUILD)/sr_gpu_bench.o: gpu/vulkan/sr_gpu_bench.c sr.h sr_eval.h gpu/vulkan/sr_vk.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -c $< -o $@
 
-$(BUILD)/sr_vk_test.o: gpu/vulkan/sr_vk_test.c sr.h sr_eval.h | $(BUILD)
+$(BUILD)/sr_vk_test.o: gpu/vulkan/sr_vk_test.c sr.h sr_eval.h gpu/vulkan/sr_vk.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -c $< -o $@
 
 $(BUILD)/sr_test.o: sr_test.c sr.h sr_eval.h | $(BUILD)

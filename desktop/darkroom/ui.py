@@ -1600,6 +1600,14 @@ class DarkroomApp:
                             text += f", excluded {', '.join(excluded)}"
                     if r["bands_resumed"]:
                         text += f", {r['bands_resumed']} band(s) resumed"
+                sr = r.get("sr_backend") or {}
+                if r.get("fusion") == "superres" and sr:
+                    if sr.get("used") == "vulkan":
+                        text += f", Vulkan ({sr.get('device') or 'GPU'})"
+                    elif sr.get("used") == "cpu":
+                        text += ", CPU"
+                        if sr.get("requested") in ("auto", "vulkan") and sr.get("fallback_reason"):
+                            text += f" (GPU fallback: {sr['fallback_reason']})"
                 if r.get("bits") == 16:
                     rss = int((r.get("memory") or {}).get("peak_rss", 0))
                     text += f", 16-bit {r.get('encoding', '')} data"

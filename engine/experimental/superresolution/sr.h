@@ -106,6 +106,9 @@ typedef struct {
     int backend;                /* sl_sr_backend; default CPU */
     int gpu_index;              /* Vulkan physical device, <0 => auto (discrete first) */
     size_t ram_budget;          /* target working-set bytes; 0 => 16 MiB */
+    size_t vram_budget;         /* GPU allocation cap in bytes; 0 => 256 MiB.
+                                   Checked before every device allocation; an
+                                   over-budget tile is completed on the CPU. */
     int out_y0, out_y1;         /* output row band [y0,y1); 0,0 => whole image.
                                    Both must fall on the tile grid (y1 may be the
                                    image height), so a band reproduces exactly the
@@ -122,10 +125,14 @@ typedef struct {
     double seconds;             /* CPU time spent in sl_sr_reconstruct */
     double wall_seconds;        /* end-to-end wall time, including GPU waits */
     char backend[16];           /* "cpu" or "vulkan" actually used */
-    char backend_reason[192];   /* why the requested GPU was refused, or empty */
+    char backend_reason[320];   /* why the requested GPU was refused, or empty */
     char device[128];           /* Vulkan device name, or empty */
+    char device_type[24];       /* "discrete", "integrated", ... or empty */
+    unsigned device_driver_version; /* Vulkan driverVersion, 0 when CPU */
+    unsigned device_api_version;    /* Vulkan apiVersion, 0 when CPU */
     size_t device_peak_bytes;   /* peak Vulkan allocations (staging included) */
     size_t device_heap_bytes;   /* total device-local heap, or 0 */
+    size_t device_budget_bytes; /* GPU allocation cap applied this run */
     unsigned long long transfer_bytes; /* host <-> device staging traffic */
     double transfer_seconds;    /* measured host-side staging copy time */
 } sl_sr_stats;
