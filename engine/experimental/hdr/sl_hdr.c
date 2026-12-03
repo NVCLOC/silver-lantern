@@ -273,7 +273,7 @@ static double hable_curve(double x)
             (x * (A * x + B) + D * F)) - E / F;
 }
 
-double sl_hdr_tonemap_channel(const sl_hdr_config_t *cfg, double radiance)
+double sl_hdr_tonemap_linear(const sl_hdr_config_t *cfg, double radiance)
 {
     double x, white, y;
     if (!cfg || !(radiance > 0.0)) return 0.0;
@@ -295,8 +295,14 @@ double sl_hdr_tonemap_channel(const sl_hdr_config_t *cfg, double radiance)
         y = x * (1.0 + x / (white * white)) / (1.0 + x);
         break;
     }
-    y = clampd(y, 0.0, 1.0);
-    if (cfg->tonemap_gamma > 0.0) y = pow(y, 1.0 / cfg->tonemap_gamma);
+    return clampd(y, 0.0, 1.0);
+}
+
+double sl_hdr_tonemap_channel(const sl_hdr_config_t *cfg, double radiance)
+{
+    double y = sl_hdr_tonemap_linear(cfg, radiance);
+    if (cfg && cfg->tonemap_gamma > 0.0 && y > 0.0)
+        y = pow(y, 1.0 / cfg->tonemap_gamma);
     return clampd(y, 0.0, 1.0);
 }
 

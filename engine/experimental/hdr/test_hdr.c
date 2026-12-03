@@ -1008,11 +1008,50 @@ static void test_callbacks_and_errors(void)
     cap_free(&cap);
 }
 
+static void test_tonemap_linear(void)
+{
+    sl_hdr_config_t cfg;
+    sl_hdr_tonemap_t modes[3] = {
+        SL_HDR_TONEMAP_LINEAR, SL_HDR_TONEMAP_REINHARD, SL_HDR_TONEMAP_FILMIC
+    };
+    int m;
+
+    sl_hdr_config_init(&cfg, 16, 16, 2);
+    cfg.tonemap_exposure = 1.0;
+    cfg.tonemap_white = 4.0;
+    cfg.tonemap_gamma = 1.0;
+
+    for (m = 0; m < 3; m++) {
+        double prev = -1.0;
+        int i;
+        cfg.tonemap = modes[m];
+        CHECK(sl_hdr_tonemap_linear(&cfg, 0.0) == 0.0, "linear tonemap zero -> 0");
+        CHECK(sl_hdr_tonemap_linear(&cfg, -1.0) == 0.0, "linear tonemap negative -> 0");
+        CHECK(fabs(sl_hdr_tonemap_linear(&cfg, cfg.tonemap_white) - 1.0) < 1e-9,
+              "linear tonemap white point -> 1.0");
+        for (i = 0; i <= 40; i++) {
+            double r = (double)i * 0.1;
+            double lin = sl_hdr_tonemap_linear(&cfg, r);
+            double ch = sl_hdr_tonemap_channel(&cfg, r);
+            CHECK(lin >= prev - 1e-12, "linear tonemap monotone");
+            CHECK(fabs(lin - ch) < 1e-12, "linear tonemap matches channel at gamma=1.0");
+            prev = lin;
+        }
+    }
+    /* Negative controls: gamma 2.2 differs from linear midtones; NULL cfg returns 0. */
+    cfg.tonemap = SL_HDR_TONEMAP_REINHARD;
+    cfg.tonemap_gamma = 2.2;
+    CHECK(sl_hdr_tonemap_channel(&cfg, 0.5) > sl_hdr_tonemap_linear(&cfg, 0.5) + 0.1,
+          "control: gamma 2.2 raises midtones above linear tonemap");
+    CHECK(sl_hdr_tonemap_linear(NULL, 1.0) == 0.0, "control: NULL cfg returns 0");
+}
+
 int main(void)
 {
     printf("Silver Lantern experimental HDR reconstruction tests\n");
     test_config_policy_weight();
     test_tone_mapping();
+    test_tonemap_linear();
     test_known_step_wedge();
     test_exposure_and_alignment();
     test_limits();

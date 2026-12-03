@@ -239,7 +239,9 @@ int sl_hdr_process(const sl_hdr_config_t *cfg,
                    sl_hdr_stats_t *stats);
 
 /* Tone mapping helpers, exposed so a caller can reuse the exact display
- * curve. sl_hdr_tonemap_channel returns gamma-encoded [0,1]. */
+ * curve. sl_hdr_tonemap_linear returns display-linear [0,1] (before gamma /
+ * sRGB OETF); sl_hdr_tonemap_channel applies cfg->tonemap_gamma on top. */
+double sl_hdr_tonemap_linear(const sl_hdr_config_t *cfg, double radiance);
 double sl_hdr_tonemap_channel(const sl_hdr_config_t *cfg, double radiance);
 void sl_hdr_tonemap_pixel(const sl_hdr_config_t *cfg, const double rgb[3],
                           uint16_t out[3]);
