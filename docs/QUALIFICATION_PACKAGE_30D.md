@@ -35,6 +35,10 @@ C: only to revert to stock, on the user's decision.
 
 ## 2. Card preparation (PC, any candidate)
 
+With a single CF card, follow `docs/QUALIFICATION_SINGLE_CARD_30D.md` instead of one card per
+Id. It keeps every card state on the PC, adds the backup and the read-back rule, and lists what
+one card cannot provide (R-81).
+
 1. Check the image's SHA-256 against §1.
 2. Write the 64 MiB image raw to a dedicated CF card. Use the whole device, not a partition.
 3. Read back the first 67,108,864 bytes. The SHA-256 must equal the image's. For Q1,

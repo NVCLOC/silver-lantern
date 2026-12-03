@@ -4124,3 +4124,21 @@ unicorn 2.1.4, capstone 5.0.7. The images are kept outside git, under
 - **Q3 GO once the flag is evidenced set.**
 - **Q4 GO after Q3 passes.**
 - Both release gates stay `WITHHELD`. No camera write or deployment was made.
+
+## 2026-12-02 — One-card qualification logistics; package rebuilt at `014cfbf` (`platform/q2-bootflag-fir-c4e1`) `[HOST]`
+
+Logistics only: no payload, FIR, image, acceptance criterion or stop rule changed. Nothing was
+written to a card, a camera or a physical disk; the CF card on `wintop` was only listed
+(`Get-Disk`, `Get-Volume`, a root listing). Details: `docs/QUALIFICATION_SINGLE_CARD_30D.md`.
+
+| Check | Result |
+|---|---|
+| `tools/qual_package.sh` at `014cfbf` (WSL, same toolchain as the Q2 entry) | EN1–EN8 PASS, 17/17 controls; LC PASS; RP PASS. `SHA256SUMS` identical to the recorded run; `sha256sum -c` PASS again after the copy to `D:\SilverLantern_Qual_014cfbf\package` |
+| Q1 image on `D:` (Windows Python 3.12.10) | `verify-dflags0` PASS (24); `check-dflags0-card --stage before` on the image: `IDENTICAL`, `OK`; `self-test-readback` 7 positives, 10/10; `self-test-dflags0` 9/9 |
+| `q1_readiness_check --quick` (WSL, 4 min 20 s) | PASS, 5 checks (QR1–QR5), 8/8 controls |
+| `tools/card_readback_check.py --self-test` (new; reads files only) | R1, R2, C, Q3, Q4: 2/2 positives (exact; Windows `SYSTEM~1` added) and 10/10 controls rejected each (marker, BPB, MBR entry, gap, payload byte, entry renamed, FAT dirty bit, FAT chain, short read, whole-card read). Wrong-card control (Q4 read as Q3): `STOP` |
+| R0 file on the PC | `30D00106.FIR` `1108426e…3722` |
+
+Self-review: `docs/QUALIFICATION_SINGLE_CARD_30D.md` §9 (all pass at `[HOST]`; new R-81, no
+spare card). Verdicts unchanged: Q1 GO with one card; Q2–Q4 and R0–R2, C feasible with on-demand
+rewrites, a second card recommended before Q2. Both release gates stay `WITHHELD`.

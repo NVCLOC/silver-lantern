@@ -238,6 +238,9 @@ nothing here is M4. Stop at any stop rule (§8.5). A stop ends the session, and 
 attempt needs a new review.
 
 ### 8.1 Materials
+With a single CF card, `docs/QUALIFICATION_SINGLE_CARD_30D.md` §6 maps these items. The
+recovery card is then kept as files on the PC, since Q1 never uses it.
+
 - The EOS 30D, a fully charged battery (or the AC adapter), and a spare charged battery.
 - **A dedicated, genuine CF card** of at least 128 MB that has worked in this camera, not a
   microdrive and not an adapter. Its contents will be destroyed.

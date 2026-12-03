@@ -217,6 +217,9 @@ Q2 session: after an interrupted *official* update, the armed marker is Canon's 
 The common rules of `docs/NATIVE_STARTUP_REVIEW_30D.md` §8 apply.
 
 ### 8.1 Materials
+With a single CF card, every card below is written on demand from the PC
+(`docs/QUALIFICATION_SINGLE_CARD_30D.md` §4, §6; residual R-81).
+
 - The camera, set to firmware 1.0.6, read from Canon's menu.
 - The AC adapter, or a freshly charged battery.
 - **Q2 card:** a camera-formatted plain CF card holding only `30D00107.FIR` (`64bb6cd9…ded66`,
