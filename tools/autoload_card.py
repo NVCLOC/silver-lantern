@@ -21,6 +21,9 @@ Usage:
       --out /tmp/sl_autoload/card.img
   python3 tools/autoload_card.py verify --image ... --payload ...
   python3 tools/autoload_card.py self-test --payload ...
+  python3 tools/autoload_card.py build-dflags0 --out /tmp/dflags0.img
+  python3 tools/autoload_card.py verify-dflags0 --image /tmp/dflags0.img
+  python3 tools/autoload_card.py self-test-dflags0
 
 GPLv2. Part of Silver Lantern.
 """
@@ -167,6 +170,72 @@ def build_image(payload: bytes, size_mb: int = 64) -> bytes:
     return bytes(img)
 
 
+def build_dflags0_image(size_mb: int = 64) -> bytes:
+    """Build a marked FAT16 D-FLAGS-0 card image with NO AUTOEXEC.BIN and NO FIR file.
+
+    On an EOS 30D with bootflag set (-1), Canon's bootloader checks the VBR markers
+    (EOS_DEVELOP at 0x2B, BOOTDISK at 0x40), tries to load AUTOEXEC.BIN in mode 6,
+    fails cleanly with zero flash/card writes, and stops at the silent UART menu.
+    With bootflag clear, the bootloader boots stock firmware without reading the card.
+    """
+    total = size_mb * 1024 * 1024 // SECTOR
+    part_sectors = total - PART_START
+    if part_sectors <= 0:
+        raise CardError("card too small for the 1 MiB partition start")
+    fat_sectors, clusters = _fat16_geometry(part_sectors)
+    if clusters >= 0xFFF5:
+        raise CardError("cluster count %d is not FAT16" % clusters)
+
+    mbr = bytearray(SECTOR)
+    mbr[446] = 0x80
+    mbr[447:450] = _chs(PART_START)
+    mbr[450] = FAT16_TYPE
+    mbr[451:454] = _chs(PART_START + part_sectors - 1)
+    struct.pack_into("<I", mbr, 454, PART_START)
+    struct.pack_into("<I", mbr, 458, part_sectors)
+    mbr[510:512] = b"\x55\xAA"
+
+    vbr = bytearray(SECTOR)
+    vbr[0:3] = b"\xEB\x3C\x90"
+    vbr[3:11] = b"MSDOS5.0"
+    struct.pack_into("<H", vbr, 0x0B, SECTOR)
+    vbr[0x0D] = SECTORS_PER_CLUSTER
+    struct.pack_into("<H", vbr, 0x0E, RESERVED)
+    vbr[0x10] = FATS
+    struct.pack_into("<H", vbr, 0x11, ROOT_ENTRIES)
+    struct.pack_into("<H", vbr, 0x13, part_sectors if part_sectors < 0x10000 else 0)
+    vbr[0x15] = 0xF8
+    struct.pack_into("<H", vbr, 0x16, fat_sectors)
+    struct.pack_into("<H", vbr, 0x18, 32)
+    struct.pack_into("<H", vbr, 0x1A, 64)
+    struct.pack_into("<I", vbr, 0x1C, PART_START)
+    struct.pack_into("<I", vbr, 0x20, part_sectors)
+    vbr[0x24] = 0x80
+    vbr[0x25] = 0
+    vbr[0x26] = 0x29
+    struct.pack_into("<I", vbr, 0x27, 0x534C4430)   # "SLD0"
+    vbr[0x2B:0x36] = b"SLDFLAGS0  "
+    vbr[0x36:0x3E] = b"FAT16   "
+    vbr[MARKER1_OFF:MARKER1_OFF + len(MARKER1)] = MARKER1
+    vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)] = MARKER2
+    vbr[510:512] = b"\x55\xAA"
+
+    fat = [0] * (fat_sectors * SECTOR // 2)
+    fat[0] = 0xFFF8
+    fat[1] = 0xFFFF
+    fat_bytes = struct.pack("<%dH" % len(fat), *fat)
+
+    img = bytearray(total * SECTOR)
+    img[0:SECTOR] = mbr
+    vbr_off = PART_START * SECTOR
+    img[vbr_off:vbr_off + SECTOR] = vbr
+    fat_off = (PART_START + RESERVED) * SECTOR
+    for i in range(FATS):
+        off = fat_off + i * fat_sectors * SECTOR
+        img[off:off + len(fat_bytes)] = fat_bytes
+    return bytes(img)
+
+
 def _u16(b, o):
     return struct.unpack_from("<H", b, o)[0]
 
@@ -294,6 +363,70 @@ def verify_image(img: bytes, payload: bytes):
     return checks
 
 
+def verify_dflags0_image(img: bytes):
+    """Verify a D-FLAGS-0 card image: valid marked FAT16 card with empty root & unallocated FAT."""
+    checks = []
+
+    def chk(name, ok, detail=""):
+        checks.append((name, bool(ok), detail))
+
+    chk("image-size", len(img) % SECTOR == 0 and len(img) >= 16 * 1024 * 1024,
+        "%d bytes" % len(img))
+    if len(img) < SECTOR:
+        return checks
+
+    mbr = img[0:SECTOR]
+    part_sectors = _u32(mbr, 458) if len(mbr) >= 462 else 0
+    chk("mbr-signature", mbr[510:512] == b"\x55\xAA", mbr[510:512].hex())
+    chk("mbr-partition-type", mbr[450] == FAT16_TYPE, "0x%02X" % mbr[450])
+    chk("mbr-partition-start", _u32(mbr, 454) == PART_START, "0x%X" % _u32(mbr, 454))
+    chk("mbr-partition-size", part_sectors == len(img) // SECTOR - PART_START,
+        "%d sectors" % part_sectors)
+    if part_sectors == 0 or PART_START + part_sectors > len(img) // SECTOR:
+        return checks
+
+    vbr_off = PART_START * SECTOR
+    vbr = img[vbr_off:vbr_off + SECTOR]
+    chk("vbr-signature", vbr[510:512] == b"\x55\xAA", vbr[510:512].hex())
+    chk("vbr-jump", vbr[0:3] == b"\xEB\x3C\x90", vbr[0:3].hex())
+    chk("vbr-bytes-per-sector", _u16(vbr, 0x0B) == SECTOR, "%d" % _u16(vbr, 0x0B))
+    spc = vbr[0x0D]
+    chk("vbr-sectors-per-cluster", spc in (1, 2, 4, 8, 16, 32, 64, 128), "%d" % spc)
+    chk("vbr-reserved", _u16(vbr, 0x0E) == RESERVED, "%d" % _u16(vbr, 0x0E))
+    chk("vbr-fats", vbr[0x10] == FATS, "%d" % vbr[0x10])
+    chk("vbr-root-entries", _u16(vbr, 0x11) == ROOT_ENTRIES, "%d" % _u16(vbr, 0x11))
+    total16 = _u16(vbr, 0x13)
+    total32 = _u32(vbr, 0x20)
+    chk("vbr-total-sectors", (total16 or total32) == part_sectors, "%d/%d" % (total16, total32))
+    chk("vbr-media", vbr[0x15] == 0xF8, "0x%02X" % vbr[0x15])
+    fat_sectors = _u16(vbr, 0x16)
+    chk("vbr-fat-size", fat_sectors > 0, "%d" % fat_sectors)
+    chk("vbr-hidden", _u32(vbr, 0x1C) == PART_START, "0x%X" % _u32(vbr, 0x1C))
+    chk("vbr-fstype", vbr[0x36:0x3E] == b"FAT16   ", vbr[0x36:0x3E])
+    chk("marker-eos-develop", vbr[MARKER1_OFF:MARKER1_OFF + len(MARKER1)] == MARKER1,
+        vbr[MARKER1_OFF:MARKER1_OFF + len(MARKER1)])
+    chk("marker-bootdisk", vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)] == MARKER2,
+        vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)])
+    if spc == 0 or fat_sectors == 0:
+        return checks
+
+    fat_off = (PART_START + RESERVED) * SECTOR
+    fat_words = fat_sectors * SECTOR // 2
+    fat = list(struct.unpack_from("<%dH" % fat_words, img, fat_off))
+    chk("fat-reserved-0", fat[0] == 0xFFF8, "0x%04X" % fat[0])
+    chk("fat-reserved-1", fat[1] == 0xFFFF, "0x%04X" % fat[1])
+    chk("fat-unallocated", all(w == 0 for w in fat[2:]),
+        "%d non-zero entries" % sum(1 for w in fat[2:] if w != 0))
+    fat2_off = fat_off + fat_sectors * SECTOR
+    chk("fat-copy-matches", img[fat2_off:fat2_off + fat_sectors * SECTOR] ==
+        img[fat_off:fat_off + fat_sectors * SECTOR], "FAT2 == FAT1")
+
+    root_off = (PART_START + RESERVED + FATS * fat_sectors) * SECTOR
+    root = img[root_off:root_off + ROOT_SECTORS * SECTOR]
+    chk("root-empty", not any(root), "%d non-zero bytes" % sum(1 for b in root if b))
+    return checks
+
+
 def _fail(checks):
     return [c for c in checks if not c[1]]
 
@@ -364,6 +497,63 @@ def self_test(payload, size_mb=64):
     return ok
 
 
+def run_verify_dflags0(img, label="verify-dflags0"):
+    checks = verify_dflags0_image(img)
+    bad = _fail(checks)
+    for name, ok, detail in checks:
+        print("%-28s %s  %s" % (name, "ok  " if ok else "FAIL", detail))
+    print("%s: %s (%d checks, %d failed)" %
+          (label, "PASS" if not bad else "FAIL", len(checks), len(bad)))
+    return not bad
+
+
+def self_test_dflags0(size_mb=64):
+    img = build_dflags0_image(size_mb)
+    good = verify_dflags0_image(img)
+    if _fail(good):
+        print("self-test-dflags0: base image does not verify")
+        return False
+    print("self-test-dflags0 base: PASS (%d checks)" % len(good))
+
+    mutations = []
+
+    def mut(name, off, data):
+        b = bytearray(img)
+        b[off:off + len(data)] = data
+        mutations.append((name, bytes(b)))
+
+    vbr = PART_START * SECTOR
+    fat_sectors = _u16(bytes(img[vbr:vbr + SECTOR]), 0x16)
+    fat_off = (PART_START + RESERVED) * SECTOR
+    fat2_off = fat_off + fat_sectors * SECTOR
+    root_off = (PART_START + RESERVED + FATS * fat_sectors) * SECTOR
+
+    mut("marker-eos-develop", vbr + MARKER1_OFF, b"XOS_DEVELOP")
+    mut("marker-bootdisk", vbr + MARKER2_OFF, b"X00TDISK")
+    mut("partition-type-fat32", 450, b"\x0B")
+    mut("mbr-signature", 510, b"\x00\x00")
+    mut("vbr-fstype", vbr + 0x36, b"FAT32   ")
+    mut("root-has-autoexec", root_off, _dirent(2, 64))
+    fir_ent = bytearray(_dirent(2, 64))
+    fir_ent[0:11] = b"30D00106FIR"
+    mut("root-has-fir", root_off, bytes(fir_ent))
+    mut("fat-cluster-allocated", fat_off + 2 * 2, b"\xFF\xFF")
+    mut("fat-copy-mismatch", fat2_off + 4, b"\xFF\xFF")
+
+    ok = True
+    rejected = 0
+    for name, bad_img in mutations:
+        bad = _fail(verify_dflags0_image(bad_img))
+        is_rej = bool(bad)
+        print("ctl %-28s %s  %s" % (name, "rejected" if is_rej else "ACCEPTED",
+                                    bad[0][0] if bad else "no check noticed"))
+        ok = ok and is_rej
+        rejected += 1 if is_rej else 0
+    print("self-test-dflags0: %s (%d/%d controls rejected)" %
+          ("PASS" if ok else "FAIL", rejected, len(mutations)))
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -377,6 +567,13 @@ def main():
     t = sub.add_parser("self-test")
     t.add_argument("--payload", required=True)
     t.add_argument("--size-mb", type=int, default=64)
+    bd = sub.add_parser("build-dflags0")
+    bd.add_argument("--out", required=True)
+    bd.add_argument("--size-mb", type=int, default=64)
+    vd = sub.add_parser("verify-dflags0")
+    vd.add_argument("--image", required=True)
+    td = sub.add_parser("self-test-dflags0")
+    td.add_argument("--size-mb", type=int, default=64)
     args = ap.parse_args()
 
     if args.cmd == "build":
@@ -392,8 +589,21 @@ def main():
         img = open(args.image, "rb").read()
         payload = open(args.payload, "rb").read()
         return 0 if run_verify(img, payload) else 1
-    payload = open(args.payload, "rb").read()
-    return 0 if self_test(payload, args.size_mb) else 1
+    if args.cmd == "self-test":
+        payload = open(args.payload, "rb").read()
+        return 0 if self_test(payload, args.size_mb) else 1
+    if args.cmd == "build-dflags0":
+        img = build_dflags0_image(args.size_mb)
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+        with open(args.out, "wb") as f:
+            f.write(img)
+        print("wrote %s (%d bytes, sha256 %s)" %
+              (args.out, len(img), hashlib.sha256(img).hexdigest()))
+        return 0 if run_verify_dflags0(img, "build-dflags0-verify") else 1
+    if args.cmd == "verify-dflags0":
+        img = open(args.image, "rb").read()
+        return 0 if run_verify_dflags0(img) else 1
+    return 0 if self_test_dflags0(args.size_mb) else 1
 
 
 if __name__ == "__main__":

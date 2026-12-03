@@ -851,6 +851,54 @@ bits without a second waiter. The storage-free panel polls the shutdown state an
 does not call into MainCtrl's shutdown handler. The full ABI and ROM traces are
 in `docs/R78_COEXISTENCE_30D.md`.
 
+### 4v. R-78 concurrency/stack traces & stage-2 NOR flash primitive ABI `[RE]` `[EMU]` (2026-12-02)
+
+Traced from the pinned EOS 30D 1.0.6 `MAIN_FIRMWARE` (`0eb3bf7f...88e3`) and this body's
+64 KiB bootloader window (`8b0ec62d...1080e`, stage 2 copied from ROM+`0x26F0` to RAM
+`0x100000..0x10C3D4`):
+
+**Window-manager lock & TOCTOU semantics (`MAIN_FIRMWARE`).**
+- `DeleteWindow` (`0xFF92F0DC`) takes `LOCK_WINDOWS` (`0xFF930AE0` → `[0x5C54]`), checks
+  only `record->tag == [0x5C50]` (no callback, user-token, or list-membership check),
+  sets `draw = NOOP_DRAW (0xFF92F1BC, mov pc, lr)` and `deleting = 1`, invokes Canon's
+  repaint helper `0xFF92F8CC(win, win->prev, x, y, w, h)` while holding the lock, unlinks,
+  gives `[0x5C54]` via `0xFFB16B44`, zeroes `tag`, and calls `SL_MM_FN_FREE (0xFFB17F38)`.
+  Calling `DeleteWindow` after a separate `owns_linked_window()` check therefore has a
+  recycled-address TOCTOU hazard; `runtime/sl_r78_30d.c` eliminates it by performing
+  ownership verification (`manager_alive`, `capture_idle`, `guest_window_matches`,
+  doubly-linked consistency), repaint (`0xFF92F8CC`), and IRQ-masked unlink under a single
+  `LOCK_WINDOWS` acquisition (`destroy_panel`), and similarly combines allocation,
+  IRQ-masked publication, and initial repaint (`0xFF92F8CC`) under one `LOCK_WINDOWS`
+  acquisition (`open_panel`, replacing `create_panel` + `ShowWindow 0xFF930130`).
+
+**Canon 1.0.6 normal-operation task stack sizes (`CreateTask` callers).**
+- `tRootTask` (`usrRoot`): 16,384 B (`0x4000`, prio 0)
+- `Startup` (`0xFF811328`): 8,192 B (`0x2000`, prio 25)
+- `MainCtrl` (`0xFF81B3A8`): 16,384 B (`0x4000`, prio 21)
+- `CtrlSrv` (`0xFF90F978` via wrapper `0xFFB1E3B0`): 16,384 B (`0x4000`)
+- `GuiMainTask` (`0xFF82ADE8`): 8,192 B (`0x2000`, prio 24)
+- `SilverLantern` (`sl_task`): 4,096 B (`0x1000`, prio 30; 4,084 B usable above VxWorks 12 B task-name slot)
+
+**Bootloader stage-2 NOR flash primitive ABI (`30D_F87F0000_64K.bin`, closing §5 thread).**
+- `0x101BAC` (`w0 = 0xE3A00103`): `flash_write_enable(void)` — sets `[0xC0000000] |= 0x01000000`
+  and `[0xC0000010] = 0xD9C50000`. Must be called before `0x1017CC`/`0x1017BC`!
+- `0x101BD0` (`w0 = 0xE3A01000`): `flash_write_disable(void)` — writes `[0xC0000010] = 0`.
+- `0x101740` (`w0 = 0xE92D4010`): `flash_erase_sector(uint32_t addr)` — AMD/JEDEC sector erase.
+- `0x1017CC` (`w0 = 0xE3A0033E`): `flash_bypass_on(void)` — `0x555=AA`, `0x2AA=55`, `0x555=20`.
+- `0x1017BC` (`w0 = 0xE3A020A0`): `flash_bypass_prog(uint32_t addr, uint32_t u16) -> int` —
+  `strh 0xA0, [r0]; strh r1, [r0]; b 0x10162C`.
+- `0x1017F4` (`w0 = 0xE3A0033E`): `flash_bypass_off(void)` — `[0xF8000000] = 0x90`, `0x00`.
+- `0x10162C` (`w0 = 0xE92D41F0`): `flash_poll(uint32_t addr, uint32_t expected_u16) -> int` —
+  polls DQ7 (`& 0x80`); if DQ5 (`& 0x20`) sets, re-reads DQ7 once and returns `0` (complete)
+  or `1` (DQ5 hardware timeout). No software timeout; emits a UART spinner every `0x100000`
+  polls via `0x107700`.
+- `0x103A50` (`w0 = 0xE92D41F0`, `FLAG_WRITE`) brackets `0x101BAC`..`0x101BD0` around
+  erase + bypass + 8x `0x1017BC` + `0x1017F4`; `0x103B40` (`w0 = 0xE52DE004`, `FLAG_READ`)
+  copies 16 bytes from `0xF8000000`.
+- Stage 2 mode 6 loads `AUTOEXEC.BIN` via the DIGIC II uncached SDRAM alias `0x10800000`
+  (`BL12`) and enters `0x00800000` with its DTCM stack at `sp = 0x40000E28` (`recovery_payloads_check.py`).
+- Full specification and NOR tear verification: `docs/RECOVERY_PAYLOADS_30D.md`.
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
@@ -870,8 +918,10 @@ in `docs/R78_COEXISTENCE_30D.md`.
   observation, and retains no storage state that would require a synchronous hook.
 - Which Canon callers hold the CF lamp (pass 1 to `0xFFAD121C`/`0xFFAD1228`), and whether the
   routines run with interrupts masked.
-- The erase-free flag clear (R-62, R-76): trace the calling context of the bypass primitives,
-  and the exit and timeout of the poll at `0x10162C`.
+- ~~The erase-free flag clear (R-62, R-76): trace the calling context of the bypass primitives,
+  and the exit and timeout of the poll at `0x10162C`.~~ — traced, built, and `[EMU]`-verified
+  (§4v, `payload/recovery/clear_bootflag/`, `docs/RECOVERY_PAYLOADS_30D.md`; hardware `[EXEC]`
+  remains behind M4).
 - The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):
   the bootloader sends nothing to the MPU, so this needs MPU-side evidence.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style

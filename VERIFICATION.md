@@ -3783,3 +3783,63 @@ Details: `docs/R78_COEXISTENCE_30D.md`, `payload/r78/README.md`, `RESEARCH.md` �
 | 5 | Reversibility / brick safety | **Pass (offline only).** No physical run, no card/flash/NVRAM/bootflag/MPU writes, ROM mapped read/execute in emulation, release gates unchanged (`WITHHELD`). |
 | 6 | Real behaviour and controls | **Pass at `[EMU]` / `[HOST]`.** Built ARM image and real Canon 1.0.6 routines execute end-to-end in one Unicorn session with labelled kernel/device boundaries. Paired negative controls reject fatal-allocator regression, post-create `SHOW_WINDOW` leak, recycled-handle callback reuse, and all startup/coexistence regressions. |
 | 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` only; no `[EXEC]`, `[FEAT]`, or `[PHOTO]` claim added. R-78 remains open for camera qualification. |
+
+## 2026-12-02 — Offline R-78 hardening, qualification & recovery payloads, and readiness verdict (`platform/r78-offline-qual-7be2`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Continuing from `f526457` (`integration/offline-native-r78`), this resolves all remaining
+offline-verifiable qualification blockers on the integrated native R-78 runtime:
+concurrency races, window/heap/framebuffer/ROM ownership, static + dynamic stack headroom,
+cross-tree reproducible ELF + BIN builds, word-aligned card packaging, Q1 D-FLAGS-0 card
+tooling, Q3 route-B passthrough, and M4 RAM-exec tear repair & erase-free bootflag clear
+images. Stopped at the physical qualification boundary. No hardware run, no persistent
+write, no deployment. All release gates remain `WITHHELD` and the 37-file photography
+freeze remains intact.
+
+Details: `docs/R78_COEXISTENCE_30D.md`, `docs/RECOVERY_PAYLOADS_30D.md`, `RESEARCH.md` §4v.
+
+### Toolchain & environment
+- WSL Ubuntu 24.04
+- `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`
+- `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`
+- `Python 3.12.3`, `unicorn 2.1.4`, `capstone 5.0.7`
+- Pinned Canon inputs (git-ignored): bootloader 64 KiB window `8b0ec62dd003…1080e`, 1.0.6 `MAIN_FIRMWARE` `0eb3bf7f0138…88e3`, official 1.0.6 FIR `1108426ed538…`, official 1.0.6 DEC `2f6c14d66333…`
+
+### Cross-tree clean-export reproducibility matrix (2 independent source trees & output dirs)
+
+Every image was exported without `.git`/artifacts to two independent source paths (`tree_alpha`, `tree_beta`) and built to separate output directories (`out_a`, `out_b`). **6/6 payloads match byte-for-byte in BOTH `.bin` and `.elf`:**
+
+| Payload | Build script | `.bin` size | `.bin` SHA-256 (MATCH) | `.elf` size | `.elf` SHA-256 (MATCH) |
+|---|---|---|---|---|---|
+| `r78` | `payload/r78/build.sh` | 6,316 B (load+BSS 6,808 B / 8,192 B) | `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9` | 12,884 B | `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89` |
+| `passthrough` | `payload/recovery/passthrough/build.sh` | 216 B | `e4142c40667e713e15821b28a3703508fba4b81684a649efd3d30cbe3a3f9b3b` | 5,016 B | `c7a2bdb43f7901e5fd19485d77a2d99e3f2da132fe72326fc3ccf2ad1a0c6bdd` |
+| `repair_ramexec` | `payload/recovery/repair_ramexec/build.sh` | 508 B | `36be4ad062898fedf73369d9b2a4f3d81f69266511dbf568027b996ce09b320f` | 5,604 B | `a19dc330e185ba0e1b73535b60fa46f5f5d3af196cfa24d7c3daf4266815200c` |
+| `clear_bootflag` | `payload/recovery/clear_bootflag/build.sh` | 524 B | `73bd05a1e5f262f894df8e52fce7c730ea6d9619e69709a5640a5071b8fd83cc` | 5,616 B | `c4591eae383529e1878f4b5ec271aaecff41796a7d094855edb651be6c810a1e` |
+| `autoload` (unchanged) | `payload/autoload/build.sh` | 4,008 B (footprint 5,788 B) | `345a66ffe36cb06f734d3ee97c01d263471abbfd1df444d18c92f9ec5ca05a56` | 11,680 B | `ff9fac789803e731b0a558525b915fdce0bcfdcd4020b0e5f469c6c8a68d5b17` |
+| `startup` (unchanged) | `payload/startup/build.sh` | 4,116 B (footprint 5,896 B) | `e2310fa8d1f5244721b3629275cb05536f41525b0c97ec6bc81772058c92b56a` | 11,688 B | `899678301a8daadcf45928b3cf32edbab9d2d3f0182f48ff47a703a35a783b31` |
+
+### Verification suite results
+
+| Check | Result |
+|---|---|
+| `tools/r78_check.py` | **PASS: 15/15 scenario groups, 20/20 negative controls rejected.** Reproducible BIN (`6,316 B`) & ELF (`12,884 B`), load + BSS `6,808 B / 8,192 B`. Static `.su` worst frame **64 B** (`draw_panel=64 B`, `sl_task=40 B`, `observe_command=16 B`, `sl_gui_render_r78_panel_row=36 B`, all `<= 128 B` static). Dynamic Unicorn `0xEE` stack peaks: `sl_task` **292 B / 4,084 B** (3,792 B = 92.8% headroom), `observe_command` **72 B** (`CtrlSrv` 16 KiB), `draw_panel` **128 B** (`GuiMainTask` 8 KiB). New passing groups: `delete_recycled_window_race`, `framebuffer_and_rom_guards`, `stack_headroom_audit`; new rejected controls: `stack_frame_budget`, `window_free_leak`, `draw_blocked_not_recorded`, `delete_recycled_race`, `fb_guard_bypass`, `rom_fingerprint_bypass`, `publication_order`. |
+| `tools/loader_contract_check.py` (`r78.bin`) | **PASS LC1–LC8, 17/17 controls rejected.** 206 D-cache lines cleaned, 2 I-cache invalidates, clone at `0x17F8C0`, refusal `b .` at `0x17E1C8`, 4 IO writes matching flag-set fallback. |
+| `tools/loader_contract_check.py` (`sl_autoload.bin`) | **PASS LC1–LC8, 17/17 controls rejected.** 134 D-cache lines cleaned, 2 I-cache invalidates, clone at `0x17EFC0`. |
+| `tools/recovery_payloads_check.py` | **PASS RP1–RP5, 12/12 source-mutation controls rejected.** RP1: reproducible BIN+ELF & card verify; RP2: D-FLAGS-0 24 card checks + 9/9 card controls + stage-1/2 zero-write runs; RP3: passthrough 100% match to stock fallback (`c1=0xC005107D`, 0 CP15 ops, 0 coherence violations, 0 flash writes) + 4/4 ROM mismatch refusals; RP4: 4/4 RAM-exec patterns repaired to clean `{0,0,-1,-1}`, 5/5 0-write refusals, 3/3 DF2/erase failure detections, 11-op tear classes `{FLAGGED_STOCK, RAM_EXEC, STOCK, UPDATE}`, DTCM stack peak **104 B**; RP5: 0 erases, 4 ops, bytes `16..8191` preserved, marked card boots `STOCK` (0 card reads), 4/4 0-write refusals, 3/3 silent/DQ5(+`0x00F0` reset) detections, exhaustive tear proof `{FLAGGED_STOCK, STOCK}` (**0 `RAM_EXEC`, 0 `SECTOR0_TORN`**), DTCM stack peak **56 B**. |
+| `tools/lifecycle_check.py` | **PASS, 10/10 controls ok.** `RAMEXEC_REPAIR` and `CLEARING_ERASEFREE` (torn `{FLAGGED_OFF, STOCK}`) at `PREDICTED`; `recoverable(EXEC only) = False`, `supported = False` preserved. |
+| `tools/autoload_card.py` | `self-test-dflags0`: **PASS (24 checks, 9/9 controls rejected)**; `self-test --payload r78.bin`: **PASS (32 checks, 14/14 controls rejected)**. |
+| Bootloader & firmware regressions | `tools/dflags_check.py`: **DF1–DF6 PASS, 6/6 controls**; `tools/bootloader_check.py`: **BL1–BL12 PASS, 12/12 controls**; `tools/normal_input_check.py`: **10/10, 9/9 controls**; `tools/verify_native_gui.py`: **19/19, 11/11 controls**; `tools/memory_map_check.py`: **9/9, 17/17 controls**; `tools/coexist_check.py`: **11/11, 19/19 controls**. |
+| Native startup & autoload scripts (no skips) | `ROM=<main> bash payload/startup/check.sh`: **18/18 positive, 9/9 controls**; `ROM=<main> bash payload/autoload/check.sh`: **6/6 bases x 18 checks, 8/8 payload controls, 32 card checks, 14/14 card controls, gate `WITHHELD` (`deployable: False`), 7/7 gate controls**. |
+| Host & ARM suites | `make -C gui test controls cross`: **279 + 674 passed, 16/16 controls**, ARM build OK; `make -C runtime test controls coexist coexist-controls arm`: **PASS** (`test_integrated` 1,508, `test_lifecycle` 84, `test_gui_d30` 204, `controls` 18/18, `controls_30d` 15/15, `controls_cf` 34/34, `controls_input_30d` 7/7, `controls_integrated` 13/13, `controls_lifecycle` 6/6, `controls_gui_d30` 12/12, `coexist-controls` 5/5, ARM stack <= 1,024 B & libc gate OK). |
+| Photography freeze & release gates | `tools/arm_alpha_build.py --no-release-copy`: **PASS** (2 byte-identical builds `dc128f4f…50e9`, **37/37 frozen photography files match**, 83/83 checks on qemu-arm & host, 13 camera-facing sources persistence-free). `tools/freestanding_check.py --gate-only`: **FREESTANDING GATE OK** (50/50 checks, `40f1fb63…f998`). `tools/fir_release.py --gate-only`: exit 2 **`WITHHELD` (`deployable: false`)**, committed record matches gate; `tools/test_fir_release.py`: **all controls ok**, real record `WITHHELD`. |
+
+### Self-review (AGENTS.md 7-item checklist — offline qualification boundary)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped offline.** Every firmware interface, lock (`0xFF930AE0`/`0xFFB16B44`), repaint helper (`0xFF92F8CC`), task stack size, and stage-2 NOR flash primitive (`0x101BAC`..`0x103B40`) is traced directly to this body's bootloader and pinned 30D 1.0.6 `MAIN_FIRMWARE`. NOR 1→0 programming and erase-preprogram physics are `[DOC]` and labelled. Live LCD/palette/heap/timing/MPU ack remain open under R-26/R-62/R-76/R-78/B-R2. |
+| 2 | Addresses traced | **Pass.** `RESEARCH.md` §4h, §4t, §4u, §4v, `docs/R78_COEXISTENCE_30D.md`, and `docs/RECOVERY_PAYLOADS_30D.md` trace every address; `r78_check.py`, `recovery_payloads_check.py`, `loader_contract_check.py`, and `memory_map_check.py` re-verify them directly against the pinned Canon images. |
+| 3 | No unlabelled related-model carry-over | **Pass.** Zero sibling-model addresses or guesses carried into 30D code; all bootloader and main-firmware interfaces are EOS 30D 1.0.6 `[RE]`. |
+| 4 | Performance & stack bounds measured or labelled | **Pass, scoped.** Static `.su` frames (`<= 64 B` in R-78, `<= 40 B` in recovery) and dynamic Unicorn `0xEE` stack peaks (`292 B`/`72 B`/`128 B` R-78, `104 B`/`56 B` recovery) are measured in emulation; live camera scheduler timing, combined Canon callee depth, and free application-heap capacity are labelled unmeasured (Q3–Q5). |
+| 5 | Reversibility & brick safety | **Pass (offline boundary enforced).** Zero hardware runs, zero persistent writes, zero card deployment. Both release gates stay `WITHHELD`. `repair_ramexec` and `clear_bootflag` are explicitly classified **M4** (withheld from hardware execution without user authorization), fail closed with 0 flash writes on precondition or stage-2 fingerprint mismatch, and `clear_bootflag` uses 0 sector erases. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]` / `[HOST]`.** Real compiled ARM binaries execute alongside real Canon 1.0.6 ROM and bootloader code in Unicorn against real Canon heap routines and a controller-gated AMD/JEDEC NOR flash model. Every check is backed by demonstrated failing negative controls (20 R-78 + 17 LC + 12 RP + 10 lifecycle + 9 D-FLAGS-0 + 14 card + existing suites). Kernel scheduler, CF DMA, and analogue NOR voltage transients remain labelled emulation boundaries. |
+| 7 | Evidence tags & definitive verdict | **Pass.** Strictly `[SRC]` `[RE]` `[EMU]` `[HOST]` (`[DOC]` for NOR/ARM946 rules); zero new `[EXEC]`/`[FEAT]`/`[PHOTO]` claims. **Definitive verdict:** offline qualification COMPLETE; physical deployment NOT READY / WITHHELD at the Q1–Q5 + B-R2 physical boundary. |

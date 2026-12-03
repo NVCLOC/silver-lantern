@@ -27,13 +27,7 @@ gates the complete dependency closure (only `libgcc.a`), memory, stack chains an
 builds, with 11/11 controls. It resolves the offline part of SL-034 and adds no camera claim
 (R-51–R-54); the camera milestones and the FIR release gate are unchanged.
 
-**2026-12-02, R-78 unified native startup (offline):** `payload/r78/build.sh` integrates
-`runtime/sl_r78_30d.c` into the reviewed route-B native startup (`4c8408f` D1–D5), resolving
-the fatal window-allocation failure path via Canon's non-fatal heap allocator `0xFFB17F1C`
-paired with `DeleteWindow`/`0xFFB17F38`, guarding recycled window handles with monotonic
-callback tokens, and validating an end-to-end emulated startup-to-JUMP-panel session
-(`tools/r78_check.py`, `tools/loader_contract_check.py`). P09/P10/U05 and all release gates
-remain unchanged and require camera evidence. See `docs/R78_COEXISTENCE_30D.md`.
+**2026-12-02, R-78 offline hardening & recovery/qualification artifacts (offline):** continuing from `f526457` on `platform/r78-offline-qual-7be2`, the integrated native R-78 runtime (`payload/r78/build.sh`) eliminates the `open_panel`/`destroy_panel` concurrency TOCTOU races, validates framebuffer ranges and 16 ROM entry words, cuts `draw_panel`'s stack frame from 248 B to 64 B with build-time `-fstack-usage` (`<= 128 B`) and dynamic `0xEE` stack watermarking (`sl_task` 292 B / 4,084 B = 92.8% headroom), and achieves cross-tree reproducible BIN (6,316 B, word-aligned) + ELF (12,884 B) builds (`tools/r78_check.py`: 15/15 groups, 20/20 controls; `tools/loader_contract_check.py`: LC1–LC8, 17/17 controls). Offline qualification and recovery artifacts are complete and emulated (`docs/RECOVERY_PAYLOADS_30D.md`, `tools/recovery_payloads_check.py`: RP1–RP5, 12/12 controls; `tools/lifecycle_check.py`: 10/10 controls): Q1 D-FLAGS-0 card mode, Q3 passthrough, M4 RAM-exec tear repair (104 B DTCM stack peak), and M4 erase-free bootflag clear (0 erases, 0 `RAM_EXEC`/0 `SECTOR0_TORN`, 56 B DTCM stack peak). **Offline qualification is complete; physical deployment remains WITHHELD** — P08–P12, U05, S05–S08, F06, and all release gates remain unchanged and blocked at the physical Q1–Q5 + B-R2 boundary. See `docs/R78_COEXISTENCE_30D.md`, `docs/RECOVERY_PAYLOADS_30D.md`, and `VERIFICATION.md`.
 
 ## Status and scoring
 

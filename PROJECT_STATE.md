@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-02 for the unified offline native-startup + R-78 integration (`integration/offline-native-r78`)._
+_Last updated 2026-12-02 for offline R-78 hardening, qualification/recovery payloads, and readiness verdict (`platform/r78-offline-qual-7be2`, continuing from `f526457`)._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -22,27 +22,26 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[RE]`    reverse-engineering fact derived from the firmware image (addresses, strings).
 - `[DOC]`   fact from vendor documentation / manuals.
 
-## Current architectural priority
+## Current architectural priority and readiness verdict
 
-**R-78 is the sole architectural priority.** On `integration/offline-native-r78`,
-`master` (`9539dd3`), the reviewed route-B native startup (`4c8408f`, D1–D5), and
-the `d652b86` R-78 prototype are unified into one offline native image
-(`payload/r78/build.sh`, 4,881 B, load + BSS 5,176 B inside the 8 KiB reserve
-`[0x0017E000, 0x00180000)`, SHA-256 `ddd68047…2f98`). The task attaches through
-`sl_root` at priority 30, installs a pass-through CtrlSrv observer, resolves the
-fatal window-allocation failure path using Canon's non-fatal heap allocator
-`0xFFB17F1C` under `0xFF930AE0`/`0xFFB16B44` paired with `DeleteWindow`/`0xFFB17F38`,
-protects recycled window handles with monotonic callback request tokens, and uses
-read-only capture and shutdown checks while Canon owns the compositor, capture,
-CF recording, and shutdown. `docs/R78_COEXISTENCE_30D.md` and `VERIFICATION.md`
-record the traces, end-to-end startup-to-JUMP-panel emulation (`tools/r78_check.py`:
-12 scenario groups, 14/14 controls; `tools/loader_contract_check.py`: LC1–LC8,
-17/17 controls), and remaining qualification. The evidence is `[SRC]` `[RE]` `[EMU]` `[HOST]`.
+**Definitive Readiness Verdict (2026-12-02):**
+- **Offline qualification: COMPLETE (`[SRC]` `[RE]` `[EMU]` `[HOST]`).** All offline-verifiable qualification blockers on the integrated native R-78 runtime — concurrency races, resource/window/framebuffer/ROM ownership, static + dynamic stack headroom, cross-tree reproducible ELF + BIN builds, word-aligned card packaging, Q1 D-FLAGS-0 card mode, Q3 passthrough `AUTOEXEC.BIN`, and M4 RAM-exec tear repair & erase-free bootflag clear images — are resolved and verified with paired negative controls.
+- **Physical deployment / release: NOT READY / WITHHELD.** Stopped at the physical qualification boundary (Q1–Q5 + B-R2). No physical execution, card deployment, or persistent write has occurred. Both release gates (`release/fir/v0.1.0-alpha/GATE.json` and `release/autoload/v0.1.0-alpha/GATE.json`) remain `WITHHELD`, and the 37-file photography freeze and historical `payload/autoload` / `payload/startup` outputs remain intact.
 
-No physical deployment or persistent write has occurred. Normal-operation loading
-and physical shooting with the panel active still require camera evidence. The
-photography freeze (37/37 files), existing `payload/autoload` and `payload/startup`
-images, and all FIR/autoload release gates (WITHHELD) remain intact.
+**Hardened native R-78 baseline (`payload/r78/build.sh`):**
+- Builds byte-identically across two independent clean-exported source trees and output directories: **BIN 6,316 B** (word-aligned to `_image_end`, SHA-256 `e345096c…cec9`), **ELF 12,884 B** (SHA-256 `38f99b1f…bd89`), load + BSS **6,808 B / 8,192 B** reserve (`[0x0017E000, 0x0017FA98)`, 1,384 B spare).
+- **Concurrency & ownership (`runtime/sl_r78_30d.c`):** 16-entry ROM fingerprint gate (`r78_rom_verified()`) before observer install; atomic `open_panel()` under one `LOCK_WINDOWS` + IRQ-masked publication + `REPAINT_HELPER` (`0xFF92F8CC`); atomic `destroy_panel()` under one `LOCK_WINDOWS` verifying `manager_alive()`, `capture_idle()`, and `guest_window_matches()` (`tag`, `deleting==0`, `draw==draw_panel`, `user==window_request`) so a recycled 48 B Canon window address is never deleted; strict DIGIC II cached/uncached SDRAM `fb_range_valid()` guard.
+- **Stack headroom:** moved `row[192]` to lock-guarded `.bss` (`draw_panel` 248 B → **64 B**); build-time `-fstack-usage` static gate `<= 128 B`; dynamic Unicorn `0xEE` stack watermarks: `sl_task` **292 B / 4,084 B** (92.8% headroom), `observe_command` **72 B** (Canon `CtrlSrv` 16 KiB), `draw_panel` **128 B** (Canon `GuiMainTask` 8 KiB).
+- **Verified offline:** `tools/r78_check.py` **15/15 scenario groups, 20/20 controls**; `tools/loader_contract_check.py` **LC1–LC8, 17/17 controls**; `tools/autoload_card.py self-test` on `r78.bin` **32/32 checks, 14/14 controls**. See `docs/R78_COEXISTENCE_30D.md`.
+
+**Offline qualification and recovery artifacts (`payload/recovery/`, `tools/autoload_card.py`):**
+- **Q1 D-FLAGS-0 zero-write card (`tools/autoload_card.py build-dflags0`):** 24 checks + 9/9 card controls; flag set → UART menu (`[1, 6]`), flag clear → `MAIN` (`[]`, 0 card reads), 0 flash/CF writes.
+- **Q3 Passthrough (`payload/recovery/passthrough/`):** 216 B BIN (`e4142c40…9b3b`) / 5,016 B ELF (`c7a2bdb4…6bdd`); matches Canon's flag-set stock fallback identically (`c1=0xC005107D`, CF GPIO off, 0 CP15 ops, 0 coherence violations, 0 flash writes); 4/4 ROM-word refusal checks.
+- **M4 RAM-exec repair (`payload/recovery/repair_ramexec/`, withheld):** 508 B BIN (`36be4ad0…320f`) / 5,604 B ELF (`a19dc330…200c`), DTCM stack peak **104 B**; repairs 4/4 RAM-exec tear patterns to `{0, 0, -1, -1}` via resident `FLAG_WRITE(0)` (`0x103A50`), closes Canon's DF2 8-byte verify gap and unchecked erase, refuses non-RAM-exec/wrong-stage-2 states with 0 writes.
+- **M4 Erase-free bootflag clear (`payload/recovery/clear_bootflag/`, withheld):** 524 B BIN (`73bd05a1…83cc`) / 5,616 B ELF (`c4591eae…0a1e`), DTCM stack peak **56 B**; **0 erases**, 4 flash ops (`0x101BAC`/`0x1017CC`/2×`0x1017BC`/`0x1017F4`/`0x101BD0`), preserves words 0/2/3 and bytes `16..8191`, marked card boots `STOCK` (0 card reads), exhaustive power-loss and partial-bit-clear tears yield **0 `RAM_EXEC`, 0 `SECTOR0_TORN`**.
+- **Verified offline:** `tools/recovery_payloads_check.py` **RP1–RP5 PASS, 12/12 controls**; `tools/lifecycle_check.py` **PASS, 10/10 controls** (`RAMEXEC_REPAIR` and `CLEARING_ERASEFREE` at `PREDICTED`; `recoverable(EXEC only) = False`, `supported = False`). See `docs/RECOVERY_PAYLOADS_30D.md` and `VERIFICATION.md`.
+
+Previous: `f526457` unified `master` (`9539dd3`), `4c8408f` (D1–D5), and `d652b86` into `payload/r78/` (`ddd68047…2f98`, 12 groups, 14 controls).
 
 ## Previous bootloader evidence
 

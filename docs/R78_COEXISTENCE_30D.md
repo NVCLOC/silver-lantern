@@ -1,20 +1,24 @@
 # EOS 30D R-78 native-startup coexistence integration
 
-**Evidence** [SRC] [RE] [EMU], EOS 30D 1.0.6, offline.
-This reconciles `master` (`9539dd3`), [the startup reachability review at `4c8408f`](https://github.com/NVCLOC/silver-lantern/blob/4c8408f5dd1dd2dd0dd6829c7416a1ce8a31f060/docs/NATIVE_STARTUP_REVIEW_30D.md#7-normal-context-services-under-the-revised-architecture), and the `d652b86` R-78 prototype on one offline integration branch (`integration/offline-native-r78`).
+**Evidence** [SRC] [RE] [EMU] [HOST], EOS 30D 1.0.6, offline.
+This builds directly on the unified native-startup + R-78 baseline (`f526457`, reconciling `master` `9539dd3`, [the startup reachability review at `4c8408f`](https://github.com/NVCLOC/silver-lantern/blob/4c8408f5dd1dd2dd0dd6829c7416a1ce8a31f060/docs/NATIVE_STARTUP_REVIEW_30D.md#7-normal-context-services-under-the-revised-architecture), and the `d652b86` prototype) and resolves the remaining offline qualification blockers (concurrency, resource ownership, stack headroom, reproducible ELF+BIN builds, word-aligned card packaging, and offline recovery artifacts in `docs/RECOVERY_PAYLOADS_30D.md`).
 The first menu is a read-only status panel. JUMP toggles it when Canon is in its
 shooting screen, the LCD is already on, and the stock guards below allow it.
 Canon continues to handle JUMP in playback and owns all other controls.
 A Canon command or observed loss of the eligible state dismisses the panel.
 
-`payload/r78/build.sh` links `runtime/sl_r78_30d.c` (`sl_task`) and `gui/sl_gui_render.c`
+`payload/r78/build.sh` compiles deterministic named `.o` objects (`entry.o`, `boot.o`,
+`sl_r78_30d.o`, `sl_gui_render.o`) with `-fstack-usage`, `-ffile-prefix-map`, and
+`-Wl,--build-id=none`, linking `runtime/sl_r78_30d.c` (`sl_task`) and `gui/sl_gui_render.c`
 directly with the reviewed route-B native startup (`payload/autoload/entry.S`,
 `payload/runtime/boot.c` with `-DSL_TASK_PRIO=30 -DSL_TASK_STACK=0x1000 -DSL_NATIVE_ENTRY`,
 and `payload/autoload/link.ld`) inside the 8 KiB reserve `[0x0017E000, 0x00180000)`.
-It preserves the D1–D5 startup environment fixes, runs `sl_task` at priority 30 after
-Canon's `usrRoot` returns, and calls Canon's `msleep` at `0xFFB21D50`. The existing
-`payload/autoload`, `payload/startup`, ARM alpha, freestanding, and FIR release builds
-retain their existing entry points and withheld release gates.
+It pads `r78.bin` to `_image_end` (4-byte ARM-word aligned for `entry.S` relocation and
+`tools/autoload_card.py`), enforces zero undefined symbols and a `<= 128 B` static frame
+budget on every linked C function, preserves the D1–D5 startup environment fixes, runs
+`sl_task` at priority 30 after Canon's `usrRoot` returns, and calls Canon's `msleep` at
+`0xFFB21D50`. The existing `payload/autoload`, `payload/startup`, ARM alpha, freestanding,
+and FIR release builds retain their existing entry points and withheld release gates.
 
 ## Input and display
 
@@ -27,8 +31,9 @@ The command path continues beyond the ROM jump table in the startup review:
 | MainCtrl to CtrlSrv | `0xFF822FCC` sends MPU `0x72` before the stock key map posts event 8 for class `0xA2`. GuiMainTask translates event 8 to `0x810` and calls the CtrlSrv queue send at `0xFF90F0F4`. |
 | CtrlSrv observer | The initialization block at `0xFF90FC74`–`0xFF90FC80` writes the factory callback `0xFF90FE94` to RAM `0x13C4C`. The normal worker at `0xFF90F424` calls it with the command in r0 and its third message word in r1. The observer returns the factory value 1 for every command. It uses `0xFF90FB80` to publish the replacement when the slot contains the factory callback. The compare and store run with the IRQ mask saved and restored by `0xFFB219E8` and `0xFFB219F4`. The other slots at `0x13C50` and `0x13C54` serve queue coalescing and overflow. |
 | Hold and stock routing | A zero result at `0xFF90F43C` skips the queue checks. A nonzero result reaches the Canon hold byte `0x597C` before stock dispatch via `0xFF90F5A8` → `0xFF90FDC4` → `0xFF90ECA4`. The observer declines to open during a hold. Canon's IDLE controller `0xFF8249E8` falls through for `0x810`. Playback's `0xFF82D6A8` uses it to start its jump dialog. |
-| Window lifetime | The IDLE setup at `0xFF8251F0`–`0xFF825224` creates a background window with callback `0xFF825D18`, publishes the handle at `0x1EA0`, and shows it. Canon's general constructor `0xFF92FD38(x, y, w, h, draw, user)` takes the manager lock (`0xFF930AE0` → `[0x5C54]`, released by `0xFFB16B44`) but allocates its 48-byte (`0x30`) record via `AllocateMemory` (`0xFFB1E6B0`), which calls Canon's fatal handler `0xFFB1E270` on exhaustion while `0xFF92FDB0` writes without a NULL check. `0xFFB1E6B0` wraps `SL_MM_FN_ALLOC` (`0xFFB17F1C` → `0xFFB18524` over partition `[0xDFA8]`), which returns `0` cleanly at `0xFFB18640` on exhaustion and pairs with `DeleteWindow`'s `SL_MM_FN_FREE` (`0xFFB17F38` → `0xFFB186AC`). For the single supported stack shape (`HEAD == TAIL == background`, `deleting == 0`, `layer == 0`, `previous == next == 0`), the guest takes `0xFF930AE0`, allocates 48 bytes via `0xFFB17F1C`, validates the pointer and rechecks eligibility (freeing via `0xFFB17F38` if cancelled), populates the exact 48-byte stock layout with a monotonic `user` request token, links ahead of `background`, and releases `0xFFB16B44`. Show `0xFF930130(win)` makes it visible and enters the compositor; if show fails or is cancelled, the task retains `window` and cleans it up via `DeleteWindow` on the next idle step. Delete `0xFF92F0DC(win)` redraws the covered area, unlinks, zeroes the tag, and frees the handle through `0xFFB17F38`. The head and tail are `0x5C48` and `0x5C4C`, the window type tag is `0x5C50`, and the lock is `0x5C54`. The link at `window+0x2C` leads toward the tail. Canon's IDLE teardown deletes its own background at `0xFF825894`. |
-| Ownership and pixels | The guest requires Canon's IDLE mode word `0x1E90` to be zero, the traced background window (`deleting == 0`, `layer == 0`) to be alone under it, and `0x5C74` (redraw suppression) and `0x5C2C` (geometry flag) clear. It draws only in its own `gui_redraw` callback with the published task/window, matching geometry, and matching monotonic `user` request token (so a stale callback cannot paint a recycled heap address). It acquires/releases the context using `0xFF92923C`/`0xFF929288`. The 192×48 panel uses the live palette, draws no more than one dirty row between guard checks, and lets Canon recompose on close. |
+| ROM fingerprint | Before installing `observe_command`, `r78_rom_verified()` checks the first ARM instruction words of all 16 EOS 30D 1.0.6 ROM entry points used by R-78 (`CTRL_SET_PREFILTER`, `CTRL_PASS`, `LOCK_WINDOWS`, `REPAINT_HELPER`, `NOOP_DRAW`, `ACQUIRE_CONTEXT`, `RELEASE_CONTEXT`, `UNLOCK_WINDOWS`, `SL_MM_FN_ALLOC`, `SL_MM_FN_FREE`, `GET_EVENT_FLAG`, `LOCK_IRQ`, `UNLOCK_IRQ`, `MSLEEP`, `IDLE_BG_DRAW`, `CAPTURE_RESET`). Any mismatch retires immediately with 0 Canon RAM writes. |
+| Window lifetime & concurrency | The IDLE setup at `0xFF8251F0`–`0xFF825224` creates a background window with callback `0xFF825D18`, publishes the handle at `0x1EA0`, and shows it. Canon's general constructor `0xFF92FD38` allocates via `AllocateMemory` (`0xFFB1E6B0` → fatal `0xFFB1E270` on exhaustion), while `DeleteWindow` (`0xFF92F0DC`) checks only `record->tag == [0x5C50]` and therefore cannot distinguish a guest window from a Canon window that recycled the same 48-byte heap address. Both TOCTOU races are eliminated: **`open_panel()`** acquires `LOCK_WINDOWS` (`0xFF930AE0`) once, allocates 48 bytes via non-fatal `SL_MM_FN_ALLOC` (`0xFFB17F1C`), validates `app_heap_object` (`[0x200000, 0x800000)` and `!= background`), rechecks eligibility, initializes `visible = 1` with a monotonic `user` request token, publishes `window_request`, `window`, `background->prev`, and `GUI_WINDOW_HEAD` atomically under `LOCK_IRQ`/`UNLOCK_IRQ`, and invokes Canon's repaint helper `0xFF92F8CC` before releasing `UNLOCK_WINDOWS` (`0xFFB16B44`) — eliminating the create-to-show window. **`destroy_panel()`** acquires `LOCK_WINDOWS` once, walks the doubly-linked window list verifying `manager_alive()`, `capture_idle()`, and `guest_window_matches()` (`tag`, `deleting == 0`, `draw == draw_panel`, `user == window_request`), and refuses without touching memory (retiring and restoring `CTRL_PASS`) if Canon deleted and recycled the address. When owned, it sets `draw = NOOP_DRAW (0xFF92F1BC)` and `deleting = 1`, calls `REPAINT_HELPER (0xFF92F8CC)` if visible, unlinks + zeroes `tag` + clears `window`/`window_request` atomically under `LOCK_IRQ`/`UNLOCK_IRQ`, releases `UNLOCK_WINDOWS`, and frees via `SL_MM_FN_FREE (0xFFB17F38)`. |
+| Ownership, framebuffer & stack | The guest requires Canon's IDLE mode word `0x1E90` to be zero, the traced background window (`deleting == 0`, `layer == 0`) to be alone under it, and `0x5C74` (redraw suppression) and `0x5C2C` (geometry flag) clear. `draw_panel` runs only inside `gui_redraw` with matching task/window/geometry/monotonic `user` token, acquires `ACQUIRE_CONTEXT`/`RELEASE_CONTEXT`, and validates the framebuffer pointer with `fb_range_valid()` (word-aligned, inside DIGIC II cached SDRAM `[0, 0x08000000)` or uncached alias `[0x10000000, 0x18000000)` per `BL12`, `phys >= 0x2CE70`, clear of `[0x0017E000, 0x00180000)`). The 192-byte row buffer lives in static `.bss` (`panel_row[192]`, accessed solely under `ACQUIRE_CONTEXT`), reducing `draw_panel`'s stack frame from 248 B to **64 B**. |
 | LCD policy | `0xFF8496F4` and `0xFF849740` request the stock display paths. `0xFFA14C14`/`0xFFA14C30` publish the request at `0x8E78`; `0xFFA13FDC`/`0xFFA14200` manage `0x8D68` during device transitions. Both words must be 1. These are software states. The guest leaves LCD wake, sleep, the power task, and palette programming to Canon. |
 
 The stock MPU `0x82` path calls the display request at `0xFF81DAE4` and
@@ -93,28 +98,63 @@ transitions, IRQ mask routines, and millisecond-to-tick conversion. The test sup
 queue, scheduler, semaphore, device-output and stock-pixel boundaries. The ROM mapping is
 read/execute.
 
-Twelve scenario groups pass with fourteen rejected controls, including:
+Fifteen scenario groups pass with twenty rejected controls (`tools/r78_check.py`), including:
 - real Canon heap partition exhaustion returning NULL via `0xFFB18640` without entering
   `AllocateMemory` (`0xFFB1E6B0`) or Canon's fatal handler (`0xFFB1E270`), leaving the
   stock background intact and recovering on subsequent JUMPs;
-- post-create `SHOW_WINDOW` failure reclaiming the allocated window record on the next
-  idle step with zero heap leak;
+- atomic `open_panel()` publication under `LOCK_WINDOWS` + `LOCK_IRQ`/`UNLOCK_IRQ` with
+  a write-watch verifying IRQ masking and `window`/`window_request` published ahead of
+  `GUI_WINDOW_HEAD` (eliminating the create-to-show gap);
+- atomic `destroy_panel()` under `LOCK_WINDOWS` surviving a real preemption race where
+  Canon deletes the guest window and recycles its exact 48-byte heap address before
+  `destroy_panel()` acquires the lock (`delete_recycled_window_race` + control
+  `delete_recycled_race`), leaving Canon's new window untouched;
+- framebuffer range validation rejecting 10 invalid pointers (`0`, `7`, unaligned, `.data`,
+  SL reserve cached/uncached, DTCM, MMIO, NOR flash, ROM) while accepting DIGIC II
+  cached and uncached (`0x11000000`) SDRAM, plus 16-entry ROM fingerprint refusal before
+  observer installation (`framebuffer_and_rom_guards` + controls `fb_guard_bypass`,
+  `rom_fingerprint_bypass`);
 - eight repeated open/close cycles (alternating JUMP dismissal and capture dismissal)
   returning the real Canon heap to its exact starting free-byte count while rejecting
   stale callbacks targeting a recycled window address via monotonic request tokens;
 - `CreateTask` failure handling (`0`, `3`, `5`) producing 2 non-holding blinks without
   scheduling `sl_task` or running guest code in `tRootTask`;
+- static `.su` stack gate (`<= 128 B`, worst linked frame **64 B** `draw_panel`, `sl_task`
+  40 B, `observe_command` 16 B, `sl_gui_render_r78_panel_row` 36 B) and dynamic Unicorn
+  `0xEE` stack watermarking (`stack_headroom_audit`):
+  - `sl_task`: **292 B / 4,084 B** usable (3,792 B / **92.8% headroom** above VxWorks 12 B task-name slot)
+  - `observe_command` (on Canon's 16,384 B `CtrlSrv` stack): **72 B** (0.44%)
+  - `draw_panel` (on Canon's 8,192 B `GuiMainTask` stack): **128 B** (1.56%)
 - `tools/loader_contract_check.py` passing LC1–LC8 with 17/17 controls rejected on the
-  exact built `r78.bin`.
+  exact built `r78.bin` (206 D-cache lines cleaned, 2 I-cache invalidates, clone at
+  `0x17F8C0`, timing-free refusal `b .` at `0x17E1C8`);
+- `tools/autoload_card.py self-test --payload r78.bin` passing 32/32 card checks with
+  14/14 mutation controls rejected.
 
-The native image builds twice identically to 4,881 bytes, with a 5,176-byte image span
-including BSS (`[0x0017E000, 0x0017F438)`, inside the 8,192-byte reserve).
-SHA-256 `ddd68047cd3923bcaca1e80e6b046a0197dc1fefd54858413e7d0df8aa282f98`.
+The native image builds byte-identically across independent clean-exported source trees
+and output directories to **6,316 bytes** (word-aligned to `_image_end`, load + BSS
+**6,808 B / 8,192 B** reserve, 1,384 B spare):
+- BIN SHA-256: `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9`
+- ELF SHA-256: `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89` (12,884 B)
 
-R-78 remains open for camera use. The fatal window-allocation path is resolved offline,
-but physical qualification still needs a stock shooting state in which the rear LCD is
-already on, the actual LCD geometry and palette, live application-heap occupancy, and
-timing and stack headroom through stock captures, CF recording and shutdown. Flag
-transitions between samples and window-manager reuse of the same lock and tag fall
-outside these checks. The panel keeps no CF work or shutdown cleanup. Route B and all
-release gates remain withheld.
+## Definitive offline readiness verdict and physical qualification boundary
+
+**Offline qualification verdict: COMPLETE (`[SRC]` `[RE]` `[EMU]` `[HOST]`).**
+All offline-verifiable qualification blockers on the integrated native R-78 runtime —
+concurrency races, window/heap/framebuffer/ROM ownership, static + dynamic stack headroom,
+cross-path reproducible ELF + BIN builds, word-aligned card packaging, Q1 D-FLAGS-0 card
+tooling, Q3 passthrough `AUTOEXEC.BIN`, and M4 RAM-exec repair / erase-free clear images —
+are implemented and verified with paired negative controls.
+
+**Physical deployment / release verdict: NOT READY / WITHHELD.**
+R-78 remains open at the physical qualification boundary (`[EXEC]` / `[FEAT]` = none for
+route B and R-78). Both release gates (`release/fir/v0.1.0-alpha/GATE.json` and
+`release/autoload/v0.1.0-alpha/GATE.json`) remain `WITHHELD`. Proceeding beyond offline
+verification requires explicit operator authorization and the staged hardware sequence in
+`docs/NATIVE_STARTUP_REVIEW_30D.md` §8 and `docs/RECOVERY_PAYLOADS_30D.md`:
+1. **Q1 (zero-write):** D-FLAGS-0 card check (`tools/autoload_card.py build-dflags0`) to test whether bootflag is already set.
+2. **Q2 (M4, only if bootflag clear):** explicit user authorization + AC power / verified full battery + prepared recovery cards (Canon `30D00106.FIR` and M4 `repair_ramexec` / `clear_bootflag` cards) before any sector-0 write.
+3. **Q3 (zero-write, M1 review first):** route-B passthrough `AUTOEXEC.BIN` `[EXEC]` measuring cold-boot parity and card-removal stock fallback.
+4. **Q4 (zero-write, M1 review first):** `WAIT_CANON` runtime `[EXEC]` measuring startup, lamp hold, and stock shooting.
+5. **Q5 (zero-write, M1 review first):** live R-78 qualification on camera measuring an already-on stock LCD shooting state, live palette and geometry, actual application-heap occupancy, real combined task-stack headroom, and stock capture / CF recording / shutdown timing.
+6. **B-R2:** MPU acknowledgement of `{0x61, 2}` in bootloader-entered update mode remains untraced off-camera.
