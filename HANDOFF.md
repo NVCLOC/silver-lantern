@@ -53,6 +53,7 @@ git status --short --branch
 git rev-parse HEAD
 git diff --check
 git diff --quiet 96176b6 -- engine gui payload release runtime/sl_r78_30d.c runtime/sl_coexist.c runtime/sl_30d.c runtime/sl_store.c runtime/sl_fio.c
+git ls-remote --heads origin refs/heads/platform/cf-storage-offline-0bb2
 ```
 
 WSL from the worktree root:
@@ -112,9 +113,12 @@ sha256sum "$check/work-image/r78.bin" "$check/work-image/r78.elf"
   Standalone policy passed 24,088 assertions with that fixture. Its SHA-256
   before and after matched `faf0a01ba670f7f8eb987da053d70df543ca0c7d69b9fb2474f908deda9c9609`.
   The synthetic run passed 1,584 assertions. All six new mutation controls
-  were rejected. The extended legacy suite hit its Windows-mounted worktree
-  timeout during CF mutations. It is running again from a WSL local export
-  with the five current runtime files overlaid.
+  were rejected. The full standard control target passed from a WSL local
+  export with the five current runtime files overlaid. It rejected all 105
+  legacy mutants and six new ones. One deliberately broken JUMP mutant
+  terminated and was counted as rejected by the existing harness. The four
+  optional RAW-path mutants were skipped in the control run. The genuine RAW
+  fixture ran in the positive runtime regression.
 - The existing CF/ROM checker passed against the local 1.0.6 main firmware
   and updater, with 6/6 negative controls rejected.
 - Host GCC 13.3.0 passed strict warnings and ASan/UBSan with shift-base turned
@@ -125,14 +129,12 @@ sha256sum "$check/work-image/r78.bin" "$check/work-image/r78.elf"
   368 B. No camera stack or throughput claim is made. R-78 BIN and ELF were
   byte-identical to the clean base builds, with no storage policy symbols.
 
-## Unresolved and immediate next actions
+## Checkpoint and next actions
 
-The main changes passed their standalone and runtime regressions, and can be
-committed as a verified checkpoint while the broader control run finishes.
-Collect that result and record it in this handoff and `VERIFICATION.md`.
-After each push, check that
-`git ls-remote --heads origin refs/heads/platform/cf-storage-offline-0bb2`
-matches `git rev-parse HEAD`.
+The implementation checkpoint `f174c14958290364246e75a9917301b09af5121e`
+was committed and verified on the assigned remote branch. This follow-up
+records the completed broader control run. Resolve its commit with
+`git rev-parse HEAD` and compare it with the remote ref above.
 
 The physical R-29 and Q5 gates still require interlock and shutdown evidence,
 stable original selection, mount and fd identity, Canon status mapping,
@@ -141,3 +143,4 @@ measurements. If the current mount disappears permanently, no safe close is
 established for the old handles. They remain quarantined in the policy.
 S05–S08, Q1–Q5, B-R2, the photography freeze and both release gates remain
 in force. The policy has no camera backend or startup connection.
+The branch is ready for coordinator review as a standalone offline component.
