@@ -49,4 +49,5 @@ arm_alpha/freestanding/build*/
 *.map
 build/bootprobe/
 build/bootcap*/
+build/bootflag/
 build/tmp/

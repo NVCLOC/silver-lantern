@@ -989,6 +989,45 @@ Traced from this body's 64 KiB window (`8b0ec62d…1080e`). Emulated by
   - A line also ends unterminated at 127 bytes. Counts are in
     `docs/Q1_DFLAGS0_READINESS_30D.md` §9.
 
+### 4y. The Q2 enabler: Canon's MTD path and block RMW in the flasher `[RE]` `[EMU]` (2026-12-02)
+
+Read from Canon's 1.0.6 flasher. `tools/bootflag_fir.py` EN2 re-reads all of it on every run,
+with a control. Design and results: `docs/Q2_BOOTFLAG_ENABLER_30D.md`.
+
+- **Entry and write gate.** `0x800030` sets `r0 = 2` and branches to `0x800084`, which stores
+  `0x00430005` to `[0xC0400008]` (literals `0x8000B0`/`0x8000B4`) and the flash key `0xD9C50000` (literal `0x8000B8`) to
+  `[0xC0000010]` (`0x800090`–`0x800098`). Stage 2's `FLASH_EN` leaves bit 24 of `[0xC0000000]`
+  set, so the gate is open for the flasher's whole session.
+- **MTD on the error path.** `0x801150` (the root task body) calls `0x8D2928(0xF8000000)` at
+  `0x80117C`; the driver's name string `mbm29dl64df` sits at `0x8D2903`. From `0x801180` to the
+  FIR check (`0x801248` → `0x8012B4` → `0x801624`) there are only unconditional calls and moves.
+  The MTD is therefore installed whenever the error dialog is reached. The heap is
+  `0x8C2BEC(0x1000000, 0x8000000)` at `0x801104`; the RMW buffer is used through the uncached
+  alias `|0x10000000`.
+- **Block RMW `0x8022A8(addr, value)`.** It runs:
+  - `0x8CD080(addr)`: the device handle; 0 means none.
+  - `0x8CCF50(dev, &base, &table)`: the base and the `{offset, size}` table, walked until the
+    block holds `addr`. For `0xF8000000` the table starts `{0, 0x2000}, {0x2000, 0x2000}, …`.
+  - `0x8D2AB4`: allocates the block size; rc 5 on failure.
+  - `0x8F4778`: copies the block.
+  - Stores the word (`0x802390`).
+  - `0x8CCDE0`: erase; on success, `0x8CCCDC`: program.
+  - `0x8D2AE0`: free; returns rc.
+
+  Under the NOR model, Canon's driver erases once and programs all 4096 halfwords in address
+  order. It returns `0x1B` on a DQ5 timeout or a failed program, and stops at the first
+  failure (`[EMU]`).
+- **Canon's own use.** Message-task case 2 does the following:
+  - `0x806330` sends `{0x61,2}`;
+  - `0x806360` calls `0x8022A8(0xF8000000, -1)` (arms the marker);
+  - `0x8042C8` runs the update;
+  - on success, `0x806390` calls `0x8022A8(0xF8000000, 0)`;
+  - `0x806398` sends `{0x61,3}`.
+
+  The enabler makes the same call on word 1 from the same task, without the MPU bracket (R-80).
+- **Stack.** On the message task's own 4 KB stack, as created by Canon's `CreateTask`, the
+  write peaks at 332 B. The blob adds 40 B over Canon's case-2 call depth (`[EMU]`).
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
@@ -1012,6 +1051,8 @@ Traced from this body's 64 KiB window (`8b0ec62d…1080e`). Emulated by
   and the exit and timeout of the poll at `0x10162C`.~~ — traced, built, and `[EMU]`-verified
   (§4v, `payload/recovery/clear_bootflag/`, `docs/RECOVERY_PAYLOADS_30D.md`; hardware `[EXEC]`
   remains behind M4).
+- R-80: the MPU's behaviour while Canon's sector-0 RMW runs inside the `{0x61,1}` error-dialog
+  session, without `{0x61,2}`/`{0x61,3}`; and the RMW's duration. Both are observed in Q2.
 - The MPU's acknowledgement of `{0x61,2}` in a session the main firmware did not open (B-R2):
   the bootloader sends nothing to the MPU, so this needs MPU-side evidence.
 - Decode `FlavorLutParam` / `CrwParam` formats — may let us ride Canon's own Picture Style

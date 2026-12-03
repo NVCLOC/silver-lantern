@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-02 for the final readiness assessment of the earliest supervised, non-writing physical diagnostic (Q1 D-FLAGS-0, `review/q1-readiness-e5d2`, from `87a235c`): **GO** for Q1, run by the user from the operator sheet; everything after Q1 stays withheld._
+_Last updated 2026-12-02 for the Q2 bootflag enabler FIR and the physical qualification package (`platform/q2-bootflag-fir-c4e1`, from `a5430bf`): **Q1 GO; Q2 GO conditional on Q1** (skipped if the flag is already set); recovery cards R0/R1/R2 and the revert C ready; Q3 and Q4 GO in sequence. Nothing deployed, no camera write; both release gates `WITHHELD`._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -23,6 +23,15 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 - `[DOC]`   fact from vendor documentation / manuals.
 
 ## Current architectural priority and readiness verdict
+
+**Q2 bootflag enabler and qualification package (2026-12-02, `platform/q2-bootflag-fir-c4e1`): Q2 GO conditional on Q1; nothing deployed** (`docs/Q2_BOOTFLAG_ENABLER_30D.md`, `docs/QUALIFICATION_PACKAGE_30D.md`).
+- **Q2 FIR** `30D00107.FIR` `64bb6cd9…ded66` (blob `704acb70…03f7`), reproducible. Canon's flasher with the two SL input words. Its only persistent effect is Canon's own block RMW `0x8022A8(0xF8000004, -1)`, the routine Canon's update runs on the same sector from the same task. The first key reads; SET twice on the action page writes; any dial step disarms; sector 0 and the MTD geometry are re-read before the write and verified after it. `[SRC]` `[RE]` `[EMU]`.
+- **Verification** (`tools/bootflag_fir.py`, Canon's flasher booted in Unicorn with the MTD installed and the message task created by Canon's code): EN1–EN8 PASS, 17/17 controls. 87 torn states fall in 8 classes. Every class with a card exit was run end to end with the recovery images. The only class without one, {marker −1, flag ≠ −1, RAM-exec −1}, is R-62's own class; it needs R0 (B-R2).
+- **New recovery image** `payload/recovery/disarm_marker/` (R2, 500 B, 0 erases): disarms the marker after the enabler's erased-sector tear. RP6 PASS, 4/4 controls; `recovery_payloads_check` RP1–RP6, 17/17.
+- **Package** (`tools/qual_package.sh`): Q1, Q2, R1, R2, C, Q3 and Q4 artifacts and card images, two independent builds identical. Verdicts: Q1 GO; Q2 GO conditional on Q1 = stock boot (the user's acceptance of the bootflag change is the M4 authorization, confirmed on the day); R0/R1/R2 recovery only; C only to revert; Q3 GO once the flag is evidenced set; Q4 GO after Q3.
+- **New risk R-80:** Canon's write runs without Canon's `{0x61,2}`/`{0x61,3}` MPU bracket; the MPU's reaction during the write is unevidenced. Its worst case is a power loss mid-write, covered by the exit table.
+- No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim. Both release gates stay `WITHHELD`.
+
 
 **Final readiness assessment: earliest supervised, non-writing physical diagnostic (2026-12-02, `review/q1-readiness-e5d2`): GO for Q1 (D-FLAGS-0), run by the user from the operator sheet; nothing deployed.**
 - **What it is.** Q1 powers the camera on with a marked FAT16 card that holds no `AUTOEXEC.BIN` (`22d5f55c…1669`). No Silver Lantern code runs, no FIR is launched, and Canon's code is asked for no flash write. Either the bootloader stops in its UART menu (no response from Canon's UI), which means the bootflag is already `-1`, or Canon boots stock, which is one-sided: the flag is clear or the markers were not accepted. Record: `docs/Q1_DFLAGS0_READINESS_30D.md`. The operator sheet is §8.

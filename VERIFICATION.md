@@ -4020,3 +4020,107 @@ self-review (§10). See also `RESEARCH.md` §4x and `RISK_REGISTER.md` R-79.
   3. The one residual, R-79, needs ≥ 3 framed serial bytes that nothing supplies, on a line with no known access. The dwell is bounded to ≤ 15 s. R-79 is conditional, unlike R-62's deterministic sector-0 erase, which every route-A `[EXEC]` already accepted.
   4. The result (AC8) is needed to decide whether the M4 enabler exists in the plan at all.
 - **NO-GO for everything after Q1:** Q2 (M4), Q3 (its own M1 review), Q4, Q5, `repair_ramexec`, `clear_bootflag`. Both release gates stay `WITHHELD`.
+
+## 2026-12-02 — Q2 bootflag enabler FIR, marker-disarm recovery image, physical qualification package (`platform/q2-bootflag-fir-c4e1`, from `a5430bf`)
+
+Offline only. Nothing was run on a camera, no card was written, nothing was deployed. No
+release gate was edited. The Canon inputs are those of the Q1 entry below:
+- bootloader window `8b0ec62d…080e`;
+- `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`;
+- `30d00106.fir` `1108426e…3722`;
+- decrypted `30d106.dec`.
+
+### Milestones
+- **M4 design for the bootflag write (Q2).** `docs/Q2_BOOTFLAG_ENABLER_30D.md`. Its operator
+  sheet is the M1 hand-off.
+- **M1 for Q3 and Q4.** `docs/QUALIFICATION_PACKAGE_30D.md` §4–§5.
+
+### New artifacts (two independent `tools/qual_package.sh` runs, separate processes and output directories: `SHA256SUMS` identical)
+| Artifact | SHA-256 |
+|---|---|
+| `payload/text/bootflag.c` blob `bootflag.bin` (2,384 B) | `704acb706f7527a479ccbe9c144abe1d01ecbc719c49fbede9fca1e7504203f7` |
+| `bootflag.elf` | `f06eaa0d23724c69e03c06377fbef731e3996d5af1013b4b6db7e6b2f7412142` |
+| **Q2 `30D00107.FIR`** (1,069,904 B) | **`64bb6cd9bcebfcd19811c68e624b7d0b609de3522c96d207fa577fceda0ded66`** |
+| `disarm_marker.bin` (500 B) / `.elf` (5,596 B) | `25799d5d4bb798c934b77e65a66295ca4c5cba87a4f2e76e65f26af985e35f8f` / `6259bca277b8f55ef52f9e787692fe7c22631cbfc40a6ac782792641d0cbf7b7` |
+| Q1 card | `22d5f55cb38660617fcb0775996af18018f9356dd16ab82dbd5740514f431669` (unchanged) |
+| R1 `repair_ramexec` card | `c884cd2838f8b824c88f51fadd548a6a0a1d9b444db3cacec4b5217bf8df4746` |
+| R2 `disarm_marker` card | `c649d2af21275d131a59ed5a9a2f87c345f40b94c1d07fa3780f23b63602be30` |
+| C `clear_bootflag` card | `393aeed87bb38e44cef6b2fdd5cba64abcf738ffc1e589a4d8fb9586fcfec12f` |
+| Q3 passthrough card | `19380792e896db77833616ef4c64b2ef21d901ba9d62a7a073d416fce633a19b` |
+| Q4 autoload card | `c1134ea76ddacb7829335e1fbe8ee3f8d2faeab3bd5bea640c830fcec6465a85` |
+| payloads unchanged | passthrough `e4142c40…9b3b`, repair `82072183…1875`, clear `73bd05a1…83cc`, autoload `345a66ff…5a56` |
+
+Toolchain: WSL Ubuntu 24.04, arm-none-eabi-gcc 13.2.1 (13.2.rel1-2), GNU ld 2.42, Python 3.12.3,
+unicorn 2.1.4, capstone 5.0.7. The images are kept outside git, under
+`artifacts/candidates/qual_package/`.
+
+### `tools/bootflag_fir.py` (new): **PASS EN1–EN8, 17/17 controls**, about 17 s
+- **EN1:** 6 flasher bytes changed (words `0x801C60` and `0x806280` only); the FIR check takes
+  the error path.
+- **EN2:** the entry's flash key; the MTD install at `0x80117C` on a straight-line path to the
+  FIR check; case 2's RMW calls and `{0x61,2}`/`{0x61,3}`; the RMW's lookup, store, erase and
+  program calls. Control: the removed install is rejected.
+- **EN3:** 7 precondition cases and 3 changed-before-write cases equal the host model; refusals
+  make 0 writes.
+- **EN4:** one `0x8022A8(0xF8000004, -1)`, rc 0; erase plus 4096 programs; `{0,-1,-1,-1}`;
+  rest and sectors 1–7 unchanged; 0 ungated or stray writes. The bootloader model gives
+  `FLAGGED_STOCK` / `CARD_BOOT`. A real cut equals the replay.
+- **EN5:** 8 no-write and 5 single-write arming sequences; 0 flash reads before the first event
+  or in a draw.
+- **EN6:** 6/6 `WRITE FAILED`: rc `0x1B` for the four driver-reported cases; rc 0 for silent
+  misses in word 0 and in the rest.
+- **EN7:** 87 torn states in 8 classes; 5 card exits run end to end; the only class without a
+  card exit is `{-1, ≠-1, -1}` (R-62's).
+- **EN8:** 32 machines confined; message-task stack peak 332 of 4,084 B; glyphs fit.
+- **Controls:** 15 source mutations and 2 packaging mutations, each rejected by its target
+  check.
+
+### `tools/recovery_payloads_check.py`: **PASS RP1–RP6, 17/17 controls**
+- RP1: the four images are reproducible (disarm su max 24 B).
+- RP6 (new):
+  - erased sector → flagged stock with 0 erases, rest preserved;
+  - 6/6 refusals; 3/3 detections;
+  - tears give card-less `{FLAGGED_STOCK, UPDATE}` and marked always `CARD_BOOT`;
+  - DTCM peak 56 B;
+  - controls `disarm_skip_guard`, `disarm_wrong_word`, `disarm_skip_flash_en` and
+    `disarm_skip_verify` are rejected.
+- RP1–RP5 are unchanged.
+
+### Regression suite (this tree)
+| Check | Result |
+|---|---|
+| `tools/bootflag_fir.py` (with controls) | **PASS EN1–EN8, 17/17** |
+| `tools/recovery_payloads_check.py` | **PASS RP1–RP6, 17/17** |
+| `tools/qual_package.sh` (×2) | **PASS**; `SHA256SUMS` identical; `loader_contract_check` (autoload) PASS |
+| `tools/q1_readiness_check.py --quick` | **PASS, 5 checks, 8/8 controls** |
+| `autoload_card.py self-test-readback` | **PASS, 7 positives, 10/10** |
+| `autoload_card.py self-test-dflags0` | **PASS 9/9** |
+| `tools/dflags_check.py` | **PASS** |
+| `tools/bootloader_check.py` | **PASS** |
+| `tools/lifecycle_check.py` | **PASS** (all controls ok) |
+| `payload/startup/check.sh` | **PASS, 18 positive, 9/9 controls** |
+| `payload/autoload/check.sh` | **PASS** (`deployable: False`), `sl_autoload.bin` `345a66ff…5a56` unchanged |
+| `tools/test_fir_release.py` | **all controls ok**; real record `WITHHELD` |
+| `release/` | unchanged; both gates `WITHHELD` |
+
+### Self-review (AGENTS.md 7-item checklist; M4 design, M1 for Q2, Q3 and Q4)
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with one deferral.** The flasher facts come from Canon's 1.0.6 flasher, and the stage-1 decision from this body's bootloader. NOR erase pre-programming and timings are `[DOC]` family behaviour, labelled. The MPU's behaviour during the write is **deferred as R-80**. |
+| 2 | Addresses traced | **Pass.** `RESEARCH.md` §4y; `HARDWARE_MAP.md` flasher write path. EN2 re-reads them each run, with a control. |
+| 3 | No related-model carry-over | **Pass.** None. |
+| 4 | Performance measured or labelled | **Pass.** The write's duration is an estimate, labelled; it is measured in Q2 §8.4. |
+| 5 | Reversibility and brick safety (M4) | **Pass, residual recorded.** One write, made by Canon's routine; nothing can write twice; reversible by C with 0 erases (RP5). Every power-loss class has an exit run end to end, except R-62's own `{-1, ≠-1, -1}` (R0 + B-R2). Q3 and Q4 write no flash. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Canon's real flasher code runs for boot, MTD, dispatcher, case 7 and RMW. Flash, MPU and CF are modelled. Controls: 17/17 and 17/17, plus the EN2 control. |
+| 7 | Evidence tags | **Pass.** `[SRC]` `[RE]` `[EMU]` `[HOST]` `[DOC]`. No `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+### Definitive verdicts
+- **Q1 GO** (unchanged).
+- **Q2 GO, conditional on Q1 showing a stock boot.** If Q1 shows the flag set, Q2 is skipped
+  entirely. The M4 authorization is the user's acceptance of the bootflag as the sole persistent
+  change, confirmed on the day.
+- **R0, R1, R2: ready, recovery only** (from Q2 §8.5).
+- **C: ready, only on a decision to revert.**
+- **Q3 GO once the flag is evidenced set.**
+- **Q4 GO after Q3 passes.**
+- Both release gates stay `WITHHELD`. No camera write or deployment was made.

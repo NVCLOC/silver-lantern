@@ -14,6 +14,7 @@ Built in WSL Ubuntu 24.04 with `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 202310
 | **Q1 D-FLAGS-0 card** | `tools/autoload_card.py build-dflags0` | Q1 (zero-write) | **0** | 64 MiB FAT16 image (empty root, unallocated FAT, `EOS_DEVELOP`/`BOOTDISK` VBR markers); 67,108,864 B, SHA-256 `22d5f55cb38660617fcb0775996af18018f9356dd16ab82dbd5740514f431669` (pinned in `tools/q1_readiness_check.py` QR1) | n/a | n/a | n/a |
 | **Q3 Passthrough** | `payload/recovery/passthrough/` | Q3 (M1 before hardware) | **0** | 216 B (`e4142c40667e713e15821b28a3703508fba4b81684a649efd3d30cbe3a3f9b3b`) | 5,016 B (`c7a2bdb43f7901e5fd19485d77a2d99e3f2da132fe72326fc3ccf2ad1a0c6bdd`) | 0 B (asm) | 0 B |
 | **M4 RAM-exec repair** | `payload/recovery/repair_ramexec/` | **M4** (withheld) | 1 erase + 8 halfword programs | 508 B (`82072183ac47e4e07607382a3f277dab35716c263d6dbf45fe02047d82791875`; was `36be4ad0…320f` before the §8 correction) | 5,604 B (`364de7d8ccac7277440b880f4bf753304d0f812030556555596006c2911aaaf3`; was `a19dc330…200c`) | 40 B (`recovery_main`) | **104 B** |
+| **M4 Marker disarm** (2026-12-02, Q2 exit) | `payload/recovery/disarm_marker/` | **M4** (recovery only) | **0 erases**, 2 halfword programs | 500 B (`25799d5d4bb798c934b77e65a66295ca4c5cba87a4f2e76e65f26af985e35f8f`) | 5,596 B (`6259bca277b8f55ef52f9e787692fe7c22631cbfc40a6ac782792641d0cbf7b7`) | 24 B (`recovery_main`) | **56 B** |
 | **M4 Erase-free clear** | `payload/recovery/clear_bootflag/` | **M4** (withheld) | **0 erases**, 2 halfword programs | 524 B (`73bd05a1e5f262f894df8e52fce7c730ea6d9619e69709a5640a5071b8fd83cc`) | 5,616 B (`c4591eae383529e1878f4b5ec271aaecff41796a7d094855edb651be6c810a1e`) | 24 B (`recovery_main`) | **56 B** |
 
 All three `AUTOEXEC.BIN` binaries are linked at `0x00800000` (`payload/recovery/link_800000.ld`), have word-aligned lengths, carry `_start == 0x00800000` with entry word `0xEA00000E` (`b sl_entry`) at `0x00` and `b sl_entry` at `0x30`, have zero undefined external symbols (`nm -u` empty), and pass `tools/autoload_card.py verify` (32 checks).
@@ -158,3 +159,34 @@ The questions that only supervised hardware can answer:
    - the erase and program durations, which give the size of the tear window;
    - the `[0xC0000000]` bit 24 / `[0xC0000010] = 0xD9C50000` write gate (`[RE]` from stage 2, never driven on this body).
 4. **B-R2:** the MPU's acknowledgement in bootloader-entered update mode. It only matters for the `UPDATE` tear class and for Canon's FIR recovery.
+
+## 9. Erased-sector marker disarm (`payload/recovery/disarm_marker/disarm.c`, 2026-12-02)
+
+This is the exit for the one Q2 enabler tear that a marked card can reach but `repair_ramexec`
+refuses: power lost after the enabler's erase of sector 0 and before its first program, or
+inside the erase with words 0–2 left erased (`docs/Q2_BOOTFLAG_ENABLER_30D.md` §6). Sector 0
+then reads marker `-1`, bootflag `-1`, RAM-exec `-1`:
+- a card-less power-on enters update mode;
+- with a marked card, stage 1 checks the card first, because the flag is `-1`.
+
+`disarm_marker` is a copy of `clear_bootflag` with two changes:
+- the precondition is all three words `-1`;
+- the two `1 → 0` halfword programs go to `0xF8000000`/`0xF8000002`.
+
+It makes 0 erases. The result is flagged stock `{0, -1, -1, w3}`, the state the enabler was
+writing.
+
+RP6 (`tools/recovery_payloads_check.py`, `[EMU]`):
+- **Positive:** through stage 1 with the marked card, modes `[1, 6]`, 4 operations (bypass on,
+  2 programs, bypass off), rest preserved, lamp OFF. Card-less then gives `FLAGGED_STOCK`;
+  marked gives `CARD_BOOT`.
+- **Refusals:** 6/6 with 0 writes: flagged stock, stock, marker only, both RAM-exec states, a
+  wrong stage 2.
+- **Detection:** 3/3 silent and DQ5 detections.
+- **Tears:** every cut and partial value gives card-less `UPDATE` (unchanged; run it again) or
+  `FLAGGED_STOCK`. A marked card always gives `CARD_BOOT`, with 0 `RAM_EXEC`.
+- **Controls:** 4/4 (guard removed, wrong word, no `FLASH_EN`, no verify).
+
+`tools/bootflag_fir.py` EN7 runs it end to end on the enabler's own erased-sector tear. Use it
+only after a Q2 session. After an interrupted official update, the armed marker is Canon's way
+back, so use Canon's FIR.

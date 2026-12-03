@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Offline verification of Silver Lantern's Q1/Q3 qualification and M4 recovery images (RP1-RP5).
 
-Verifies four offline-only EOS 30D 1.0.6 mechanisms against this body's bootloader
+Verifies five offline-only EOS 30D 1.0.6 mechanisms against this body's bootloader
 (SHA-256 8b0ec62d...1080e) and 1.0.6 main firmware (SHA-256 0eb3bf7f...88e3) under
 Unicorn with an unstubbed, controller-gated AMD/JEDEC NOR flash model:
 
-  RP1 reproducible builds   passthrough, repair_ramexec, and clear_bootflag build with
+  RP1 reproducible builds   passthrough, repair_ramexec, clear_bootflag and disarm_marker build with
                             byte-identical .bin AND .elf across directories, pass static
                             .su stack gates (<= 128 B), and pass FAT16 card verification
   RP2 Q1 D-FLAGS-0 card     tools/autoload_card.py build-dflags0 produces a marked FAT16
@@ -33,6 +33,12 @@ Unicorn with an unstubbed, controller-gated AMD/JEDEC NOR flash model:
                             0x00F0 reset), refuses with 0 writes on non-flagged / wrong
                             stage-2 states, and produces 0 RAM_EXEC / 0 SECTOR0_TORN across
                             all power-loss cuts and partial bit clears
+  RP6 M4 marker disarm      mode 6 -> disarm_marker.bin programs the update marker [0xF8000000]
+                            (-1 -> 0) with 0 erases and 2 halfword programs when sector 0 reads
+                            marker -1, bootflag -1, RAM-exec -1 (the Q2 enabler's tear between
+                            its erase and its first program), giving flagged stock; refuses with
+                            0 writes on every other state; catches silent misses and DQ5; every
+                            power-loss cut leaves the state unchanged or flagged stock
 
 Nothing here touches a camera, card, flash, or NVRAM. All M4 images remain offline-verified
 only and withheld from hardware deployment.
@@ -109,6 +115,8 @@ def build_all_artifacts(tmp_root, overrides=None):
                    "repair_ramexec.bin", "repair_ramexec.elf", "repair_ramexec.su"),
         "clear": ("payload/recovery/clear_bootflag/build.sh",
                   "clear_bootflag.bin", "clear_bootflag.elf", "clear_bootflag.su"),
+        "disarm": ("payload/recovery/disarm_marker/build.sh",
+                   "disarm_marker.bin", "disarm_marker.elf", "disarm_marker.su"),
     }
     out = {}
     for k, (sc, bn, en, sn) in specs.items():
@@ -300,7 +308,7 @@ def rp1_builds(d, m, art, ctx):
     with tempfile.TemporaryDirectory(prefix="sl_rp1_") as td:
         a = build_all_artifacts(os.path.join(td, "a"))
         b = build_all_artifacts(os.path.join(td, "b"))
-    for k in ("passthrough", "repair", "clear"):
+    for k in ("passthrough", "repair", "clear", "disarm"):
         if a[k]["bin_sha"] != b[k]["bin_sha"] or a[k]["elf_sha"] != b[k]["elf_sha"]:
             bad.append((k, "non-reproducible", a[k]["bin_sha"][:12], b[k]["bin_sha"][:12],
                         a[k]["elf_sha"][:12], b[k]["elf_sha"][:12]))
@@ -671,12 +679,98 @@ def rp5_clear_bootflag(d, m, art, ctx):
                      if not bad else "%r" % (bad[0],))
 
 
+def rp6_disarm_marker(d, m, art, ctx):
+    """The Q2 enabler's erased-sector tear (marker -1, bootflag -1, RAM-exec -1) -> flagged stock."""
+    bad = []
+    dis = art["disarm"]["bin"]
+    pattern = bytes((i * 37 + 11) & 0xFF for i in range(dfc.REST))
+    want_ops = [("bypass", True), ("program", 0, 0), ("program", 2, 0), ("bypass", False)]
+    peaks = []
+
+    # 1. Positive: from the erased-sector class, through stage 1 with the marked card (the flag is
+    #    -1, so the card is checked before update mode), with arbitrary word 3 and residue.
+    for w3, clear_gate in ((ON, True), (0x5AA5A55A, False)):
+        pre = (ON, ON, ON, w3)
+        r = run_recovery(d, dis, pre, rest=pattern, boot_via_stage1=True, clear_flash_gate=clear_gate)
+        peaks.append(r["stack_peak"])
+        if (r["stop"] != "HALT" or r["modes"] != [1, 6] or r["lamp"] or not r["cf_off"] or
+                not r["flash_disabled"] or r["bypass_left_open"] or r["ungated_writes"] or
+                r["ops"] != want_ops or r["words"] != (0, ON, ON, w3) or r["rest"] != pattern):
+            bad.append(("disarm", hex(w3), r["stop"], r["modes"], r["lamp"], r["ops"],
+                        [hex(x) for x in r["words"]]))
+        plain, marked = dfc.outcome(d, r["words"], dfc.PLAIN), dfc.outcome(d, r["words"], dfc.MARKED)
+        if plain != "FLAGGED_STOCK" or marked != "CARD_BOOT":
+            bad.append(("post-disarm", hex(w3), plain, marked))
+
+    # 2. Refusal with 0 flash writes on every other state (direct entry where stage 1 would not
+    #    check the card), and on a wrong stage-2 fingerprint.
+    refusals = [
+        ("flagged-stock", (0, ON, ON, ON), True, None),
+        ("stock", (0, 0, ON, ON), False, None),
+        ("marker-only", (ON, 0, ON, ON), False, None),
+        ("ramexec-erased", (ON, ON, 0, ON), True, None),
+        ("ramexec", (0, 0, 0, ON), True, None),
+        ("wrong-stage2", (ON, ON, ON, ON), True, {0x1017BC: dfc.NOP}),
+    ]
+    for label, words, via_s1, patch_s2 in refusals:
+        r = run_recovery(d, dis, words, rest=pattern, boot_via_stage1=via_s1, patch_s2=patch_s2)
+        if r["stop"] != "HALT" or not r["lamp"] or r["writes"] != 0 or r["words"] != words:
+            bad.append(("refusal", label, r["stop"], r["lamp"], r["writes"]))
+
+    # 3. Failure detection: silent misses on each halfword, DQ5 on halfword 0 (+0x00F0 reset).
+    for label, off in (("silent-hw0", 0), ("silent-hw1", 2)):
+        r = run_recovery(d, dis, (ON, ON, ON, ON), rest=pattern, boot_via_stage1=True,
+                         silent={off: 0x0001})
+        if r["stop"] != "HALT" or not r["lamp"] or not r["flash_disabled"] or r["bypass_left_open"]:
+            bad.append(("detect", label, r["stop"], r["lamp"], r["flash_disabled"]))
+    r = run_recovery(d, dis, (ON, ON, ON, ON), rest=pattern, boot_via_stage1=True, dq5_fail={0})
+    if (r["stop"] != "HALT" or not r["lamp"] or not r["flash_disabled"] or r["bypass_left_open"] or
+            r["fail_left_active"] or r["reset_cycles"] != 1 or
+            len([op for op in r["ops"] if op[0] == "program"]) != 1):
+        bad.append(("dq5-timeout", r["stop"], r["lamp"], r["reset_cycles"], r["ops"]))
+
+    # 4. Every power-loss cut and partial 1 -> 0 clear: unchanged (run again) or flagged stock.
+    seen = set()
+    for cut in range(len(want_ops)):
+        r = run_recovery(d, dis, (ON, ON, ON, ON), rest=pattern, boot_via_stage1=True, cut=cut)
+        if r["stop"] != "CUT" or r["cut"] is None:
+            bad.append(("cut-miss", cut, r["stop"]))
+            continue
+        _, op, mem = r["cut"]
+        ws = [struct.unpack_from("<4I", mem, 0)]
+        if op[0] == "program":
+            ws = []
+            for pv in (0xFFFF, 0xFFFE, 0x7FFF, 0x0001, 0x0000):
+                mm = bytearray(mem)
+                struct.pack_into("<H", mm, op[1], pv)
+                ws.append(struct.unpack_from("<4I", mm, 0))
+        for w in ws:
+            p, k = dfc.outcome(d, w, dfc.PLAIN), dfc.outcome(d, w, dfc.MARKED)
+            seen.add(p)
+            want_p = "UPDATE" if w[0] == ON else "FLAGGED_STOCK"
+            if p != want_p or k != "CARD_BOOT" or w[1:3] != (ON, ON):
+                bad.append(("tear", cut, [hex(x) for x in w], p, k))
+    if seen != {"UPDATE", "FLAGGED_STOCK"}:
+        bad.append(("tear-coverage", seen))
+
+    max_sp = max(peaks) if peaks else -1
+    if max_sp <= 0 or max_sp > 256:
+        bad.append(("stack-peak", max_sp))
+
+    return not bad, ("erased-sector class {-1,-1,-1} -> flagged stock {0,-1,-1,-1} with 0 erases "
+                     "(4 ops), rest preserved; plain card -> MAIN after the card check, marked "
+                     "card -> CARD_BOOT; 6/6 refusals (0 writes); 3/3 silent/DQ5 detections; "
+                     "tears: plain=%s, marked always CARD_BOOT (0 RAM_EXEC); DTCM stack peak=%d B"
+                     % (sorted(seen), max_sp) if not bad else "%r" % (bad[0],))
+
+
 CHECKS = (
     ("RP1 reproducible builds", rp1_builds),
     ("RP2 Q1 D-FLAGS-0 card", rp2_dflags0),
     ("RP3 Q3 passthrough", rp3_passthrough),
     ("RP4 M4 RAM-exec repair", rp4_repair_ramexec),
     ("RP5 M4 erase-free clear", rp5_clear_bootflag),
+    ("RP6 M4 marker disarm", rp6_disarm_marker),
 )
 
 
@@ -744,6 +838,24 @@ CONTROLS = (
                        "        rd32(FLASH_SECTOR0 + 12u) != w3)\n"
                        "        halt_status(0);",
                        "    (void)w0; (void)w2; (void)w3;")),
+    ("disarm_skip_guard", "disarm", "payload/recovery/disarm_marker/disarm.c",
+     "RP6 M4 marker disarm",
+     lambda s: _sub(s, "    if (w0 != 0xFFFFFFFFu || w1 != 0xFFFFFFFFu || w2 != 0xFFFFFFFFu)\n        halt_status(0);",
+                       "    (void)w0;")),
+    ("disarm_wrong_word", "disarm", "payload/recovery/disarm_marker/disarm.c",
+     "RP6 M4 marker disarm",
+     lambda s: _sub(s, "(FLASH_SECTOR0 + 0u, 0u)", "(FLASH_SECTOR0 + 4u, 0u)")),
+    ("disarm_skip_flash_en", "disarm", "payload/recovery/disarm_marker/disarm.c",
+     "RP6 M4 marker disarm",
+     lambda s: _sub(s, "    ((void_fn)FN_FLASH_EN)();", "    /* omit flash write enable */")),
+    ("disarm_skip_verify", "disarm", "payload/recovery/disarm_marker/disarm.c",
+     "RP6 M4 marker disarm",
+     lambda s: _sub(s, "    if (rd32(FLASH_SECTOR0 + 0u) != 0u ||\n"
+                       "        rd32(FLASH_SECTOR0 + 4u) != w1 ||\n"
+                       "        rd32(FLASH_SECTOR0 + 8u) != w2 ||\n"
+                       "        rd32(FLASH_SECTOR0 + 12u) != w3)\n"
+                       "        halt_status(0);",
+                       "    (void)w3;")),
 )
 
 

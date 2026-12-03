@@ -199,6 +199,15 @@ its sector table in code (`Install_mbm29dl64df`): 8 × 8 KB, then 126 × 64 KB, 
 | `0xF87F0000`–`0xF87FFFFF` | bootloader (8 × 8 KB). `[RE]` Canon's flasher digests exactly this 64 KB before a type-5 rewrite (`0x8029D4`, called at `0x8045E4`; `0x8029F4`–`0x802A00`); the read-only probe reads only this window (`docs/BOOTLOADER_PROBE_30D.md`) |
 
 Checked by `tools/recovery_check.py` R9–R11 (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
+
+Flasher write path `[RE]` `[EMU]` (2026-12-02, `RESEARCH.md` §4y):
+- The flasher installs the MTD (`0x8D2928(0xF8000000)` at `0x80117C`) before its FIR check, so
+  the device exists on the error-dialog path.
+- `0x8022A8(addr, value)` rewrites the block holding `addr` through it: copy, store, erase,
+  program.
+- The write gate is `[0xC0000000]` bit 24 (left set by stage 2) together with
+  `[0xC0000010] = 0xD9C50000`, which the FIR entry writes at `0x800098`.
+- The fitted part is not identified. `mbm29dl64df` is the part Canon's driver is written for.
 The bootloader fact probe read `0xF87F0000`–`0xF87FFFFF` on the physical 30D `[EXEC]`.
 The reset vector points to `0xFFFF0044` at the linked address `[RE]` from the displayed words.
 See `VERIFICATION.md` for the CRC and the capture record.
