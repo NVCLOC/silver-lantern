@@ -1,5 +1,31 @@
 # RISK_REGISTER
 
+## Current risk reconciliation (2026-12-03)
+
+This summary references source-branch risk IDs in context; IDs overlap across unmerged branches and must be reconciled during code integration. See the [hardware-tested risk ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/RISK_REGISTER.md), [photographic architecture](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md) and [CF policy](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md).
+
+| Risk | Current disposition |
+| --- | --- |
+| R-78 native UI coexistence | Mitigated for tested Q5c/Q6b on one 30D, not all use cases or photographic workloads. IDLE dial/SET remain restricted. |
+| R-28 application memory | Live 2,160,404 B free; contiguous allocation, capture-time budget, full task stack and latency open. |
+| Q6b reserve | 56 B remaining in 8 KiB startup reserve; application engine requires a separately qualified placement. |
+| R-29/R-30/R-32/R-44/R-46/R-47 camera storage | Open; capture flag snapshot alone cannot grant exclusion, stable handles, safe publication or durable settings. |
+| R-62/B-R2 interrupted flash and recovery | Open; Q2 succeeded on one body but physical recovery from torn flash remains unverified. Do not conflate ordinary card removal with flash recovery. |
+| R-80 Q2 MPU communication (hardware branch) | Mitigated on the tested body; no general recovery proof. |
+| R-82 FAT geometry | Mitigated on tested card by corrected FAT16 geometry and physical Q4 results. |
+| R-83 diagnostic scan-out ownership | Removed in Q6 on hardware branch. |
+| RAW slice correctness | Old master/platform decoder affected; portable correction verified and re-frozen on functional-alpha branch. Preserve correct code and manifest when reconciling. |
+| Fixed-point signed shift | Unapplied correction proposal in CF-policy branch; review separately. |
+| Divergent platform variants | a57eda5 is not Q6b; 13 ahead / 10 behind 1758512 at this snapshot. Reconcile source and rerun verification rather than overwrite working native behavior. |
+| Desktop interaction / optical quality | Consolidated source available; cross-feature checks, genuine bursts/brackets, calibration and optical detail evidence remain open. |
+| Release gates | Both WITHHELD; successful development-body tests do not constitute a public release. |
+
+The earlier risk rows below are retained as historical records. Their prior dispositions must not be read as the latest branch status.
+
+
+---
+
+
 Severity: 🟥 high / 🟧 medium / 🟨 low. Status: open / mitigated / accepted.
 
 ### Active architectural priority
