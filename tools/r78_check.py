@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Exercise the offline R-78 panel against EOS 30D 1.0.6 MAIN_FIRMWARE.
+"""Exercise the offline R-78 panel (Q5c) against EOS 30D 1.0.6 MAIN_FIRMWARE.
 
 Usage (WSL): python3 tools/r78_check.py /path/to/item1_MAIN_FIRMWARE.bin
 Builds the offline native R-78 image via payload/r78/build.sh and verifies it in Unicorn.
-GPLv2. Part of Silver Lantern.
+The GUI state is produced by Canon's own code: the half-height setter 0xFF92921C(1) that
+GUI init calls at 0xFF8250B4, then GUI init 0xFF92EDD4, which builds the 720x240 front
+surface (0xFF925E7C, display device 0xFFA11C90) and the 720x480 back context (0xFF925F88).
+Only allocators, semaphores and display-register helpers are stubbed. GPLv2.
+Part of Silver Lantern.
 """
 import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -38,10 +43,26 @@ LOCK_WINDOWS = 0xFF930AE0
 SLEEP, TASK_DELAY = 0xFFB21D50, 0xFFB363C0
 WINDOW_HEAD, WINDOW_TAIL = 0x5C48, 0x5C4C
 GUI_MODE, MAIN_STATE = 0x1E90, 0x27160
-PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 64, 84, 192, 48
-COLS = gui.LCD_STRIDE // 2
-FB_BYTES = COLS * gui.LCD_H
+HALF_HEIGHT, FRONT_SURFACE, FRONT_CONTEXT, SCANOUT = 0x5C2C, 0x5C1C, 0x5C30, 0x1B900
+# Canon-built surfaces. The uncached alias form (p | 0x10000000) + 0x40 is what 0xFFB28BE8
+# returns; the two allocations are stubbed at these addresses.
+BACK_CTX, FRONT_CTX = gui.CTX, gui.CTX + 0x100
+SURFACES = 0x11000000
+BACK_FB, FRONT_FB = SURFACES + 0x40, SURFACES + 0x100040
+VIEW_W, VIEW_ROWS, ROW = 720, 240, 360
+FB_BYTES = ROW * VIEW_ROWS
 BG = b"\x77" * FB_BYTES
+FRONT_BG = b"\x33" * FB_BYTES
+# Panel in window space (720x480) and in back-buffer rows (y >> 1).
+PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 72, 192, 576, 44
+PANEL_ROW, PANEL_ROWS, PANEL_BYTES = 96, 22, 288
+OVERLAY_ROW = VIEW_ROWS - 27
+# Palette {flag, Y}: flag <= 0x3F is transparent to Canon's encoder 0xFFA112F8 and > 0xEF
+# is its top level. Entry 0 (darkest) and 15 (lightest) are transparent, entries 1 and 7
+# are lower levels, so the top-level pair is 2 (paper) and 14 (ink); 12 top-level entries.
+PALETTE = [(0x00, 0x00), (0x80, 0x10), *[(0xFF, 16 * i) for i in range(2, 7)], (0xA0, 0x70),
+           *[(0xFF, 16 * i) for i in range(8, 15)], (0x20, 0xFF)]
+PAPER, INK = 0x22, 0xEE
 JUMP = 0x810
 SL_TASK_MAX_STACK = 1024
 CTRL_OBSERVER_MAX_STACK = 256
@@ -145,9 +166,8 @@ class Fixture:
         self.ctrl_peak_stack = 0
         self.draw_peak_stack = 0
         self.pub_violation = None
-        for i in range(16):
-            m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((0, 16 * i, 128, 128)))
-        m.u.mem_write(gui.FB, BG)
+        for i, (flag, luma) in enumerate(PALETTE):
+            m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((flag, luma, 128, 128)))
         self.next_alloc = WINDOW
         self.freed = []
         self.live = set()
@@ -182,11 +202,10 @@ class Fixture:
         m.wr(0x5978, 0x110104)  # CtrlSrv command semaphore
         m.wr(0x5958, SCRATCH + 0x30)
         m.wr(SCRATCH + 0x30, 0xFF8249E8)   # Canon IDLE handler
-        m.wr(gui.CTX + 0x14, 0x110200)
         m.wr(gui.GUI_WIN, 7)
         m.wr(gui.GUI_TASK, 7)
-        m.wr(0x5C54, 0x110204)
         m.wr(0x5C50, 0x1234)
+        self.canon_gui_init()
         m.wr(0x5C64, 0xFF928770)
         m.wr(CTRL_SLOT, CTRL_DEFAULT)
         m.wr(0x1175C, DISPLAY_POWER)
@@ -205,11 +224,52 @@ class Fixture:
         m.wr(CAPTURE, 5)
         m.wr(CAPTURE + 8, 0x10C)           # CaptureEventFlag cold-boot idle (0xFF816A08)
         m.wr(CAPTURE + 0x10, CAPTURE + 0xC)
-        self.bg_window = m.call(CREATE, (0, 0, 320, 240), (BACKGROUND_DRAW, 0))
+        # Canon's IDLE background 0xFF8251F0: CreateWindow(0, 0, 720, 240 << [0x5C2C]).
+        self.bg_window = m.call(CREATE, (0, 0, VIEW_W, VIEW_ROWS << m.rd(HALF_HEIGHT)),
+                                (BACKGROUND_DRAW, 0))
         assert self.bg_window == WINDOW
         m.wr(0x1EA0, self.bg_window)
         assert m.call(SHOW, (self.bg_window,)) == 0
+        assert self.frame() == BG and self.front() == FRONT_BG
         self.stock.clear()
+
+    def canon_gui_init(self):
+        """Run Canon's GUI init with the half-height flag it sets at 0xFF8250B4."""
+        m = self.m
+        m.u.mem_map(SURFACES, 0x200000)
+        contexts, buffers, locks = [FRONT_CTX, BACK_CTX], [FRONT_FB, BACK_FB], [0x110208, 0x110200]
+        sizes = []
+        saved = m.stubs.copy()
+
+        def surface(_):
+            sizes.append(self.reg(UC_ARM_REG_R0))
+            return buffers.pop(0)
+
+        def context(_):
+            assert self.reg(UC_ARM_REG_R0) == 0x2C
+            return contexts.pop(0)
+
+        m.stubs[0xFFB17F1C] = context
+        m.stubs[0xFFB28BE8] = surface
+        m.stubs[0xFFB4C988] = lambda _: m.u.mem_write(self.reg(UC_ARM_REG_R0),
+                                                      bytes([self.reg(UC_ARM_REG_R1) & 0xFF]) *
+                                                      self.reg(UC_ARM_REG_R2))
+        m.stubs[0xFFB1650C] = lambda _: locks.pop(0)
+        m.stubs[0xFFB1E500] = lambda _: 0x110204
+        for addr in (0xFFB1195C, 0xFFA148E0, 0xFFA14914, 0xFFA147C4, 0xFFA114AC,
+                     0xFFA13D4C, 0xFFA148FC):
+            m.stubs[addr] = lambda _: 0
+        try:
+            for addr in (0x5C28, 0x5C60, 0x5C70, FRONT_SURFACE, FRONT_CONTEXT, 0x5C34):
+                m.wr(addr, 0)
+            m.call(0xFF92921C, (1,))               # the 1.0.6 GUI init call at 0xFF8250B4
+            assert m.call(0xFF92EDD4) == 0, "Canon GUI init failed"
+        finally:
+            m.stubs = saved
+        assert not contexts and not buffers and not locks
+        assert sizes == [0x15184, FB_BYTES], f"surface sizes {sizes}"
+        m.u.mem_write(BACK_FB, BG)
+        m.u.mem_write(FRONT_FB, FRONT_BG)
 
     def service_display_task(self):
         """Model Canon's TurnDisplayTask (0xFF8498A4) transitions on [0x1175C]."""
@@ -275,18 +335,21 @@ class Fixture:
 
     def release(self, _):
         lock = self.reg(UC_ARM_REG_R0)
-        if lock in (0x110104, 0x110200, 0x110204):
+        if lock in (0x110104, 0x110200, 0x110204, 0x110208):
             self.held.remove(lock)
         return 0
 
     def repaint(self, m):
-        assert self.reg(UC_ARM_REG_R0) == gui.CTX
+        """Canon's 0xFF926070 fill in window space; with [0x5C2C] = 1 it maps y' = y >> 1,
+        h' = (h + (y & 1)) >> 1 (0xFF926098..0xFF9260A8) onto the 720x240 back buffer."""
+        assert self.reg(UC_ARM_REG_R0) == m.rd(0x5C34) == BACK_CTX
         x, y, w = (self.reg(reg) for reg in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
         h = m.rd(self.reg(UC_ARM_REG_SP))
-        assert not (x & 1 or w & 1) and x + w <= 320 and y + h <= 240
+        hh = m.rd(HALF_HEIGHT)
+        assert hh == 1 and not (x & 1 or w & 1) and x + w <= VIEW_W and y + h <= VIEW_ROWS << hh
         self.stock.append((x, y, w, h))
-        for j in range(y, y + h):
-            m.u.mem_write(gui.FB + j * COLS + x // 2, b"\x77" * (w // 2))
+        for j in range(y >> hh, (y >> hh) + ((h + (y & hh)) >> hh)):
+            m.u.mem_write(BACK_FB + j * ROW + x // 2, b"\x77" * (w // 2))
         return 0
 
     def end_dispatch(self, _):
@@ -392,7 +455,10 @@ class Fixture:
         return self.m.rd(WINDOW_HEAD)
 
     def frame(self):
-        return bytes(self.m.u.mem_read(gui.FB, FB_BYTES))
+        return bytes(self.m.u.mem_read(BACK_FB, FB_BYTES))
+
+    def front(self):
+        return bytes(self.m.u.mem_read(FRONT_FB, FB_BYTES))
 
     def redraw(self, window, x=PANEL_X, y=PANEL_Y, w=PANEL_W, h=PANEL_H):
         finish = _track_callback_stack(self.m.u, self.symbols["draw_panel"],
@@ -403,6 +469,184 @@ class Fixture:
             self.draw_peak_stack = max(self.draw_peak_stack, finish())
         assert not self.held
         assert self.m.rd(gui.GUI_TASK) == self.m.rd(gui.GUI_WIN) == 7
+
+
+def font_table():
+    """The runtime's own glyph table, parsed from source (data, not behaviour)."""
+    src = (ROOT / "runtime/sl_r78_30d.c").read_text(encoding="utf-8")
+    chars = re.search(r'GLYPHS\[\] = "([^"]+)"', src).group(1)
+    body = src[src.index("FONT[sizeof GLYPHS - 1][7] = {"):]
+    rows = re.findall(r"\{((?:0x[0-9A-F]{2},?){7})\}", body[:body.index("};")])
+    assert len(rows) == len(chars) and len(set(rows)) == len(rows)
+    return {tuple(int(v, 16) for v in row.split(",")): ch for row, ch in zip(rows, chars)}
+
+
+FONT = font_table()
+DIAG_FORMAT = ("SL Q5C T:{4} I:{1} J:{2}/{2} C:{4} K:{8} R:{1}",
+               "G:{4} Q:{4} M:{1} L:{1}{1} S:{1}{1} H:{1} F:{3} N:{2}",
+               "X:{3}/{3}/{3} B:{8} V:{8} D:{2}/{2}/{1}")
+DIAG_WORDS = 25
+
+
+def expected_lines(words):
+    it = iter(words)
+
+    def field(mo):
+        digits = int(mo.group(1))
+        return f"{next(it) & ((1 << 4 * digits) - 1):0{digits}X}"
+    lines = tuple(re.sub(r"\{(\d)\}", field, spec) for spec in DIAG_FORMAT)
+    assert next(it, None) is None
+    return lines
+
+
+def decode(buf, top, left, count, wide=0, tall=0):
+    """Read `count` glyph cells back from two-pixel bytes (PAPER/INK only)."""
+    text = []
+    for k in range(count):
+        x = left + k * (6 << wide)
+        rows = []
+        for r in range(7):
+            for dup in range(1 << tall):
+                base = (top + (r << tall) + dup) * ROW + x
+                cells = buf[base:base + (6 << wide)]
+                assert set(cells) <= {PAPER, INK}, f"glyph cell at row {top + r} not two-ink"
+                assert cells[5 << wide:] == bytes([PAPER]) * (1 << wide), "missing glyph spacer"
+                bits = 0
+                for c in range(5):
+                    span = cells[c << wide:(c + 1) << wide]
+                    assert len(set(span)) == 1, "uneven double-width column"
+                    bits |= (16 >> c) if span[0] == INK else 0
+                if dup == 0:
+                    rows.append(bits)
+                else:
+                    assert bits == rows[-1], "uneven double-height row"
+        text.append(" " if not any(rows) else FONT[tuple(rows)])
+    return "".join(text)
+
+
+def panel_row(frame, row):
+    start = (PANEL_ROW + row) * ROW + PANEL_X // 2
+    return frame[start:start + PANEL_BYTES]
+
+
+def assert_panel(frame):
+    for i, (actual, original) in enumerate(zip(frame, BG)):
+        y, x = divmod(i, ROW)
+        if not (PANEL_ROW <= y < PANEL_ROW + PANEL_ROWS and
+                PANEL_X // 2 <= x < PANEL_X // 2 + PANEL_BYTES):
+            assert actual == original, "paint escaped its window"
+    edge = bytes([INK]) * PANEL_BYTES
+    side = bytes([INK]) + bytes([PAPER]) * (PANEL_BYTES - 2) + bytes([INK])
+    assert panel_row(frame, 0) == panel_row(frame, PANEL_ROWS - 1) == edge, "panel frame ink"
+    assert panel_row(frame, 1) == side, "panel paper is not the darkest visible entry"
+    assert decode(frame, PANEL_ROW + 4, PANEL_X // 2 + (PANEL_BYTES - 168) // 2, 14, 1, 1) == \
+        "SILVER LANTERN", "panel title"
+
+
+def diag_words(f):
+    return [f.m.rd(f.symbols["diag"] + 4 * i) for i in range(DIAG_WORDS)]
+
+
+def assert_overlay(f):
+    """Decode the three overlay lines from the scan-out buffer and match them to the
+    guest's diagnostic words; everything above the strip must be Canon's."""
+    front = f.front()
+    assert front[:OVERLAY_ROW * ROW] == FRONT_BG[:OVERLAY_ROW * ROW], "overlay escaped its strip"
+    lines = expected_lines(diag_words(f))
+    for k, text in enumerate(lines):
+        top = OVERLAY_ROW + 9 * k
+        for r in (0, 8):
+            assert front[(top + r) * ROW:(top + r + 1) * ROW] == bytes([PAPER]) * ROW
+        assert decode(front, top + 1, 4, len(text)) == text, f"overlay line {k + 1}"
+        for r in range(1, 8):
+            row = front[(top + r) * ROW:(top + r + 1) * ROW]
+            tail = ROW - 4 - 6 * len(text)
+            assert row[:4] == bytes([PAPER]) * 4 and row[ROW - tail:] == bytes([PAPER]) * tail
+    return lines
+
+
+def canon_gui_geometry(rom, built):
+    """Canon's GUI init yields the state Q5b refused: [0x5C2C] = 1, a 721/720/240 back
+    context over a 360-byte-row uncached buffer, the 720x240 front surface that is also the
+    scan-out buffer, and a 720x480 IDLE background. Q5c installs and opens on it."""
+    f = Fixture(rom, built)
+    m = f.m
+    assert m.rd(HALF_HEIGHT) == 1, "Q5b assumed [0x5C2C] == 0"
+    assert [m.rd(BACK_CTX + k) for k in (4, 8, 0xC, 0x10)] == [721, VIEW_W, VIEW_ROWS, BACK_FB]
+    assert [m.rd(FRONT_CTX + k) for k in (4, 8, 0xC, 0x10)] == [VIEW_W, VIEW_W, VIEW_ROWS, FRONT_FB]
+    assert m.rd(FRONT_SURFACE) == m.rd(FRONT_CONTEXT) == FRONT_CTX and m.rd(SCANOUT) == FRONT_FB
+    assert m.rd(0x5C34) == BACK_CTX and m.rd(BACK_CTX) == m.rd(FRONT_CTX) == m.rd(gui.GUI_MAGIC)
+    assert [m.rd(f.bg_window + k) for k in (0x10, 0x14, 0x18, 0x1C)] == [0, 0, VIEW_W, 480]
+    assert gui.u32(rom, 0xFFA11328) == 0xE354003F, "palette encoder opacity threshold moved"
+    f.install()
+    assert diag_words(f)[1] == 1 and diag_words(f)[7] == 0, "observer or guards not clear"
+    f.open()
+    assert_panel(f.frame())
+
+
+def diag_overlay(rom, built):
+    """The live diagnostic: three text lines on the last 27 rows of Canon's scan-out buffer
+    while the rear LCD is lit, decoded back from pixels, and nothing anywhere else."""
+    f = Fixture(rom, built)
+    m = f.m
+    f.install()
+    lines = assert_overlay(f)
+    assert lines[0] == "SL Q5C T:0001 I:1 J:00/00 C:0000 K:00000000 R:0", lines[0]
+    assert lines[1] == "G:0000 Q:0000 M:0 L:10 S:00 H:1 F:10C N:0C", lines[1]
+    assert lines[2] == f"X:2D1/2D0/0F0 B:{BACK_FB:08X} V:{FRONT_FB:08X} D:00/00/0", lines[2]
+    assert f.frame() == BG, "overlay wrote Canon's back buffer"
+
+    # A refused JUMP is reported: MODE 2 sets G_MODE now and at the JUMP.
+    f.wr(GUI_MODE, 2)
+    f.press_jump()
+    f.step()
+    lines = assert_overlay(f)
+    assert "J:01/00 C:0001 K:00000810" in lines[0], lines[0]
+    assert lines[1].startswith("G:0004 Q:0004 M:2"), lines[1]
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window
+    f.wr(GUI_MODE, 0)
+    f.press_jump()
+    f.step()
+    lines = assert_overlay(f)
+    assert "J:02/01 C:0002" in lines[0] and lines[0].endswith("R:1"), lines[0]
+    assert lines[1].startswith("G:0000 Q:0000") and lines[2].endswith("D:01/00/0"), lines
+    assert_panel(f.frame())
+
+    # No overlay with the rear LCD off (the panel retires too), during capture, with an
+    # unfamiliar scan-out buffer, without a visible ink pair, or once power-off begins.
+    m.u.mem_write(FRONT_FB, FRONT_BG)
+    m.call(0xFF8497E4)
+    assert f.service_display_task() == "off"
+    f.step()
+    assert f.front() == FRONT_BG, "overlay drawn with the rear LCD off"
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
+    m.call(0xFF8497BC)
+    assert f.service_display_task() == "on"
+    m.call(0xFF816B70)
+    f.step()
+    assert f.front() == FRONT_BG, "overlay drawn during capture"
+    m.call(0xFF816B98)
+    f.step()
+    assert_overlay(f)
+    for addr, value in ((SCANOUT, BACK_FB), (FRONT_CTX + 4, 721), (FRONT_SURFACE, BACK_CTX)):
+        canon = m.rd(addr)
+        m.wr(addr, value)
+        m.u.mem_write(FRONT_FB, FRONT_BG)
+        f.step()
+        assert f.front() == FRONT_BG and f.frame() == BG, f"overlay with bad front {addr:#x}"
+        m.wr(addr, canon)
+    for i in range(16):
+        m.u.mem_write(gui.YUV_TABLE + i * 4, b"\x3f")
+    m.u.mem_write(FRONT_FB, FRONT_BG)
+    f.step()
+    assert f.front() == FRONT_BG and diag_words(f)[16] == 0, "overlay without visible inks"
+    for i, (flag, luma) in enumerate(PALETTE):
+        m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((flag, luma, 128, 128)))
+    f.step()
+    assert_overlay(f)
+    f.wr(MAIN_STATE, 0x40)
+    m.u.mem_write(FRONT_FB, FRONT_BG)
+    assert f.step() == 1000 and f.front() == FRONT_BG, "overlay during power-off"
 
 
 def jump_and_restore(rom, built):
@@ -419,19 +663,15 @@ def jump_and_restore(rom, built):
     guest = f.m.rd(WINDOW_HEAD)
     assert guest != f.bg_window, "no guest window"
     assert f.m.rd(guest + 0x2C) == f.bg_window and f.m.rd(WINDOW_TAIL) == f.bg_window
-    frame = f.frame()
-    assert any(value == 0xFF for value in frame[PANEL_Y * COLS:(PANEL_Y + 1) * COLS])
-    assert any(value == 0 for value in frame[(PANEL_Y + 8) * COLS:(PANEL_Y + 9) * COLS])
-    for i, (actual, original) in enumerate(zip(frame, BG)):
-        y, x = divmod(i, COLS)
-        if not (PANEL_Y <= y < PANEL_Y + PANEL_H and PANEL_X // 2 <= x < (PANEL_X + PANEL_W) // 2):
-            assert actual == original, "paint escaped its window"
+    assert [f.m.rd(guest + k) for k in (0x10, 0x14, 0x18, 0x1C)] == \
+        [PANEL_X, PANEL_Y, PANEL_W, PANEL_H], "window rect is not in 720x480 window space"
+    assert_panel(f.frame())
 
-    # Odd left and right edges: the two adjacent nibbles retain the stock value.
-    f.m.u.mem_write(gui.FB, BG)
-    f.redraw(guest, PANEL_X + 1, PANEL_Y, 2, 1)
-    offset = PANEL_Y * COLS + PANEL_X // 2
-    assert f.frame()[offset:offset + 3] == b"\xf7\x7f\x77"
+    # Half-height clip: window-space y 3..4 of the panel is back-buffer rows 1 and 2 only.
+    f.m.u.mem_write(BACK_FB, BG)
+    f.redraw(guest, PANEL_X + 1, PANEL_Y + 3, 2, 2)
+    changed = {i // ROW for i, (a, b) in enumerate(zip(f.frame(), BG)) if a != b}
+    assert changed == {PANEL_ROW + 1, PANEL_ROW + 2}, f"half-height clip rows {sorted(changed)}"
     f.send(command)
     f.step()
     assert f.freed == [guest]
@@ -471,7 +711,7 @@ def capture(rom, built):
     guest = f.open()
     f.m.call(0xFF816B70)                 # Canon capture start: clears bit 1, sets bit 0 -> 0x10D
     assert f.m.rd(CAPTURE + 8) == 0x10D
-    f.m.u.mem_write(gui.FB, BG)
+    f.m.u.mem_write(BACK_FB, BG)
     f.redraw(guest)
     assert f.frame() == BG, "draw while capture flag was active"
     f.step()
@@ -489,8 +729,8 @@ def draw_preemption(rom, built):
     f = Fixture(rom, built)
     f.install()
     guest = f.open()
-    f.m.u.mem_write(gui.FB, BG)
-    row_end = gui.FB + PANEL_Y * COLS + (PANEL_X + PANEL_W) // 2 - 1
+    f.m.u.mem_write(BACK_FB, BG)
+    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
 
     def start_capture(_uc, _access, _addr, _size, _value, _data):
         # Interrupt the draw at the end of its first row. The stock flag transition
@@ -500,8 +740,8 @@ def draw_preemption(rom, built):
     hook = f.m.u.hook_add(UC_HOOK_MEM_WRITE, start_capture, begin=row_end, end=row_end)
     f.redraw(guest)
     f.m.u.hook_del(hook)
-    assert f.frame()[row_end - gui.FB] == 0xFF
-    assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], "later rows drew after capture"
+    assert f.frame()[row_end - BACK_FB] == INK
+    assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], "later rows drew after capture"
     f.m.call(0xFF816B98)
     f.step()
     assert f.freed == [guest], "a capture observed only during draw did not dismiss the panel"
@@ -525,7 +765,7 @@ def stock_shutdown(f):
     assert f.m.rd(MAIN_STATE) == 0x40
     f.m.call(0xFF8243E0)
     assert f.m.rd(MAIN_STATE) == 0x4000
-    f.m.u.mem_write(gui.FB, BG)
+    f.m.u.mem_write(BACK_FB, BG)
     f.redraw(guest)
     assert f.frame() == BG, "draw during stock shutdown"
     assert f.step() == 1000 and not f.freed, "shutdown called guest cleanup"
@@ -540,7 +780,7 @@ def guards_and_ownership(rom, built):
     f.wr(CTRL_SLOT, CTRL_DEFAULT)
     f.install()
     for addr, value in ((0x8E78, 1), (CAPTURE + 8, 0x10D), (CAPTURE + 8, 0x104),
-                        (0x5C74, 1), (0x5C2C, 1), (0x597C, 1),
+                        (0x5C74, 1), (0x5C6C, 1), (0x5C2C, 0), (0x5C2C, 2), (0x597C, 1),
                         (0x286E0, 7), (GUI_MODE, 2)):
         canon = f.m.rd(addr)
         f.wr(addr, value)
@@ -562,14 +802,20 @@ def registration_race(rom, built):
     f = Fixture(rom, built)
     foreign = 0xFF8249E8
 
+    hits = []
+
     def preempt_install(*_):
-        # A stock owner arrives before the private task enters the critical section.
-        if f.symbols["_start"] <= f.reg(UC_ARM_REG_LR) < f.symbols["_image_end"]:
+        # A stock owner arrives once, after the guest saw the factory callback and before
+        # its compare-and-set. (Q5c's diagnostic takes the IRQ lock again later in the
+        # same pass, so the preemption must not repeat.)
+        if not hits and f.symbols["_start"] <= f.reg(UC_ARM_REG_LR) < f.symbols["_image_end"]:
+            hits.append(f.reg(UC_ARM_REG_LR))
             f.wr(CTRL_SLOT, foreign)
 
     hook = f.m.u.hook_add(UC_HOOK_CODE, preempt_install, begin=0xFFB219E8, end=0xFFB219E8)
     f.step()
     f.m.u.hook_del(hook)
+    assert hits, "guest never entered the registration critical section"
     assert f.m.rd(CTRL_SLOT) == foreign, "lost registration race overwrote stock"
 
 
@@ -584,7 +830,7 @@ def background_replacement(rom, built):
     f.step()
     assert f.freed == [f.bg_window, guest], "stock background replacement orphaned guest window"
     assert f.m.rd(WINDOW_HEAD) == f.m.rd(WINDOW_TAIL) == 0
-    f.bg_window = f.m.call(CREATE, (0, 0, 320, 240), (BACKGROUND_DRAW, 0))
+    f.bg_window = f.m.call(CREATE, (0, 0, VIEW_W, VIEW_ROWS << 1), (BACKGROUND_DRAW, 0))
     f.wr(0x1EA0, f.bg_window)
     assert f.m.call(SHOW, (f.bg_window,)) == 0
     f.step()
@@ -683,7 +929,7 @@ def native_session(rom, built):
 
     # Mid-repaint capture during atomic open_panel must stop after row 0, mark
     # dismissed, and reclaim the record with zero leak on the next idle step.
-    row_end = gui.FB + PANEL_Y * COLS + (PANEL_X + PANEL_W) // 2 - 1
+    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
 
     def trigger_capture_once(*_):
         f.wr(CAPTURE + 8, 0x10D)
@@ -692,7 +938,7 @@ def native_session(rom, built):
     f.press_jump()
     f.step()
     m.u.hook_del(cap_hook)
-    assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], \
+    assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], \
         "open_panel kept drawing after mid-repaint capture"
     assert m.rd(heap + 0x20) == baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
     m.call(0xFF816B98)
@@ -712,7 +958,7 @@ def native_session(rom, built):
             old_handle, old_token = prior
             assert guest == old_handle and token != old_token
             # Reissue an old callback with even the current compositor identity.
-            m.u.mem_write(gui.FB, BG)
+            m.u.mem_write(BACK_FB, BG)
             m.wr(gui.GUI_WIN, guest)
             m.wr(gui.GUI_TASK, 0x99)
             m.call(f.symbols["draw_panel"], (guest, old_token, 0, 0), (PANEL_W, 1))
@@ -806,22 +1052,24 @@ def framebuffer_and_rom_guards(rom, built):
     m.wr(0x5C54, 0x110204)
     f.install()
     guest = f.open()
-    for bad_fb in (0, 7, 0x00001900, 0x0017E000, 0x00179000, 0x1017E000,
+    for bad_fb in (0, 7, 0x00001900, 0x0017E000, 0x00179000, 0x1017E000, 0x11000042,
+                   0x07FF0000, 0x17FF0000, 0x08000040, 0x18000040,
                    0x40000000, 0xC0220000, 0xF8000000, 0xFF810000):
-        m.wr(gui.CTX + 0x10, bad_fb)
+        m.wr(BACK_CTX + 0x10, bad_fb)
         m.wr(f.symbols["blocked_draw"], 0)
         f.redraw(guest)
         assert m.rd(f.symbols["blocked_draw"]) == m.rd(f.symbols["window_request"]), \
             f"accepted invalid framebuffer {bad_fb:#010x}"
-    # Valid uncached SDRAM alias (0x11000000) must draw cleanly.
-    uncached_fb = 0x11000000
-    m.u.mem_map(uncached_fb, 0x10000)
-    m.u.mem_write(uncached_fb, BG)
-    m.wr(gui.CTX + 0x10, uncached_fb)
+    # A valid cached SDRAM buffer draws as well as Canon's uncached alias.
+    cached_fb = 0x01800040
+    if not any(b <= cached_fb and cached_fb + FB_BYTES - 1 <= e for b, e, _ in m.u.mem_regions()):
+        m.u.mem_map(cached_fb & ~0xFFF, 0x20000)
+    m.u.mem_write(cached_fb, BG)
+    m.wr(BACK_CTX + 0x10, cached_fb)
     m.wr(f.symbols["blocked_draw"], 0)
     f.redraw(guest)
-    assert bytes(m.u.mem_read(uncached_fb, FB_BYTES)) != BG, "rejected valid uncached SDRAM fb"
-    m.wr(gui.CTX + 0x10, gui.FB)
+    assert bytes(m.u.mem_read(cached_fb, FB_BYTES)) != BG, "rejected valid cached SDRAM fb"
+    m.wr(BACK_CTX + 0x10, BACK_FB)
 
     # Mutated R-78 ROM entry word (NOOP_DRAW, unused during install) must make
     # sl_task retire before installing observer.
@@ -829,6 +1077,11 @@ def framebuffer_and_rom_guards(rom, built):
     f2 = Fixture(bad_rom, built)
     assert f2.step() == 1000, "did not retire on R-78 ROM entry mismatch"
     assert f2.m.rd(CTRL_SLOT) == CTRL_DEFAULT, "installed observer despite ROM mismatch"
+    assert diag_words(f2)[1] == 2, "ROM mismatch not reported as I:2"
+    # The Q5c display fact: GUI init's half-height call is part of the fingerprint.
+    f3 = Fixture(keys.patch(rom, 0xFF8250B4, 0xE1A00000), built)
+    assert f3.step() == 1000 and f3.m.rd(CTRL_SLOT) == CTRL_DEFAULT, \
+        "installed without the traced half-height GUI init"
 
 
 def stack_headroom_audit(rom, built):
@@ -836,7 +1089,9 @@ def stack_headroom_audit(rom, built):
     _, _, _, su = built
     assert su["draw_panel"][0] <= 80, f"draw_panel frame {su['draw_panel'][0]} B > 80 B"
     assert su["observe_command"][0] <= 32, f"observe_command frame {su['observe_command'][0]} B > 32 B"
-    assert su["sl_task"][0] <= 64, f"sl_task frame {su['sl_task'][0]} B > 64 B"
+    assert su["sl_task"][0] <= 80, f"sl_task frame {su['sl_task'][0]} B > 80 B"
+    assert su["diag_step"][0] <= 80, f"diag_step frame {su['diag_step'][0]} B > 80 B"
+    assert su["glyph_row"][0] <= 16, f"glyph_row frame {su['glyph_row'][0]} B > 16 B"
     assert su["sl_boot_c"][0] <= 16, f"sl_boot_c frame {su['sl_boot_c'][0]} B > 16 B"
     assert su["sl_root"][0] <= 64, f"sl_root frame {su['sl_root'][0]} B > 64 B"
     assert all(kind == "static" and sz <= 128 for sz, kind in su.values()), f"bad .su: {su}"
@@ -922,14 +1177,14 @@ def idle_lcd_wake_and_sleep(rom, built):
         "slept an LCD that Canon already had on"
 
     # E) Bounded wake timeout: if LCD refuses to turn on (0x8D68 stays 0),
-    #    guest cancels cleanly after 15 polls with zero allocation.
+    #    guest cancels cleanly after 30 polls with zero allocation.
     m.call(0xFF8497E4)
     assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
     alloc_before = f.next_alloc
     f.press_jump()
     f.step()
     assert (m.rd(DISPLAY_POWER + 8) & 3) == 1
-    for _ in range(15):
+    for _ in range(30):
         f.step()
         assert (m.rd(DISPLAY_POWER + 8) & 3) == 1
     f.step()
@@ -974,7 +1229,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
-        cases = (jump_and_restore, playback, capture, draw_preemption, shutdown,
+        cases = (canon_gui_geometry, jump_and_restore, diag_overlay, playback, capture, draw_preemption, shutdown,
                  guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
                  framebuffer_and_rom_guards, idle_lcd_wake_and_sleep, failed_start,
@@ -987,13 +1242,13 @@ def main():
              ("if (record) {\n        ROM(SL_MM_FN_FREE, void (*)(void *))(record);",
               "if (0 && record) {\n        ROM(SL_MM_FN_FREE, void (*)(void *))(record);")),
             ("draw_blocked_not_recorded", draw_preemption,
-             ("blocked_draw = pending;\n                    break;", "break;")),
+             ("    blocked_draw = pending;\n", "    (void)pending;\n")),
             ("delete_recycled_race", delete_recycled_window_race,
              ("record = find_owned_window_locked();",
               "record = (native_window *)window;")),
             ("fb_guard_bypass", framebuffer_and_rom_guards,
-             ("if (fb & 3u) return 0;",
-              "return fb != 0 && fb <= UINTPTR_MAX - FB_BYTES;")),
+             ("if ((fb & 0xE0000003u) || phys < SL_MM_SYS_POOL_START",
+              "if (fb == 0 || phys < 0x1000u")),
             ("rom_fingerprint_bypass", framebuffer_and_rom_guards,
              ("if (!r78_rom_verified()) {", "if (0 && !r78_rom_verified()) {")),
             ("publication_order", jump_and_restore,
@@ -1003,7 +1258,8 @@ def main():
               "WORD(background + 0x28) = (uintptr_t)record;\n"
               "                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;\n"
               "                window_request = pending;\n                window = (uintptr_t)record;")),
-            ("playback", playback, ("return 1;\n}", "return 0;\n}")),
+            ("playback", playback, ("request = pending + 1u;\n    return 1;",
+                                    "request = pending + 1u;\n    return 0;")),
             ("capture", capture, ("(bits & 0x0Du) == 0x0Cu", "(bits & 0x0Du) != 0")),
             ("q5_capture_polarity_inverted", idle_lcd_wake_and_sleep,
              ("(bits & 0x0Du) == 0x0Cu", "(bits & 0x0Fu) == 0x0Du")),
@@ -1013,23 +1269,53 @@ def main():
              ("ROM(REQUEST_LCD_ON, void (*)(void))();", "(void)0;")),
             ("spurious_lcd_off_after_capture", idle_lcd_wake_and_sleep,
              ("if (!stock_ok || !cap_ok) clear_lcd_wake();", "(void)0;")),
-            ("draw_preemption", draw_preemption, ("if (!may_draw(pending, owned)) {", "if (0) {")),
+            ("draw_preemption", draw_preemption,
+             ("            if (!may_draw(pending, owned)) {", "            if (0) {")),
             ("shutdown", shutdown, ("0x4040u", "0u")),
             ("guards_and_ownership", guards_and_ownership,
              ("!retired && (!manager_alive()", "0 && (!manager_alive()")),
             ("registration_race", registration_race,
              ("WORD(CTRL_PREFILTER) == (uintptr_t)expected", "((void)expected, 1)")),
             ("background_replacement", background_replacement,
-             ("if (!manager_alive()) {", "if (!shooting_background(WORD(GUI_WINDOW_TAIL))) {")),
+             ("if (!manager_alive()) {",
+              "if (!shooting_background(WORD(GUI_WINDOW_TAIL), 1)) {")),
             ("stock_modal", stock_modal,
-             ("return guest_window_matches(head, owned, token) &&\n"
-              "           WORD(head + 0x28) == 0 && WORD(head + 0x2C) == background &&\n"
-              "           WORD(background + 0x28) == head && WORD(background + 0x2C) == 0;",
-              "return head != 0 && (owned || token || 1);")),
+             ("} else if (!guest_window_matches(head, owned, token) ||\n"
+              "               WORD(head + 0x28) != 0 || WORD(head + 0x2C) != background ||\n"
+              "               WORD(background + 0x28) != head || WORD(background + 0x2C) != 0) {",
+              "} else if (!head || !(owned || token || 1)) {")),
             ("interleaving", interleaving,
              ("pending != request || !stock_allows_panel() || !lcd_is_on() ||\n"
               "                       !capture_idle() ||",
               "pending != request || !capture_idle() ||")),
+            # Q5c: each Q5/Q5b display assumption, restored alone, loses the panel.
+            ("q5b_half_height_guard", jump_and_restore,
+             ("if (hh > 1) guards |= G_HALF_HEIGHT;", "if (hh != 0) guards |= G_HALF_HEIGHT;")),
+            ("q5b_320_context", jump_and_restore,
+             ("WORD(ctx + 4) == VIEW_STRIDE && WORD(ctx + 8) == VIEW_W &&\n"
+              "           WORD(ctx + 0xC) == VIEW_ROWS",
+              "WORD(ctx + 4) == 320 && WORD(ctx + 8) == 320 &&\n"
+              "           WORD(ctx + 0xC) == 240")),
+            ("full_height_rows", jump_and_restore,
+             ("last = (unsigned)(y + h - 1) >> hh;\n        for (row = (unsigned)y >> hh;",
+              "last = (unsigned)(y + h - 1);\n        for (row = (unsigned)y;")),
+            ("q5b_palette_rule", jump_and_restore,
+             ("if (entry[0] <= floor) continue;",
+              "if (entry[0] != 0 && entry[0] != 0xFF) continue;")),
+            ("lower_level_ink", jump_and_restore,
+             ("for (unsigned floor = 0xEF;; floor = 0x3F) {",
+              "for (unsigned floor = 0x3F;; floor = 0x3F) {")),
+            ("overlay_front_unchecked", diag_overlay,
+             ("if (!lcd_is_on() || !capture_idle() || !front_context_ok(front)) return;",
+              "if (!lcd_is_on() || !capture_idle() ||\n"
+              "        !(front_context_ok(front) || ram_object(front, 0x2C))) return;")),
+            ("overlay_without_lcd", diag_overlay,
+             ("if (!lcd_is_on() || !capture_idle() || !front_context_ok(front)) return;",
+              "if (!capture_idle() || !front_context_ok(front)) return;")),
+            ("overlay_format_drift", diag_overlay,
+             ('"G:\\4 Q:\\4 M:\\1', '"G:\\4 Q:\\4 M:\\2')),
+            ("guard_report_lost", diag_overlay,
+             ("        diag[DV_JUMP_GUARDS] = guards;\n", "")),
         ]
         dirs = [directory / f"build{i}" for i in range(len(controls) + 3)]
         for path in dirs:
@@ -1043,13 +1329,13 @@ def main():
             case(rom, built)
             print(f"PASS {case.__name__}")
 
-        # Build-time stack gate control: restoring a 192-byte local row buffer must fail build.sh.
+        # Build-time stack gate control: a 192-byte local row buffer must fail build.sh.
         require_build_rejection(
             "stack_frame_budget", dirs[2],
-            ("sl_gui_render_r78_panel_row(j, panel_row, (uint8_t)dark, (uint8_t)light);",
-             "volatile uint8_t bloated[SL_GUI_R78_PANEL_WIDTH];\n"
-             "                sl_gui_render_r78_panel_row(j, (uint8_t *)(uintptr_t)bloated, (uint8_t)dark, (uint8_t)light);\n"
-             "                for (int k = 0; k < SL_GUI_R78_PANEL_WIDTH; ++k) panel_row[k] = bloated[k];"))
+            ("            volatile uint8_t *dst = fb;\n",
+             "            volatile uint8_t row_copy[192], *dst = fb;\n"
+             "            row_copy[row] = (uint8_t)ink;\n"
+             "            dst[0] = row_copy[row];\n"))
 
         # Mutate only the mapped copies. The source firmware file stays read-only.
         require_rejection(jump_and_restore, "dispatch bypasses the observer",
@@ -1067,7 +1353,7 @@ def main():
         print(f"load + BSS {symbols['_bss_end'] - symbols['_start']} B / 8192 B reserve")
         print("static stack worst frame:", max((v[0], k) for k, v in su.items()),
               f"draw_panel={su['draw_panel'][0]} B observe_command={su['observe_command'][0]} B "
-              f"sl_task={su['sl_task'][0]} B")
+              f"sl_task={su['sl_task'][0]} B diag_step={su['diag_step'][0]} B")
         print(f"dynamic stack peaks: sl_task={STACK_PEAKS['sl_task']} B / {TASK_STACK_SIZE - VX_NAME_RESERVE} B "
               f"(headroom {TASK_STACK_SIZE - VX_NAME_RESERVE - STACK_PEAKS['sl_task']} B), "
               f"ctrl_observer={STACK_PEAKS['ctrl_observer']} B, gui_draw={STACK_PEAKS['gui_draw']} B")

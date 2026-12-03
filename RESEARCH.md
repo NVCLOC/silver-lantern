@@ -1071,6 +1071,56 @@ opening the Silver Lantern status panel:
      still requires `LCD_ON == 1 && LCD_DISABLED == 0` in `open_panel()` and `may_draw()`, and
      returns the LCD to sleep via `0xFF8497E4` only on clean IDLE close (never after MENU/INFO/PLAY/capture).
 
+### 4aa. Q5b no-open root cause: half-height window space, 720×240 surfaces, palette opacity `[RE]` `[EMU]` (2026-12-03)
+
+The Q5b card (`r78_q5b.bin` `25ffc146…6e8b`) also booted stock on the camera without the
+panel (user report, 2026-12-03). Re-traced from `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`);
+every finding below is executed by Canon's own code in `tools/r78_check.py`
+(`canon_gui_geometry`).
+
+1. **`[0x5C2C]` is 1 for the whole session.** Its only store is `0xFF929220` inside the
+   setter `0xFF92921C` (`str r0, [0x5C2C]; mov pc, lr`). The setter's only caller is GUI
+   init: `0xFF8250A0` `mov r0, #1` … `0xFF8250B4` `bl 0xFF92921C` (`0xEB041058`). Q5b's
+   `eligible_stack()` refused any non-zero value, so on the camera the observer was never
+   installed and JUMP stayed Canon's.
+2. **Window space is 720×480 over 720×240 surfaces.**
+   - Display device `0xFFA11C90`: `0xFFA11CC8` `mov r3, #0x2D0` (720) and `0xFFA11CCC`
+     `mov r2, #0xF0` (240) are stored as width/stride/rows; the buffer is
+     `0xFFB28BE8(0x15184)` and is cleared for `0x15184` bytes.
+   - `0xFFB28BE8` returns `(p | 0x10000000) + 0x40`, the uncached SDRAM alias.
+   - Front surface `0xFF925E7C`: context `+4 = 720`, `+8 = 720`, `+0xC = 240`,
+     `+0x10 = buffer`, stored at `[0x5C1C]` (and `[0x5C20]`/`[0x5C24]` = 720/240), then
+     `0xFFA11D38(buffer)` publishes it as the scan-out pointer `[0x1B900]`
+     (`0xFFA11D7C`, the only writer). GUI init `0xFF92EDD4` sets `[0x5C30]` from
+     `0xFF928760` (`= [0x5C1C]`).
+   - `0xFF92870C` reads the front context's width and rows and doubles the rows when
+     `[0x5C2C]` is set; GUI init passes the result (720, 480) to `0xFF925F88`, which builds
+     the back context `[0x5C34]`: `+4 = w + 1 = 721`, `+8 = 720`, `+0xC = (480 + 1) >> 1 = 240`,
+     a buffer of `240 * ((721) >> 1) = 86,400` bytes (360 per row) from `0xFFB28BE8`.
+   - Canon's IDLE background (`0xFF8251F0`) is `CreateWindow(0, 0, 720, 240 << [0x5C2C])`,
+     i.e. 720×480. Canon's fill `0xFF926070` maps window space to buffer rows with
+     `y' = y >> 1`, `h' = (h + (y & 1)) >> 1` (`0xFF926098`–`0xFF9260A8`).
+   - Q5b required a 320/320/240 context and wrote 160-byte rows, so even with item 1 fixed
+     its `draw_panel` would have refused every draw.
+3. **The palette flag byte is an opacity level.** The encoder `0xFFA112F8` compares the
+   flag: `<= 0x3F` takes a separate path (`0xFFA11328` `cmp r4, #0x3F`, code `0xFC0000`,
+   transparent), then `<= 0x9F`, `<= 0xCF`, `<= 0xEF` and `> 0xEF` select levels 0–3. Q5b
+   accepted flag 0 entries as ink, so it could paint with a transparent index.
+4. **Prefilter and redraw state.** The CtrlSrv prefilter slot `0x13C4C` is called for every
+   dequeued message (`0xFF90F428`–`0xFF90F438`, `r0 = [msg]`, `r1 = [msg + 8]`); the setter
+   `0xFF90FB80` has no Canon callers and `0xFF90FC4C`–`0xFF90FC7C` only installs the factory
+   `0xFF90FE94`. `[0x5C74]`/`[0x5C6C]` are set by `changeMode` and cleared by
+   `GOT_TOP_OF_CONTROL` (§4z); boot `.data` starts them at 0, so they are expected to be 0 on
+   the stable shooting screen. This is the one item Q5c reports rather than assumes.
+
+Q5c (`runtime/sl_r78_30d.c`) accepts `[0x5C2C] <= 1` and uses it as the window/buffer
+shift, requires the Canon 721/720/240 back context, paints 360-byte rows, places the panel at
+window (72, 192, 576, 44) = buffer rows 96–117, and picks ink from top-level opaque entries.
+It also draws a three-line diagnostic strip into the scan-out buffer while the LCD is lit
+(`docs/Q5C_LIVE_DIAGNOSTIC_30D.md`), so the next hardware run reports the guard state
+instead of failing silently. Two of the facts above (`0xFF8250B4`, `0xFFA11CC8`) join the
+ROM fingerprint (20 words).
+
 ## 5. Open research threads
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,

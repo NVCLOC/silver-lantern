@@ -4224,3 +4224,45 @@ Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, or MPU writes; reversible by removing the CF card. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real Canon 1.0.6 code executes in Unicorn for startup, JUMP dispatch, window manager, compositor, flags, and heap; `TurnDisplayTask` transitions and LCD hardware are modelled. 24/24 R-78 controls, 17/17 loader controls, 15/15 card controls rejected. |
 | 7 | Evidence tags and scope | **Pass.** Initial Q5 no-crash is `[EXEC]`; new Q5b binary and R-82 code fix carry `[SRC]` `[RE]` `[EMU]` `[HOST]` only (no `[EXEC]`/`[FEAT]`/`[PHOTO]` until Q5b runs on hardware). Both release gates remain `WITHHELD`. |
+
+## 2026-12-03 — Q5b hardware observation and Q5c: Canon display geometry + live on-screen diagnostic (`platform/q2-bootflag-fir-c4e1`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+### Q5b physical observation (user report)
+- The Q5b card (`Q5b_r78_fat16.img` `7e214a2d…9f1c`, `r78_q5b.bin` `25ffc146…6e8b`) booted stock on the EOS 30D 1.0.6, and JUMP never showed the Silver Lantern panel (as with Q5).
+- The user's read-back `D:\SilverLantern_Qual_014cfbf\card\Q5b_readback.img` (`59a84550…deb5`) passes `tools/card_readback_check.py` against the Q5b image and payload: `class FS_ONLY`, `OK` (payload intact). The card was correct; the cause is in the code.
+
+### ROM root cause (`RESEARCH.md` §4aa, `[RE]`, executed in `[EMU]`)
+1. `[0x5C2C]` (half-height flag) is set to 1 once by GUI init (`0xFF8250A0` `mov r0,#1`, `0xFF8250B4` `bl 0xFF92921C`; only store `0xFF929220`). Q5b's `eligible_stack()` refused any non-zero value, so the observer was never installed on the camera.
+2. Canon's GUI is 720×480 window space over 720×240 4bpp surfaces: back context `0xFF925F88(720, 480)` = `+4/+8/+0xC` 721/720/240, 360-byte rows, uncached alias buffer from `0xFFB28BE8`; front surface `0xFF925E7C` = 720/720/240 and its buffer is the scan-out pointer `[0x1B900]`; IDLE background is 720×480. Q5b required 320/320/240 and wrote 160-byte rows.
+3. The palette flag byte is an opacity level for encoder `0xFFA112F8` (`<= 0x3F` transparent, `> 0xEF` top level). Q5b accepted flag-0 entries as ink.
+
+### Q5c changes
+- `runtime/sl_r78_30d.c`: accepts `[0x5C2C] <= 1` and uses it as the window/buffer shift; requires the 721/720/240 back context; panel window (72, 192, 576, 44) = buffer rows 96–117, whole 360-byte rows, framed `SILVER LANTERN` title from a local 5×7 font (`gui/sl_gui_render.c` no longer linked); ink from the darkest/lightest top-level palette entries (fallback: any non-transparent pair); observer installed once Canon's window manager and IDLE background exist; 13-bit guard mask recorded per JUMP; three-line diagnostic strip painted into rows 213–239 of the scan-out buffer while the LCD is lit, capture idle, power-off not started, and the front surface matches Canon's; LCD wake wait 30 polls; ROM fingerprint 20 words (adds `0xFF8250B4`, `0xFFA11CC8`); CF lamp no longer driven by the runtime.
+- `tools/r78_check.py`: the fixture runs Canon's `0xFF92921C(1)` and GUI init `0xFF92EDD4` (allocators, semaphores and display-register helpers stubbed) instead of synthesizing a 320×240 context; panel title and diagnostic strip are decoded back from pixels; new groups `canon_gui_geometry`, `diag_overlay`; new controls `q5b_half_height_guard`, `q5b_320_context`, `full_height_rows`, `q5b_palette_rule`, `lower_level_ink`, `overlay_front_unchecked`, `overlay_without_lcd`, `overlay_format_drift`, `guard_report_lost`; `registration_race` made one-shot (the diagnostic takes the IRQ lock again later in the pass, which made the old repeating preemption vacuous); `stack_frame_budget` mutation moved to the overlay.
+- Operator sheet: `docs/Q5C_LIVE_DIAGNOSTIC_30D.md`. New risks R-83 (strip writes the scan-out buffer without a lock), R-84 (camera-only display facts).
+
+### Offline verification & reproducible build (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7. ROM `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`.
+
+| Check | Result |
+|---|---|
+| `payload/r78/build.sh` (×2 independent out dirs, plus ×2 inside `r78_check.py`) | Byte-identical: `r78.bin` **7,740 B** SHA-256 `1445ac9d38f601d5d514d7e3e6182ad93827e921ae051a2c6fab82378444a4aa`; `r78.elf` **14,944 B** SHA-256 `e130827dd177808650494465d945ba36e1c2e0884ac2e0f87c8e25a2de6d8bd3`; load + BSS **8,132 B / 8,192 B** (60 B spare); worst static frame **72 B** (`sl_task`, `diag_step`; `draw_panel` 64 B, `observe_command` 24 B) |
+| `tools/r78_check.py` | **PASS 18 scenario groups, 33 controls rejected**; dynamic stack peaks `sl_task` **316 B / 4,084 B** (3,768 B headroom), `ctrl_observer` **80 B**, `gui_draw` **128 B** |
+| `tools/loader_contract_check.py` (Q5c `r78.bin` + `r78.syms`) | **PASS LC1–LC8, 17/17 controls rejected** (LC5: 250 D-cache lines cleaned, 2 I-cache invalidates; image entered at `0x800000`, 7,740 B) |
+| `tools/autoload_card.py self-test --payload r78.bin` | **PASS, 15/15 controls rejected** |
+| `tools/normal_input_check.py`, `tools/verify_native_gui.py` (unchanged; imported by `r78_check.py`) | `normal_input_check` **PASS 10 groups, 9/9 controls**; `verify_native_gui` **PASS 19/19 checks, 11/11 controls** |
+| Staged Q5c card (outside Git) | `D:\SilverLantern_Qual_014cfbf\card\Q5c_r78_fat16.img`: **67,108,864 B**, `spc=16`, **8,057 clusters** strict FAT16, SHA-256 `a63037ed3b76493f9516ec6b4e5fa329b9d665a11209164b27f859e85244eb47`; `verify` 33/33 PASS; `card_readback_check` against itself `IDENTICAL` / `OK`; payload copies `r78_q5c.bin` / `r78_q5c.elf` beside it. Nothing was written to `E:` or any disk device. |
+
+Not re-run (no input changed): `bootloader_check.py`, `recovery_payloads_check.py`, `q1_readiness_check.py`, `autoload_card.py self-test-dflags0` / `self-test-readback` (Q5c changes only `runtime/sl_r78_30d.c`, `tools/r78_check.py` and docs; the loader, card tool and recovery payloads are untouched).
+
+### Self-review (AGENTS.md 7-item checklist, M1 for the Q5c physical test)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with R-84.** Half-height, both surface geometries, the scan-out pointer and the background size come from 1.0.6 code that `r78_check.py` executes. The meaning of palette levels 0x40–0xEF, the any-command panel dismissal and the IDLE values of `0x5C74`/`0x5C6C` are not measured; the strip reports each (R-84). |
+| 2 | Addresses traced | **Pass.** `RESEARCH.md` §4aa; two of the facts are in the 20-word ROM fingerprint, and a mismatch keeps Q5c passive (`I:2`). |
+| 3 | No related-model carry-over | **Pass.** All addresses are 30D 1.0.6. |
+| 4 | Performance measured or labelled | **Labelled.** The strip is ~10 k byte stores plus ~1 k glyph cells per 100 ms pass (estimate, not measured on DIGIC II). The 3 s LCD wake bound is a poll count, not a measured latency. |
+| 5 | Reversibility and brick safety | **Pass.** RAM-only `AUTOEXEC.BIN`; no flash, bootflag, NVRAM, card or MPU writes; the strip writes only display RAM under the gates in R-83. Card removal restores stock. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Canon's GUI init, window manager, compositor, CtrlSrv dispatch, key path, flags and heap run in Unicorn; 33/33 R-78 controls rejected, including one per corrected Q5b assumption. Display hardware and `TurnDisplayTask` remain modelled. |
+| 7 | Evidence tags and scope | **Pass.** Q5c carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only; no `[EXEC]`/`[FEAT]` until it runs on the camera. Both release gates remain `WITHHELD`. |
