@@ -3,6 +3,7 @@
 #                  services); SL_TEST_CR2=<30D .CR2> adds RAW jobs
 #   make controls  negative controls: runtime and adapter mutants that `test` must reject
 #   make storage-policy  standalone host CF policy with real files and modelled stock exclusion
+#   make cf-bridge  the runtime's develop jobs through the CF policy (SL_TEST_CR2 adds a RAW job)
 #   make arm       armv5te soft-float build: libslruntime.a (portable runtime), the adapter,
 #                  file adapter and arbiter objects, and the stack and libc gates
 #   make coexist   lifecycle emulation of SL as a guest of Canon's shooting tasks (host)
@@ -162,7 +163,7 @@ interleave-repro:
 	bash repro_4b97028.sh
 
 test: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
-      $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30 storage-policy
+      $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30 storage-policy cf-bridge
 	./$(HOST)/test_runtime build/test_storage
 	./$(HOST)/test_30d
 	./$(HOST)/test_cf
@@ -186,11 +187,28 @@ storage-policy-controls: $(HOST)/test_cf_policy
 
 .PHONY: storage-policy storage-policy-controls
 
+# The runtime's develop jobs through the CF policy (docs/ALPHA_INTEGRATION_30D.md). Host only:
+# without a camera card backend there is no bridge, so it stays out of PORTABLE, ARM and R-78.
+$(HOST)/test_cf_bridge: test_cf_bridge.c sl_cf_bridge.c sl_cf_bridge.h sl_cf_policy.c \
+                        sl_cf_policy.h $(H_OBJ) | $(HOST)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DPROFILE_DIR='"$(abspath ../engine/profiles)"' \
+	      -o $@ $(filter %.c %.o,$^) -lm
+
+cf-bridge: $(HOST)/test_cf_bridge
+	@set -e; scratch=$$(mktemp -d); trap 'rm -rf -- "$$scratch"' EXIT; \
+	    ./$(HOST)/test_cf_bridge "$$scratch"
+
+cf-bridge-controls: $(HOST)/test_cf_bridge
+	CC="$(CC)" bash controls_cf_bridge.sh
+
+.PHONY: cf-bridge cf-bridge-controls
+
 integrated: $(HOST)/test_integrated
 	./$(HOST)/test_integrated
 
 controls: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30d \
-          $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30 storage-policy-controls
+          $(HOST)/test_integrated $(HOST)/test_lifecycle $(HOST)/test_gui_d30 storage-policy-controls \
+          cf-bridge-controls
 	bash controls.sh
 	bash controls_30d.sh
 	bash controls_cf.sh

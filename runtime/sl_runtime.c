@@ -388,6 +388,14 @@ static sl_status_t job_cleanup(sl_runtime_t *rt) {
     sl_rt_job_t *job = &rt->job;
     sl_status_t st;
     if (!job->cleanup) return SL_OK;
+    /* Commit: a completed output is synced before any handle is released, so a platform may
+     * publish it there (the CF bridge's staged output). BUSY means storage is not granted now:
+     * retry on a later step. Repeating a sync after a retained close is harmless. */
+    if (job->out >= 0 && job->result == SL_OK && (rt->caps.flags & SL_CAP_FILE_SYNC)) {
+        st = pf->file_sync(pf->ctx, job->out);
+        if (st == SL_ERR_BUSY) return st;
+        if (st != SL_OK) job->result = st;
+    }
     if (job->in >= 0) {
         st = pf->file_close(pf->ctx, job->in);
         if (!close_done(st)) return st;          /* retained: retry, never forget the handle */
