@@ -105,8 +105,9 @@ Improve Silver Lantern Digital Darkroom's desktop usability and workflow complet
       `PROJECT_STATE.md`.
 - [x] Final full suite with real fixtures: 103 tests, 9 skipped, 75.030 s, OK; no-fixture
       suite: 103 tests, 21 skipped, 22.237 s, OK.
-- [x] Commit `7fe3c32` (`desktop: add recipe/LUT library and persistent batch queue`) pushed to
-      `origin/photo/desktop-library-batch` and verified by `git ls-remote`.
+- [x] Primary implementation commit `7fe3c32` (`desktop: add recipe/LUT library and persistent
+      batch queue`) and the follow-up queue-start semantics commit, pushed to
+      `origin/photo/desktop-library-batch`. Use `git log e25c033..HEAD` for the exact tip.
 - [ ] Optional follow-up: record the final docs commit SHA (the implementation commit is
       already recorded in `VERIFICATION.md`).
 
