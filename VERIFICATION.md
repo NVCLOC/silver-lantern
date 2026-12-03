@@ -4266,3 +4266,31 @@ Not re-run (no input changed): `bootloader_check.py`, `recovery_payloads_check.p
 | 5 | Reversibility and brick safety | **Pass.** RAM-only `AUTOEXEC.BIN`; no flash, bootflag, NVRAM, card or MPU writes; the strip writes only display RAM under the gates in R-83. Card removal restores stock. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Canon's GUI init, window manager, compositor, CtrlSrv dispatch, key path, flags and heap run in Unicorn; 33/33 R-78 controls rejected, including one per corrected Q5b assumption. Display hardware and `TurnDisplayTask` remain modelled. |
 | 7 | Evidence tags and scope | **Pass.** Q5c carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only; no `[EXEC]`/`[FEAT]` until it runs on the camera. Both release gates remain `WITHHELD`. |
+
+## 2026-12-03 — Q5c physical run PASSED on EOS 30D 1.0.6 (`platform/q2-bootflag-fir-c4e1`) `[EXEC]` `[FEAT]`
+
+Supervised physical run of `Q5c_r78_fat16.img` (`a63037ed3b76493f9516ec6b4e5fa329b9d665a11209164b27f859e85244eb47`, `r78_q5c.bin` `1445ac9d…a4aa`, `7,740` B, strict FAT16 64 MiB `spc=16` / 8,057 clusters) on the operator's Canon EOS 30D (fw 1.0.6). Flashed to `/dev/sdb` (`ICSI IC1210 CF`, `2,004,516,864` B) on `pioneerpad` with direct physical read-back (`iflag=direct`, 67,108,864 B) matching `Q5c_r78_fat16.img` byte-for-byte (`IDENTICAL / OK`).
+
+### Hardware observations & photographic strip readouts (`[EXEC]` `[FEAT]`)
+
+| Photo | Camera state | Transcribed diagnostic strip | Verified hardware facts |
+|---|---|---|---|
+| `IMG_6061.jpg` | Canon **MENU** | `SL Q5C T:011E I:1 J:01/01 C:0011 K:10000007 R:5`<br>`G:0804 Q:0000 M:2 L:10 S:00 H:1 F:10C N:0F`<br>`X:2D1/2D0/0F0 B:1033F7C0 V:1032A578 D:01/00/0` | Observer installed (`I:1`), clean MENU coexistence (`M:2`, `G:0804`), prior panel closed cleanly (`R:5`, `D:01/00/0`), white-on-charcoal MENU palette (`N:0F`). |
+| `IMG_6062.jpg` | Canon **INFO.** | `SL Q5C T:013C I:1 J:01/01 C:0019 K:10000008 R:5`<br>`G:0804 Q:0000 M:4 L:10 S:00 H:1 F:10C N:0F`<br>`X:2D1/2D0/0F0 B:1033F7C0 V:1032A578 D:01/00/0` | Clean INFO coexistence (`M:4`), zero blocked draws (`D:01/00/0`), INFO palette loaded (`N:0F`). |
+| `IMG_6063.jpg` | **IDLE** (`JUMP` pressed) | Framed **`SILVER LANTERN`** panel centered on LCD<br>`SL Q5C T:0168 I:1 J:03/02 C:0020 K:00000810 R:1`<br>`G:0000 Q:0000 M:0 L:10 S:00 H:1 F:10C N:0F`<br>`X:2D1/2D0/0F0 B:1033F7C0 V:1032A578 D:02/00/0` | **First `[EXEC]` `[FEAT]` normal-operation Silver Lantern UI on EOS 30D 1.0.6:** IDLE LCD woke cleanly via `0xFF8497BC` (`L:10`), `G:0000`, `Q:0000`, `M:0`, `S:00`, `H:1` (`[0x5C2C]=1`), `F:10C` (`CaptureEventFlag`), `X:2D1/2D0/0F0` (721/720/240), `B:1033F7C0`, `V:1032A578`, `K:00000810` (`JUMP`), `R:1` (opened), `D:02/00/0` (2/2 completed draws, 0 blocked draws). Operator reported all steps worked cleanly. |
+
+### Palette finding (`R-26`, hardware `[EXEC]`)
+- Operator observed that opening Silver Lantern after closing Canon **MENU** rendered crisp white-on-charcoal/grey, whereas opening Silver Lantern after closing Canon **INFO.** rendered white-on-bright-green.
+- **Cause (`[RE]` `0xFFA112F8`):** Canon retains whichever palette was last loaded in `0x1B908` upon returning to IDLE, and its `U`/`V` bytes (`entry[2]`, `entry[3]`) are signed `int8_t` (`0` = neutral). Q5c's `pick_ink()` selected only by lowest `Y` (`entry[1]`) without checking chroma `|int8_t(U)| + |int8_t(V)|`, so the INFO palette's bright green entry won over neutral dark grey/black. Next step (**Q6**): prefer neutral-chroma dark/light indices across all palettes.
+
+### Self-review (AGENTS.md 7-item checklist, M3 first `[FEAT]` normal-operation UI claim)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every Q5c display and guard assumption (`H:1`, `X:2D1/2D0/0F0`, `B:1033F7C0`, `V:1032A578`, `S:00`, `F:10C`, `L:10`, `N:0F`, `K:00000810`, `R:1`/`R:5`) is directly read back from live hardware photographs. |
+| 2 | Addresses traced | **Pass.** Exact Q5c binary `1445ac9d…a4aa` (`33ba477`) executed; all 20 ROM words verified on hardware (`I:1`). |
+| 3 | No related-model carry-over | **Pass.** All evidence is from this physical EOS 30D 1.0.6 body. |
+| 4 | Performance measured or labelled | **Pass.** No performance claim beyond observed interactive wake/draw (`T:0168`, `D:02/00/0`); exact LCD wake ms latency not timed. |
+| 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN`; zero flash, bootflag, NVRAM, card, or MPU writes. |
+| 6 | Real behaviour and negative controls | **Pass.** Real EOS 30D hardware execution (`IMG_6061`–`IMG_6063`) backed by 18/18 Unicorn groups + 33/33 controls + LC1–LC8 17/17 controls. |
+| 7 | Evidence tags and scope | **Pass.** `[EXEC]` `[FEAT]` scoped strictly to Q5c R-78 IDLE status panel & coexistence; interactive multi-page menu, heap capacity (`R-28`), and on-camera photography (`[PHOTO]`) remain open; both release gates stay `WITHHELD`. |
