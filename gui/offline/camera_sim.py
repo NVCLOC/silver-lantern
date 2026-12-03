@@ -36,6 +36,18 @@ class Simulator:
             self.lib.sim_free(self.handle)
             self.handle = None
 
+    def develop(self, directory, original, output):
+        import os
+
+        attach = self.lib.sim_develop
+        attach.restype = ct.c_int
+        attach.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_char_p, ct.c_char_p]
+        status = attach(self.handle, os.fsencode(directory), os.fsencode(original), os.fsencode(output))
+        if status:
+            raise ValueError(f"Could not bind the offline developer (status {status})")
+        self.lib.sim_develop_status.restype = ct.c_int
+        self.lib.sim_develop_status.argtypes = [ct.c_void_p]
+
     def command(self, name):
         rows = self.lib.sim_command(self.handle, name.encode("ascii"))
         if rows < 0:
@@ -62,7 +74,7 @@ class Simulator:
         return im
 
 
-def interactive(sim):
+def interactive(sim, file_developer=False):
     import tkinter as tk
     from tkinter import ttk
     from PIL import ImageTk
@@ -99,7 +111,7 @@ def interactive(sim):
             refresh()
         active = sim.lib.sim_working(sim.handle) or sim.owner in ("Exposing", "Writing to card")
         if active and timer is None:
-            timer = root.after(350, tick)
+            timer = root.after(16 if file_developer else 350, tick)
         elif not active and timer is not None:
             root.after_cancel(timer)
             timer = None
@@ -116,10 +128,11 @@ def interactive(sim):
         # default Space/Return binding, so stock receives exactly one event.
         root.bind_class("CameraKeys", f"<KeyPress-{key}>",
                         lambda event, c=command: (send(c), "break")[1])
-    fixture = tk.BooleanVar(value=True)
-    ttk.Checkbutton(body, text="Tone-strip reference loaded", variable=fixture,
-                    command=lambda: send("reference-on" if fixture.get() else "reference-off")).grid(
-                        row=4, column=0, columnspan=3, sticky="w", pady=6)
+    if not file_developer:
+        fixture = tk.BooleanVar(value=True)
+        ttk.Checkbutton(body, text="Tone-strip reference loaded", variable=fixture,
+                        command=lambda: send("reference-on" if fixture.get() else "reference-off")).grid(
+                            row=4, column=0, columnspan=3, sticky="w", pady=6)
     ttk.Button(body, text="Revoke window", command=lambda: send("revoke")).grid(row=4, column=3)
     ttk.Button(body, text="LCD on/off", command=lambda: send("lcd")).grid(row=4, column=4)
     for widget in (root, body, *body.winfo_children()):
@@ -133,11 +146,18 @@ def main():
     parser.add_argument("--library", type=Path, default=HERE / "build/libslui.so")
     parser.add_argument("--events", nargs="*", help="run a physical input / stock event sequence")
     parser.add_argument("--png", type=Path, help="write final native-size LCD image")
+    parser.add_argument("--storage", type=Path, help="host working directory with the RAW and film profiles")
+    parser.add_argument("--original", help="filename of the selected RAW in storage")
+    parser.add_argument("--output", help="new JPEG filename in storage")
     args = parser.parse_args()
+    if any((args.storage, args.original, args.output)) and not all((args.storage, args.original, args.output)):
+        parser.error("--storage, --original and --output are required together")
     sim = Simulator(args.library.resolve())
     try:
+        if args.storage:
+            sim.develop(args.storage.resolve(), args.original, args.output)
         if args.events is None and not args.png:
-            interactive(sim)
+            interactive(sim, file_developer=args.storage is not None)
         else:
             for event in args.events or []:
                 sim.command(event)
@@ -145,6 +165,8 @@ def main():
                 sim.image().save(args.png)
             print(f"{sim.owner}, stock commands {sim.lib.sim_commands(sim.handle)}, "
                   f"completed shots {sim.lib.sim_shots(sim.handle)}")
+            if args.storage:
+                print(f"Develop status {sim.lib.sim_develop_status(sim.handle)}")
     finally:
         sim.close()
 

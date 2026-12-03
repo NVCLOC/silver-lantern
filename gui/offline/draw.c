@@ -146,6 +146,18 @@ static void detail(Line *l, const Ui *ui)
 static void job(Line *l, const Ui *ui)
 {
     bool failed = ui->job == UI_ERROR, done = ui->job == UI_DONE;
+    if (ui->develops_files) {
+        label(l, 14, 52, "RAW TO JPEG", UI_DIM);
+        letters(l, 14, 75, failed ? "Develop failed" : done ? "JPEG saved" : "Developing RAW",
+                24, 2, failed ? UI_WARN : done ? UI_OK : UI_AMBER);
+        if (failed) {
+            paragraph(l, 112, "Check the selected original and choose a new output name.");
+        } else {
+            box(l, 16, 160, 288, 3, UI_RULE);
+            box(l, 16, 160, ui->completed * 18, 3, UI_AMBER);
+        }
+        return;
+    }
     label(l, 14, 52, "CONTRAST TEST / 16 SAMPLES", UI_DIM);
     letters(l, 14, 75, failed ? "Reference missing" : done ? "Strip ready" : "Processing", 24, 2,
             failed ? UI_WARN : done ? UI_OK : UI_AMBER);

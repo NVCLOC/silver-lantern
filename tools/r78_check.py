@@ -193,14 +193,14 @@ class Fixture:
         m.wr(0x1175C, DISPLAY_POWER)
         m.wr(DISPLAY_POWER, 5)
         m.wr(DISPLAY_POWER + 0x10, DISPLAY_POWER + 0xC)
-        m.call(0xFF8496F4)                 # stock display power request
-        assert m.rd(0x8E78) == 1 and m.rd(DISPLAY_POWER + 8) == 2
+        m.call(0xFF849740)                 # EnableTurnOnDisplay: 0x8E78 = 0
+        assert m.rd(0x8E78) == 0
         m.wr(0x286E0, CAPTURE)
         m.wr(CAPTURE, 5)
         m.wr(CAPTURE + 8, 0x10C)
         m.wr(CAPTURE + 0x10, CAPTURE + 0xC)
-        m.call(0xFF81168C)                 # stock capture reset calls 0xFF816B70
-        assert m.rd(CAPTURE + 8) == 0x10D
+        m.call(0xFF816B98)                 # Canon sets capture-event idle state
+        assert m.rd(CAPTURE + 8) == 0x10E
         self.bg_window = m.call(CREATE, (0, 0, 320, 240), (BACKGROUND_DRAW, 0))
         assert self.bg_window == WINDOW
         m.wr(0x1EA0, self.bg_window)
@@ -452,14 +452,14 @@ def capture(rom, built):
     f = Fixture(rom, built)
     f.install()
     guest = f.open()
-    f.m.call(0xFF816B98)                 # Canon clears bit 1 and sets bit 2
-    assert f.m.rd(CAPTURE + 8) == 0x10E
+    f.m.call(0xFF816B70)                 # Canon sets capture-event active: 0x10D
+    assert f.m.rd(CAPTURE + 8) == 0x10D
     f.m.u.mem_write(gui.FB, BG)
     f.redraw(guest)
     assert f.frame() == BG, "draw while capture flag was active"
     f.step()
-    assert not f.freed and f.m.rd(CAPTURE + 8) == 0x10E, "capture object changed"
-    f.m.call(0xFF816B70)
+    assert not f.freed and f.m.rd(CAPTURE + 8) == 0x10D, "capture object changed"
+    f.m.call(0xFF816B98)                 # Canon sets capture-event idle: 0x10E
     f.step()
     assert f.freed == [guest], "window did not retire after capture"
     f.step()
@@ -477,14 +477,14 @@ def draw_preemption(rom, built):
     def start_capture(_uc, _access, _addr, _size, _value, _data):
         # Interrupt the draw at the end of its first row. The stock flag transition
         # itself is executed in capture(); here this is a scheduler seam.
-        f.wr(CAPTURE + 8, 0x10E)
+        f.wr(CAPTURE + 8, 0x10D)
 
     hook = f.m.u.hook_add(UC_HOOK_MEM_WRITE, start_capture, begin=row_end, end=row_end)
     f.redraw(guest)
     f.m.u.hook_del(hook)
     assert f.frame()[row_end - gui.FB] == 0xFF
     assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], "later rows drew after capture"
-    f.m.call(0xFF816B70)
+    f.m.call(0xFF816B98)
     f.step()
     assert f.freed == [guest], "a capture observed only during draw did not dismiss the panel"
     assert f.frame() == BG
@@ -521,7 +521,7 @@ def guards_and_ownership(rom, built):
     assert f.step() == 100 and f.m.rd(CTRL_SLOT) == 0xFF8249E8, "foreign prefilter overwritten"
     f.wr(CTRL_SLOT, CTRL_DEFAULT)
     f.install()
-    for addr, value in ((0x8D68, 0), (0x8E78, 0), (0x5C74, 1), (0x5C2C, 1), (0x597C, 1),
+    for addr, value in ((0x8E78, 1), (0x5C74, 1), (0x5C2C, 1), (0x597C, 1),
                         (0x286E0, 7), (GUI_MODE, 2)):
         canon = f.m.rd(addr)
         f.wr(addr, value)
@@ -667,7 +667,7 @@ def native_session(rom, built):
     row_end = gui.FB + PANEL_Y * COLS + (PANEL_X + PANEL_W) // 2 - 1
 
     def trigger_capture_once(*_):
-        f.wr(CAPTURE + 8, 0x10E)
+        f.wr(CAPTURE + 8, 0x10D)
 
     cap_hook = m.u.hook_add(UC_HOOK_MEM_WRITE, trigger_capture_once, begin=row_end, end=row_end)
     f.press_jump()
@@ -676,7 +676,7 @@ def native_session(rom, built):
     assert f.frame()[(PANEL_Y + 1) * COLS:] == BG[(PANEL_Y + 1) * COLS:], \
         "open_panel kept drawing after mid-repaint capture"
     assert m.rd(heap + 0x20) == baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
-    m.call(0xFF816B70)
+    m.call(0xFF816B98)
     f.step()
     assert m.rd(heap + 0x20) == baseline, "mid-repaint dismissal leaked native window"
     assert m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window and f.frame() == BG
@@ -704,11 +704,11 @@ def native_session(rom, built):
             assert f.frame() != BG
         prior = guest, token
         if cycle % 2:
-            m.call(0xFF816B98)
-            assert m.rd(CAPTURE + 8) == 0x10E
+            m.call(0xFF816B70)
+            assert m.rd(CAPTURE + 8) == 0x10D
             f.step()
             assert m.rd(WINDOW_HEAD) == guest
-            m.call(0xFF816B70)
+            m.call(0xFF816B98)
         else:
             f.press_jump()
         f.step()
@@ -853,6 +853,80 @@ def require_build_rejection(name, directory, mutation):
         raise AssertionError(f"build.sh accepted control for {name}")
 
 
+def idle_asleep_wake(rom, built):
+    """GUI_MODE==0, LCD_ON==0, LCD_DISABLED==0: accept JUMP, wake, open, clean close."""
+    f = Fixture(rom, built)
+    f.install()
+    # IDLE-asleep state: LCD off, not disabled, IDLE mode.
+    f.m.wr(0x8D68, 0)
+    f.m.wr(0x8E78, 0)
+    assert f.m.rd(GUI_MODE) == 0
+    off_calls = []
+    m = f.m
+    prev_off = m.stubs.get(0xFF8497E4)
+    def note_off(_):
+        off_calls.append(1)
+        if prev_off:
+            return prev_off(_)
+        m.wr(0x8D68, 0)
+        return 0
+    m.stubs[0xFF8497E4] = note_off
+    prev_on = m.stubs.get(0xFF8497BC)
+    def note_on(_):
+        if prev_on:
+            prev_on(_)
+        m.wr(0x8D68, 1)
+        return 0
+    m.stubs[0xFF8497BC] = note_on
+    # Observer install and JUMP must be allowed in IDLE-asleep.
+    f.send(JUMP)
+    for _ in range(10):
+        f.step()
+        if f.m.rd(WINDOW_HEAD) != f.bg_window and f.m.rd(0x8D68) == 1:
+            break
+    assert f.m.rd(0x8D68) == 1, "sl_task did not wake rear LCD"
+    guest = f.m.rd(WINDOW_HEAD)
+    assert guest != f.bg_window, "no guest window after IDLE-asleep wake"
+    # Clean close: toggle off, panel destroyed, LCD returns to sleep.
+    off_calls.clear()
+    f.send(JUMP)
+    for _ in range(8):
+        f.step()
+        if f.m.rd(WINDOW_HEAD) == f.bg_window:
+            break
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window, "panel did not close"
+    for _ in range(8):
+        f.step()
+        if off_calls:
+            break
+    assert off_calls, "clean IDLE close did not request rear LCD off"
+    assert f.m.rd(0x8E78) == 0
+    # No turn-off after MENU transition.
+    off_calls.clear(); f.m.wr(0x8D68, 1); f.m.wr(0x8E78, 0)
+    f.open()
+    f.wr(GUI_MODE, 1)
+    f.send(JUMP)
+    for _ in range(8):
+        f.step()
+        if f.m.rd(WINDOW_HEAD) == f.bg_window:
+            break
+    f.step(); f.step()
+    assert not off_calls, "LCD turned off after MENU transition"
+    f.wr(GUI_MODE, 0)
+    # No turn-off after capture.
+    off_calls.clear(); f.m.wr(0x8D68, 1); f.m.wr(0x8E78, 0)
+    f.open()
+    f.m.call(0xFF816B70)  # capture active
+    f.send(JUMP)
+    for _ in range(8):
+        f.step()
+        if f.m.rd(WINDOW_HEAD) == f.bg_window:
+            break
+    f.step(); f.step()
+    assert not off_calls, "LCD turned off after capture close"
+    f.m.call(0xFF816B98)  # capture idle
+
+
 def main():
     if not __debug__:
         raise SystemExit("run without Python optimization so assertions are active")
@@ -867,7 +941,8 @@ def main():
         cases = (jump_and_restore, playback, capture, draw_preemption, shutdown,
                  guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
-                 framebuffer_and_rom_guards, failed_start, stack_headroom_audit)
+                 framebuffer_and_rom_guards, failed_start, stack_headroom_audit,
+                 idle_asleep_wake)
         controls = [
             ("recycled_handle_token", native_session, ("user != pending", "((void)user, 0)")),
             ("fatal_allocator", native_session,
@@ -893,7 +968,7 @@ def main():
               "                WORD(GUI_WINDOW_HEAD) = (uintptr_t)record;\n"
               "                window_request = pending;\n                window = (uintptr_t)record;")),
             ("playback", playback, ("return 1;\n}", "return 0;\n}")),
-            ("capture", capture, ("(bits & 0x0Fu) == 0x0Du", "(bits & 0x0Fu) != 0")),
+            ("capture", capture, ("(bits & 0x0Du) == 0x0Cu", "(bits & 0x0Du) != 0")),
             ("draw_preemption", draw_preemption, ("if (!may_draw(pending, owned)) {", "if (0) {")),
             ("shutdown", shutdown, ("0x4040u", "0u")),
             ("guards_and_ownership", guards_and_ownership,

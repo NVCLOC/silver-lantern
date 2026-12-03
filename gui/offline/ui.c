@@ -55,7 +55,7 @@ UiEntry ui_entry(const Ui *ui, unsigned row)
         return e;
     }
     if (tile == DEVELOP && row == (unsigned)SCREEN_DEFS[tile].count) {
-        e.label = "Test tone strip";
+        e.label = ui->develops_files ? "Develop selected RAW" : "Test tone strip";
         e.value = "Run";
         e.preview = true;
         return e;
@@ -171,7 +171,7 @@ void ui_key(Ui *ui, uint32_t ticket, UiKey key)
 
 void ui_step(Ui *ui, uint32_t ticket, const uint8_t *reference, unsigned size)
 {
-    if (!ticket || ticket != ui->ticket || ui->job != UI_WORKING) return;
+    if (!ticket || ticket != ui->ticket || ui->job != UI_WORKING || ui->develops_files) return;
     if (!reference || size != UI_STEPS) {
         ui->job = UI_ERROR;
     } else {
@@ -186,4 +186,15 @@ void ui_step(Ui *ui, uint32_t ticket, const uint8_t *reference, unsigned size)
         if (ui->completed == UI_STEPS) ui->job = UI_DONE;
     }
     damage(ui, 42, UI_HEIGHT);
+}
+
+void ui_develop_status(Ui *ui, uint32_t ticket, UiJob job, unsigned completed)
+{
+    if (!ticket || ticket != ui->ticket || ui->job != UI_WORKING || !ui->develops_files) return;
+    if (completed > UI_STEPS) completed = UI_STEPS;
+    if (ui->job != job || ui->completed != completed) {
+        ui->job = job;
+        ui->completed = (uint8_t)completed;
+        damage(ui, 42, UI_HEIGHT);
+    }
 }

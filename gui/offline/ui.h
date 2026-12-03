@@ -19,6 +19,7 @@ typedef struct {
     uint8_t values[6][6];
     uint8_t strip[UI_STEPS];
     uint8_t dirty_first, dirty_end;  /* half-open row interval */
+    bool develops_files;
 } Ui;
 
 void ui_init(Ui *ui);
@@ -27,6 +28,8 @@ void ui_key(Ui *ui, uint32_t ticket, UiKey key);
 /* Consume at most four samples per call. NULL or wrong size is an input error.
  * The adapter keeps one stable reference for the job and supplies idle time. */
 void ui_step(Ui *ui, uint32_t ticket, const uint8_t *reference, unsigned size);
+/* Report one job's progress or final status from the bound file developer. */
+void ui_develop_status(Ui *ui, uint32_t ticket, UiJob job, unsigned completed);
 
 /* Palette roles for the host preview. Integration would need an evidenced
  * mapping into the stock palette. The UI never installs a palette. */

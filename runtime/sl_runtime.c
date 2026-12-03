@@ -87,6 +87,14 @@ static int platform_complete(const sl_platform_t *pf) {
            pf->file_open && pf->file_close && pf->file_read && pf->file_write &&
            pf->file_read_at && pf->file_sync && pf->file_exists && pf->file_remove && pf->log;
 }
+#ifdef SL_UI_RUNTIME
+static int platform_complete_headless(const sl_platform_t *pf) {
+    return pf && pf->contract_version && pf->get_capabilities && pf->arena_init &&
+           pf->arena_release &&
+           pf->file_open && pf->file_close && pf->file_read && pf->file_write &&
+           pf->file_read_at && pf->file_sync && pf->file_exists && pf->file_remove && pf->log;
+}
+#endif
 
 /* Reading needs the file read capability and a mounted filesystem. Writing needs the write
  * capability and a namespace confined to the SL root; concurrency and durability are separate
@@ -423,6 +431,18 @@ static sl_status_t job_cleanup(sl_runtime_t *rt) {
     job->row = NULL;
     rt->last_job_id = job->req.id;
     rt->last_job_status = job->result;
+#ifdef SL_UI_RUNTIME
+    if (rt->gui) {
+        if (job->result == SL_OK)
+            snprintf(rt->gui->status, sizeof(rt->gui->status), "Developed %s", job->req.out);
+        else
+            snprintf(rt->gui->status, sizeof(rt->gui->status), "Job %d failed (%d)", job->req.id,
+                     (int)job->result);
+        rt->redraw = 1;
+    }
+    logf_(rt, "job %d %s -> %s: %d", job->req.id, job->req.in, job->req.out, (int)job->result);
+    return SL_OK;
+#else
     if (job->result == SL_OK)
         snprintf(rt->gui->status, sizeof(rt->gui->status), "Developed %s", job->req.out);
     else
@@ -431,6 +451,7 @@ static sl_status_t job_cleanup(sl_runtime_t *rt) {
     logf_(rt, "job %d %s -> %s: %d", job->req.id, job->req.in, job->req.out, (int)job->result);
     rt->redraw = 1;
     return SL_OK;
+#endif
 }
 
 /* Start the teardown. The outcome is recorded now; the resources are released on this or a
@@ -676,6 +697,70 @@ sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf) {
     return SL_OK;
 }
 
+#ifdef SL_UI_RUNTIME
+sl_status_t sl_rt_init_headless(sl_runtime_t *rt, const sl_platform_t *pf) {
+    sl_contract_version_t v;
+    size_t need;
+    sl_status_t st;
+    if (!rt) return SL_ERR_INVALID_ARG;
+    memset(rt, 0, sizeof(*rt));
+    rt->cfg_slot = -1;
+    rt->cfg_fd = -1;
+    rt->job.in = rt->job.out = -1;
+    if (!platform_complete_headless(pf)) return SL_ERR_INVALID_ARG;
+    rt->pf = pf;
+
+    v = pf->contract_version(pf->ctx);
+    if (v.major != SL_CONTRACT_MAJOR || v.minor != SL_CONTRACT_MINOR) {
+        logf_(rt, "contract %u.%u not %u.%u: not starting", v.major, v.minor, SL_CONTRACT_MAJOR, SL_CONTRACT_MINOR);
+        return SL_ERR_UNSUPPORTED;
+    }
+    rt->caps.struct_size = sizeof(rt->caps);
+    pf->get_capabilities(pf->ctx, &rt->caps);
+    if (rt->caps.allocator_mode == SL_ALLOC_NONE || rt->caps.ram_budget_bytes == 0) {
+        logf_(rt, "RAM budget unknown: not starting");
+        return SL_ERR_NOMEM;
+    }
+
+    need = ALIGN8(SL_CONFIG_MAX_BYTES) + ARENA_SLACK;
+    if ((st = pf->arena_init(pf->ctx, &rt->session, need, SL_ALLOC_CLASS_ARENA)) != SL_OK) {
+        logf_(rt, "session allocation failed: %d", (int)st);
+        return st;
+    }
+    rt->scratch = (uint8_t *)sl_arena_alloc(&rt->session, SL_CONFIG_MAX_BYTES, 8);
+    if (!rt->scratch) {
+        pf->arena_release(pf->ctx, &rt->session);
+        return SL_ERR_NOMEM;
+    }
+    sl_color_init();
+    config_load(rt);
+    rt->session_bytes = need;
+    rt->running = 1;
+    logf_(rt, "runtime started: session %lu of %lu budget bytes", (unsigned long)need,
+          (unsigned long)rt->caps.ram_budget_bytes);
+    return SL_OK;
+}
+
+sl_status_t sl_rt_set_headless_recipe(sl_runtime_t *rt, const sl_config_t *recipe) {
+    if (!rt || !rt->running || rt->gui || !recipe) return SL_ERR_INVALID_ARG;
+    if (!sl_rt_idle(rt) || rt->cfg_pending) return SL_ERR_BUSY;
+    uint32_t sequence = rt->cfg.sequence;
+    rt->cfg = *recipe;
+    rt->cfg.sequence = sequence;
+    sl_config_validate(&rt->cfg);
+    rt->cfg_dirty = 1;
+    return SL_OK;
+}
+
+sl_status_t sl_rt_cancel_headless(sl_runtime_t *rt) {
+    if (!rt || !rt->running || rt->gui) return SL_ERR_INVALID_ARG;
+    rt->q_count = 0;
+    if (rt->job.active) return job_finish(rt, SL_ERR_BUSY);
+    if (rt->job.cleanup && rt->job.result == SL_OK) rt->job.result = SL_ERR_BUSY;
+    return job_cleanup(rt);
+}
+#endif
+
 static int map_input(SlInputEvent e, sl_gui_event_t *out) {
     switch (e) {
     case SL_INPUT_UP:   *out = SL_GUI_UP;   return 1;
@@ -689,7 +774,11 @@ static int map_input(SlInputEvent e, sl_gui_event_t *out) {
 sl_status_t sl_rt_step(sl_runtime_t *rt) {
     sl_status_t st = SL_OK;
     if (!rt || !rt->running) return SL_ERR_INVALID_ARG;
-    for (int i = 0; i < SL_RT_EVENTS_PER_STEP; i++) {
+    for (int i = 0;
+#ifdef SL_UI_RUNTIME
+         rt->gui &&
+#endif
+         i < SL_RT_EVENTS_PER_STEP; i++) {
         SlInputEvent e = SL_INPUT_NONE;
         uint32_t ts = 0;
         sl_gui_event_t g;

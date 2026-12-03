@@ -1,0 +1,7 @@
+build/
+test_register
+test_register.exe
+test_dbg
+test_san
+*.o
+*.su

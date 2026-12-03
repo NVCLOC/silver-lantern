@@ -38,7 +38,10 @@ enum {
     GUI_HALF_HEIGHT = 0x5C2C,
     GUI_SUSPENDED = 0x5C74,
     LCD_ON = 0x8D68,
-    LCD_REQUESTED = 0x8E78,
+    LCD_DISABLED = 0x8E78,
+    DISPLAY_REQUEST_STATE = 0x1175C,
+    REQUEST_TURN_ON_DISPLAY = 0xFF8497BCu,
+    REQUEST_TURN_OFF_DISPLAY = 0xFF8497E4u,
     LIVE_YUV_PALETTE = 0x1B908,
     MAIN_STATE = 0x27160,
     CAPTURE_FLAG = 0x286E0,
@@ -70,7 +73,9 @@ enum {
     W0_PEEK_FLAG = 0xE92D4070u,
     W0_MM_ALLOC = 0xE52DE004u,
     W0_MM_FREE = 0xE52DE004u,
-    W0_DRAW_BACKGROUND = 0xE92D4010u
+    W0_DRAW_BACKGROUND = 0xE92D4010u,
+    W0_REQUEST_TURN_ON_DISPLAY = 0xE92D4010u,
+    W0_REQUEST_TURN_OFF_DISPLAY = 0xE92D4010u
 };
 
 typedef int (*prefilter_t)(unsigned command, unsigned argument);
@@ -101,6 +106,7 @@ static volatile uint32_t window_request;
 static volatile int retired;
 static uint32_t window_magic;
 static uint32_t window_lock;
+static int display_woken;
 static uint8_t panel_row[SL_GUI_R78_PANEL_WIDTH];
 
 static void draw_panel(uintptr_t, unsigned, int, int, int, int);
@@ -121,7 +127,9 @@ static int r78_rom_verified(void) {
            WORD(PEEK_FLAG) == W0_PEEK_FLAG &&
            WORD(SL_MM_FN_ALLOC) == W0_MM_ALLOC &&
            WORD(SL_MM_FN_FREE) == W0_MM_FREE &&
-           WORD(DRAW_BACKGROUND) == W0_DRAW_BACKGROUND;
+           WORD(DRAW_BACKGROUND) == W0_DRAW_BACKGROUND &&
+           WORD(REQUEST_TURN_ON_DISPLAY) == W0_REQUEST_TURN_ON_DISPLAY &&
+           WORD(REQUEST_TURN_OFF_DISPLAY) == W0_REQUEST_TURN_OFF_DISPLAY;
 }
 
 static int app_heap_object(uintptr_t addr, unsigned bytes) {
@@ -160,9 +168,10 @@ static int powering_off(void) {
 static int capture_idle(void) {
     uintptr_t flag = WORD(CAPTURE_FLAG);
     uint32_t bits = 0;
+    /* CaptureEventFlag: 0x10C initial, 0x10D active, 0x10E idle. */
     return ram_object(flag, 0x14) &&
            ROM(PEEK_FLAG, flag_peek_t)(flag, &bits) == 0 &&
-           (bits & 0x0Fu) == 0x0Du;
+           (bits & 0x0Du) == 0x0Cu;
 }
 
 static int manager_alive(void) {
@@ -191,7 +200,7 @@ static int eligible_stack(void) {
     uintptr_t owned = window;
     uint32_t token = window_request;
     if (retired || powering_off() || WORD(GUI_MODE) != 0 ||
-        WORD(LCD_ON) != 1 || WORD(LCD_REQUESTED) != 1 ||
+        WORD(LCD_DISABLED) != 0 ||
         WORD(GUI_SUSPENDED) != 0 || WORD(GUI_HALF_HEIGHT) != 0 ||
         *(volatile uint8_t *)CTRL_COMMAND_HOLD != 0 ||
         !manager_alive() || !shooting_background(background))
@@ -257,6 +266,30 @@ static void replace_prefilter(prefilter_t expected, prefilter_t replacement, int
     ROM(UNLOCK_IRQ, void (*)(unsigned))(irq);
 }
 
+static int display_request_valid(void) {
+    return ram_object(WORD(DISPLAY_REQUEST_STATE), 0x14);
+}
+
+static void request_turn_on_display(void) {
+    if (display_request_valid())
+        ROM(REQUEST_TURN_ON_DISPLAY, void (*)(void))();
+}
+
+static void request_turn_off_display(void) {
+    if (display_request_valid())
+        ROM(REQUEST_TURN_OFF_DISPLAY, void (*)(void))();
+}
+
+static int wake_display_for_panel(void) {
+    for (int i = 0; i < 5; ++i) {
+        if (WORD(LCD_ON) == 1) return 1;
+        if (WORD(LCD_DISABLED) != 0 || WORD(GUI_MODE) != 0 || powering_off()) return 0;
+        request_turn_on_display();
+        ROM(SLEEP_MS, int (*)(int))(100);
+    }
+    return WORD(LCD_ON) == 1;
+}
+
 static int observe_command(unsigned command, unsigned argument) {
     uint32_t pending = request;
     (void)argument;
@@ -274,6 +307,7 @@ static int observe_command(unsigned command, unsigned argument) {
 
 static int may_draw(uint32_t pending, uintptr_t owned) {
     return pending == request && pending != dismissed && pending != blocked_draw &&
+           WORD(LCD_ON) == 1 &&
            WORD(CTRL_PREFILTER) == (uintptr_t)observe_command &&
            WORD(GUI_WINDOW_HEAD) == owned &&
            app_heap_object(owned, sizeof(native_window)) &&
@@ -493,6 +527,7 @@ static int sl_r78_30d_step(void) {
 
     if (!retired && (!manager_alive() || WORD(CTRL_PREFILTER) != (uintptr_t)observe_command)) {
         retired = 1;
+        display_woken = 0;
         replace_prefilter(observe_command, ROM(CTRL_PASS, prefilter_t), 0);
     }
 
@@ -502,6 +537,7 @@ static int sl_r78_30d_step(void) {
     if (window) {
         if (!owns_linked_window()) {
             retired = 1;
+            display_woken = 0;
             if (!powering_off()) replace_prefilter(observe_command, ROM(CTRL_PASS, prefilter_t), 0);
             return -1;
         }
@@ -509,11 +545,29 @@ static int sl_r78_30d_step(void) {
             return 0;
         /* Loss revokes the callback immediately. Defer resource calls until Canon's
          * capture path is idle. A busy lock retains the handle for the next pass. */
-        if (destroy_panel() < 0) return -1;
+        if (destroy_panel() < 0) { display_woken = 0; return -1; }
         return 0;
     }
-    if (retired) return -1;
-    if (!(pending & 1u) || pending == dismissed) return 0;
+    if (retired) {
+        display_woken = 0;
+        return -1;
+    }
+    if (!(pending & 1u) || pending == dismissed) {
+        if (display_woken && window == 0 && !powering_off() && WORD(GUI_MODE) == 0 &&
+            WORD(LCD_DISABLED) == 0 && capture_idle()) {
+            request_turn_off_display();
+            display_woken = 0;
+        }
+        return 0;
+    }
+
+    if (WORD(LCD_ON) != 1) {
+        if (!wake_display_for_panel()) {
+            dismissed = pending;
+            return 0;
+        }
+        display_woken = 1;
+    }
 
     /* A new event may arrive inside creation or repaint. The callback rechecks
      * the request, owner and stock state before writing any pixels. */

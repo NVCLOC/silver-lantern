@@ -1,0 +1,78 @@
+# Cross-build the optional Vulkan SR tools for native Windows GPUs.
+# Run through WSL Bash from this directory:
+#
+#   make -f Makefile.win            # sr_gpu_bench.exe, sr_vk_test.exe, sr_test_vk.exe
+#   make -f Makefile.win test       # run the numerical/refusal suite natively
+#
+# Requires x86_64-w64-mingw32-gcc (gcc-mingw-w64-x86-64).  The Vulkan headers
+# are vendored under gpu/vulkan/third_party; the loader is resolved at runtime
+# from vulkan-1.dll, so no import library is needed.
+#
+# GPLv2. Part of Silver Lantern.
+
+CROSS   ?= x86_64-w64-mingw32-gcc
+CC      := $(CROSS)
+CFLAGS  ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
+CFLAGS  += -DSL_SR_ENABLE_VULKAN -D_WIN32_WINNT=0x0601
+ENGINE  := ../..
+INC     := -I. -I$(ENGINE)/src -Igpu/vulkan -Igpu/vulkan/third_party/vulkan/include
+BUILD   := build-win
+LDLIBS  := -lm
+LDFLAGS := -Wl,--no-insert-timestamp
+
+COMMON_SRC := $(ENGINE)/src/color.c $(ENGINE)/src/image.c $(ENGINE)/src/tile.c \
+              $(ENGINE)/src/film.c $(ENGINE)/src/grain.c $(ENGINE)/src/expo.c
+VK_SRC     := gpu/vulkan/sr_vk.c gpu/vulkan/vk_loader.c
+SR_SRC     := sr.c sr_eval.c
+ALL_SRC    := $(SR_SRC) $(COMMON_SRC) $(VK_SRC)
+
+all: sr_gpu_bench.exe sr_vk_test.exe sr_test_vk.exe
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(BUILD)/sr.o: sr.c sr.h gpu/vulkan/sr_vk.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/sr_eval.o: sr_eval.c sr_eval.h sr.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/sr_vk.o: gpu/vulkan/sr_vk.c gpu/vulkan/sr_vk.h $(wildcard gpu/vulkan/spirv/*.h) | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/vk_loader.o: gpu/vulkan/vk_loader.c gpu/vulkan/vk_loader.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/sr_gpu_bench.o: gpu/vulkan/sr_gpu_bench.c sr.h sr_eval.h gpu/vulkan/sr_vk.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/sr_vk_test.o: gpu/vulkan/sr_vk_test.c sr.h sr_eval.h gpu/vulkan/sr_vk.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/sr_test.o: sr_test.c sr.h sr_eval.h | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/%.o: $(ENGINE)/src/%.c | $(BUILD)
+	$(CC) $(CFLAGS) $(INC) -c $< -o $@
+
+common_objs = $(BUILD)/sr.o $(BUILD)/sr_eval.o $(BUILD)/sr_vk.o $(BUILD)/vk_loader.o \
+              $(BUILD)/color.o $(BUILD)/image.o $(BUILD)/tile.o $(BUILD)/film.o \
+              $(BUILD)/grain.o $(BUILD)/expo.o
+
+sr_gpu_bench.exe: $(BUILD)/sr_gpu_bench.o $(common_objs)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+sr_vk_test.exe: $(BUILD)/sr_vk_test.o $(common_objs)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+sr_test_vk.exe: $(BUILD)/sr_test.o $(common_objs)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+test: sr_vk_test.exe sr_test_vk.exe
+	./sr_vk_test.exe --require-gpu
+	./sr_test_vk.exe
+
+clean:
+	rm -rf $(BUILD) sr_gpu_bench.exe sr_vk_test.exe sr_test_vk.exe
+
+.PHONY: all test clean

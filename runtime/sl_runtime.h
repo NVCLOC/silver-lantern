@@ -98,6 +98,16 @@ typedef struct {
  * defaults are used. */
 sl_status_t sl_rt_init(sl_runtime_t *rt, const sl_platform_t *pf);
 
+/* Start the same runtime without an input or display service. The sole caller owns
+ * the UI and uses the public job fields for progress and results. Configuration and
+ * job I/O still use the platform contract. */
+sl_status_t sl_rt_init_headless(sl_runtime_t *rt, const sl_platform_t *pf);
+/* Apply a confirmed recipe while idle. The runtime owns its save sequence. */
+sl_status_t sl_rt_set_headless_recipe(sl_runtime_t *rt, const sl_config_t *recipe);
+/* Drop queued work and abort the current headless job. If teardown retains a handle,
+ * the caller keeps the runtime and retries when its platform can service it. */
+sl_status_t sl_rt_cancel_headless(sl_runtime_t *rt);
+
 /* One cooperative iteration: input, at most SL_RT_ROWS_PER_STEP job rows, redraw.
  * Returns SL_OK, the input error, or the display error. */
 sl_status_t sl_rt_step(sl_runtime_t *rt);

@@ -4,6 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef SL_UI_RUNTIME
+#include "develop.h"
+#include "sl_simpf.h"
+
+typedef struct {
+    sl_simpf_t files;
+    sl_platform_t platform;
+    sl_runtime_t runtime;
+    UiDevelop link;
+    char directory[384];
+} FileDevelop;
+#endif
+
 typedef enum { SHOOT, MENU, PLAY } Stock;
 typedef enum { IDLE, HALF, EXPOSE, WRITE } Capture;
 typedef struct {
@@ -17,6 +30,9 @@ typedef struct {
     bool reference_loaded;
     uint8_t scratch[UI_ROW_BYTES];
     uint8_t display_bytes[UI_HEIGHT][UI_ROW_BYTES];
+#ifdef SL_UI_RUNTIME
+    FileDevelop *developer;
+#endif
 } Sim;
 
 Sim *sim_new(void)
@@ -29,7 +45,48 @@ Sim *sim_new(void)
     }
     return s;
 }
-void sim_free(Sim *s) { free(s); }
+void sim_free(Sim *s)
+{
+#ifdef SL_UI_RUNTIME
+    if (s->developer) {
+        sl_rt_shutdown(&s->developer->runtime);
+        free(s->developer);
+    }
+#endif
+    free(s);
+}
+
+#ifdef SL_UI_RUNTIME
+int sim_develop(Sim *s, const char *directory, const char *original, const char *output)
+{
+    if (s->developer || !directory || !*directory || strlen(directory) >= 384)
+        return SL_ERR_INVALID_ARG;
+    FileDevelop *d = calloc(1, sizeof(*d));
+    if (!d) return SL_ERR_NOMEM;
+    strcpy(d->directory, directory);
+    sl_simpf_init(&d->files);
+    d->files.storage_dir = d->directory;
+    d->files.ram_budget = 512u * 1024u;
+    d->files.drop_caps = SL_CAP_DISPLAY | SL_CAP_INPUT;
+    d->platform = sl_simpf_platform(&d->files);
+    d->platform.display_present_rect = NULL;
+    d->platform.poll_input_event = NULL;
+    sl_status_t st = sl_rt_init_headless(&d->runtime, &d->platform);
+    if (st == SL_OK) st = ui_develop_bind(&d->link, &s->ui, &d->runtime, original, output);
+    if (st != SL_OK) {
+        sl_rt_shutdown(&d->runtime);
+        free(d);
+        return st;
+    }
+    s->developer = d;
+    return SL_OK;
+}
+
+int sim_develop_status(const Sim *s)
+{
+    return s->developer ? s->developer->link.status : SL_ERR_UNSUPPORTED;
+}
+#endif
 
 static bool eligible(const Sim *s)
 {
@@ -79,6 +136,17 @@ static bool physical(const char *cmd)
     return false;
 }
 
+static void guest_key(Sim *s, UiKey key)
+{
+#ifdef SL_UI_RUNTIME
+    if (s->developer) {
+        ui_develop_key(&s->developer->link, grant(s), key);
+        return;
+    }
+#endif
+    ui_key(&s->ui, grant(s), key);
+}
+
 static void observe(Sim *s, const char *key)
 {
     if (!eligible(s)) close_window(s);
@@ -89,15 +157,27 @@ static void observe(Sim *s, const char *key)
             sl_gui_display_grant(&s->display, SL_GUI_OWNER_SL);
             ui_window(&s->ui, s->epoch);
         }
-    } else if (!strcmp(key, "cw")) ui_key(&s->ui, grant(s), UI_REAR_CW);
-    else if (!strcmp(key, "ccw")) ui_key(&s->ui, grant(s), UI_REAR_CCW);
-    else if (!strcmp(key, "set")) ui_key(&s->ui, grant(s), UI_SET);
+    } else if (!strcmp(key, "cw")) guest_key(s, UI_REAR_CW);
+    else if (!strcmp(key, "ccw")) guest_key(s, UI_REAR_CCW);
+    else if (!strcmp(key, "set")) guest_key(s, UI_SET);
     else close_window(s);
 }
 
 static const uint8_t reference[UI_STEPS] = {
     0,17,34,51,68,85,102,119,136,153,170,187,204,221,238,255
 };
+
+static void guest_step(Sim *s)
+{
+#ifdef SL_UI_RUNTIME
+    if (s->developer) {
+        if (s->capture == IDLE && s->stock == SHOOT && !s->hold && !s->shutdown)
+            ui_develop_step(&s->developer->link, grant(s));
+        return;
+    }
+#endif
+    ui_step(&s->ui, grant(s), s->reference_loaded ? reference : NULL, UI_STEPS);
+}
 
 /* Physical inputs, stock transitions and test fixture controls are distinct.
  * Capture advances one stock phase per tick. A completed write increments
@@ -111,7 +191,7 @@ int sim_command(Sim *s, const char *cmd)
     } else if (!strcmp(cmd, "tick")) {
         if (s->capture == EXPOSE) s->capture = WRITE;
         else if (s->capture == WRITE) { s->capture = IDLE; ++s->shots; }
-        else ui_step(&s->ui, grant(s), s->reference_loaded ? reference : NULL, UI_STEPS);
+        else guest_step(s);
     } else if (!strcmp(cmd, "release")) {
         if (s->capture == HALF) s->capture = IDLE;
     } else if (!strcmp(cmd, "reference-off")) s->reference_loaded = false;
@@ -142,4 +222,11 @@ const uint8_t *sim_pixels(const Sim *s) { return s->display_bytes[0]; }
 unsigned sim_commands(const Sim *s) { return s->commands; }
 unsigned sim_jumps(const Sim *s) { return s->playback_jumps; }
 unsigned sim_shots(const Sim *s) { return s->shots; }
-bool sim_working(const Sim *s) { return s->ui.job == UI_WORKING; }
+bool sim_working(const Sim *s)
+{
+#ifdef SL_UI_RUNTIME
+    if (s->developer && s->developer->link.job_id && s->capture == IDLE &&
+        s->stock == SHOOT && !s->hold && !s->shutdown) return true;
+#endif
+    return s->ui.job == UI_WORKING;
+}

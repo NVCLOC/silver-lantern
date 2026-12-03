@@ -1,0 +1,360 @@
+// sr_tile.comp — compute kernels for the optional Vulkan SR backend.
+//
+// Four entry points share one descriptor layout:
+//   stage_a      noise/confidence-weighted non-uniform splat (gather form)
+//   bp_residual  sample the current estimate at measured samples
+//   bp_accum     back-project residuals and update the estimate
+//   regularize   Perona-Malik-style edge-preserving diffusion
+//
+// The arithmetic mirrors sr.c line for line so the CPU path remains the
+// reference.  Coordinate conventions match sr.h: pixel (i,j) spans
+// [i,i+1) x [j,j+1), centre (i+0.5, j+0.5).
+//
+// GPLv2. Part of Silver Lantern.
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct Frame {
+    vec4 inv0;    // ia, ib, itx, candidate radius
+    vec4 inv1;    // ic, id, ity, noise weight
+    vec4 fwd0;    // fa, fb, ftx, unused
+    vec4 fwd1;    // fc, fd, fty, unused
+    ivec4 rect;   // x0, y0, bw, bh
+    ivec4 flags;  // active, has_conf, lin_offset, conf_offset
+    ivec4 offs;   // res_offset, rw_offset, unused, unused
+    ivec4 pad;
+};
+
+layout(std430, binding = 0) readonly buffer FrameBuf { Frame frames[]; };
+layout(std430, binding = 1) readonly buffer LinBuf { float lin[]; };
+layout(std430, binding = 2) readonly buffer ConfBuf { float conf[]; };
+layout(std430, binding = 3) buffer ResBuf { float res[]; };
+layout(std430, binding = 4) buffer RwBuf { float rw[]; };
+layout(std430, binding = 5) buffer XBuf { float xbuf[]; };
+layout(std430, binding = 6) buffer TmpBuf { float tmp[]; };
+
+layout(push_constant) uniform PC {
+    int px0, py0, pw, ph;
+    float scale;
+    float kernel_sigma;
+    float support;
+    float inv2s;
+    float psf_hr;
+    float lambda;
+    float relax;
+    float edge;
+    int frame_index;
+    int pad0, pad1;
+} pc;
+
+float cubic_weight(float t) {
+    t = abs(t);
+    if (t <= 1.0) return 1.5 * t * t * t - 2.5 * t * t + 1.0;
+    if (t < 2.0) return -0.5 * t * t * t + 2.5 * t * t - 4.0 * t + 2.0;
+    return 0.0;
+}
+
+vec3 sample3_lin(int w, int h, float x, float y, int base) {
+    float sx = x - 0.5;
+    float sy = y - 0.5;
+    int ix = int(floor(sx));
+    int iy = int(floor(sy));
+    float fx = sx - float(ix);
+    float fy = sy - float(iy);
+    float wx[4], wy[4];
+    for (int i = 0; i < 4; i++) wx[i] = cubic_weight(fx - float(i - 1));
+    for (int j = 0; j < 4; j++) wy[j] = cubic_weight(fy - float(j - 1));
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+        int yy = clamp(iy - 1 + j, 0, h - 1);
+        for (int i = 0; i < 4; i++) {
+            int xx = clamp(ix - 1 + i, 0, w - 1);
+            float wg = wx[i] * wy[j];
+            int p = base + (yy * w + xx) * 3;
+            acc += wg * vec3(lin[p], lin[p + 1], lin[p + 2]);
+        }
+    }
+    return acc;
+}
+
+vec3 sample3_res(int w, int h, float x, float y, int base) {
+    float sx = x - 0.5;
+    float sy = y - 0.5;
+    int ix = int(floor(sx));
+    int iy = int(floor(sy));
+    float fx = sx - float(ix);
+    float fy = sy - float(iy);
+    float wx[4], wy[4];
+    for (int i = 0; i < 4; i++) wx[i] = cubic_weight(fx - float(i - 1));
+    for (int j = 0; j < 4; j++) wy[j] = cubic_weight(fy - float(j - 1));
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+        int yy = clamp(iy - 1 + j, 0, h - 1);
+        for (int i = 0; i < 4; i++) {
+            int xx = clamp(ix - 1 + i, 0, w - 1);
+            float wg = wx[i] * wy[j];
+            int p = base + (yy * w + xx) * 3;
+            acc += wg * vec3(res[p], res[p + 1], res[p + 2]);
+        }
+    }
+    return acc;
+}
+
+vec3 sample3_x(int w, int h, float x, float y) {
+    float sx = x - 0.5;
+    float sy = y - 0.5;
+    int ix = int(floor(sx));
+    int iy = int(floor(sy));
+    float fx = sx - float(ix);
+    float fy = sy - float(iy);
+    float wx[4], wy[4];
+    for (int i = 0; i < 4; i++) wx[i] = cubic_weight(fx - float(i - 1));
+    for (int j = 0; j < 4; j++) wy[j] = cubic_weight(fy - float(j - 1));
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+        int yy = clamp(iy - 1 + j, 0, h - 1);
+        for (int i = 0; i < 4; i++) {
+            int xx = clamp(ix - 1 + i, 0, w - 1);
+            float wg = wx[i] * wy[j];
+            int p = (yy * w + xx) * 3;
+            acc += wg * vec3(xbuf[p], xbuf[p + 1], xbuf[p + 2]);
+        }
+    }
+    return acc;
+}
+
+float sample1_conf(int w, int h, float x, float y, int base) {
+    float sx = x - 0.5;
+    float sy = y - 0.5;
+    int ix = int(floor(sx));
+    int iy = int(floor(sy));
+    float fx = sx - float(ix);
+    float fy = sy - float(iy);
+    int x0 = clamp(ix, 0, w - 1), x1 = clamp(ix + 1, 0, w - 1);
+    int y0 = clamp(iy, 0, h - 1), y1 = clamp(iy + 1, 0, h - 1);
+    float a = conf[base + y0 * w + x0];
+    float b = conf[base + y0 * w + x1];
+    float c = conf[base + y1 * w + x0];
+    float d = conf[base + y1 * w + x1];
+    return (a * (1.0 - fx) + b * fx) * (1.0 - fy) +
+           (c * (1.0 - fx) + d * fx) * fy;
+}
+
+float sample1_rw(int w, int h, float x, float y, int base) {
+    float sx = x - 0.5;
+    float sy = y - 0.5;
+    int ix = int(floor(sx));
+    int iy = int(floor(sy));
+    float fx = sx - float(ix);
+    float fy = sy - float(iy);
+    int x0 = clamp(ix, 0, w - 1), x1 = clamp(ix + 1, 0, w - 1);
+    int y0 = clamp(iy, 0, h - 1), y1 = clamp(iy + 1, 0, h - 1);
+    float a = rw[base + y0 * w + x0];
+    float b = rw[base + y0 * w + x1];
+    float c = rw[base + y1 * w + x0];
+    float d = rw[base + y1 * w + x1];
+    return (a * (1.0 - fx) + b * fx) * (1.0 - fy) +
+           (c * (1.0 - fx) + d * fx) * fy;
+}
+
+// Five-tap Gaussian cross around a sample point, matching sr_sample_psf.
+vec3 sample_psf(int w, int h, float x, float y, float sigma) {
+    if (sigma <= 0.05) return sample3_x(w, h, x, y);
+    vec3 c = sample3_x(w, h, x, y);
+    vec3 outv = 0.4 * c;
+    outv += 0.15 * (sample3_x(w, h, x - sigma, y) + sample3_x(w, h, x + sigma, y));
+    outv += 0.15 * (sample3_x(w, h, x, y - sigma) + sample3_x(w, h, x, y + sigma));
+    return outv;
+}
+
+void stage_a_impl() {
+    int gx = pc.px0 + int(gl_GlobalInvocationID.x);
+    int gy = pc.py0 + int(gl_GlobalInvocationID.y);
+    if (gx >= pc.px0 + pc.pw || gy >= pc.py0 + pc.ph) return;
+    float u = (float(gx) + 0.5) / pc.scale;
+    float v = (float(gy) + 0.5) / pc.scale;
+    vec3 acc = vec3(0.0);
+    float sumw = 0.0;
+
+    for (int k = 0; k < frames.length(); k++) {
+        Frame f = frames[k];
+        if (f.flags.x == 0) continue;
+        float p = f.inv0.x * u + f.inv0.y * v + f.inv0.z;
+        float q = f.inv1.x * u + f.inv1.y * v + f.inv1.z;
+        float lp = p - float(f.rect.x);
+        float lq = q - float(f.rect.y);
+        if (lp < 0.0 || lp > float(f.rect.z) ||
+            lq < 0.0 || lq > float(f.rect.w)) continue;
+        float r = f.inv0.w;
+        int i0 = max(0, int(floor(lp - r)));
+        int i1 = min(f.rect.z - 1, int(ceil(lp + r)));
+        int j0 = max(0, int(floor(lq - r)));
+        int j1 = min(f.rect.w - 1, int(ceil(lq + r)));
+        for (int j = j0; j <= j1; j++) {
+            for (int i = i0; i <= i1; i++) {
+                int ci = j * f.rect.z + i;
+                float c = (f.flags.y != 0) ? conf[f.flags.w + ci] : 1.0;
+                if (c <= 0.0) continue;
+                float fi = float(f.rect.x) + float(i) + 0.5;
+                float fj = float(f.rect.y) + float(j) + 0.5;
+                float rx = f.fwd0.x * fi + f.fwd0.y * fj + f.fwd0.z;
+                float ry = f.fwd1.x * fi + f.fwd1.y * fj + f.fwd1.z;
+                float hx = rx * pc.scale;
+                float hy = ry * pc.scale;
+                float dx = (float(gx) + 0.5) - hx;
+                float dy = (float(gy) + 0.5) - hy;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > pc.support * pc.support) continue;
+                float kw = exp(-d2 * pc.inv2s);
+                if (kw < 0.01) continue;
+                float w = c * f.inv1.w * kw;
+                int si = f.flags.z + ci * 3;
+                acc += w * vec3(lin[si], lin[si + 1], lin[si + 2]);
+                sumw += w;
+            }
+        }
+    }
+
+    if (sumw <= 1e-12) {
+        // Holes fall back to per-frame bicubic fusion, as on the CPU.
+        acc = vec3(0.0);
+        sumw = 0.0;
+        for (int k = 0; k < frames.length(); k++) {
+            Frame f = frames[k];
+            if (f.flags.x == 0) continue;
+            float p = f.inv0.x * u + f.inv0.y * v + f.inv0.z;
+            float q = f.inv1.x * u + f.inv1.y * v + f.inv1.z;
+            float lp = p - float(f.rect.x);
+            float lq = q - float(f.rect.y);
+            if (lp < 0.0 || lp > float(f.rect.z) ||
+                lq < 0.0 || lq > float(f.rect.w)) continue;
+            float c = (f.flags.y != 0)
+                          ? sample1_conf(f.rect.z, f.rect.w, lp, lq, f.flags.w)
+                          : 1.0;
+            if (c <= 0.0) continue;
+            float w = c * f.inv1.w;
+            acc += w * sample3_lin(f.rect.z, f.rect.w, lp, lq, f.flags.z);
+            sumw += w;
+        }
+        if (sumw > 1e-12) {
+            acc /= sumw;
+        } else {
+            Frame f = frames[0];
+            if (f.flags.x != 0) {
+                float p = f.inv0.x * u + f.inv0.y * v + f.inv0.z;
+                float q = f.inv1.x * u + f.inv1.y * v + f.inv1.z;
+                acc = sample3_lin(f.rect.z, f.rect.w,
+                                  p - float(f.rect.x), q - float(f.rect.y),
+                                  f.flags.z);
+            } else {
+                acc = vec3(0.0);
+            }
+        }
+    } else {
+        acc /= sumw;
+    }
+    int bi = ((gy - pc.py0) * pc.pw + (gx - pc.px0)) * 3;
+    xbuf[bi + 0] = acc.x;
+    xbuf[bi + 1] = acc.y;
+    xbuf[bi + 2] = acc.z;
+}
+
+void bp_residual_impl() {
+    int k = int(gl_GlobalInvocationID.z);
+    if (k >= frames.length()) return;
+    Frame f = frames[k];
+    if (f.flags.x == 0) return;
+    int i = int(gl_GlobalInvocationID.x);
+    int j = int(gl_GlobalInvocationID.y);
+    if (i >= f.rect.z || j >= f.rect.w) return;
+    int ci = j * f.rect.z + i;
+    float c = (f.flags.y != 0) ? conf[f.flags.w + ci] : 1.0;
+    if (c <= 0.0) return;
+    float fi = float(f.rect.x) + float(i) + 0.5;
+    float fj = float(f.rect.y) + float(j) + 0.5;
+    float rx = f.fwd0.x * fi + f.fwd0.y * fj + f.fwd0.z;
+    float ry = f.fwd1.x * fi + f.fwd1.y * fj + f.fwd1.z;
+    float hx = rx * pc.scale;
+    float hy = ry * pc.scale;
+    if (hx < float(pc.px0) || hx > float(pc.px0 + pc.pw) ||
+        hy < float(pc.py0) || hy > float(pc.py0 + pc.ph)) return;
+    vec3 pred = sample_psf(pc.pw, pc.ph, hx - float(pc.px0),
+                           hy - float(pc.py0), pc.psf_hr);
+    float w = c * f.inv1.w;
+    int si = f.flags.z + ci * 3;
+    int ri = f.offs.x + ci * 3;
+    res[ri + 0] = (lin[si + 0] - pred.x) * w;
+    res[ri + 1] = (lin[si + 1] - pred.y) * w;
+    res[ri + 2] = (lin[si + 2] - pred.z) * w;
+    rw[f.offs.y + ci] = w;
+}
+
+void bp_accum_impl() {
+    int gx = pc.px0 + int(gl_GlobalInvocationID.x);
+    int gy = pc.py0 + int(gl_GlobalInvocationID.y);
+    if (gx >= pc.px0 + pc.pw || gy >= pc.py0 + pc.ph) return;
+    float u = (float(gx) + 0.5) / pc.scale;
+    float v = (float(gy) + 0.5) / pc.scale;
+    vec3 bp = vec3(0.0);
+    float bpw = 0.0;
+    for (int k = 0; k < frames.length(); k++) {
+        Frame f = frames[k];
+        if (f.flags.x == 0) continue;
+        float p = f.inv0.x * u + f.inv0.y * v + f.inv0.z;
+        float q = f.inv1.x * u + f.inv1.y * v + f.inv1.z;
+        float lp = p - float(f.rect.x);
+        float lq = q - float(f.rect.y);
+        if (lp < 0.0 || lp > float(f.rect.z) ||
+            lq < 0.0 || lq > float(f.rect.w)) continue;
+        float w = sample1_rw(f.rect.z, f.rect.w, lp, lq, f.offs.y);
+        if (w <= 1e-12) continue;
+        bp += sample3_res(f.rect.z, f.rect.w, lp, lq, f.offs.x);
+        bpw += w;
+    }
+    if (bpw <= 1e-12) return;
+    int bi = ((gy - pc.py0) * pc.pw + (gx - pc.px0)) * 3;
+    for (int c = 0; c < 3; c++) {
+        float nv = xbuf[bi + c] + pc.relax * bp[c] / bpw;
+        xbuf[bi + c] = clamp(nv, -0.25, 1.25);
+    }
+}
+
+void regularize_impl() {
+    int gx = pc.px0 + int(gl_GlobalInvocationID.x);
+    int gy = pc.py0 + int(gl_GlobalInvocationID.y);
+    if (gx <= pc.px0 || gx >= pc.px0 + pc.pw - 1 ||
+        gy <= pc.py0 || gy >= pc.py0 + pc.ph - 1) return;
+    int i = ((gy - pc.py0) * pc.pw + (gx - pc.px0)) * 3;
+    int l = i - 3, r = i + 3;
+    int u = i - pc.pw * 3, d = i + pc.pw * 3;
+    float ll = 0.299 * tmp[l] + 0.587 * tmp[l + 1] + 0.114 * tmp[l + 2];
+    float lr = 0.299 * tmp[r] + 0.587 * tmp[r + 1] + 0.114 * tmp[r + 2];
+    float lu = 0.299 * tmp[u] + 0.587 * tmp[u + 1] + 0.114 * tmp[u + 2];
+    float ld = 0.299 * tmp[d] + 0.587 * tmp[d + 1] + 0.114 * tmp[d + 2];
+    float gx2 = lr - ll;
+    float gy2 = ld - lu;
+    float g2 = gx2 * gx2 + gy2 * gy2;
+    float conduct = 1.0 / (1.0 + g2 / (pc.edge * pc.edge));
+    for (int c = 0; c < 3; c++) {
+        float lap = 0.25 * (tmp[l + c] + tmp[r + c] + tmp[u + c] + tmp[d + c] -
+                            4.0 * tmp[i + c]);
+        float nv = tmp[i + c] + pc.lambda * conduct * lap;
+        xbuf[i + c] = clamp(nv, -0.25, 1.25);
+    }
+}
+
+void main() {
+#if defined(SR_ENTRY_STAGE_A)
+    stage_a_impl();
+#elif defined(SR_ENTRY_BP_RESIDUAL)
+    bp_residual_impl();
+#elif defined(SR_ENTRY_BP_ACCUM)
+    bp_accum_impl();
+#elif defined(SR_ENTRY_REGULARIZE)
+    regularize_impl();
+#else
+#error "define one SR_ENTRY_* macro"
+#endif
+}
