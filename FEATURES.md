@@ -38,7 +38,7 @@ Evidence labels retain the definitions in PROJECT_STATE: [SRC], [HOST], [EMU], [
 - [Hardware verification Q1-Q6b](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md): Q2 configuration change, native startup, stock shooting, JUMP panel and interactive four-tab menu demonstrated. Q6b reports 2,160,404 B free application heap. Q7 photography is not yet demonstrated.
 - [Functional alpha branch](https://github.com/NVCLOC/silver-lantern/commit/a57eda5): host headless runtime/GUI develops actual fixture images. Its R-78 differs from the hardware-tested Q6b; reconcile rather than replace the tested binary.
 - [Photographic architecture and CF bridge](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md), [portable RAW proposal](https://github.com/NVCLOC/silver-lantern/blob/3f7c210/docs/CR2_30D_PORTABLE_PROPOSAL.md), [CF policy follow-up](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md), [six-tile simulator](https://github.com/NVCLOC/silver-lantern/blob/4fcb0f9/HANDOFF.md).
-- [HDR and film](https://github.com/NVCLOC/silver-lantern/blob/31145c2/HANDOFF.md), [Vulkan](https://github.com/NVCLOC/silver-lantern/blob/81a0d17/HANDOFF.md), [library/batch](https://github.com/NVCLOC/silver-lantern/blob/8da2207/HANDOFF.md). These are separate branch claims, not a jointly verified release.
+- [HDR and film](https://github.com/NVCLOC/silver-lantern/blob/31145c2/HANDOFF.md), [Vulkan](https://github.com/NVCLOC/silver-lantern/blob/81a0d17/HANDOFF.md), [library/batch](https://github.com/NVCLOC/silver-lantern/blob/8da2207/HANDOFF.md). These features are also consolidated in the functional-alpha branch's desktop sources; see its [pipeline contract](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md). No jointly verified release is claimed.
 
 ## 2. Camera platform and interface
 
@@ -72,9 +72,9 @@ The recovery review found that Canon's update-mode entry itself rewrites a flash
 | Bounded processing | Use rows, tiles, small reusable arenas and bounded scratch storage instead of requiring an entire decoded burst in RAM. Budget every stage and refuse jobs exceeding available resources. | Host implementations and a live 2.06 MiB free-heap snapshot. Contiguous allocation, concurrent shooting headroom and complete Q7 budget unverified. |
 | JPEG development | Develop a new JPEG with adjustable encoder quality; save as a separate output after successful processing. Never replace the CR2. | Host-integrated; camera storage/output unverified. |
 
-**Known RAW correctness blocker:** the desktop integration fixed the two-component 30D CR2 slice-major/raster defect in `desktop/native/cr2_frame.c`; all four tested fixtures match dcraw sample for sample. The frozen engine and camera adapter remain affected. Camera photographic acceptance requires a reviewed correction and explicit re-freeze, not merely reuse of successful desktop results. See [desktop pipeline, CR2 reconstruction](https://github.com/NVCLOC/silver-lantern/blob/e25c033/docs/DESKTOP_PIPELINE.md#cr2-reconstruction-r-72).
+**Known RAW correctness blocker:** the desktop integration fixed the two-component 30D CR2 slice-major/raster defect in `desktop/native/cr2_frame.c`; all four tested fixtures match dcraw sample for sample. The original frozen engine and camera adapter remain affected on the old platform/master baseline. The functional-alpha branch adopts the portable correction and records its explicit three-file re-freeze; camera photographic acceptance still requires integration with the hardware-tested platform and physical Q7 evidence. See [desktop pipeline, CR2 reconstruction](https://github.com/NVCLOC/silver-lantern/blob/e25c033/docs/DESKTOP_PIPELINE.md#cr2-reconstruction-r-72).
 
-The portable proposal at 3f7c210 reconstructs all 8,486,560 sensor samples on each of four genuine fixtures with zero differences against dcraw and LibRaw. Three sensor rows and two entropy cursors require 25,800 B ARM decoder arena; default session + job arenas total 297,784 B (spatial film: 455,464 B). The architecture trial merge at d9c735d reports 196,604 B text under the 196,608 B ceiling, just 4 B spare. The freeze remains unchanged; approve a re-freeze explicitly before claiming the corrected camera build. The CF policy at 846b1ba rejected 115/115 mutations and preserves originals, but a physical storage backend/interlock is still missing. Its fixed-point signed-shift correction remains an unapplied proposal.
+The portable proposal at 3f7c210 reconstructs all 8,486,560 sensor samples on each of four genuine fixtures with zero differences against dcraw and LibRaw. Three sensor rows and two entropy cursors require 25,800 B ARM decoder arena; default session + job arenas total 297,784 B (spatial film: 455,464 B). The architecture trial merge at d9c735d reports 196,604 B text under the 196,608 B ceiling, just 4 B spare. The trial merge left the freeze unchanged. The later functional-alpha branch a57eda5 records the explicit three-file re-freeze and includes the corrected source; its manifest must not be conflated with the older hardware or master baseline. The CF policy at 846b1ba rejected 115/115 mutations and preserves originals, but a physical storage backend/interlock is still missing. Its fixed-point signed-shift correction remains an unapplied proposal.
 
 ## 4. Emulsion: digital film and custom looks
 
@@ -195,17 +195,17 @@ These were proposed for further consideration, not assigned as guaranteed functi
 | Dust mapping | Identify persistent artifacts from suitable calibration images and apply optional non-destructive corrections. |
 | Lens correction | Apply measured or licensed distortion, vignetting and chromatic aberration profiles. |
 | Recipe library | Implemented on desktop branch 8da2207; camera integration remains future work. |
-| Batch development | Implemented on desktop branch 8da2207; cross-branch consolidation remains pending. |
+| Batch development | Implemented on desktop branch 8da2207; consolidated source is present on a57eda5; cross-feature verification remains to be established. |
 
 ## 10. Release order and acceptance
 
 1. **Minimal camera alpha:** Q1-Q6b demonstrated on the development body. Retain the exact tested baseline, document remaining stress and recovery limitations and keep unqualified photographic controls gated.
-2. **Camera photographic alpha:** correct the camera CR2 slice path with an explicit reviewed re-freeze; verify read-only input, separate JPEG output, memory accounting and a single film-development workflow on genuine captures.
+2. **Camera photographic alpha:** preserve the corrected camera CR2 slice path and recorded orchestrator re-freeze during platform reconciliation; verify read-only input, separate JPEG output, memory accounting and a single film-development workflow on genuine captures.
 3. **Camera computational features:** qualify capture notification, exposure selection, one-job development, cancellation, storage and battery handling, SLN export/recovery, then low-light and Fusion modes within measured limits.
-4. **Desktop iteration (independent):** HDR/film, Vulkan and recipe/batch integrations are published separately. Consolidate and test them together; extend 16-bit denoise/SR; validate genuine matched bursts, optical resolution and film color quality; check Film Lab installation and interoperability.
+4. **Desktop iteration (independent):** HDR/film, Vulkan and recipe/batch integrations are published separately and consolidated in a57eda5. Verify their combined behavior; extend 16-bit denoise/SR; validate genuine matched bursts, optical resolution and film color quality; check Film Lab installation and interoperability.
 5. **Optional research:** Live View and other proposed features remain gated by model-specific evidence and safe supported operating conditions.
 
-Every new camera feature requires physical evidence and appropriate release review; every photographic quality claim requires relevant reference captures. The 37-file frozen alpha surface and existing release gates remain unchanged by this document. Do not treat this feature catalog as deployment instructions.
+Every new camera feature requires physical evidence and appropriate release review; every photographic quality claim requires relevant reference captures. The 37-file frozen alpha surface on each branch and existing release gates remain unchanged by this documentation update. Do not treat this feature catalog as deployment instructions.
 
 ## Maintenance
 
