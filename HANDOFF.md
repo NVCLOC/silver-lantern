@@ -162,9 +162,12 @@ sha256sum "$check/work-image/r78.bin" "$check/work-image/r78.elf"
 ## Checkpoint and next actions
 
 The implementation checkpoint `f174c14958290364246e75a9917301b09af5121e`
-was committed and verified on the assigned remote branch. This follow-up
-records the completed broader control run. Resolve its commit with
-`git rev-parse HEAD` and compare it with the remote ref above.
+was committed and verified on the assigned remote branch. The follow-up
+checkpoint `3e3ebafc3fa145138b9eed00d4fd09f57f9517e0` records the completed
+RAW-path control run, the reconciled verification entries and the unapplied
+fixed-shift proposal. It is the parent of this handoff record. Resolve the
+current head with `git rev-parse HEAD` and compare it with the remote refs
+above.
 
 The four previously skipped RAW-path controls are complete; no further
 raw-control action remains on this branch. The fixed-point correction is a
