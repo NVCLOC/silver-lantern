@@ -4142,3 +4142,42 @@ written to a card, a camera or a physical disk; the CF card on `wintop` was only
 Self-review: `docs/QUALIFICATION_SINGLE_CARD_30D.md` §9 (all pass at `[HOST]`; new R-81, no
 spare card). Verdicts unchanged: Q1 GO with one card; Q2–Q4 and R0–R2, C feasible with on-demand
 rewrites, a second card recommended before Q2. Both release gates stay `WITHHELD`.
+
+## 2026-12-03 — Physical qualification ladder S0, Q1–Q4 executed on EOS 30D 1.0.6 (`platform/q2-bootflag-fir-c4e1`) `[EXEC]` `[FEAT]`
+
+Supervised single-card physical qualification run on the operator's Canon EOS 30D (firmware 1.0.6)
+using the staged package at `D:\SilverLantern_Qual_014cfbf\` (from `014cfbf`/`9dcb6e0`) and USB
+reader `ICSI IC1210 CF` (2,004,516,864 B CF card). Local card backups, read-backs, and
+`CARD_LOG.txt` stay outside Git under `D:\SilverLantern_Qual_014cfbf\card\`. Both release gates
+(`release/fir/v0.1.0-alpha/GATE.json` and `release/autoload/v0.1.0-alpha/GATE.json`) remain
+`WITHHELD` pending formal gate review and Q5.
+
+### Stage-by-stage hardware evidence
+
+| Stage | Artifact / Hash | Verification & Observation | Verdict / Tag |
+|---|---|---|---|
+| **S0** (PC setup & B0 backup) | `B0_card.img` (2,004,516,864 B) `eea8a6026077dc8d5054546034e88ad925b9337b0afc2e0af335bb17545a0935` | Win32 Disk Imager 1.0.0 installed. Two independent raw reads (`B0_card.img`, `B0_check.img`) matched byte-for-byte (`read1=1182.0 s`, `read2=1391.3 s`, ~1.6 MiB/s). Verified Canon layout: MBR `55aa`, FAT16 (`0x6`), `p1_lba=63`, `oem=CanonEOS`, `vol_label=EOS_DIGITAL`. `B0_check.img` deleted. | **PASS** `[HOST]` |
+| **Q1** (D-FLAGS-0 zero-write) | `Q1_dflags0.img` `22d5f55c…1669`; read-backs `Q1_before.img` `897ccf5e…f0e8`, `Q1_after.img` `ab8c139f…568c` | `check-dflags0-card --stage before`: `OK` (boot region byte-identical `532d6ca8…98`, root `['SYSTEM~1']`). On camera: loaded Canon MENU cleanly with no errors (stock boot). `check-dflags0-card --stage after-stock`: `OK` (boot region byte-identical, root `['SYSTEM~1', 'DCIM']`). Result: bootflag initially clear → unlocked Q2. | **PASS** `[EXEC]` |
+| **Q2** (M4 bootflag enabler) | `E:\30D00107.FIR` (1,069,904 B) `64bb6cd9bcebfcd19811c68e624b7d0b609de3522c96d207fa577fceda0ded66` on restored `B0` (`EOS_DIGITAL`) | Operator authorized M4 bootflag write and ran `30D00107.FIR`. Reported clean write without errors or freeze, clean shutdown, and stock operation. **Acceptance (e) Q1 re-run:** `Q1_postq2_before.img` `4538c169…bdc9` (`before: OK`). On camera: no MENU response with card in (note: half-shutter caused AF lens twitch, no shutter release); battery pull + card removal restored normal stock Canon menus. `Q1_postq2_after.img` `4538c169…bdc9` was **byte-for-byte identical across all 67,108,864 B** (`after-blank: OK`, root `['SYSTEM~1']`, zero `DCIM`). Proves bootflag `-1` is active and 30D accepts `EOS_DEVELOP`/`BOOTDISK` VBR markers. | **PASS** `[EXEC]` `[FEAT]` |
+| **Q3** (route-B passthrough) | `Q3_passthrough.img` `19380792…a19b` (`passthrough.bin` 216 B `e4142c40…9b3b`); `Q3_readback.img` `c9e73737…7193` | `card_readback_check`: `OK` (`FS_ONLY`). On camera: booted stock Canon cleanly through `AUTOEXEC.BIN`, menus/playback/shooting/power-switch shutdown and card-less stock boot all worked without error. Post-run: `E:\AUTOEXEC.BIN` exact match (`216` B, `e4142c40…9b3b`, untouched). **Finding (R-82):** `E:\DCIM` showed garbled names in Windows because the 64 MiB/32-spc image has `4,029` clusters (`< 4,085` FAT12/FAT16 boundary), so Windows mounted as FAT12 and wrote `IndexerVolumeGuid` into cluster 5 while Canon mounted as FAT16 and allocated `DCIM` at cluster 5. Raw read-back `Q3_after.img` parsed as FAT16 confirmed **9/9 full-res (`3504×2336`) JPEGs** (`_MG_2723.JPG`–`_MG_2731.JPG`, `957 KB`–`1.07 MB`, `ffd8`…`ffd9`) decoded cleanly via Pillow. | **PASS** `[EXEC]` (with R-82 finding) |
+| **Q4** (native runtime `sl_autoload.bin` at `WAIT_CANON`) | `Q4_autoload_72m_fat16.img` (75,497,472 B, 4,541 clusters strict FAT16) `096e0be7ce62cb7951364172d1983f87442d2fbd8558e795cdbdfb613669f22b` (`sl_autoload.bin` 4,008 B `345a66ff…5a56`); `Q4_readback.img` `ee30e835…41e9` | Built with unmodified `autoload_card.py build --size-mb 72` (`32/32` checks PASS, `4,541` clusters `>= 4,085`). `card_readback_check`: `OK`; `FAT1` entries verified clean 16-bit FAT16 (`0xfff8, 0xffff, 0xffff, 0xffff, 0xffff, 0x0...`). On camera: 2 quick startup CF flashes (bootloader + Canon mount) followed by the **delayed single CF-lamp blink** (`sl_root` `msleep(1000)` → `CreateTask("SilverLantern", prio 30, 4096)` succeeded); MENU, shooting, playback, power-switch shutdown, and card-less stock boot all succeeded. Post-run: `E:\AUTOEXEC.BIN` exact match (`4,008` B, `345a66ff…5a56`), clean root (`AUTOEXEC.BIN`, `DCIM`, `System Volume Information`), and **6/6 full-res (`3504×2336`) JPEGs** (`E:\DCIM\101CANON\_MG_2732.JPG`–`_MG_2737.JPG`) opened and decoded directly in Windows via Pillow. | **PASS** `[EXEC]` |
+
+### Offline preparation of Q5 (`R-78` JUMP status panel, `[SRC]` `[RE]` `[EMU]` `[HOST]`)
+
+Rebuilt and verified `payload/r78/build.sh` on `platform/q2-bootflag-fir-c4e1` (WSL Ubuntu 24.04, `arm-none-eabi-gcc 13.2.1`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7):
+- Double build byte-identical to reviewed baseline `87a235c`: `r78.bin` `6,316` B SHA-256 `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9`, `r78.elf` `12,884` B SHA-256 `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89` (`6,808 B / 8,192 B` reserve; worst static frame `64 B`; dynamic stack peak `292 B / 4,084 B`).
+- `tools/r78_check.py`: **PASS 15 scenario groups, 20 controls rejected**.
+- `tools/loader_contract_check.py`: **PASS LC1–LC8, 17/17 controls rejected**.
+- Packaged strict-FAT16 72 MiB card image `D:\SilverLantern_Qual_014cfbf\card\Q5_r78_72m_fat16.img` (`75,497,472` B, `4,541` clusters, SHA-256 `e2400508a748f97cc3d3cd7470370bc7e6a4d8a4c8965e4c9543c9f9b955774e`, `32/32` verify PASS). Physical execution pending.
+
+### Self-review (AGENTS.md 7-item checklist, M2/M4 physical qualification Q1–Q4)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass.** Every stage ran on the operator's physical EOS 30D (fw 1.0.6). The Q3 run uncovered a real FAT12/FAT16 host/camera boundary defect (`R-82`: 4,029 `< 4,085` clusters), proven from raw `Q3_after.img` forensics and resolved for Q4/Q5 at 72 MiB (4,541 clusters). |
+| 2 | Addresses traced | **Pass.** No new firmware addresses introduced; all Q2/Q3/Q4/Q5 binaries match their previously traced and hash-pinned builds. |
+| 3 | No related-model carry-over | **Pass.** All results are observed directly on this EOS 30D 1.0.6 body. |
+| 4 | Performance measured or labelled | **Pass, open item.** Card reader throughput measured (~1.6 MiB/s from S0). Exact Q2 write duration and Q3/Q4 median boot-to-first-shot timings from the operator's video are not yet extracted and are not claimed. |
+| 5 | Reversibility and brick safety (M4) | **Pass.** Q2's single bootflag write succeeded cleanly under operator authorization and remains reversible with 0 erases via `C_clear_bootflag.img`. Q1, Q3, Q4, and Q5 write zero flash; card-less stock boot was confirmed after every stage. |
+| 6 | Real behaviour and negative controls | **Pass.** Physical hardware execution with real read-backs (`check-dflags0-card`, `card_readback_check`) and real Pillow JPEG decoding of captured frames (9/9 on Q3, 6/6 on Q4). Offline Q5 verification rejected 20/20 R-78 and 17/17 loader-contract controls. |
+| 7 | Evidence tags and scope | **Pass.** `[EXEC]`/`[FEAT]` scoped strictly to S0/Q1–Q4 observations; Q5 stays `[SRC]`/`[RE]`/`[EMU]`/`[HOST]` until physical run; operator photos/videos are retained locally (not committed); both release gates stay `WITHHELD`. |
