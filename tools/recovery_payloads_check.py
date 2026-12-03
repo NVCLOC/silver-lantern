@@ -189,7 +189,7 @@ def run_recovery(d, payload, words, rest=None, boot_via_stage1=True, cut=None,
     u.mem_write(GPIO_BASE + 0x88, struct.pack("<I", 0x48))
     u.mem_write(GPIO_BASE + 0xA0, struct.pack("<I", 0x02))
 
-    card_img = card_tool.build_image(payload, size_mb=64)
+    card_img = card_tool.build_image(payload)
     card = lambda lba: card_img[lba * 512:(lba + 1) * 512]  # noqa: E731
     log, modes = [], []
     wm = {"sp0": None, "low": None}
@@ -306,7 +306,7 @@ def rp1_builds(d, m, art, ctx):
                         a[k]["elf_sha"][:12], b[k]["elf_sha"][:12]))
         if a[k]["bin_sha"] != art[k]["bin_sha"] or a[k]["elf_sha"] != art[k]["elf_sha"]:
             bad.append((k, "mismatch vs base build"))
-        img = card_tool.build_image(a[k]["bin"], size_mb=64)
+        img = card_tool.build_image(a[k]["bin"])
         cbad = [c for c in card_tool.verify_image(img, a[k]["bin"]) if not c[1]]
         if cbad:
             bad.append((k, "card verify", cbad[0]))
@@ -322,7 +322,7 @@ def rp1_builds(d, m, art, ctx):
 # RP2: Q1 D-FLAGS-0 zero-write card mode
 def rp2_dflags0(d, m, art, ctx):
     bad = []
-    img = card_tool.build_dflags0_image(size_mb=64)
+    img = card_tool.build_dflags0_image()
     cbad = [c for c in card_tool.verify_dflags0_image(img) if not c[1]]
     if cbad:
         bad.append(("verify_dflags0", cbad[0]))
@@ -381,7 +381,7 @@ def rp3_passthrough(d, m, art, ctx):
     pt = art["passthrough"]["bin"]
 
     # 1. End-to-end Canon stage 1 -> stage 2 mode 1 -> mode 6 enters 0x00800000 with 0 flash writes.
-    card_img = card_tool.build_image(pt, size_mb=64)
+    card_img = card_tool.build_image(pt)
     marked = lambda lba: card_img[lba * 512:(lba + 1) * 512]  # noqa: E731
     po = dfc.power_on(d, (0, ON, ON, ON), marked, {"AUTOEXEC.BIN": pt})
     if po["stop"] != "JUMP" or po["modes"] != [1, 6] or po["flash_writes"] or po["cf_writes"]:
@@ -594,7 +594,7 @@ def rp5_clear_bootflag(d, m, art, ctx):
                         r["bypass_left_open"], r["ungated_writes"], r["ops"],
                         [hex(x) for x in r["words"]], r["rest"] == pattern))
         # Next power-on WITH a marked card boots STOCK with 0 card reads.
-        card_img = card_tool.build_image(clr, size_mb=64)
+        card_img = card_tool.build_image(clr)
         marked = lambda lba: card_img[lba * 512:(lba + 1) * 512]  # noqa: E731
         po = dfc.power_on(d, r["words"], marked, {"AUTOEXEC.BIN": clr})
         if po["stop"] != "MAIN" or po["modes"] != [] or po["card_reads"] or po["flash_writes"]:

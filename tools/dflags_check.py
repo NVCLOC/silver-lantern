@@ -463,7 +463,7 @@ def power_on(d, words, card, files):
 
 def df5_zero_write(d, ctx):
     import autoload_card
-    img = autoload_card.build_image(b"\0" * 64, size_mb=64)
+    img = autoload_card.build_image(b"\0" * 64)
     marked = lambda lba: img[lba * 512:(lba + 1) * 512]  # noqa: E731
     plain_img = bytearray(img)
     part = blc.u32(img, 0x1BE + 8) * 512

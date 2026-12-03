@@ -21,6 +21,10 @@ Lantern runs?
 
 The artifact's assumptions hold. What remains is the `[EXEC]` card path (M4 flag write) and the normal-context services.
 
+**2026-12-03 image geometry (R-82).** The image builders default to 72 MiB (4,541 data
+clusters). Both verification modes derive the FAT type from the partition geometry and reject
+the legacy 64 MiB layout (4,029 clusters), even when its labels and markers say FAT16.
+
 **No supported normal-operation path exists on the current evidence.** The only normal-boot
 candidate is route B: the bootloader must load `AUTOEXEC.BIN` from a bootable card. The 30D
 bootloader is not in any image the project holds, its card-marker/`AUTOEXEC` behaviour is

@@ -429,7 +429,7 @@ def bootdisk(d, disk, present=True):
 
 def bl4_markers(d, ctx):
     import autoload_card
-    card = autoload_card.build_image(b"\0" * 64, size_mb=64)
+    card = autoload_card.build_image(b"\0" * 64)
     card_disk = lambda lba: card[lba * 512:(lba + 1) * 512]  # noqa: E731
     stripped = bytearray(card)
     part = u32(card, 0x1BE + 8) * 512

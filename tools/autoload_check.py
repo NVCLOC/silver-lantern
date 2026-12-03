@@ -138,7 +138,7 @@ def main():
     ap.add_argument("--payload", required=True)
     ap.add_argument("--symbols", required=True)
     ap.add_argument("--image", default="")
-    ap.add_argument("--size-mb", type=int, default=64)
+    ap.add_argument("--size-mb", type=int, default=autoload_card.DEFAULT_SIZE_MB)
     ap.add_argument("--gate-json", default="",
                     help="write the deterministic autoload gate record here")
     args = ap.parse_args()

@@ -34,7 +34,6 @@ import hashlib
 import os
 import struct
 import sys
-import tempfile
 
 SECTOR = 512
 PART_START = 2048            # 1 MiB alignment
@@ -44,6 +43,9 @@ FATS = 2
 ROOT_ENTRIES = 512
 ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR
 FAT16_TYPE = 0x06
+FAT16_MIN_CLUSTERS = 4085
+FAT16_LIMIT_CLUSTERS = 0xFFF5  # exclusive
+DEFAULT_SIZE_MB = 72         # MiB; 64 MiB has only 4,029 clusters at 32 sectors/cluster
 MARKER1_OFF, MARKER1 = 0x2B, b"EOS_DEVELOP"   # FAT16 VBR (sibling)
 MARKER2_OFF, MARKER2 = 0x40, b"BOOTDISK"
 FILE_NAME, FILE_EXT = b"AUTOEXEC", b"BIN"
@@ -74,6 +76,22 @@ def _fat16_geometry(part_sectors: int):
     raise CardError("FAT16 geometry did not converge")
 
 
+def _is_fat16(clusters):
+    return FAT16_MIN_CLUSTERS <= clusters < FAT16_LIMIT_CLUSTERS
+
+
+def _image_geometry(size_mb):
+    total = size_mb * 1024 * 1024 // SECTOR
+    part_sectors = total - PART_START
+    if part_sectors <= 0:
+        raise CardError("card too small for the 1 MiB partition start")
+    fat_sectors, clusters = _fat16_geometry(part_sectors)
+    if not _is_fat16(clusters):
+        raise CardError(f"{size_mb} MiB yields {clusters} clusters; FAT16 requires "
+                        f"{FAT16_MIN_CLUSTERS}–{FAT16_LIMIT_CLUSTERS - 1}")
+    return total, part_sectors, fat_sectors, clusters
+
+
 def _dirent(first_cluster: int, size: int, date: int = 0x0021) -> bytes:
     e = bytearray(32)
     e[0:8] = FILE_NAME.ljust(8, b" ")
@@ -91,18 +109,12 @@ def _dirent(first_cluster: int, size: int, date: int = 0x0021) -> bytes:
     return bytes(e)
 
 
-def build_image(payload: bytes, size_mb: int = 64) -> bytes:
+def build_image(payload: bytes, size_mb: int = DEFAULT_SIZE_MB) -> bytes:
     if not payload:
         raise CardError("empty payload")
     if len(payload) % 4:
         raise CardError("payload must be a whole number of ARM words")
-    total = size_mb * 1024 * 1024 // SECTOR
-    part_sectors = total - PART_START
-    if part_sectors <= 0:
-        raise CardError("card too small for the 1 MiB partition start")
-    fat_sectors, clusters = _fat16_geometry(part_sectors)
-    if clusters >= 0xFFF5:
-        raise CardError("cluster count %d is not FAT16" % clusters)
+    total, part_sectors, fat_sectors, clusters = _image_geometry(size_mb)
     cluster_bytes = SECTORS_PER_CLUSTER * SECTOR
     file_clusters = (len(payload) + cluster_bytes - 1) // cluster_bytes
     if file_clusters == 0 or file_clusters > clusters - 2:
@@ -170,7 +182,7 @@ def build_image(payload: bytes, size_mb: int = 64) -> bytes:
     return bytes(img)
 
 
-def build_dflags0_image(size_mb: int = 64) -> bytes:
+def build_dflags0_image(size_mb: int = DEFAULT_SIZE_MB) -> bytes:
     """Build a marked FAT16 D-FLAGS-0 card image with NO AUTOEXEC.BIN and NO FIR file.
 
     On an EOS 30D with bootflag set (-1), Canon's bootloader checks the VBR markers
@@ -178,13 +190,7 @@ def build_dflags0_image(size_mb: int = 64) -> bytes:
     fails cleanly with zero flash/card writes, and stops at the silent UART menu.
     With bootflag clear, the bootloader boots stock firmware without reading the card.
     """
-    total = size_mb * 1024 * 1024 // SECTOR
-    part_sectors = total - PART_START
-    if part_sectors <= 0:
-        raise CardError("card too small for the 1 MiB partition start")
-    fat_sectors, clusters = _fat16_geometry(part_sectors)
-    if clusters >= 0xFFF5:
-        raise CardError("cluster count %d is not FAT16" % clusters)
+    total, part_sectors, fat_sectors, _ = _image_geometry(size_mb)
 
     mbr = bytearray(SECTOR)
     mbr[446] = 0x80
@@ -253,6 +259,19 @@ def _branch_target(word: int, offset: int) -> int:
     return offset + 8 + (imm << 2)
 
 
+def _verify_fat16_geometry(part_sectors, spc, fat_sectors, chk):
+    # The on-disk type comes from the number of full data clusters after the
+    # reserved sectors, both FATs and the fixed root. Labels cannot set it.
+    data_sectors = part_sectors - RESERVED - FATS * fat_sectors - ROOT_SECTORS
+    clusters = data_sectors // spc if spc else 0
+    fat16 = _is_fat16(clusters)
+    capacity = fat_sectors * SECTOR // 2
+    large_enough = 2 <= clusters + 2 <= capacity
+    chk("fat16-cluster-count", fat16, f"{clusters} data clusters")
+    chk("vbr-fat-capacity", large_enough, f"{capacity} entries for {clusters + 2}")
+    return clusters if fat16 and large_enough else None
+
+
 def verify_image(img: bytes, payload: bytes):
     """Return a list of (name, ok, detail). Every check is independent."""
     checks = []
@@ -298,7 +317,8 @@ def verify_image(img: bytes, payload: bytes):
         vbr[MARKER1_OFF:MARKER1_OFF + len(MARKER1)])
     chk("marker-bootdisk", vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)] == MARKER2,
         vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)])
-    if spc == 0 or fat_sectors == 0:
+    clusters = _verify_fat16_geometry(part_sectors, spc, fat_sectors, chk)
+    if clusters is None:
         return checks
 
     cluster_bytes = spc * SECTOR
@@ -323,34 +343,33 @@ def verify_image(img: bytes, payload: bytes):
 
     # Walk the chain and extract the exact file bytes.
     chain = []
+    seen = set()
     c = first
-    for _ in range(len(fat) + 1):
-        if c < 2 or c >= len(fat) or len(chain) > 0x10000:
-            chain.append(-1)
-            break
+    terminates = False
+    while 2 <= c < min(clusters + 2, 0xFFF0) and c not in seen:
+        seen.add(c)
         chain.append(c)
-        nxt = fat[c]
-        if nxt == 0xFFFF:
+        c = fat[c]
+        if c == 0xFFFF:
+            terminates = True
             break
-        if nxt < 2 or nxt >= len(fat):
-            chain.append(-1)
-            break
-        c = nxt
-    chk("fat-chain-terminates", bool(chain) and chain[-1] != -1, repr(chain[-3:]))
+    chk("fat-chain-terminates", terminates, repr(chain[-3:]))
     chk("fat-chain-covers-size", len(chain) * cluster_bytes >= len(payload) and
         (len(chain) - 1) * cluster_bytes < max(1, len(payload)),
         "%d clusters" % len(chain))
 
     data_off = root_off + ROOT_SECTORS * SECTOR
-    got = b""
+    digest = hashlib.sha256()
+    remaining = len(payload)
     for c in chain:
-        if c < 0:
+        if remaining == 0:
             break
         off = data_off + (c - 2) * cluster_bytes
-        got += img[off:off + cluster_bytes]
-    got = got[:len(payload)]
-    chk("payload-bytes", hashlib.sha256(got).digest() == hashlib.sha256(payload).digest(),
-        "sha256 %s" % hashlib.sha256(got).hexdigest()[:16])
+        n = min(cluster_bytes, remaining)
+        digest.update(img[off:off + n])
+        remaining -= n
+    chk("payload-bytes", remaining == 0 and digest.digest() == hashlib.sha256(payload).digest(),
+        "sha256 %s" % digest.hexdigest()[:16])
 
     # Entry points: offset 0 and 0x30 must branch to the real entry at 0x40.
     w0 = _u32(payload, 0) if len(payload) >= 4 else 0
@@ -407,7 +426,7 @@ def verify_dflags0_image(img: bytes):
         vbr[MARKER1_OFF:MARKER1_OFF + len(MARKER1)])
     chk("marker-bootdisk", vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)] == MARKER2,
         vbr[MARKER2_OFF:MARKER2_OFF + len(MARKER2)])
-    if spc == 0 or fat_sectors == 0:
+    if _verify_fat16_geometry(part_sectors, spc, fat_sectors, chk) is None:
         return checks
 
     fat_off = (PART_START + RESERVED) * SECTOR
@@ -441,7 +460,27 @@ def run_verify(img, payload, label="verify"):
     return not bad
 
 
-def self_test(payload, size_mb=64):
+def _geometry_controls(build):
+    ok = True
+    for clusters, accepted in ((4084, False), (4085, True), (0xFFF4, True), (0xFFF5, False)):
+        # One sector per cluster and 256 sectors per FAT can describe all four cases.
+        fat_sectors = 256
+        partition = RESERVED + FATS * fat_sectors + ROOT_SECTORS + clusters
+        result = _verify_fat16_geometry(partition, 1, fat_sectors, lambda *args: None)
+        matches = result == (clusters if accepted else None)
+        print(f"cluster count {clusters}: {'PASS' if matches else 'FAIL'}")
+        ok = ok and matches
+    try:
+        build(64)
+    except CardError as exc:
+        refused = "4029 clusters" in str(exc)
+    else:
+        refused = False
+    print(f"64 MiB legacy geometry: {'rejected' if refused else 'FAIL'}")
+    return ok and refused
+
+
+def self_test(payload, size_mb=DEFAULT_SIZE_MB):
     img = build_image(payload, size_mb)
     good = verify_image(img, payload)
     if _fail(good):
@@ -452,9 +491,7 @@ def self_test(payload, size_mb=64):
     mutations = []
 
     def mut(name, off, data):
-        b = bytearray(img)
-        b[off:off + len(data)] = data
-        mutations.append((name, bytes(b)))
+        mutations.append((name, off, data))
 
     vbr = PART_START * SECTOR
     mut("marker-eos-develop", vbr + MARKER1_OFF, b"XOS_DEVELOP")
@@ -463,6 +500,8 @@ def self_test(payload, size_mb=64):
     mut("mbr-signature", 510, b"\x00\x00")
     mut("vbr-bytes-per-sector", vbr + 0x0B, b"\x00\x04")
     mut("vbr-fstype", vbr + 0x36, b"FAT32   ")
+    mut("fat16-cluster-count", vbr + 0x0D, b"\x80")
+    mut("vbr-fat-capacity", vbr + 0x16, b"\x01\x00")
     root_off = (PART_START + RESERVED + FATS * _u16(bytes(img[vbr:vbr + SECTOR]), 0x16)) * SECTOR
     fat_off = (PART_START + RESERVED) * SECTOR
     mut("dirent-name", root_off, b"SILVER  BIN")
@@ -480,21 +519,29 @@ def self_test(payload, size_mb=64):
         ("payload-entry-0", b"\xFE\xFF\xFF\xEA" + payload[4:]),
         ("payload-entry-30", payload[:0x30] + b"\xFE\xFF\xFF\xEA" + payload[0x34:]),
     ]
-    for name, bp in payload_mutations:
-        mutations.append((name, build_image(bp, size_mb), bp))
-
-    ok = True
     rejected = 0
-    for name, bad_img, *bp in mutations:
-        bad = _fail(verify_image(bad_img, bp[0] if bp else payload))
-        good = bool(bad)
-        print("ctl %-28s %s  %s" % (name, "rejected" if good else "ACCEPTED",
-                                    bad[0][0] if bad else "no check noticed"))
-        ok = ok and good
-        rejected += 1 if good else 0
+    for name, off, data in mutations:
+        bad_img = bytearray(img)
+        bad_img[off:off + len(data)] = data
+        rejected += _report_control(name, verify_image(bad_img, payload))
+    for name, bp in payload_mutations:
+        rejected += _report_control(name, verify_image(build_image(bp, size_mb), bp))
+    total = len(mutations) + len(payload_mutations)
+    ok = _geometry_controls(lambda mb: build_image(payload, mb)) and rejected == total
     print("self-test: %s (%d/%d controls rejected)" %
-          ("PASS" if ok else "FAIL", rejected, len(mutations)))
+          ("PASS" if ok else "FAIL", rejected, total))
     return ok
+
+
+def _report_control(name, checks):
+    bad = _fail(checks)
+    # For the geometry controls demand the specific rejection, independent of any
+    # downstream directory or chain checks that might also fail.
+    expected = name in {"fat16-cluster-count", "vbr-fat-capacity"}
+    rejected = any(check[0] == name for check in bad) if expected else bool(bad)
+    print("ctl %-28s %s  %s" % (name, "rejected" if rejected else "ACCEPTED",
+                                bad[0][0] if bad else "no check noticed"))
+    return rejected
 
 
 def run_verify_dflags0(img, label="verify-dflags0"):
@@ -507,7 +554,7 @@ def run_verify_dflags0(img, label="verify-dflags0"):
     return not bad
 
 
-def self_test_dflags0(size_mb=64):
+def self_test_dflags0(size_mb=DEFAULT_SIZE_MB):
     img = build_dflags0_image(size_mb)
     good = verify_dflags0_image(img)
     if _fail(good):
@@ -518,9 +565,7 @@ def self_test_dflags0(size_mb=64):
     mutations = []
 
     def mut(name, off, data):
-        b = bytearray(img)
-        b[off:off + len(data)] = data
-        mutations.append((name, bytes(b)))
+        mutations.append((name, off, data))
 
     vbr = PART_START * SECTOR
     fat_sectors = _u16(bytes(img[vbr:vbr + SECTOR]), 0x16)
@@ -533,6 +578,8 @@ def self_test_dflags0(size_mb=64):
     mut("partition-type-fat32", 450, b"\x0B")
     mut("mbr-signature", 510, b"\x00\x00")
     mut("vbr-fstype", vbr + 0x36, b"FAT32   ")
+    mut("fat16-cluster-count", vbr + 0x0D, b"\x80")
+    mut("vbr-fat-capacity", vbr + 0x16, b"\x01\x00")
     mut("root-has-autoexec", root_off, _dirent(2, 64))
     fir_ent = bytearray(_dirent(2, 64))
     fir_ent[0:11] = b"30D00106FIR"
@@ -540,15 +587,12 @@ def self_test_dflags0(size_mb=64):
     mut("fat-cluster-allocated", fat_off + 2 * 2, b"\xFF\xFF")
     mut("fat-copy-mismatch", fat2_off + 4, b"\xFF\xFF")
 
-    ok = True
     rejected = 0
-    for name, bad_img in mutations:
-        bad = _fail(verify_dflags0_image(bad_img))
-        is_rej = bool(bad)
-        print("ctl %-28s %s  %s" % (name, "rejected" if is_rej else "ACCEPTED",
-                                    bad[0][0] if bad else "no check noticed"))
-        ok = ok and is_rej
-        rejected += 1 if is_rej else 0
+    for name, off, data in mutations:
+        bad_img = bytearray(img)
+        bad_img[off:off + len(data)] = data
+        rejected += _report_control(name, verify_dflags0_image(bad_img))
+    ok = _geometry_controls(build_dflags0_image) and rejected == len(mutations)
     print("self-test-dflags0: %s (%d/%d controls rejected)" %
           ("PASS" if ok else "FAIL", rejected, len(mutations)))
     return ok
@@ -560,20 +604,20 @@ def main():
     b = sub.add_parser("build")
     b.add_argument("--payload", required=True)
     b.add_argument("--out", required=True)
-    b.add_argument("--size-mb", type=int, default=64)
+    b.add_argument("--size-mb", type=int, default=DEFAULT_SIZE_MB)
     v = sub.add_parser("verify")
     v.add_argument("--image", required=True)
     v.add_argument("--payload", required=True)
     t = sub.add_parser("self-test")
     t.add_argument("--payload", required=True)
-    t.add_argument("--size-mb", type=int, default=64)
+    t.add_argument("--size-mb", type=int, default=DEFAULT_SIZE_MB)
     bd = sub.add_parser("build-dflags0")
     bd.add_argument("--out", required=True)
-    bd.add_argument("--size-mb", type=int, default=64)
+    bd.add_argument("--size-mb", type=int, default=DEFAULT_SIZE_MB)
     vd = sub.add_parser("verify-dflags0")
     vd.add_argument("--image", required=True)
     td = sub.add_parser("self-test-dflags0")
-    td.add_argument("--size-mb", type=int, default=64)
+    td.add_argument("--size-mb", type=int, default=DEFAULT_SIZE_MB)
     args = ap.parse_args()
 
     if args.cmd == "build":
@@ -607,4 +651,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except CardError as exc:
+        sys.exit(str(exc))
