@@ -46,7 +46,7 @@ enum {
 };
 
 /* DEV tab actions (q7_ui_state.dev_act). */
-enum { Q7_ACT_DEVELOP = 0, Q7_ACT_VIEW = 1 };
+enum { Q7_ACT_DEVELOP = 0, Q7_ACT_VIEW = 1, Q8_ACT_LAB = 2 };
 
 /* Q7b diagnostic record in q7_ui_state.sys[] (resident BSS, survives module reloads).
  * Written by ENGINE.BIN at the first non-GO check of a job and finalised when the job
@@ -84,7 +84,7 @@ enum {
     Q7D_BLOCKED = 1u << 27        /* dev_req == S.blocked_draw */
 };
 /* ui->diag_flags */
-enum { Q7D_UNSAVED = 1u };
+enum { Q7D_UNSAVED = 1u, Q8_OPTS_SET = 0x80u /* module set the default preset */ };
 
 /* Read-only view of the resident state that precedes q7_ui_state in S (runtime/sl_r78_30d.c
  * asserts this layout at compile time). Used only to record diagnostics. */
@@ -108,8 +108,32 @@ enum {
     Q7_E_ARENA = 0x109,   /* job arena request refused by the heap reserve */
     Q7_E_OUTPUT = 0x10A,  /* output create/write/close failed (output removed) */
     Q7_E_ABI = 0x10B,
-    Q7_E_VIEW = 0x10C     /* VIEW: no readable A:/SL/Snnnn_kk.THM preview */
+    Q7_E_VIEW = 0x10C,    /* VIEW: no readable A:/SL/Snnnn_kk.THM preview */
+    Q8_E_NORAW = 0x10D,   /* LAB: the selected photo has a JPEG but no CR2 */
+    Q8_E_PHOTO = 0x10E,   /* LAB: the selected photo's folder or file is not on the card */
+    Q8_E_PREVIEW = 0x10F, /* LAB: the CR2 has no readable 384x256 IFD2 preview */
+    Q8_E_DCF = 0x110,     /* LAB export: no free DCF number below the folder's highest */
+    Q8_E_EXPORT = 0x111   /* LAB export: the DCIM copy failed (card full?); removed, A:/SL kept */
 };
+
+/* Q8 Develop Lab state shared by main.c (sl_task job) and ui.c (CtrlSrv commands, GUI
+ * paint), in module BSS. While show is set the panel paints q7_thumb as packed 4-bit
+ * palette indices (two screen pixels per byte) under the lab's own palette. */
+typedef struct {
+    volatile uint8_t show;      /* panel shows the colour preview (palette is the lab's) */
+    volatile uint8_t stock;     /* stock the user dialled (CtrlSrv) */
+    volatile uint8_t shown;     /* stock of the preview on screen, 0xFF: none yet */
+    volatile uint8_t commit;    /* SET: develop the dialled stock at full resolution */
+    volatile uint8_t phase;     /* Q8_PH_* */
+    volatile uint8_t latest;    /* 1: the photo is the newest CR2 (no playback selection) */
+    uint16_t dir, file;         /* source DCF folder and file numbers */
+    volatile uint16_t out_file; /* DCIM export file number (same folder), 0: none */
+    volatile uint32_t t_first;  /* ms from job start to the first preview on screen */
+    volatile uint32_t t_switch; /* ms from the last dial to its preview on screen */
+    volatile uint32_t renders;  /* previews rendered this session */
+} q8_lab_state;
+enum { Q8_PH_PREVIEW = 1u, Q8_PH_DEVELOP = 2u, Q8_PH_EXPORT = 3u, Q8_PH_DONE = 4u };
+extern q8_lab_state q8_lab;
 
 /* Persistent UI/develop state kept in resident BSS across module load/unload cycles.
  * sys[] holds the Q7b diagnostic record (Q7D_*); the module keeps display values elsewhere. */
@@ -189,6 +213,13 @@ struct q7_services {
     uint32_t reserve;                                    /* Canon free-heap floor in bytes */
     uint32_t max_arena;                                  /* 0 = mode exact need; >0 overrides cap */
     uint32_t (*now_ms)(void);                            /* camera: Canon ms clock [0xE01C]; NULL: none */
+    /* Q8 (all optional; NULL disables the feature, never a ROM call):
+     * photo: the playback image's DCF folder (100..999) and file (1..9999) numbers, 0 or -1;
+     * palette: program the 16-entry YUV overlay palette (SetYUVPaletteToDisplayDevice);
+     * live_palette: the 64 bytes Canon last programmed (0x1B908), saved and restored. */
+    int (*photo)(unsigned *dir, unsigned *file);
+    void (*palette)(const uint8_t *yuv64);
+    const volatile uint8_t *live_palette;
 };
 
 int q7_entry(unsigned op, void *arg);

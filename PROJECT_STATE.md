@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-03 with **Q7b hardware diagnostic (`Q7DIAG00.TXT`) proving `ERR 0107` was caused by Canon's 1 s Menu RTC minute-rollover clock tick `0x10000006` (`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98`), and Q7c trace-supported fix built and verified offline (`platform/q7b-develop-cancel-fix`, `Q7c_staged_fat16.img` `8303e180…2e99`, not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** (R-86, `RESEARCH.md` §4ae). Before that: Q7b diagnostic + in-panel VIEW (`Q7b_staged_fat16.img`); Q7 staged photography engine; Q6b PASSED on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`, `IMG_6066.jpg`, live free app heap `2,160,404 B`). No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim yet for develop. Both release gates remain `WITHHELD`._
+_Last updated 2026-12-04 with **Q8 colour, Develop Lab and DCIM export (`platform/q8-develop-lab`, `Q8_lab_fat16.img` `dfd9a998…a665`, not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** after the Q7c physical develop (`[EXEC]` `[FEAT]`, operator report). Before that: **Q7b hardware diagnostic (`Q7DIAG00.TXT`) proving `ERR 0107` was caused by Canon's 1 s Menu RTC minute-rollover clock tick `0x10000006` (`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98`), and Q7c trace-supported fix built and verified offline (`platform/q7b-develop-cancel-fix`, `Q7c_staged_fat16.img` `8303e180…2e99`, not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** (R-86, `RESEARCH.md` §4ae). Before that: Q7b diagnostic + in-panel VIEW (`Q7b_staged_fat16.img`); Q7 staged photography engine; Q6b PASSED on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`, `IMG_6066.jpg`, live free app heap `2,160,404 B`). No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim yet for develop. Both release gates remain `WITHHELD`._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -56,6 +56,25 @@ higher one without the stated evidence (see `VERIFICATION.md`).
     - `ENGINE.BIN` `82c491c4157440c7e59f43f18a42f32421ff7ef5d25ce36ed210d20b8e5a5d4e` (54,100 B, 111,056 B storage).
     - Card `Q7c_staged_fat16.img` `8303e180c11093aac7ad920b1a8c8a3f6a1ad34c5327942006532bc255cc2e99` (67,108,864 B, staged, not flashed).
   - **Verified:** `r78_check` 23 scenario groups, 51 controls rejected (adds `clock_tick_coexistence` running Canon's real `0xFF82EF54`/`0xFF82AFEC`/`0xFF825C18` + 3 new controls incl. blanket-`0x06`); `q7_rom_check` 6 scenarios + 6/6 mutants; `q7_photo_check` 15 modes + 11 Q7 controls + 13 Q7b runs, peak arena 647,008 B, stack 1,920 B; LC1–LC8 17/17; card 33/33 + 15/15; `q7_card` 35/35 + 5/5. No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim for develop until Q7c runs on hardware.
+- **Q7c physical develop PASSED (operator report, `[EXEC]` `[FEAT]` for develop and `VIEW LAST`).** A develop of `_MG_2758.CR2` completed in 4 min 34 s. It produced a valid 3504×2334 JPEG and a working 288×170 `VIEW LAST` preview, and all three CR2s matched their backups. The image was flat and muted, so there is no `[PHOTO]` claim; the preset used is unconfirmed (R-86 closed for develop, R-87).
+- **Q8 colour + Develop Lab + DCIM export (`platform/q8-develop-lab`, `[SRC]` `[RE]` `[EMU]` `[HOST]`, staged, not flashed).** Design and evidence: `RESEARCH.md` §4af/§4ag, `payload/q7/README.md`, `VERIFICATION.md` 2026-12-03 Q8, R-87–R-92.
+  - **Colour.** The develop uses the EOS 30D camera matrix, white 3,100, a base tone fitted to Canon's in-camera JPEGs, and stock tone curves. STD is 2.3–4.1 ΔE00 from Canon, against Q7c's 10.7 on `IMG_8676`. All 14 stocks are distinct (≥ 1.0 ΔE00); PROVIA, SUPERIA, PORT160 and PORTRA are subtle.
+  - **Develop Lab.** `DEV` → `DEVELOP LAB`, from `MENU` → Trash:
+    - It resolves the photo playback last showed (`[0x4198]` → DCF ID → `ddd-nnnn`), including RAW+JPEG pairs. A JPEG-only photo gives `NO RAW: JPEG ONLY PHOTO`.
+    - The dial previews every stock from the CR2's IFD2 strip through Canon's overlay palette: about 99 ms to the first preview and 34 ms per switch under qemu, an estimated 3.4 s and 0.7–1.2 s on the camera.
+    - SET develops the chosen stock and copies it into DCIM as an exclusive `IMG_mmmm.JPG`, below the folder's highest number.
+    - Not done: an in-PLAY entry (R-89). Not proven: Canon playback discovery of the export (R-90).
+  - **Pair & card (reproducible):**
+    - `AUTOEXEC.BIN` `98901f1da55de0ef50f6cecb10b187e08c261c946a1b1f83ab67ec4ef6b6a672` (7,724 B; resident source unchanged).
+    - `ENGINE.BIN` `31292082ace14f4228217a8a7083d559329358c4e328cd19a9567bc7e1cc3bc6` (76,460 B, 143,280 B storage).
+    - Card `Q8_lab_fat16.img` `dfd9a9987b59b4ec52c024b93bcf196fe328f24804ed85dd168d2ad54bfaa665` (67,108,864 B, staged, not flashed).
+  - **Verified:**
+    - `r78_check`: 24 groups, 53 controls rejected.
+    - `q8_lab_check`: L1–L9 + A1, 3/3 mutants rejected.
+    - `q8_color_check`: 3 CR2s; the Q7c control is rejected.
+    - `q7_photo_check`: all modes and controls.
+    - `q7_rom_check`, LC1–LC8, autoload 15/15, and `q7_card` 35/35 + 5/5.
+  - Both release gates remain `WITHHELD`.
 
 **Q2 bootflag enabler and qualification package (2026-12-02, `platform/q2-bootflag-fir-c4e1`): Q2 GO conditional on Q1; nothing deployed** (`docs/Q2_BOOTFLAG_ENABLER_30D.md`, `docs/QUALIFICATION_PACKAGE_30D.md`).
 - **Q2 FIR** `30D00107.FIR` `64bb6cd9…ded66` (blob `704acb70…03f7`), reproducible. Canon's flasher with the two SL input words. Its only persistent effect is Canon's own block RMW `0x8022A8(0xF8000004, -1)`, the routine Canon's update runs on the same sector from the same task. The first key reads; SET twice on the action page writes; any dial step disarms; sector 0 and the MTD geometry are re-read before the write and verified after it. `[SRC]` `[RE]` `[EMU]`.

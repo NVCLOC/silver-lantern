@@ -34,10 +34,10 @@ Menu tabs:
   blend.
 - **`SYS`:** live heap and state, plus Q7b record words `H` and `W`.
 - **`DEV`:**
-  - Two actions, `DEVELOP LATEST` and `VIEW LAST`. The dial moves between them; past the ends it moves
+  - Three actions, `DEVELOP LATEST`, `VIEW LAST` and (Q8) `DEVELOP LAB`. The dial moves between them; past the ends it moves
     on to the `SYS` or `FILM` tab. `SET` runs the selected action.
   - A state line (`STATE`, `CODE`, `ROW`) and an output line (`OUT`, `FRAMES`, `KEEP CR2`).
-  - Four lines with the Q7b record: `D T R`, `E P Q`, `V K N`, `G C S`.
+  - Lines with the Q7b record: `D T R`, `E P Q`, `V K N` (Q8 moves `G C S` to `SYS`).
 
 `DEVELOP LATEST` works on the newest DCF folder in `A:/DCIM` (`100`–`999`). It takes the 1–4 newest
 `XXXXnnnn.CR2` there and writes `A:/SL/Snnnn_kk.JPG` (exclusive name, `kk` = 00–99, `nnnn` from the
@@ -75,6 +75,54 @@ newest CR2). Originals are only ever opened read-only.
 | 10 `CAPTURE` | `C` | `CaptureEventFlag` bits |
 | 11 `MAIN_STATE` | `S` | `[0x27160]` |
 | 12 `HEAD_WIN`, 13 `OWN_WIN` | `H`, `W` (SYS) | Canon's top window `[0x5C48]` and the resident's window |
+
+## Q8: colour and the Develop Lab (`RESEARCH.md` §4af, §4ag)
+
+Status: `[SRC]` `[RE]` `[EMU]` `[HOST]`. Q8 has not been run on a camera.
+
+**Colour.** Q7c was flat. The develop now applies four fixes:
+- dcraw's EOS 30D camera matrix;
+- black 128 and white 3,100;
+- a base tone table (`base_tone.inc`, rebuilt by `tools/q8_base_tone.py --check`), fitted to
+  Canon's own in-camera JPEGs;
+- each stock's tone as a mid-grey-anchored curve.
+
+The first menu open of each boot sets `HILIGHT STD` and `CONTR 0`. Measured against Canon's
+rendering, STD is 2.3–4.1 mean ΔE00, and the L* spread is 28.4 vs 28.3 on `_MG_2758`.
+
+**`DEV` → `DEVELOP LAB`** (the third DEV action):
+1. **Resolve the photo.** The lab reads the photo playback last showed (`[0x4198]` →
+   `GetDirNumFromDcfID`/`GetFileNumFromDcfID`). If playback has not run since power-on, it falls
+   back to the newest CR2 and the panel shows `NEWEST`.
+2. **Find the RAW.** It finds `DCIM/ddd*/XXXXnnnn.CR2` for that number, which covers RAW+JPEG
+   pairs.
+   - If only a JPEG has the number: `NO RAW: JPEG ONLY PHOTO ddd-nnnn`.
+   - If nothing has it: `PHOTO NOT ON CARD`.
+3. **Load the preview.** It reads the CR2's 384×256 IFD2 strip once, then WB, the camera matrix
+   and a 288×170 base. It never touches the 7 MB RAW.
+4. **Pick a stock.** Each dial step re-renders the current stock's tone, colour, halation and
+   bloom over that base. The result is quantised to 14 colours plus black and white, then
+   programmed into Canon's overlay palette (`0xFFA1173C`).
+   - The caption shows the stock, `ddd-nnnn` and `MS:first/switch`.
+   - SET is accepted only once the shown preview is the selected stock.
+5. **SET.** It develops that CR2 with the chosen stock (single frame, HDR and multi-exposure
+   off) into `A:/SL/Snnnn_kk.JPG`, then copies it to `DCIM/ddd*/IMG_mmmm.JPG`. The number
+   mmmm is the highest free one below the source, else the highest free one below the folder's
+   highest number.
+   - It never overwrites a file and never raises the folder's highest number.
+   - On a full card or a cancel, it removes the partial DCIM file.
+   - The DEV tab then shows `OUT:Snnnn-kk DCIM:ddd-mmmm`.
+6. **Exit.** MENU, JUMP, half-shutter or capture cancels. Every exit restores Canon's palette,
+   provided it is still the lab's.
+
+The lab does **not** open from inside PLAY (R-89). It is unproven that Canon playback indexes
+and opens the export (R-90).
+
+| Check | What it runs |
+|---|---|
+| `q8_color_check.py` | `ENGINE.BIN` under qemu-arm on three CR2s against Canon's embedded JPEG: STD ΔE00, L* percentiles and chroma, plus stock distinctness (≥ 1.0 ΔE00, DISTINCT/SUBTLE tier). `--expect-fail` on a Q7c build is the negative control. |
+| `q8_lab_check.py` | The lab job in the qemu runner (`test_develop.c --lab`). The scenarios cover:<ul><li>L1–L9: preview, every stock, switch timing, SET agreement, RAW+JPEG pair, JPEG-only, missing photo, collisions, full card, cancel, loss, MENU exit and palette restore, CR2 hashes, the folder's highest number;</li><li>A1: preview vs exported JPEG (tone, blurred ΔE00, chroma).</li></ul>Mutants `IGNORE_STOCK`, `ABOVE_MAX` and `NO_RESTORE` must fail. |
+| `r78_check.py` `lab_session` | The real resident runs the lab job through Canon's FIO and the pinned DCF entry points: JPEG-only `0x10D`, no preview `0x10F`, and a NULL DCF manager never entered. In all three the card, the palette and the heap are unchanged. Mutants `q8_lab_skips_manager_check` and `q8_lab_noraw_not_reported` must fail. |
 
 ## Card session (R-29, `RESEARCH.md` §4ac)
 

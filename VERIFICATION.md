@@ -4568,3 +4568,79 @@ Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN` + `A:/SL/ENGINE.BIN`; zero flash, bootflag, NVRAM, or MPU writes; no physical card touched. All stock capture, half-shutter, shutdown, CF-protect, and non-`0x10000006` cancel guards remain intact. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real Canon `0xFF82EF54`/`0xFF82AFEC`/`0xFF825C18`/`CtrlSrv`/`SRec_Cf`/`FIO`/`dirLib` code runs in Unicorn; real `ENGINE.BIN` runs on real CR2s under qemu-arm; 51 + 6 + 11 + 17 + 15 + 5 controls rejected, including exact-match vs blanket-`0x06` negative control. |
 | 7 | Evidence tags and scope | **Pass.** Q7b runs record the hardware `Q7DIAG00.TXT` diagnostic of the failure; Q7c fix carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only (no `[EXEC]`, `[FEAT]`, or `[PHOTO]` claim for develop until verified on hardware). Both release gates stay `WITHHELD`. |
+
+## 2026-12-03 — Q8 colour, Develop Lab and DCIM export (`platform/q8-develop-lab`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Base: `e6585f9` (Q7c, `platform/q7b-develop-cancel-fix`). Not run on a camera. Design and evidence
+are in `RESEARCH.md` §4af/§4ag, `payload/q7/README.md` and R-87–R-92.
+
+### Q7c physical develop (operator report via the lead, `[EXEC]` `[FEAT]` for develop and VIEW LAST)
+- The operator developed `_MG_2758.CR2` on the EOS 30D in **4 min 34 s**.
+- The output was a valid 3504×2334 JPEG, and the 288×170 `VIEW LAST` preview worked.
+- All three CR2s matched their backups.
+- The JPEG looked flat and muted. The preset used for that run was not confirmed.
+- No `[PHOTO]` claim: image quality was judged unacceptable, which is the reason for Q8.
+
+### Changes
+- **Colour (`render.c`, `base_tone.inc`, `tools/q8_base_tone.py`).** The develop now uses the 30D camera matrix, white 3,100, a base tone fitted to Canon's in-camera rendering, and per-stock tone curves. `push_pull` now adds contrast instead of exposure. The first menu open of each boot sets neutral defaults (`Q8_OPTS_SET`).
+- **Develop Lab (`lab.c`, `main.c`, `ui.c`).** A third DEV action, `DEVELOP LAB`, opens the photo playback last showed. It resolves the CR2, including RAW+JPEG pairs, and refuses JPEG-only photos. It previews every stock from the CR2's IFD2 strip through Canon's overlay palette, then develops the chosen stock and exports it into DCIM. It adds 10 words to `MODULE_ROM_WORDS` (36 in total). The resident (`runtime/sl_r78_30d.c`) is unchanged.
+- **Tests.**
+  - New: `tools/q8_color_check.py`, `tools/q8_lab_check.py`, and runner job `L` in `payload/q7/test_develop.c`.
+  - `tools/r78_check.py` adds `lab_session` and 2 controls, plus DEV layout updates.
+  - The fixture's real Canon partitions moved to `0x240000`. At 143 KB, the Q8 module stored from `0x200064` reached the fixture's fixed background window at `0x220000`.
+
+### Feature audit (what each exposed feature does today)
+
+| Feature | What it does | Evidence | Missing |
+|---|---|---|---|
+| `DEVELOP LATEST` (single frame) | Develops the newest CR2 to `A:/SL/Snnnn_kk.JPG` with a `.THM` preview | **`[EXEC]` `[FEAT]`** Q7c operator report; Q8 colour `[EMU]` `[HOST]` | A physical Q8 develop, and a `[PHOTO]` judgement |
+| `VIEW LAST` | 288×170 dithered preview of the last develop | **`[EXEC]` `[FEAT]`** Q7c operator report | — |
+| `STOCK` (14) | Per-stock WB, matrix, saturation, hue, tone curve, halation and bloom | `[EMU]` `[HOST]` `q8_color_check`: all byte-distinct, every colour stock ≥ 1.0 ΔE00 from STD | A physical look; PROVIA/SUPERIA/PORT160 (and PORTRA on one scene) are subtle; the 4 B&W stocks are near-duplicates with grain OFF (R-87) |
+| `GRAIN` | Deterministic film grain in the film stage | `[EMU]` runs in the `q7_photo_check` film modes | No grain metric or visual check; off in the lab preview |
+| `HILIGHT`, `CONTR` | Q8: the shoulder and slope of the stock tone curve | `[SRC]` `[EMU]` (defaults gated by `q8_color_check`) | No per-value gate; no physical check |
+| `KEEP CR2` | Locked ON; CR2s are only opened read-only | `[EMU]` `[HOST]` hashes in every check; **`[EXEC]`** Q7c CR2s matched their backups | — |
+| `HDR` 3-frame 1 EV/2 EV | Merges the 3 newest CR2s after reading their Exif shutter values to confirm a real bracket; the Q8 stock tone is applied after the tonemap | `[EMU]` `q7_photo_check` `hdr-1ev`, `hdr-2ev`, `-reverse` | A physical run on a real AEB set; the lab runs single frame only |
+| `MULTI-EXP` 2X–4X + `BLEND` | Combines the 2–4 newest CR2s with ADD/AVG/LIGHTEN/DARKEN | `[EMU]` `q7_photo_check` `2x-*`, `4x-*` | A physical run; the lab runs single frame only |
+| `NR` | Noise reduction in the develop | `[EMU]` `q7_photo_check` `std+nr`, `cine800t+nr` | A noise metric and a physical run |
+| `DEVELOP LAB` preview | IFD2 → 288×170, every stock, 16-colour palette | `[EMU]` `[HOST]` `q8_lab_check` L1–L4, A1; `[EMU]` `r78_check` `lab_session` | A physical run: palette programming, timings (R-88) |
+| Lab → DCIM export | `IMG_mmmm.JPG` below the source number, exclusive, verified copy | `[EMU]` `[HOST]` `q8_lab_check` L1, L5–L9 | Canon playback discovery, decode and next-number behaviour (R-90); a partial file on loss (R-91) |
+| Entry from PLAY | Not implemented; the lab uses the photo playback last showed | `[RE]` §4ag | R-89 |
+
+### Measured timings (qemu-arm user mode on the host; camera = ×34 estimate)
+The ×34 ratio is Q7c's physical 274 s develop of `_MG_2758` divided by the qemu develop of the
+same CR2 with the same build (7.8–8.3 s user, so the ratio is 33–35). It is an **estimate** until the
+lab runs on a camera; the panel's `MS:` line then gives real values.
+
+| Measure | qemu-arm (measured) | EOS 30D (estimate, ×34) |
+|---|---|---|
+| Lab: CR2 open → first preview (IFD2 read + render + quantise + palette) | **99 ms** (91–107 ms over 4 runs) | ≈ 3.4 s |
+| Lab: stock switch, average | **34 ms** (21–35 ms) | ≈ 0.7–1.2 s |
+| Lab: stock switch, maximum (halation/bloom stocks, e.g. CINE800T) | **81 ms** (22–81 ms) | ≈ 2.8 s |
+| Develop of `_MG_2758` (single frame, user time) | Q8 **4.6–5.2 s** vs Q7c 7.8–8.3 s | ≈ 2.6–3.0 min (Q7c measured 4 min 34 s) |
+
+### Offline verification & reproducible build (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, qemu-arm 8.2.2, Python 3.12.3, Unicorn 2.1.4. ROM `item1_MAIN_FIRMWARE.bin` (pinned 1.0.6 hash). Private CR2s (copies only; never in Git): `IMG_8676`, `_MG_2756`, `_MG_2758`.
+
+| Check | Result |
+|---|---|
+| `payload/q7/build.sh` + runner (×2 independent out dirs `~/sl-q8/final/b1`, `b2`, plus ×2 inside `r78_check.py`) | Byte-identical `AUTOEXEC.BIN`, `SL/ENGINE.BIN`, `engine.elf`, `pair.inc`, `r78.bin`, `r78.elf`, `r78.syms`. `AUTOEXEC.BIN` **7,724 B** `98901f1da55de0ef50f6cecb10b187e08c261c946a1b1f83ab67ec4ef6b6a672`. The bytes differ from Q7c's only because `pair.inc` pairs the new module; `runtime/` is unchanged and load + BSS stays **8,168 B / 8,192 B**. `r78.elf` **16,084 B** `fb11aefd1f5d40c2e7040777cddf06b4d6ce784195013f56b7cc5d9992c54473`. `SL/ENGINE.BIN` **76,460 B** `31292082ace14f4228217a8a7083d559329358c4e328cd19a9567bc7e1cc3bc6`: image 75,592 B, memory 143,264 B, storage 143,280 B, 213 relocations. |
+| `tools/r78_check.py` | **PASS 24 scenario groups, 53 controls rejected.** Adds `lab_session` and the controls `q8_lab_skips_manager_check` and `q8_lab_noraw_not_reported`. `clock_tick_coexistence` and its 3 Q7c controls still pass, as do all capture, half-shutter, shutdown and CF groups. Dynamic peaks: `sl_task` **1,016 B / 4,084 B**, `ctrl_observer` 104 B, `gui_draw` 224 B. Worst static frame 88 B (`draw_panel_body`). |
+| `tools/q8_color_check.py` (3 CR2s) | **PASS.**<ul><li>STD vs Canon ΔE00: 2.29 / 4.12 / 3.94.</li><li>L* spread: 28.4 vs 28.3, 16.3 vs 16.5, 21.2 vs 21.3.</li><li>Every stock ≥ 1.0 ΔE00 from STD.</li><li>SUBTLE (1.0–2.0): PROVIA 1.3/1.6, SUPERIA 1.7/1.7, PORT160 1.8/1.6, PORTRA 1.7 (`IMG_8676`). All others DISTINCT.</li><li>Q7c build `--expect-fail`: **rejected, 10 failures**.</li></ul> |
+| `tools/q8_lab_check.py` (`IMG_8676` RAW+JPEG pair, `_MG_2758`) | **PASS L1–L9 + A1, 3/3 mutants rejected.**<ul><li>L1 exports `IMG_8675.JPG`, byte-identical to `S8676_00.JPG`. The folder's highest number stays 8680 → 8680. The palette is restored after 16 calls.</li><li>L2 `0x10D`; L3 `0x10E` ×2; L4 newest + MENU `0x107`; L5 skips to 8673; L6 `0x111` with no partial file; L7 `0x107` with no partial file; L8 `0x108` with 0 card calls after the loss; L9 `0x110`.</li><li>A1 blurred ΔE00: PORTRA 1.61, VELVIA 2.16, TRI-X 0.30, STD 4.55, CINE800T 4.77. Mean ΔL* ≤ 0.39.</li><li>`IGNORE_STOCK` (1 unique preview), `ABOVE_MAX` (`IMG_8681`, highest 8680 → 8681) and `NO_RESTORE` are each rejected.</li></ul> |
+| `tools/q7_photo_check.py` | **PASS** all modes and controls. Peak arena **647,008 B**, peak ARM stack **2,108 B / 4,084 B**. Originals intact. 16 previews, worst luma difference 0.72 (flipped ≥ 20.99). |
+| `tools/q7_rom_check.py` | **PASS** interlock scenarios, every mutant rejected. |
+| `tools/loader_contract_check.py` | **PASS LC1–LC8**, every control rejected. |
+| `tools/autoload_card.py self-test` | **PASS**, 15/15 controls rejected. |
+| `tools/q7_card.py` self-test / `build` + `verify` | **self-test PASS: 35 checks, 5/5 controls rejected.** The staged card is outside Git and **not flashed**: `D:\SilverLantern_Qual_014cfbf\card\Q8_lab_fat16.img`, **67,108,864 B**, SHA-256 `dfd9a9987b59b4ec52c024b93bcf196fe328f24804ed85dd168d2ad54bfaa665`. `verify` gives **35/35 PASS**, and a second independent build (`b2`) is byte-identical. Staged beside it: `r78_q8.bin`, `r78_q8.elf`, `ENGINE_q8.BIN` and `Q8_lab_SHA256SUMS`. |
+
+### Self-review (AGENTS.md 7-item checklist, M1 for the Q8 physical test)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with labelled open items.** The IFD2 format and curve come from four 30D CR2s. The palette routine `0xFFA1173C` is `[EMU]`-verified (E9/E10) and was observed live in Q6b's `PAL` tab. The playback-ID path is traced on the 1.0.6 ROM. Not yet evidenced on this body: whether Canon playback discovers the export (R-90), and locking against Canon's DCF tasks (R-92). |
+| 2 | Addresses traced | **Pass.** `0xFF84144C`, `0xFFAA092C`, `0xFFAA0994`, `0xFFA1173C`, `[0x4198]`, `[0xD198]` and `0x1B908` are traced in §4ag. 10 new words are pinned (36 in total). |
+| 3 | No related-model carry-over | **Pass.** The matrix is dcraw's EOS 30D entry, fitted on 30D CR2s. Everything else is 30D 1.0.6 ROM or 30D CR2 data. |
+| 4 | Performance measured or labelled | **Pass.** qemu times are measured; camera times are labelled ×34 estimates from the Q7c physical develop. The arena is measured (lab preview 577,232 B, under the existing 655,192 B worst case). |
+| 5 | Reversibility and brick safety | **Pass.** RAM-only pair. The only new card writes are an exclusive `IMG_mmmm.JPG` in the playback folder, never above its highest number and never overwriting. CR2s and other files are untouched. No flash, bootflag, NVRAM or MPU writes. The Q7c clock-tick fix and the capture, half-shutter, shutdown and CF guards are unchanged (resident source untouched; their `r78_check` groups and controls pass). |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** The exact `ENGINE.BIN` runs on genuine 30D CR2s under qemu-arm, and the real resident with Canon's code runs in Unicorn. Controls rejected: the Q7c colour control, 3 lab mutants, 2 new r78 mutants, and every existing control. |
+| 7 | Evidence tags and scope | **Pass.** Q8 carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only. The Q7c develop and VIEW LAST are `[EXEC]` `[FEAT]` from the operator report. No `[PHOTO]` claim. Both release gates stay `WITHHELD`. |

@@ -48,7 +48,12 @@ static const uint8_t OPT_BASE[9] = {0, 14, 18, 21, 26, 27, 30, 34, 37};
 static const uint8_t OPT_CNT[9]  = {14, 4,  3,  5,  1,  3,  4,  3,  4};
 
 static const char DEV_STATES[] = "IDLE\0BUSY\0DONE\0ERR";
-static const char DEV_ACTS[] = "DEVELOP LATEST\0VIEW LAST";
+static const char DEV_ACTS[] = "DEVELOP LATEST\0VIEW LAST\0DEVELOP LAB";
+/* Q8 statuses 0x10D..0x111 as one DEV-tab line each (glyph set: 0-9 A-Z : + - / >). */
+static const char Q8_ERRS[] =
+    "NO RAW: JPEG ONLY PHOTO\0PHOTO NOT ON CARD\0CR2 HAS NO PREVIEW\0"
+    "NO FREE DCF NUMBER\0DCIM COPY FAILED - CARD FULL";
+static const char PHASES[] = "\0PREVIEW\0DEVELOP\0EXPORT\0DONE";
 static const char SYS_FMT[] =
     "HEAP \10 KB:\4\0"
     "B:\10 V:\10\0"
@@ -129,14 +134,26 @@ static volatile uint8_t *draw_hex(
     return dst;
 }
 
-static void draw_fmt(volatile uint8_t *p, const char *f, const uint32_t *vals,
-                     unsigned vi, unsigned gr, unsigned ink) {
+static volatile uint8_t *draw_fmt(volatile uint8_t *p, const char *f, const uint32_t *vals,
+                                  unsigned vi, unsigned gr, unsigned ink) {
     for (unsigned c; (c = (unsigned char)*f++) != 0;)
         p = c <= 8u ? draw_hex(p, vals[vi++], c, gr, ink) : glyph_row(p, c, gr, ink);
+    return p;
+}
+
+/* Q8: options live in zeroed resident BSS, so index 0 everywhere meant HILIGHT SOFT and
+ * CONTR -2, the flattest rendering (Q7c's physical develop used it). The module sets the
+ * neutral preset once per boot; the flag persists in resident BSS across module loads. */
+static void q8_defaults(q7_ui_state *u) {
+    if (u->diag_flags & Q8_OPTS_SET) return;
+    u->opts[2] = 1u; /* HILIGHT STD */
+    u->opts[3] = 2u; /* CONTR 0 */
+    u->diag_flags |= Q8_OPTS_SET;
 }
 
 int q7_menu_cmd(q7_cmd_arg *a) {
     q7_ui_state *u = a->ui;
+    q8_defaults(u);
     unsigned cmd = a->cmd;
     uint32_t pending = a->pending;
     if (cmd == CMD_CLOCK_TICK) return 0;
@@ -145,6 +162,14 @@ int q7_menu_cmd(q7_cmd_arg *a) {
         return 0;
     }
     if (u->dev_busy) {
+        if (q8_lab.show && !q8_lab.commit) {      /* lab preview: dial stocks, SET commits */
+            unsigned s = q8_lab.stock;
+            if (cmd == CMD_DIAL_CW) q8_lab.stock = (uint8_t)(s + 1u < Q7_STOCKS ? s + 1u : 0u);
+            else if (cmd == CMD_DIAL_CCW) q8_lab.stock = (uint8_t)(s ? s - 1u : Q7_STOCKS - 1u);
+            else if (cmd == CMD_SET || cmd == CMD_SET_IDLE) {
+                if (q8_lab.stock == q8_lab.shown) q8_lab.commit = 1; /* commit what is on screen */
+            }
+        }
         if (cmd == CMD_DIAL_CW || cmd == CMD_DIAL_CCW || cmd == CMD_SET ||
             cmd == CMD_SET_IDLE || cmd == CMD_INFO)
             return 0;
@@ -163,8 +188,8 @@ int q7_menu_cmd(q7_cmd_arg *a) {
             unsigned n = t ? 4u : 5u, r = u->cur_row[t];
             u->cur_row[t] = (uint8_t)(cw ? (r + 1u < n ? r + 1u : 0u)
                                          : (r ? r - 1u : n - 1u));
-        } else if (t == TAB_DEV && cw == (u->dev_act == Q7_ACT_DEVELOP)) {
-            u->dev_act = (uint8_t)(cw ? Q7_ACT_VIEW : Q7_ACT_DEVELOP); /* the DEV tab's 2 lines */
+        } else if (t == TAB_DEV && (cw ? u->dev_act < Q8_ACT_LAB : u->dev_act > 0u)) {
+            u->dev_act = (uint8_t)(cw ? u->dev_act + 1u : u->dev_act - 1u); /* DEV's 3 lines */
         } else {
             u->dev_act = Q7_ACT_DEVELOP;
             u->cur_tab = (uint8_t)((cw ? t + 1u : t + 3u) & 3u);
@@ -245,9 +270,11 @@ static void build_lut(unsigned ink) {
 }
 
 unsigned q7_prep_draw(q7_prep_arg *a) {
+    if (q8_lab.show) return 0x1100u; /* the lab palette: index 0 black, 1 white */
     unsigned ink = q7_visible_inks();
     if (!ink) return 0;
     q7_ui_state *u = a->ui;
+    q8_defaults(u);
     if (q7_viewing) {
         build_lut(ink);
     } else if (u->cur_tab == TAB_SYS) {
@@ -267,6 +294,8 @@ unsigned q7_prep_draw(q7_prep_arg *a) {
         g_disp[2] = (u->dev_out >> 8) & 0xFFFFu;
         g_disp[3] = u->dev_out & 0xFFu;
         g_disp[4] = u->opts[5] ? 3u : (unsigned)u->opts[6] + 1u;
+        g_disp[5] = q8_lab.dir;
+        g_disp[6] = q8_lab.out_file;
     }
     return ink;
 }
@@ -302,12 +331,54 @@ static void paint_view(volatile uint8_t *dst, unsigned r, unsigned ink) {
     }
 }
 
+static volatile uint8_t *draw_dec(volatile uint8_t *dst, uint32_t v, unsigned digits,
+                                  unsigned row, unsigned ink) {
+    char s[11];
+    s[digits] = 0;
+    for (unsigned i = digits; i-- > 0; v /= 10u) s[i] = (char)('0' + v % 10u);
+    return draw_str(dst, s, row, ink);
+}
+
+/* Lab: q7_thumb rows are packed palette indices (two screen pixels per byte). */
+static void paint_lab(volatile uint8_t *dst, unsigned r, unsigned ink) {
+    uint8_t bg = (uint8_t)ink, fg = (uint8_t)(ink >> 8);
+    if (r == 0 || r == PANEL_ROWS - 1u) {
+        fill_bytes(dst, PANEL_BYTES, fg);
+        return;
+    }
+    fill_bytes(dst, PANEL_BYTES, bg);
+    dst[0] = fg;
+    dst[PANEL_BYTES - 1u] = fg;
+    if (r >= 2u && r < 2u + Q7_THUMB_H) {
+        const uint8_t *src = q7_thumb[r - 2u];
+        for (unsigned x = 0; x < Q7_THUMB_W; ++x) dst[4u + x] = src[x];
+    } else if (r >= 175u && r < 182u) {
+        unsigned gr = r - 175u, s = q8_lab.shown < Q7_STOCKS ? q8_lab.shown : 0u;
+        volatile uint8_t *p = draw_str(dst + 8, nth_str(VALS_S, s), gr, ink);
+        p = draw_str(p + 12, q8_lab.stock != q8_lab.shown ? "--" : "", gr, ink);
+        p = draw_dec(dst + 80, q8_lab.dir, 3, gr, ink);
+        p = draw_str(p, "-", gr, ink);
+        p = draw_dec(p, q8_lab.file, 4, gr, ink);
+        p = draw_str(p, q8_lab.latest ? " NEWEST" : "", gr, ink);
+        p = draw_str(dst + 178, "MS:", gr, ink);
+        p = draw_dec(p, q8_lab.t_first > 99999u ? 99999u : q8_lab.t_first, 5, gr, ink);
+        p = draw_str(p, "/", gr, ink);
+        draw_dec(p, q8_lab.t_switch > 99999u ? 99999u : q8_lab.t_switch, 5, gr, ink);
+    } else if (r >= 183u && r < 190u) {
+        draw_str(dst + 8, "DIAL:STOCK  SET:DEVELOP+SAVE  MENU:EXIT", r - 183u, ink);
+    }
+}
+
 void q7_paint_row(const q7_paint_arg *a) {
     volatile uint8_t *dst = a->dst;
     unsigned r = a->row, ink = a->ink;
     const q7_ui_state *u = a->ui;
     unsigned inv = ((ink & 0xFFu) << 8) | (ink >> 8);
     uint8_t bg = (uint8_t)ink, fg = (uint8_t)(ink >> 8);
+    if (q8_lab.show) {
+        paint_lab(dst, r, ink);
+        return;
+    }
     if (q7_viewing) {
         paint_view(dst, r, ink);
         return;
@@ -351,11 +422,12 @@ void q7_paint_row(const q7_paint_arg *a) {
             draw_str(dst + 18, nth_str(LABELS_S, oi), gr, ri);
             draw_str(dst + 150, nth_str(VALS_S, OPT_BASE[oi] + u->opts[oi]), gr, ri);
         }
-    } else if (t == TAB_SYS && idx < 5u && off >= 4u && gr < 7u) {
+    } else if (t == TAB_SYS && idx < 6u && off >= 4u && gr < 7u) {
         if (idx < 4u) draw_fmt(dst + 10, nth_str(SYS_FMT, idx), g_disp, SYS_VOFF[idx], gr, ink);
-        else draw_fmt(dst + 10, nth_str(DIAG_FMT, 4u), u->sys, 12u, gr, ink);
+        else if (idx == 4u) draw_fmt(dst + 10, nth_str(DIAG_FMT, 4u), u->sys, 12u, gr, ink);
+        else draw_fmt(dst + 10, nth_str(DIAG_FMT, 3u), u->sys, 9u, gr, ink);
     } else if (t == TAB_DEV) {
-        if (idx < 2u) {
+        if (idx < 3u) {
             unsigned sel = idx == u->dev_act, ri = sel ? inv : ink;
             fill_bytes(dst + 4, PANEL_BYTES - 8u, (uint8_t)ri);
             if (off >= 4u && gr < 7u) {
@@ -363,14 +435,28 @@ void q7_paint_row(const q7_paint_arg *a) {
                 draw_str(dst + 22, nth_str(DEV_ACTS, idx), gr, ri);
             }
         } else if (off >= 4u && gr < 7u) {
-            if (idx == 2u) {
+            unsigned code = u->dev_code & 0xFFFFu;
+            if (idx == 3u) {
                 volatile uint8_t *p = draw_str(dst + 10, "STATE:", gr, ink);
                 p = draw_str(p, nth_str(DEV_STATES, u->dev_state & 3u), gr, ink);
-                draw_fmt(p, " CODE:\4 ROW:\4", g_disp, 0, gr, ink);
-            } else if (idx == 3u) {
+                p = draw_fmt(p, " CODE:\4 ROW:\4 ", g_disp, 0, gr, ink);
+                draw_str(p, u->dev_act == Q8_ACT_LAB ? nth_str(PHASES, q8_lab.phase & 7u) : "", gr, ink);
+            } else if (idx == 4u && code >= Q8_E_NORAW && code <= Q8_E_EXPORT) {
+                volatile uint8_t *p = draw_str(dst + 10, nth_str(Q8_ERRS, code - Q8_E_NORAW), gr, ink);
+                if (code <= Q8_E_PHOTO && q8_lab.dir) {
+                    p = draw_dec(p + 6, g_disp[5], 3, gr, ink);
+                    p = draw_str(p, "-", gr, ink);
+                    draw_dec(p, q8_lab.file, 4, gr, ink);
+                }
+            } else if (idx == 4u && g_disp[6]) {
+                volatile uint8_t *p = draw_fmt(dst + 10, "OUT:S\4-\2 DCIM:", g_disp, 2, gr, ink);
+                p = draw_dec(p, g_disp[5], 3, gr, ink);
+                p = draw_str(p, "-", gr, ink);
+                draw_dec(p, g_disp[6], 4, gr, ink);
+            } else if (idx == 4u) {
                 draw_fmt(dst + 10, "OUT:S\4-\2 FRAMES:\1 KEEP CR2:ON", g_disp, 2, gr, ink);
             } else {
-                draw_fmt(dst + 10, nth_str(DIAG_FMT, idx - 4u), u->sys, (idx - 4u) * 3u, gr, ink);
+                draw_fmt(dst + 10, nth_str(DIAG_FMT, idx - 5u), u->sys, (idx - 5u) * 3u, gr, ink);
             }
         }
     }

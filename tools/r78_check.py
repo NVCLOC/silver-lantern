@@ -34,6 +34,9 @@ LOAD = 0x800000
 WINDOW = 0x220000
 MOD_HEAP = 0x240000
 HEAP_MOCK = 0x210000
+# Real Canon partitions (0xFFB17E84) start above the fixed mock objects (HEAP_MOCK, WINDOW):
+# a module large enough to reach 0x220000 must not overwrite the fixture's background window.
+APP_PARTITION = 0x240000
 CAPTURE = 0x110000
 DISPLAY_POWER = 0x110040
 REC_FLAG = 0x110080
@@ -841,7 +844,7 @@ def interactive_menu(rom, built):
     (0xFF90F424 -> 0xFF90ECA4 -> menu_controller -> ENGINE.BIN) and real Canon app heap."""
     f = Fixture(rom, built)
     m = f.m
-    heap = 0x200000
+    heap = APP_PARTITION
     del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
@@ -940,18 +943,24 @@ def interactive_menu(rom, built):
     assert_panel(f.frame(), tab=3)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11) == "  VIEW LAST"
-    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 29) == "STATE:IDLE CODE:0000 ROW:0000"
-    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
-    for i, label in enumerate("DTR EPQ VKN GCS".split()):
-        assert decode(f.frame(), PANEL_ROW + 106 + 16 * i, PANEL_X // 2 + 10, 32) == \
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13) == "  DEVELOP LAB"   # Q8
+    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 29) == "STATE:IDLE CODE:0000 ROW:0000"
+    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
+    for i, label in enumerate("DTR EPQ VKN".split()):     # Q8: GCS moved to SYS line 6
+        assert decode(f.frame(), PANEL_ROW + 122 + 16 * i, PANEL_X // 2 + 10, 32) == \
             " ".join(f"{c}:00000000" for c in label), f"DEV diagnostic line {i}"
-    # Q7b: the dial walks DEVELOP -> VIEW inside DEV, then leaves for FILM; CCW returns.
+    # Q7b/Q8: the dial walks DEVELOP -> VIEW -> LAB inside DEV, then leaves for FILM; CCW returns.
     f.send(CMD_DIAL_CW)
     f.step()
     assert_panel(f.frame(), tab=3)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16) == "  DEVELOP LATEST"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
     assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 1
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert_panel(f.frame(), tab=3)
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13, paper=INK, ink=PAPER) == "> DEVELOP LAB"
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 2
     f.send(CMD_DIAL_CW)
     f.step()
     assert_panel(f.frame(), tab=0)
@@ -976,7 +985,7 @@ def interactive_menu(rom, built):
     f.press_jump()
     f.step()
     assert m.rd(0x5958) == s_ctrl
-    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
+    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
     m.executed.clear()
     f.send(CMD_PLAY)
     assert 0xFF8249E8 in m.executed, "PLAY was swallowed instead of forwarded to Canon"
@@ -1000,7 +1009,7 @@ def develop_session(rom, built):
     for mode in ("half_shutter", "menu", "lost", "no_input"):
         f = Fixture(rom, built)
         m = f.m
-        heap = 0x200000
+        heap = APP_PARTITION
         del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
         for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
             m.stubs[addr] = lambda _: 0
@@ -1067,7 +1076,8 @@ def develop_session(rom, built):
             assert len(f.fds) == 2
         rec = struct.unpack("<14I", bytes(m.u.mem_read(s + S_DIAG, 56)))
         flags = m.u.mem_read(s + S_DIAG_FLAGS, 1)[0]
-        assert flags == 1 and rec[0] & 0xFFFF == code, (mode, flags, hex(rec[0]))
+        # Q8: bit 0x80 (Q8_OPTS_SET) marks the once-per-boot default preset; Q7D_UNSAVED is bit 0.
+        assert flags & 0x7F == 1 and rec[0] & 0xFFFF == code, (mode, flags, hex(rec[0]))
         assert (rec[13] != 0) == (mode != "no_input"), f"{mode}: own window {rec[13]:#x} at the event"
         if mode == "half_shutter":
             assert rec[0] >> 24 & Q7_WHY_STOCK and (rec[9] >> 8) & 0xFF == 4, \
@@ -1084,9 +1094,9 @@ def develop_session(rom, built):
             assert rec[0] == 0x105 and rec[1] == 0 and rec[2] >> 16 == 0, "no event expected"
         if mode in ("lost", "no_input"):
             # Panel stays up with the failure on the DEV tab.
-            assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 19) == \
+            assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 19) == \
                 f"STATE:ERR CODE:{code:04X}"
-            assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 10) == f"D:{rec[0]:08X}"
+            assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 10, 10) == f"D:{rec[0]:08X}"
             if mode == "lost":                   # card door closed again: Canon's CfProtectOff
                 m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) | 1)
                 f.card_lost = False
@@ -1123,7 +1133,7 @@ def view_session(rom, built):
     two neighbouring levels exactly 8/16. Any navigation key returns to the menu."""
     f = Fixture(rom, built)
     m = f.m
-    heap = 0x200000
+    heap = APP_PARTITION
     del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
@@ -1172,13 +1182,79 @@ def view_session(rom, built):
     f.step()
     assert_panel(f.frame(), tab=3)
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
-    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 20) == "STATE:DONE CODE:0000"
-    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 12) == "OUT:S0003-01"
+    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 20) == "STATE:DONE CODE:0000"
+    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 12) == "OUT:S0003-01"
     f.send(CMD_MENU)
     f.step()
     assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "VIEW: panel left open"
     assert m.rd(heap + 0x20) == baseline, "VIEW leaked heap"
     assert f.card == originals and not f.fio_open, "VIEW changed the card"
+
+
+def lab_session(rom, built):
+    """Q8 DEVELOP LAB through the real resident: DEV dial to the third action, SET runs the
+    lab job on sl_task inside the card session. Canon's playback photo is read through the
+    module's pinned calls (0xFF84144C getter of [0x4198], GetDirNumFromDcfID 0xFFAA0994,
+    GetFileNumFromDcfID 0xFFAA092C); the DCF manager's two message routines are stubbed with
+    the folder/file Canon would answer. Refusals must leave the card, Canon's overlay
+    palette [0x1B908] and the heap exactly as they were:
+      - JPEG-only playback photo -> 0x10D NO RAW, naming DDD-FFFF;
+      - photo whose CR2 has no preview strip -> 0x10F, palette never programmed;
+      - DCF manager NULL ([0xD198] == 0): Canon's routines are never entered (they assert)
+        and the lab falls back to the newest CR2 (here the same preview-less CR2)."""
+    cr2 = b"II*\0\x10\0\0\0CR\x02\0" + bytes(8192)
+    cases = (("noraw", 5, 0x10D, "NO RAW: JPEG ONLY PHOTO 100-0005"),
+             ("nopreview", 3, 0x10F, "CR2 HAS NO PREVIEW"),
+             ("no_manager", 0, 0x10F, "CR2 HAS NO PREVIEW"))
+    for name, photo, code, text in cases:
+        f = Fixture(rom, built)
+        m = f.m
+        heap = APP_PARTITION
+        del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+        for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+            m.stubs[addr] = lambda _: 0
+        m.wr(0xDFA8, 5)
+        assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
+        baseline = m.rd(heap + 0x20)
+        dcf_calls = []
+        m.stubs[0xFFAA0994] = lambda _: (dcf_calls.append("dir"), 100)[1]
+        m.stubs[0xFFAA092C] = lambda _: (dcf_calls.append("file"), photo)[1]
+        m.wr(0xD198, 0 if name == "no_manager" else 0x2A0000)
+        m.wr(0x4198, 0x00640005 if photo == 5 else 0x00640003)
+        f.card["A:/DCIM/100CANON/IMG_0003.CR2"] = cr2
+        f.card["A:/DCIM/100CANON/IMG_0005.JPG"] = b"\xff\xd8 jpeg only"
+        originals = dict(f.card)
+        palette = bytes(m.u.mem_read(gui.YUV_TABLE, 64))
+        f.install()
+        f.press_jump()
+        f.step()
+        assert m.rd(WINDOW_HEAD) != f.bg_window
+        for _ in range(3):
+            f.send(CMD_INFO)
+        f.send(CMD_DIAL_CW)
+        f.send(CMD_DIAL_CW)                  # DEVELOP -> VIEW -> DEVELOP LAB
+        f.step()
+        assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13, paper=INK, ink=PAPER) \
+            == "> DEVELOP LAB", f"{name}: LAB not selected"
+        f.card_log.clear()
+        f.send(CMD_SET)
+        f.step()
+        s = f.symbols["S"]
+        got = m.rd(s + S_DEV_CODE) & 0xFFFF
+        assert "creat" not in f.card_log and "write" not in f.card_log, (name, f.card_log)
+        assert bytes(m.u.mem_read(gui.YUV_TABLE, 64)) == palette, f"{name}: palette changed"
+        want_calls = [] if name == "no_manager" else ["dir", "file"]
+        assert dcf_calls == want_calls, f"{name}: DCF calls {dcf_calls}"
+        assert got == code, f"{name}: code {got:#x}"
+        assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 19) == \
+            f"STATE:ERR CODE:{code:04X}", f"{name}: state line"
+        assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, len(text)) == text, \
+            f"{name}: error line"
+        f.send(CMD_MENU)
+        f.step()
+        assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, f"{name}: panel left open"
+        assert m.rd(heap + 0x20) == baseline, f"{name}: lab leaked heap"
+        assert f.card == originals and not f.fio_open, f"{name}: lab changed the card"
 
 
 def clock_tick_coexistence(rom, built):
@@ -1238,7 +1314,7 @@ def clock_tick_coexistence(rom, built):
     # 2) Coexistence in Canon MENU (GUI_MODE == 2) with real Canon heap and CtrlSrv.
     f = Fixture(rom, built)
     m = f.m
-    heap = 0x200000
+    heap = APP_PARTITION
     del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
@@ -1698,7 +1774,7 @@ def native_session(rom, built):
 
     # One real 1.5 MiB Canon partition (0xFFB17E84). Two refusals are exercised against it:
     # the Q7_CANON_RESERVE floor, and fragmentation that 0xFFB17F1C reports via 0xFFB18640.
-    heap = 0x200000
+    heap = APP_PARTITION
     del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
@@ -1819,7 +1895,7 @@ def delete_recycled_window_race(rom, built):
     f = Fixture(rom, built)
     m = f.m
     f.install()
-    heap = 0x200000
+    heap = APP_PARTITION
     del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
     for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
         m.stubs[addr] = lambda _: 0
@@ -2059,7 +2135,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
         cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu, develop_session,
-                 view_session, clock_tick_coexistence,
+                 view_session, lab_session, clock_tick_coexistence,
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
@@ -2194,6 +2270,12 @@ def main():
             ("q7c_clock_tick_blanket_06", clock_tick_coexistence,
              ("if (command == CMD_CLOCK_TICK) return 1;",
               "if ((command & 0xFFu) == 6u) return 1;")),
+            # Q8 Develop Lab: Canon's DCF routines assert on a NULL manager; JPEG-only is named.
+            ("q8_lab_skips_manager_check", lab_session,
+             ("main", "    if (!WORD(DCF_MANAGER)) return -1;", "    (void)0;")),
+            ("q8_lab_noraw_not_reported", lab_session,
+             ("main", "    if (!has_cr2) return has_jpg ? Q8_E_NORAW : Q8_E_PHOTO;",
+              "    if (!has_cr2) return Q8_E_PHOTO;")),
             ("q7_skip_icache_inv", interactive_menu,
              ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
               "rc0(R_DC_CLEAN_ALL);")),

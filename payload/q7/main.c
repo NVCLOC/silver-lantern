@@ -9,9 +9,15 @@
  * Q7b adds: a diagnostic record of the first non-GO check (q7.h Q7D_*), saved to
  * A:/SL/Q7DIAGkk.TXT by the next job; a 288x170 luma preview of the developed rows
  * written beside the JPEG as Snnnn_kk.THM; and the VIEW action that shows it.
+ * Q8 adds the Develop Lab (Q8_ACT_LAB): the playback photo's CR2 (or the newest CR2),
+ * a colour preview per stock from its IFD2 (lab.c) under the lab's own overlay palette,
+ * then on SET the full develop of that CR2 and a copy into its DCF folder under a free
+ * number below the folder's highest, so Canon's next capture number is unchanged.
  * GPLv2. Part of Silver Lantern. */
 #include "q7.h"
 #include "develop.h"
+#include "lab.h"
+#include "render.h"
 #include "sl_30d_memmap.h"
 #include <string.h>
 
@@ -48,7 +54,18 @@ static const uint32_t MODULE_ROM_WORDS[][2] = {
     {0xFFB1F080u, 0xE584C008u}, /* tick callback: str ip, [r4, #8] (ms += 1e9/rate/1e6) */
     {0xFF825C98u, 0xE3A00261u}, /* GuiMainTask case 3: mov r0, #0x10000006 (RTC minute tick) */
     {0xFF82EF7Cu, 0xEBFFF01Au}, /* Menu 1 s clock timer 0xFF82EF54: bl 0xFF82AFEC */
-    {0xFF850C54u, 0xE3540261u}  /* MnMainApp Menu handler: cmp r4, #0x10000006 */
+    {0xFF850C54u, 0xE3540261u}, /* MnMainApp Menu handler: cmp r4, #0x10000006 */
+    /* Q8 Develop Lab (RESEARCH 4ag) */
+    {0xFF84144Cu, 0xE59F3004u}, /* playback image id getter: ldr r3, =0x4198 */
+    {0xFF841454u, 0xE1A0F00Eu}, /*   mov pc, lr */
+    {0xFFAA092Cu, 0xE92D4030u}, /* GetFileNumFromDcfID */
+    {0xFFAA0974u, 0xE3A00019u}, /*   mov r0, #0x19 (message 0x19) */
+    {0xFFAA0990u, 0xFFA9F134u}, /*   literal "[DCF] GetFileNumFromDcfID" */
+    {0xFFAA0994u, 0xE92D4030u}, /* GetDirNumFromDcfID */
+    {0xFFAA09DCu, 0xE3A0001Au}, /*   mov r0, #0x1a (message 0x1a) */
+    {0xFFAA09F8u, 0xFFA9F150u}, /*   literal "[DCF] GetDirNumFromDcfID" */
+    {0xFFA1173Cu, 0xE92D4FF0u}, /* SetYUVPaletteToDisplayDevice */
+    {0xFFA11740u, 0xE3A01005u}  /*   mov r1, #5 */
 };
 
 enum {
@@ -66,11 +83,28 @@ enum {
     MAIN_STATE = 0x27160u,
     SHUTTER_STATE = 0x286C0u,
     CAPTURE_FLAG = 0x286E0u,
-    SHOOT_SHUTDOWN = 0x2CA20u
+    SHOOT_SHUTDOWN = 0x2CA20u,
+    PLAY_IMAGE_ID = 0x4198u,     /* current playback DCF id (getter 0xFF84144C) */
+    DCF_MANAGER = 0xD198u,       /* DCF manager object; its calls assert when it is NULL */
+    LIVE_YUV_PALETTE = 0x1B908u  /* 16 x {flag,Y,U,V} Canon last programmed */
 };
 
 static uint32_t canon_now_ms(void) {
     return WORD(CANON_TIMER) == 0 ? WORD(CANON_MS) : 0;
+}
+
+/* Q8: DCF numbers of the image playback shows (or last showed). Both ROM calls send a
+ * synchronous message to the DCF manager under its own semaphore (RESEARCH 4ag). */
+static int canon_photo(unsigned *dir, unsigned *file) {
+    if (!WORD(DCF_MANAGER)) return -1;
+    uint32_t id = ((uint32_t (*)(void))0xFF84144Cu)();
+    if (id == 0u || id == 0xFFFFFFFFu) return -1;
+    unsigned d = ((unsigned (*)(uint32_t))0xFFAA0994u)(id);
+    unsigned f = ((unsigned (*)(uint32_t))0xFFAA092Cu)(id);
+    if (d < 100u || d > 999u || f < 1u || f > 9999u) return -1;
+    *dir = d;
+    *file = f;
+    return 0;
 }
 
 static const q7_services CANON_SERVICES = {
@@ -93,7 +127,10 @@ static const q7_services CANON_SERVICES = {
     .heap         = SL_MM_APP_HEAP_ID_ADDR,
     .reserve      = Q7_CANON_RESERVE,
     .max_arena    = 0,
-    .now_ms       = canon_now_ms
+    .now_ms       = canon_now_ms,
+    .photo        = canon_photo,
+    .palette      = (void (*)(const uint8_t *))0xFFA1173Cu,
+    .live_palette = (const volatile uint8_t *)LIVE_YUV_PALETTE
 };
 
 typedef struct {
@@ -122,6 +159,11 @@ typedef struct {
     uint16_t cr2_num[4];
     char path[Q7_PATH_MAX];
     char out_path[Q7_PATH_MAX];
+    /* Q8 lab: the photo resolved before the job, and its folder's DCF numbers in use. */
+    int resolved;
+    unsigned dcf_max;
+    uint8_t dcf_used[10000u / 8u + 1u];
+    char dcim_path[Q7_PATH_MAX];
 } q7_io;
 
 /* Confined to module BSS (zeroed by q7_relocate on every load) to keep sl_task stack tiny. */
@@ -256,7 +298,8 @@ static int join_path(char *dst, size_t cap, const char *a, const char *b,
     return 0;
 }
 
-static int find_newest_folder(q7_io *io) {
+/* want == 0: the newest DCF folder; else the DCF folder numbered want. */
+static int find_newest_folder(q7_io *io, unsigned want) {
     if (join_path(io->path, sizeof io->path, io->svc->root, "DCIM", NULL, NULL) != 0) return Q7_E_INPUT;
     int st = poll_session(io, 0);
     if (st != Q7_GO) return status_of(st);
@@ -275,6 +318,7 @@ static int find_newest_folder(q7_io *io) {
         if (strlen(name) != 8u) continue;
         unsigned num = 0;
         if (!parse_digits(name, 3u, &num) || num < 100u || num > 999u) continue;
+        if (want && num != want) continue;
         int ok = 1;
         for (unsigned k = 3u; k < 8u; ++k) if (!is_alnum_u(name[k])) ok = 0;
         if (!ok) continue;
@@ -583,10 +627,13 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
     if (!q7_options_valid(ctx->options)) return SL_ERR_UNSUPPORTED;
     io->frames = q7_frames(ctx->options);
 
-    int rc = find_newest_folder(io);
-    if (rc != Q7_DONE) return rc;
-    rc = find_newest_cr2s(io);
-    if (rc != Q7_DONE) return rc;
+    int rc = Q7_DONE;
+    if (!io->resolved) {
+        rc = find_newest_folder(io, 0);
+        if (rc != Q7_DONE) return rc;
+        rc = find_newest_cr2s(io);
+        if (rc != Q7_DONE) return rc;
+    }
 
     char out_name[13];
     bcd_name(out_name, pack_bcd(io->cr2_num[0], 0), "JPG");
@@ -773,6 +820,287 @@ static int view_job(q7_ctx *ctx, q7_io *io) {
     return Q7_DONE;
 }
 
+/* ---------------- Q8 Develop Lab ---------------- */
+
+q8_lab_state q8_lab;
+/* The unquantised 288x170 sRGB render of the stock on screen, for host tests (NULL outside). */
+uint8_t *volatile q8_lab_rgb;
+
+static int dcf_used(const q7_io *io, unsigned n) { return (io->dcf_used[n >> 3] >> (n & 7u)) & 1u; }
+
+/* One pass over DCIM/<folder>: every DCF-named object's number (any prefix, any extension)
+ * marks dcf_used and raises dcf_max; the CR2 named "XXXXnnnn.CR2" for file becomes input 0. */
+static int scan_folder(q7_io *io, unsigned file, int *has_cr2, int *has_jpg) {
+    *has_cr2 = *has_jpg = 0;
+    memset(io->dcf_used, 0, sizeof io->dcf_used);
+    io->dcf_max = 0;
+    if (join_path(io->path, sizeof io->path, io->svc->root, "DCIM", io->folder, NULL) != 0)
+        return Q8_E_PHOTO;
+    int st = poll_session(io, 0);
+    if (st != Q7_GO) return status_of(st);
+    void *dir = io->svc->opendir(io->path);
+    if (!dir) return Q8_E_PHOTO;
+    for (unsigned guard = 0; guard < 20000u; ++guard) {
+        st = poll_session(io, 0);
+        if (st != Q7_GO) {
+            if (st != Q7_LOST && session_alive(io)) io->svc->closedir(dir);
+            return status_of(st);
+        }
+        const char *name = io->svc->readdir(dir);
+        if (!name) break;
+        if (strlen(name) != 12u || name[8] != '.') continue;
+        int ok = 1;
+        for (unsigned k = 0; k < 4u; ++k) if (!is_alnum_u(name[k])) ok = 0;
+        unsigned num = 0;
+        if (!ok || !parse_digits(name + 4, 4u, &num) || num == 0u) continue;
+        io->dcf_used[num >> 3] |= (uint8_t)(1u << (num & 7u));
+        if (num > io->dcf_max) io->dcf_max = num;
+        if (num != file) continue;
+        char e0 = up(name[9]), e1 = up(name[10]), e2 = up(name[11]);
+        if (e0 == 'C' && e1 == 'R' && e2 == '2' && !*has_cr2) {
+            memcpy(io->cr2_name[0], name, 13u);
+            io->cr2_num[0] = (uint16_t)num;
+            *has_cr2 = 1;
+        } else if (e0 == 'J' && e1 == 'P' && e2 == 'G') {
+            *has_jpg = 1;
+        }
+    }
+    if (!session_alive(io)) return Q7_E_LOST;
+    io->svc->closedir(dir);
+    return Q7_DONE;
+}
+
+/* The playback photo (svc->photo), else the newest CR2; RAW+JPEG pairs resolve to the CR2,
+ * a JPEG-only photo is Q8_E_NORAW. */
+static int resolve_photo(q7_io *io) {
+    unsigned dir = 0, file = 0;
+    int rc;
+    io->frames = 1;
+    q8_lab.latest = 0;
+    if (io->svc->photo && io->svc->photo(&dir, &file) == 0 && dir >= 100u && dir <= 999u &&
+        file >= 1u && file <= 9999u) {
+        rc = find_newest_folder(io, dir);
+        if (rc == Q7_E_INPUT) return Q8_E_PHOTO;
+        if (rc != Q7_DONE) return rc;
+    } else {
+        q8_lab.latest = 1;
+        rc = find_newest_folder(io, 0);
+        if (rc != Q7_DONE) return rc;
+        rc = find_newest_cr2s(io);
+        if (rc != Q7_DONE) return rc;
+        parse_digits(io->folder, 3u, &dir);
+        file = io->cr2_num[0];
+    }
+    q8_lab.dir = (uint16_t)dir;
+    q8_lab.file = (uint16_t)file;
+    int has_cr2 = 0, has_jpg = 0;
+    rc = scan_folder(io, file, &has_cr2, &has_jpg);
+    if (rc != Q7_DONE) return rc;
+    if (!has_cr2) return has_jpg ? Q8_E_NORAW : Q8_E_PHOTO;
+    io->resolved = 1;
+    return Q7_DONE;
+}
+
+static int lab_cancelled(void *ctx, unsigned row) {
+    return poll_session((q7_io *)ctx, row) != Q7_GO;
+}
+
+/* Probe + IFD2 preview workspace, kept off the small sl_task stack. */
+static struct {
+    sl_cr2src_t src;
+    uint8_t hdr[SL_CR2SRC_HEADER];
+    uint8_t saved[64], yuv[64];
+} g_lab;
+
+static void lab_restore_palette(q7_io *io, int programmed) {
+    q8_lab.show = 0;
+#ifdef Q8_MUTANT_NO_RESTORE /* negative control for tools/q8_lab_check.py only */
+    programmed = 0;
+#endif
+    if (!programmed || !io->svc->palette || !io->svc->live_palette || io->lost) return;
+    /* Only undo our own programming: if Canon reprogrammed the palette since, leave it. */
+    for (unsigned i = 0; i < 64u; ++i)
+        if (io->svc->live_palette[i] != g_lab.yuv[i]) return;
+    io->svc->palette(g_lab.saved);
+}
+
+/* Preview loop. Returns Q7_DONE on SET (commit) with *stock_out, else a status. */
+static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *stock_out) {
+    const q7_services *svc = io->svc;
+    void *arena = NULL;
+    void *raw = alloc_workspace(svc, sizeof(q8_preview) + 64u + Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
+    if (!raw) return Q7_E_ARENA;
+    q8_preview *pv = (q8_preview *)(((uintptr_t)arena + 7u) & ~(uintptr_t)7u);
+    int rc = Q7_DONE, programmed = 0;
+    q8_lab_rgb = pv->rgb;
+
+    if (join_path(io->path, sizeof io->path, svc->root, "DCIM", io->folder, io->cr2_name[0]) != 0) {
+        rc = Q8_E_PHOTO;
+        goto done;
+    }
+    int st = poll_session(io, 0);
+    if (st != Q7_GO) { rc = status_of(st); goto done; }
+    io->in_fd[0] = svc->open(io->path, 0, 0);
+    if (io->in_fd[0] < 0) { rc = Q8_E_PHOTO; goto done; }
+    io->pos[0] = 0;
+    sl_platform_t pf;
+    memset(&pf, 0, sizeof pf);
+    pf.ctx = io;
+    pf.file_read_at = io_read_at;
+    size_t hn = 0;
+    memset(&g_lab.src, 0, sizeof g_lab.src);
+    sl_status_t ss = sl_cr2src_probe(&g_lab.src, &pf, 0, g_lab.hdr, sizeof g_lab.hdr, &hn);
+    if (ss == SL_OK && strcmp(g_lab.src.meta.model, "Canon EOS 30D")) ss = SL_ERR_UNSUPPORTED;
+    if (ss == SL_OK) {
+        q8_src_tune(&g_lab.src);
+        ss = q8_preview_load(pv, &pf, 0, &g_lab.src, lab_cancelled, io);
+    }
+    if (io->lost) { rc = Q7_E_LOST; goto done; }
+    svc->close(io->in_fd[0]);
+    io->in_fd[0] = -1;
+    if (io->cancelled) { rc = Q7_E_CANCEL; goto done; }
+    if (ss != SL_OK) { rc = ss == SL_ERR_UNSUPPORTED ? ss : Q8_E_PREVIEW; goto done; }
+
+    uint8_t flag = 0xFFu;
+    if (svc->live_palette) {
+        for (unsigned i = 0; i < 64u; ++i) g_lab.saved[i] = svc->live_palette[i];
+        unsigned top = 0;
+        for (unsigned i = 0; i < 16u; ++i) if (g_lab.saved[i * 4u] > top) top = g_lab.saved[i * 4u];
+        if (top >= 0xF0u) flag = (uint8_t)top;
+    }
+    uint8_t o[9];
+    memcpy(o, ctx->options, sizeof o);
+    unsigned prog = 64u;
+    uint32_t t_dial = 0;
+    for (;;) {
+        unsigned want = q8_lab.stock;
+        if (q8_lab.commit) { *stock_out = q8_lab.shown; break; }
+        if (want != q8_lab.shown && want < Q7_STOCKS) {
+            o[0] = (uint8_t)want;
+#ifdef Q8_MUTANT_IGNORE_STOCK /* negative control: the dial never reaches the renderer */
+            o[0] = ctx->options[0];
+#endif
+            if (q8_preview_render(pv, o) != 0) { rc = SL_ERR_CORRUPT; break; }
+            st = poll_session(io, prog);
+            if (st != Q7_GO) { rc = status_of(st); break; }
+            q8_preview_quantize(pv, &q7_thumb[0][0], g_lab.yuv, flag);
+            if (svc->palette) { svc->palette(g_lab.yuv); programmed = 1; }
+            q8_lab.shown = (uint8_t)want;
+            q8_lab.show = 1;
+            uint32_t now = now_ms(io);
+            if (q8_lab.renders++ == 0) q8_lab.t_first = now - io->t0;
+            else q8_lab.t_switch = now - t_dial;
+            prog += 64u; /* the resident repaints the panel on a 64-step progress advance */
+        }
+        st = poll_session(io, prog);
+        if (st == Q7_GO) st = poll_session(io, prog + 8u); /* every call sleeps one tick */
+        if (st != Q7_GO) { rc = status_of(st); break; }
+        if (q8_lab.stock != q8_lab.shown) t_dial = now_ms(io);
+    }
+done:
+    if (!io->lost && io->in_fd[0] >= 0 && session_alive(io)) svc->close(io->in_fd[0]);
+    io->in_fd[0] = -1;
+    lab_restore_palette(io, programmed);
+    q8_lab_rgb = NULL;
+    svc->free(raw);
+    io->bounce = NULL;
+    return rc;
+}
+
+/* Copy the developed A:/SL JPEG (io->out_path) to DCIM/<folder>/IMG_nnnn.JPG, nnnn the
+ * highest free DCF number below the source (else below the folder's highest), so the
+ * folder's highest number (Canon's next capture is above it) never moves. */
+static int export_dcim(q7_io *io) {
+    const q7_services *svc = io->svc;
+    unsigned n = 0;
+    for (unsigned k = io->cr2_num[0]; k > 1u && !n;) { --k; if (!dcf_used(io, k)) n = k; }
+    for (unsigned k = io->cr2_num[0] + 1u; k < io->dcf_max && !n; ++k) if (!dcf_used(io, k)) n = k;
+#ifdef Q8_MUTANT_ABOVE_MAX /* negative control: would move Canon's next capture number */
+    n = io->dcf_max + 1u;
+#endif
+    if (!n) return Q8_E_DCF;
+    char name[13] = "IMG_0000.JPG";
+    for (unsigned i = 0; i < 4u; ++i) name[7u - i] = (char)('0' + (n / (i == 0 ? 1u : i == 1 ? 10u : i == 2 ? 100u : 1000u)) % 10u);
+    if (join_path(io->dcim_path, sizeof io->dcim_path, svc->root, "DCIM", io->folder, name) != 0)
+        return Q8_E_DCF;
+    int e = probe_exists(io, io->dcim_path);
+    if (e < 0) return -e;
+    if (e) return Q8_E_DCF; /* appeared since the scan: never overwrite */
+
+    void *arena = NULL;
+    void *raw = alloc_workspace(svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
+    if (!raw) return Q7_E_ARENA;
+    int rc = Q7_DONE, in = -1, out = -1;
+    uint32_t want = 0, got = 0, copied = 0;
+    int st = poll_session(io, 0);
+    if (st != Q7_GO) { rc = status_of(st); goto free; }
+    if (svc->size(io->out_path, &want) != 0 || !want) { rc = Q8_E_EXPORT; goto free; }
+    st = poll_session(io, 0);
+    if (st != Q7_GO) { rc = status_of(st); goto free; }
+    in = svc->open(io->out_path, 0, 0);
+    if (in < 0) { rc = Q8_E_EXPORT; goto free; }
+    st = poll_session(io, 0);
+    if (st != Q7_GO) { rc = status_of(st); goto close; }
+    out = svc->create(io->dcim_path, 0x1A4);
+    if (out < 0) { rc = Q8_E_EXPORT; goto close; }
+    while (copied < want) {
+        st = poll_session(io, copied >> 12);
+        if (st != Q7_GO) { rc = status_of(st); break; }
+        uint32_t chunk = want - copied > Q7_BOUNCE_BYTES ? Q7_BOUNCE_BYTES : want - copied;
+        int rd = svc->read(in, io->bounce, (int)chunk);
+        if (rd != (int)chunk) { rc = Q8_E_EXPORT; break; }
+        st = poll_session(io, copied >> 12);
+        if (st != Q7_GO) { rc = status_of(st); break; }
+        if (svc->write(out, io->bounce, (int)chunk) != (int)chunk) { rc = Q8_E_EXPORT; break; }
+        copied += chunk;
+    }
+close:
+    if (io->lost) { rc = Q7_E_LOST; goto free; } /* zero further card calls */
+    if (out >= 0) {
+        if (!session_alive(io)) { rc = Q7_E_LOST; goto free; }
+        if (svc->close(out) != 0 && rc == Q7_DONE) rc = Q8_E_EXPORT;
+    }
+    if (in >= 0) {
+        if (!session_alive(io)) { rc = Q7_E_LOST; goto free; }
+        svc->close(in);
+    }
+    if (rc == Q7_DONE && (!session_alive(io) || svc->size(io->dcim_path, &got) != 0 || got != want))
+        rc = io->lost ? Q7_E_LOST : Q8_E_EXPORT;
+    if (rc != Q7_DONE && out >= 0 && !io->lost && session_alive(io)) svc->remove(io->dcim_path);
+    if (rc == Q7_DONE) q8_lab.out_file = (uint16_t)n;
+free:
+    svc->free(raw);
+    io->bounce = NULL;
+    return rc;
+}
+
+static int lab_job(q7_ctx *ctx, q7_io *io) {
+    if (!q7_options_valid(ctx->options)) return SL_ERR_UNSUPPORTED;
+    memset((void *)&q8_lab, 0, sizeof q8_lab);
+    q8_lab.shown = 0xFFu;
+    q8_lab.stock = ctx->options[0];
+    q8_lab.phase = Q8_PH_PREVIEW;
+    q7_thumb_out = 0; /* q7_thumb now holds palette indices, not a VIEW luma preview */
+    int rc = resolve_photo(io);
+    if (rc != Q7_DONE) return rc;
+    unsigned stock = 0;
+    rc = lab_preview(ctx, io, &stock);
+    if (rc != Q7_DONE) return rc;
+    /* Commit: the dialled stock, single frame (the lab previews one CR2). */
+    ctx->options[0] = (uint8_t)stock;
+    ctx->options[5] = ctx->options[6] = 0;
+    if (io->ui) io->ui->opts[0] = (uint8_t)stock;
+    io->frames = 1;
+    q8_lab.phase = Q8_PH_DEVELOP;
+    rc = develop_job(ctx, io);
+    if (rc != Q7_DONE) return rc;
+    q8_lab.phase = Q8_PH_EXPORT;
+    io->cancelled = 0;
+    rc = export_dcim(io);
+    if (rc == Q7_DONE) q8_lab.phase = Q8_PH_DONE;
+    return rc;
+}
+
 int __attribute__((section(".text.q7_entry"))) q7_entry(unsigned op, void *arg) {
     if (!arg) return Q7_E_ABI;
     if (op == Q7_OP_CMD) return q7_menu_cmd((q7_cmd_arg *)arg);
@@ -810,7 +1138,9 @@ int q7_main(q7_ctx *ctx) {
     g_io.event = 0;
     diag_begin(&g_io);
     if (g_io.lost) diag_event(&g_io, Q7_LOST);
-    int rc = (u && u->dev_act == Q7_ACT_VIEW) ? view_job(ctx, &g_io) : develop_job(ctx, &g_io);
+    unsigned act = u ? u->dev_act : Q7_ACT_DEVELOP;
+    int rc = act == Q7_ACT_VIEW ? view_job(ctx, &g_io) : act == Q8_ACT_LAB ? lab_job(ctx, &g_io)
+                                                                             : develop_job(ctx, &g_io);
     diag_end(&g_io, rc);
     return rc;
 }

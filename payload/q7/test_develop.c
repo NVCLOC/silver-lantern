@@ -4,7 +4,11 @@
  * true ARM dynamic stack depth, and supports cancel-at-row / session-lost-at-row / max-arena
  * controls while asserting zero card calls after Q7_LOST. Q7b: an emulated resident head and
  * q7_ui_state (diagnostic record, DEV action), a deterministic clock, job sequences
- * (develop / VIEW / module reload), and the module's preview BSS read via engine.syms. GPLv2. */
+ * (develop / VIEW / module reload), and the module's preview BSS read via engine.syms.
+ * Q8: job L runs the Develop Lab with a scripted user (--lab SCRIPT: stock digits 0-D to
+ * dial to and dump, then S commit or M menu-exit), a playback selection (--photo DDD-FFFF),
+ * an emulated YUV palette device, wall-clock preview timings, and export faults
+ * (--dcim-full, --export-cancel K, --export-lost K). GPLv2. */
 #define _GNU_SOURCE
 #include "module.h"
 #include "q7.h"
@@ -16,6 +20,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_cancel_row = -1;
@@ -50,13 +55,28 @@ static int s_size(const char *path, uint32_t *bytes) {
     if (bytes) *bytes = (uint32_t)st.st_size;
     return 0;
 }
+static int g_dcim_full = 0;          /* --dcim-full: files created under DCIM take 64 KiB */
+static unsigned char g_fd_dcim[4096];
+static unsigned long g_fd_bytes[4096];
+static unsigned g_dcim_creates = 0;
 static int s_create(const char *path, int mode) {
     note_card_call();
     int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, mode ? mode : 0644);
-    if (fd >= 0) g_open_fds++;
+    if (fd >= 0) {
+        g_open_fds++;
+        if (fd < 4096) { g_fd_dcim[fd] = strstr(path, "/DCIM/") != NULL; g_fd_bytes[fd] = 0; }
+        if (strstr(path, "/DCIM/")) g_dcim_creates++;
+    }
     return fd;
 }
-static int s_write(int fd, const void *buf, int n) { note_card_call(); return (int)write(fd, buf, (size_t)n); }
+static int s_write(int fd, const void *buf, int n) {
+    note_card_call();
+    if (g_dcim_full && fd >= 0 && fd < 4096 && g_fd_dcim[fd]) {
+        if (g_fd_bytes[fd] + (unsigned)n > 65536u) return -1;   /* the card is full */
+        g_fd_bytes[fd] += (unsigned)n;
+    }
+    return (int)write(fd, buf, (size_t)n);
+}
 static int s_remove(const char *path) { note_card_call(); return unlink(path); }
 static void *s_opendir(const char *path) {
     note_card_call();
@@ -88,8 +108,113 @@ static uint32_t g_ms = 0;
 
 static uint32_t now_cb(void) { return g_ms; }
 
+static double wall_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+static uint32_t now_wall(void) { return (uint32_t)wall_ms(); }
+
+/* Q8 lab emulation: the module's q8_lab (engine.syms), its command entry, the palette. */
+static q8_lab_state *g_lab;
+static void *g_entry;
+static const char *g_script, *g_dump;
+static unsigned g_step;
+static double g_t0, g_t_dial, g_first = -1, g_sw_sum, g_sw_max;
+static unsigned g_switches;
+static uint8_t g_live[64], g_pal_calls;
+static uint8_t *g_thumb_ptr;
+static uint8_t *volatile *g_rgb_ptr;   /* module's q8_lab_rgb */
+static int g_export_cancel = -1, g_export_lost = -1, g_export_checks;
+static void s_palette(const uint8_t *yuv) { memcpy(g_live, yuv, 64); g_pal_calls++; }
+static int s_photo_dir = 0, s_photo_file = 0;
+static int s_photo(unsigned *d, unsigned *f) {
+    if (!s_photo_dir) return -1;
+    *d = (unsigned)s_photo_dir; *f = (unsigned)s_photo_file;
+    return 0;
+}
+
+static void send_cmd(unsigned cmd) {
+    q7_cmd_arg a = {g_ui, g_ui->request, cmd};
+    ((int (*)(unsigned, void *))g_entry)(Q7_OP_CMD, &a);
+}
+
+static uint8_t clip8(double v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5); }
+
+/* Dump what the panel shows (packed indices through the live YUV palette, 576x170). */
+static void dump_display(unsigned step) {
+    if (!g_dump) return;
+    char path[600];
+    if (g_rgb_ptr && *g_rgb_ptr) {
+        snprintf(path, sizeof path, "%s/pv_%02u_%X.ppm", g_dump, step, g_lab->shown);
+        FILE *pf = fopen(path, "wb");
+        if (pf) {
+            fprintf(pf, "P6\n%u %u\n255\n", Q7_THUMB_W, Q7_THUMB_H);
+            fwrite((const void *)*g_rgb_ptr, 1, Q7_THUMB_W * Q7_THUMB_H * 3u, pf);
+            fclose(pf);
+        }
+    }
+    snprintf(path, sizeof path, "%s/disp_%02u_%X.ppm", g_dump, step, g_lab->shown);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%u %u\n255\n", 2u * Q7_THUMB_W, Q7_THUMB_H);
+    for (unsigned i = 0; i < Q7_THUMB_W * Q7_THUMB_H; ++i) {
+        for (unsigned h = 0; h < 2u; ++h) {
+            unsigned idx = h ? g_thumb_ptr[i] & 15u : g_thumb_ptr[i] >> 4;
+            double y = g_live[idx * 4 + 1], u = g_live[idx * 4 + 2] - 128.0, v = g_live[idx * 4 + 3] - 128.0;
+            uint8_t rgb[3] = {clip8(y + 1.402 * v), clip8(y - 0.344136 * u - 0.714136 * v), clip8(y + 1.772 * u)};
+            fwrite(rgb, 1, 3, f);
+        }
+    }
+    fclose(f);
+}
+
+static void lab_drive(void) {
+    if (!g_lab || !g_script) return;
+    char c = g_script[g_step];
+    if (!c) return;
+    if (c == 'S' || c == 'M') {
+        if (!g_lab->show || g_lab->stock != g_lab->shown) return;
+        send_cmd(c == 'S' ? 0x812u : 0x80Fu);
+        g_step++;
+        return;
+    }
+    unsigned target = (unsigned)(c >= 'A' ? 10 + c - 'A' : c - '0');
+    if (g_lab->show && g_lab->shown == target && g_lab->stock == target) {
+        double now = wall_ms();
+        if (g_first < 0) g_first = now - g_t0;
+        else { double sw = now - g_t_dial; g_sw_sum += sw; if (sw > g_sw_max) g_sw_max = sw; g_switches++; }
+        dump_display(g_step);
+        g_step++;
+        c = g_script[g_step];
+        if (c && c != 'S' && c != 'M') {
+            unsigned next = (unsigned)(c >= 'A' ? 10 + c - 'A' : c - '0');
+            g_t_dial = wall_ms();
+            for (unsigned k = 0; k < 14u && g_lab->stock != next; ++k) send_cmd(0x82Bu); /* QCD CW */
+        }
+        return;
+    }
+    if (g_lab->show && g_lab->stock != target && g_lab->stock == g_lab->shown && g_step == 0) {
+        g_t_dial = wall_ms();
+        for (unsigned k = 0; k < 14u && g_lab->stock != target; ++k) send_cmd(0x82Bu);
+    }
+}
+
 static int check_cb(unsigned row) {
     g_ms += 3u;                  /* deterministic clock: 3 ms per check */
+    if (g_lab) {
+        static unsigned long watchdog;
+        if (++watchdog > 4000000ul) return (int)(Q7_CANCEL | Q7_WHY_PANEL); /* script stalled */
+        lab_drive();
+        /* the resident: a request moved by MENU/JUMP cancels the job */
+        if (g_ui->request != g_ui->dev_req) return (int)(Q7_CANCEL | Q7_WHY_REQUEST);
+        if (g_lab->phase == Q8_PH_EXPORT) {
+            g_export_checks++;
+            if (g_export_lost >= 0 && g_export_checks > g_export_lost) { g_is_lost = 1; return Q7_LOST; }
+            if (g_export_cancel >= 0 && g_export_checks > g_export_cancel) return (int)(Q7_CANCEL | Q7_WHY_STOCK);
+        }
+        return Q7_GO;
+    }
     if (g_job == 0 && g_lost_row >= 0 && (int)row >= g_lost_row) { g_is_lost = 1; return Q7_LOST; }
     if (g_job == 0 && g_cancel_row >= 0 && (int)row >= g_cancel_row) {
         if (g_why & Q7_WHY_REQUEST) {  /* what the resident observer does on MENU */
@@ -178,18 +303,34 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ui")) with_ui = 1;
         else if (!strcmp(argv[i], "--jobs") && i + 1 < argc) jobs = argv[++i];
         else if (!strcmp(argv[i], "--syms") && i + 1 < argc) syms = argv[++i];
+        else if (!strcmp(argv[i], "--lab") && i + 1 < argc) g_script = argv[++i];
+        else if (!strcmp(argv[i], "--dump") && i + 1 < argc) g_dump = argv[++i];
+        else if (!strcmp(argv[i], "--photo") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%d-%d", &s_photo_dir, &s_photo_file) != 2) return 2;
+        }
+        else if (!strcmp(argv[i], "--dcim-full")) g_dcim_full = 1;
+        else if (!strcmp(argv[i], "--export-cancel") && i + 1 < argc) g_export_cancel = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--export-lost") && i + 1 < argc) g_export_lost = atoi(argv[++i]);
         else return 2;
     }
-    long off_thumb = -1, off_out = -1, off_view = -1;
+    long off_thumb = -1, off_out = -1, off_view = -1, off_lab = -1, off_rgb = -1;
     if (syms) {
         off_thumb = sym_offset(syms, "q7_thumb");
         off_out = sym_offset(syms, "q7_thumb_out");
         off_view = sym_offset(syms, "q7_viewing");
-        if (off_thumb < 0 || off_out < 0 || off_view < 0) return 2;
+        off_lab = sym_offset(syms, "q8_lab");
+        off_rgb = sym_offset(syms, "q8_lab_rgb");
+        if (off_thumb < 0 || off_out < 0 || off_view < 0 || off_lab < 0) return 2;
     }
 
     void *entry = load_module(argv[1]);
     if (!entry) return 2;
+    for (unsigned i = 0; i < 16u; ++i) {   /* a Canon-like neutral live palette */
+        g_live[i * 4] = 0xFFu; g_live[i * 4 + 1] = (uint8_t)(i * 17u);
+        g_live[i * 4 + 2] = g_live[i * 4 + 3] = 0x80u;
+    }
+    uint8_t live0[64];
+    memcpy(live0, g_live, sizeof live0);
 
     q7_services svc = {
         .root = argv[2],
@@ -198,7 +339,8 @@ int main(int argc, char **argv) {
         .opendir = s_opendir, .readdir = s_readdir, .closedir = s_closedir,
         .alloc = s_alloc, .free = s_free, .dcache_flush = NULL,
         .uncached = 0, .heap = 0, .reserve = 0, .max_arena = max_arena,
-        .now_ms = with_ui ? now_cb : NULL
+        .now_ms = with_ui ? (g_script ? now_wall : now_cb) : NULL,
+        .photo = s_photo, .palette = s_palette, .live_palette = g_live
     };
     g_head->window = 0x5A5A0000u;
     g_head->cmd_count = 40u;
@@ -229,7 +371,16 @@ int main(int argc, char **argv) {
             if (d) closedir(d);
             continue;
         }
-        if (*j != 'D' && *j != 'V') return 2;
+        if (*j != 'D' && *j != 'V' && *j != 'L') return 2;
+        if (*j == 'L' && (!with_ui || !syms || !g_script)) return 2;
+        g_entry = entry;
+        g_lab = *j == 'L' ? (q8_lab_state *)((uint8_t *)entry + off_lab) : NULL;
+        g_thumb_ptr = syms ? (uint8_t *)entry + off_thumb : NULL;
+        g_rgb_ptr = syms && off_rgb >= 0 ? (uint8_t *volatile *)((uint8_t *)entry + off_rgb) : NULL;
+        g_step = 0; g_first = -1; g_sw_sum = g_sw_max = 0; g_switches = 0; g_export_checks = 0;
+        g_pal_calls = 0; g_dcim_creates = 0;
+        memcpy(g_live, live0, sizeof live0);
+        g_t0 = wall_ms();
         g_is_lost = 0;                   /* each job runs in a fresh resident card session */
         g_calls_after_loss = 0;
         g_open_fds = g_open_dirs = 0;    /* a LOST job's handles stay open by design */
@@ -244,12 +395,14 @@ int main(int argc, char **argv) {
         ctx.services = &svc;
         if (with_ui) {                   /* the resident's SET on the DEV tab */
             g_ui->request = g_ui->dev_req = 2u * (unsigned)g_job + 1u;
-            g_ui->dev_act = *j == 'V' ? Q7_ACT_VIEW : Q7_ACT_DEVELOP;
+            g_ui->dev_act = *j == 'V' ? Q7_ACT_VIEW : *j == 'L' ? Q8_ACT_LAB : Q7_ACT_DEVELOP;
+            g_ui->dev_busy = 1;          /* q7_run_develop sets it for the whole job */
             ctx.ui = g_ui;
         }
         memset(stk, 0xEE, TEST_STACK);
         int (*fn)(unsigned, void *) = entry;
         rc = call_on_stack(fn, Q7_OP_DEVELOP, &ctx, stk + TEST_STACK);
+        if (with_ui) g_ui->dev_busy = 0;
         unsigned unused = 0;
         while (unused < TEST_STACK && stk[unused] == 0xEE) unused++;
         unsigned peak = TEST_STACK - unused;
@@ -260,6 +413,15 @@ int main(int argc, char **argv) {
         if (with_ui) {
             printf(" flags=%02x diag=", g_ui->diag_flags);
             for (unsigned i = 0; i < Q7D_WORDS; ++i) printf(i ? ",%08x" : "%08x", g_ui->sys[i]);
+        }
+        if (g_lab) {
+            printf(" lab_first_ms=%.0f lab_switch_avg_ms=%.0f lab_switch_max_ms=%.0f switches=%u "
+                   "renders=%u phase=%u dir=%u file=%u latest=%u out_file=%u palette_calls=%u "
+                   "palette_restored=%d dcim_creates=%u steps=%u mod_first=%u mod_switch=%u",
+                   g_first, g_switches ? g_sw_sum / g_switches : 0.0, g_sw_max, g_switches,
+                   g_lab->renders, g_lab->phase, g_lab->dir, g_lab->file, g_lab->latest, g_lab->out_file,
+                   g_pal_calls, !memcmp(g_live, live0, sizeof live0), g_dcim_creates, g_step,
+                   g_lab->t_first, g_lab->t_switch);
         }
         if (syms) {
             const uint8_t *base = entry;

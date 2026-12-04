@@ -1,6 +1,7 @@
 #include "bracket.h"
 #include "sl_runtime.h"
 #include "sl_hdr.h"
+#include "render.h"
 
 /* Read only the little-endian TIFF/Exif fields needed to identify an actual
  * shutter bracket. Offsets are restricted to Canon FIO's signed seek range. */
@@ -86,7 +87,7 @@ int q7_bracket_init(q7_bracket *b, const q7_request *r, sl_cr2src_t *s, SlArena 
     }
     for (int v=0; v<256; ++v) {
         double rad = lo*(sl_srgb8_to_linear(v)/(double)FX_ONE);
-        b->tone[v] = sl_linear_to_srgb8((fx_t)(sl_hdr_tonemap_linear(&cfg,rad)*FX_ONE+0.5));
+        b->tone[v] = q8_stock_tone8(sl_linear_to_srgb8((fx_t)(sl_hdr_tonemap_linear(&cfg,rad)*FX_ONE+0.5)));
     }
     return SL_OK;
 }

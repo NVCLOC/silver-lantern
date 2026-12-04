@@ -1,0 +1,336 @@
+"""Q8 Develop Lab regression check: the exact ENGINE.BIN under qemu-arm with a scripted user.
+
+payload/q7/test_develop.c job L drives the module's own command entry (Quick Control Dial
+CW, SET, MENU), emulates SetYUVPaletteToDisplayDevice (the live palette is what the module
+last programmed) and the playback selection (--photo DDD-FFFF), and dumps each preview:
+pv_*.ppm (the unquantised 288x170 render) and disp_*.ppm (the 576x170 panel through the
+programmed palette). Each scenario runs on a fresh temporary card made of COPIES of genuine
+EOS 30D CR2s (never the originals, never in Git):
+
+  L1 playback RAW+JPEG pair, all 14 stocks, SET on PORTRA: status DONE; 14 distinct previews;
+     the DCIM copy is IMG_nnnn.JPG with nnnn the highest free number below the source; it is
+     byte-identical to the A:/SL JPEG; the folder's highest number (Canon's next capture is
+     above it) is unchanged; every pre-existing file is byte-identical; Canon's palette is
+     restored; preview and final JPEG agree (A1) in colour and tone.
+  L2 JPEG-only playback photo -> NO RAW, nothing written, palette never touched.
+  L3 playback photo not on the card / folder missing -> PHOTO NOT ON CARD, nothing written.
+  L4 no playback selection -> the newest CR2; MENU exits: CANCEL, nothing written, palette restored.
+  L5 DCF collisions: IMG_8675.JPG and XYZW8674.TXT exist -> export takes 8673, others untouched.
+  L6 card full during the DCIM copy -> DCIM COPY FAILED, no partial DCIM file, A:/SL JPEG kept.
+  L7 cancel (half-shutter) during the copy -> CANCEL, no partial DCIM file, A:/SL JPEG kept.
+  L8 session lost during the copy -> LOST with zero card calls after the loss (a partial DCIM
+     file may remain by design: no card call is safe once the session is gone).
+  L9 no free DCF number below the folder's highest -> NO FREE DCF NUMBER, nothing in DCIM.
+  A1 agreement: preview vs final JPEG (box-downscaled to 288x170) for several stocks on two
+     scenes. Tone is gated tightly: mean L* and the L* p10/p50/p90 within 1.5 / 3.0. Colour is
+     gated on 8x-blurred CIEDE2000 (36x21, the scale the preview is for) and the chroma
+     ratio; the per-pixel dE00 is reported. The full develop clamps each pixel after the
+     30D matrix (R row has a -1.0 G term) so sensor noise in dark scenes lifts its chroma;
+     the preview averages before the matrix. Hence the colour bound, not a tone bound, is
+     looser (RISK_REGISTER R-88). The dithered panel (4x4-averaged) is gated likewise.
+Negative controls (each must FAIL the named check): Q8_MUTANT=IGNORE_STOCK (dial never
+reaches the renderer -> L1 distinct previews), ABOVE_MAX (export above the folder's highest
+-> L1 next-number check), NO_RESTORE (palette left programmed -> L1/L4 palette restore).
+
+Timings are qemu-arm wall clock on the host. --ratio R also prints camera estimates
+(R = physical Q7c develop time / qemu develop time of the same CR2; see VERIFICATION.md).
+
+Usage (WSL): python3 tools/q8_lab_check.py --cr2 A.CR2 --cr2b B.CR2 [--out DIR] [--ratio 34]
+             [--build DIR] [--no-controls]
+"""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from q8_color_check import de2000, to_lab  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+STOCKS = ["STD", "PORTRA", "EKTAR", "GOLD", "TRI-X", "VELVIA", "CINE800T", "PORT160",
+          "PROVIA", "SUPERIA", "UMAX400", "HP5+", "DELTA32", "TMAX32"]
+ST = {"DONE": 0, "CANCEL": 0x107, "LOST": 0x108, "NORAW": 0x10D, "PHOTO": 0x10E,
+      "DCF": 0x110, "EXPORT": 0x111}
+TOL = {"pv_dl": 1.5, "pv_lp": 3.0, "pv_de_blur": 7.0, "pv_chroma": (0.75, 1.35), "disp_de": 7.5}
+
+
+def build(out, mutant=None):
+    env = dict(os.environ, OUT=str(out))
+    env.pop("Q8_MUTANT", None)
+    if mutant:
+        env["Q8_MUTANT"] = mutant
+    subprocess.run(["bash", "payload/q7/build.sh"], cwd=ROOT, env=env, check=True,
+                   stdout=subprocess.DEVNULL)
+    subprocess.run(["arm-linux-gnueabi-gcc", "-Wall", "-Wextra", "-Werror", "-march=armv5te", "-marm",
+                    "-O2", "-static", f"-I{out}", "-Ipayload/q7", "-Iruntime",
+                    "payload/q7/test_develop.c", "payload/q7/module.c", "-o", str(out / "runner")],
+                   cwd=ROOT, check=True)
+    return out
+
+
+def sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def make_card(root, files):
+    """files: {name: bytes-or-Path} in DCIM/100CANON."""
+    d = root / "DCIM/100CANON"
+    d.mkdir(parents=True)
+    (root / "SL").mkdir()
+    for name, src in files.items():
+        if isinstance(src, Path):
+            shutil.copyfile(src, d / name)
+        else:
+            (d / name).write_bytes(src)
+    return {name: sha(d / name) for name in files}
+
+
+def run(b, card, script, opts="001200000", photo=None, extra=(), dump=None):
+    cmd = ["qemu-arm", "-cpu", "arm926", str(b / "runner"), str(b / "SL/ENGINE.BIN"), str(card), opts,
+           "--ui", "--syms", str(b / "engine.syms"), "--jobs", "L", "--lab", script]
+    if photo:
+        cmd += ["--photo", photo]
+    if dump:
+        dump.mkdir(parents=True, exist_ok=True)
+        cmd += ["--dump", str(dump)]
+    cmd += list(extra)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    line = [ln for ln in r.stdout.splitlines() if ln.startswith("job=")]
+    assert line, (r.returncode, r.stdout, r.stderr)
+    kv = dict(tok.split("=", 1) for tok in line[-1].split() if "=" in tok)
+    return {k: (int(v) if v.lstrip("-").isdigit() else v) for k, v in kv.items()}
+
+
+def listing(card):
+    d = card / "DCIM/100CANON"
+    return {p.name: sha(p) for p in sorted(d.iterdir())}, {p.name: sha(p) for p in sorted((card / "SL").iterdir())}
+
+
+def dcf_max(names):
+    return max(int(n[4:8]) for n in names if len(n) == 12 and n[4:8].isdigit())
+
+
+def ppm(path):
+    return np.asarray(Image.open(path).convert("RGB"))
+
+
+def down(img, size):
+    return np.asarray(Image.fromarray(img).resize(size, Image.BOX))
+
+
+def agree(pv, disp, final):
+    """pv 288x170, disp 576x170, final full JPEG -> metrics."""
+    f288 = down(final, (288, 170))
+    lp, lf = to_lab(pv), to_lab(f288)
+    de = float(de2000(lp, lf).mean())
+    dl = float(lp[..., 0].mean() - lf[..., 0].mean())
+    lpp = [float(abs(np.percentile(lp[..., 0], q) - np.percentile(lf[..., 0], q))) for q in (10, 50, 90)]
+    de_blur = float(de2000(to_lab(down(pv, (36, 21))), to_lab(down(f288, (36, 21)))).mean())
+    cp = float(np.hypot(lp[..., 1], lp[..., 2]).mean())
+    cf = float(np.hypot(lf[..., 1], lf[..., 2]).mean())
+    d72 = down(down(disp, (288, 170)), (72, 42))
+    de_disp = float(de2000(to_lab(d72), to_lab(down(f288, (72, 42)))).mean())
+    return {"de": de, "dl": dl, "dl_p10_p50_p90": lpp, "de_blur": de_blur, "chroma_pv": cp, "chroma_final": cf,
+            "chroma_ratio": cp / cf if cf > 1 else 1.0, "de_display": de_disp}
+
+
+class Checker:
+    def __init__(self):
+        self.fail, self.rows = [], []
+
+    def __call__(self, name, ok, detail=""):
+        self.rows.append((name, bool(ok), detail))
+        print(f"  {'PASS' if ok else 'FAIL'} {name}: {detail}")
+        if not ok:
+            self.fail.append(name)
+
+
+def l1(b, tmp, cr2a, chk, out=None, tag="L1"):
+    card = tmp / f"{tag}_card"
+    jpg = subprocess.check_output(["dcraw", "-e", "-c", str(cr2a)])
+    before = make_card(card, {"IMG_8676.CR2": cr2a, "IMG_8676.JPG": jpg, "IMG_8680.JPG": jpg})
+    dump = (out / tag) if out else tmp / f"{tag}_dump"
+    r = run(b, card, "0123456789ABCD1S", photo="100-8676", dump=dump)
+    dcim, sl = listing(card)
+    new = sorted(set(dcim) - set(before))
+    chk(f"{tag} status DONE", r["status"] == ST["DONE"] and r["phase"] == 4, f"status={r['status']:#x} phase={r['phase']}")
+    chk(f"{tag} resolved playback 100-8676 (RAW+JPEG pair -> CR2)", r["dir"] == 100 and r["file"] == 8676 and r["latest"] == 0,
+        f"{r['dir']}-{r['file']} latest={r['latest']}")
+    pv = sorted(dump.glob("pv_*.ppm"))
+    disp = sorted(dump.glob("disp_*.ppm"))
+    shown = {p.name.split("_")[2][0] for p in pv}
+    chk(f"{tag} 14 stocks previewed", len(shown) == 14, f"{len(shown)} stocks, {len(pv)} previews")
+    hp = {p.name.split("_")[2]: sha(p) for p in pv}
+    chk(f"{tag} 14 distinct previews", len(set(hp.values())) == 14, f"{len(set(hp.values()))} unique")
+    chk(f"{tag} export is the highest free number below the source", new == ["IMG_8675.JPG"], str(new))
+    sljpg = [n for n in sl if n.endswith(".JPG")]
+    chk(f"{tag} DCIM copy == A:/SL JPEG", len(new) == 1 and len(sljpg) == 1 and dcim.get(new[0]) == sl[sljpg[0]],
+        f"{new} vs {sljpg}")
+    chk(f"{tag} folder highest number unchanged (Canon next capture)", dcf_max(dcim) == dcf_max(before),
+        f"{dcf_max(before)} -> {dcf_max(dcim)}")
+    chk(f"{tag} pre-existing files byte-identical", all(dcim.get(k) == v for k, v in before.items()), "")
+    chk(f"{tag} Canon palette restored", r["palette_restored"] == 1 and r["palette_calls"] >= 15,
+        f"calls={r['palette_calls']} restored={r['palette_restored']}")
+    chk(f"{tag} zero open handles", r["open_fds"] == 0 and r["open_dirs"] == 0, "")
+    final = np.asarray(Image.open(card / "SL" / sljpg[0]).convert("RGB")) if sljpg else None
+    return r, dump, final
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cr2", type=Path, required=True)
+    ap.add_argument("--cr2b", type=Path, required=True)
+    ap.add_argument("--build", type=Path, help="reuse this build dir (default: build fresh)")
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--ratio", type=float, default=0.0)
+    ap.add_argument("--no-controls", action="store_true")
+    a = ap.parse_args()
+    src_hash = {p: sha(p) for p in (a.cr2, a.cr2b)}
+    chk, report = Checker(), {}
+    with tempfile.TemporaryDirectory(prefix="sl-q8-lab-") as t:
+        tmp = Path(t)
+        b = a.build or build(tmp / "build")
+        report["engine_sha256"] = sha(b / "SL/ENGINE.BIN")
+        jpg = subprocess.check_output(["dcraw", "-e", "-c", str(a.cr2)])
+        print("== L1 playback pair, 14 stocks, commit PORTRA")
+        r1, dump1, final1 = l1(b, tmp, a.cr2, chk, a.out)
+        report["timing_qemu_ms"] = {"first": r1["lab_first_ms"], "switch_avg": r1["lab_switch_avg_ms"],
+                                    "switch_max": r1["lab_switch_max_ms"], "module_first": r1["mod_first"],
+                                    "module_switch": r1["mod_switch"]}
+
+        print("== L2 JPEG-only photo")
+        card = tmp / "L2"
+        before = make_card(card, {"IMG_8676.CR2": a.cr2, "IMG_8680.JPG": jpg})
+        r = run(b, card, "0S", photo="100-8680")
+        dcim, sl = listing(card)
+        chk("L2 NO RAW", r["status"] == ST["NORAW"], f"{r['status']:#x}")
+        chk("L2 nothing written, palette untouched", dcim == before and not sl and r["palette_calls"] == 0, "")
+
+        print("== L3 photo not on card / folder missing")
+        for photo, label in (("100-9000", "file"), ("105-0001", "folder")):
+            card = tmp / f"L3{label}"
+            before = make_card(card, {"IMG_8676.CR2": a.cr2})
+            r = run(b, card, "0S", photo=photo)
+            dcim, sl = listing(card)
+            chk(f"L3 {label} missing -> PHOTO NOT ON CARD", r["status"] == ST["PHOTO"] and dcim == before and not sl,
+                f"{r['status']:#x}")
+
+        print("== L4 newest CR2, MENU exit")
+        card = tmp / "L4"
+        before = make_card(card, {"_MG_2758.CR2": a.cr2b, "IMG_8676.CR2": a.cr2})
+        r = run(b, card, "05M")
+        dcim, sl = listing(card)
+        chk("L4 newest CR2 chosen", r["latest"] == 1 and r["file"] == 8676, f"file={r['file']} latest={r['latest']}")
+        chk("L4 MENU -> CANCEL, nothing written", r["status"] == ST["CANCEL"] and dcim == before and not sl,
+            f"{r['status']:#x}")
+        chk("L4 Canon palette restored", r["palette_restored"] == 1 and r["palette_calls"] >= 2, "")
+
+        print("== L5 DCF collisions")
+        card = tmp / "L5"
+        before = make_card(card, {"IMG_8676.CR2": a.cr2, "IMG_8675.JPG": jpg, "XYZW8674.TXT": b"x"})
+        r = run(b, card, "1S", photo="100-8676")
+        dcim, sl = listing(card)
+        new = sorted(set(dcim) - set(before))
+        chk("L5 export skips every used number", r["status"] == 0 and new == ["IMG_8673.JPG"], str(new))
+        chk("L5 colliding files untouched", all(dcim[k] == v for k, v in before.items()), "")
+
+        for tag, extra, want, partial_ok in (("L6 card full", ["--dcim-full"], "EXPORT", False),
+                                             ("L7 cancel in copy", ["--export-cancel", "20"], "CANCEL", False),
+                                             ("L8 lost in copy", ["--export-lost", "20"], "LOST", True)):
+            print(f"== {tag}")
+            card = tmp / tag.split()[0]
+            before = make_card(card, {"IMG_8676.CR2": a.cr2})
+            r = run(b, card, "1S", photo="100-8676", extra=extra)
+            dcim, sl = listing(card)
+            new = sorted(set(dcim) - set(before))
+            chk(f"{tag.split()[0]} status {want}", r["status"] == ST[want], f"{r['status']:#x}")
+            chk(f"{tag.split()[0]} originals byte-identical", all(dcim[k] == v for k, v in before.items()), "")
+            chk(f"{tag.split()[0]} A:/SL JPEG kept", any(n.endswith(".JPG") for n in sl), str(sorted(sl)))
+            if partial_ok:
+                chk(f"{tag.split()[0]} zero card calls after loss", r["after_loss"] == 0, f"{r['after_loss']}")
+                report["L8_partial_dcim"] = new
+            else:
+                chk(f"{tag.split()[0]} no partial DCIM file", not new, str(new))
+
+        print("== L9 no free DCF number")
+        card = tmp / "L9"
+        before = make_card(card, {"IMG_0001.JPG": jpg, "IMG_0002.CR2": a.cr2, "IMG_0003.JPG": jpg})
+        r = run(b, card, "0S", photo="100-0002")
+        dcim, sl = listing(card)
+        chk("L9 NO FREE DCF NUMBER, DCIM unchanged", r["status"] == ST["DCF"] and dcim == before, f"{r['status']:#x}")
+
+        print("== A1 preview vs final agreement")
+        agreement = {}
+        cases = [(a.cr2, "IMG_8676.CR2", "100-8676", 1, (dump1, final1))]
+        for cr2, name, photo, stock in ((a.cr2, "IMG_8676.CR2", "100-8676", 5), (a.cr2, "IMG_8676.CR2", "100-8676", 4),
+                                        (a.cr2b, "_MG_2758.CR2", "100-2758", 0), (a.cr2b, "_MG_2758.CR2", "100-2758", 6)):
+            card = tmp / f"A1_{name}_{stock}"
+            make_card(card, {name: cr2})
+            dump = tmp / f"A1d_{name}_{stock}"
+            script = "0S" if stock == 0 else f"0{stock:X}S"
+            r = run(b, card, script, photo=photo, dump=dump)
+            assert r["status"] == 0, r
+            sljpg = [p for p in (card / "SL").iterdir() if p.suffix == ".JPG"][0]
+            cases.append((cr2, name, photo, stock, (dump, np.asarray(Image.open(sljpg).convert("RGB")))))
+        for cr2, name, photo, stock, (dump, final) in cases:
+            pv = sorted(dump.glob(f"pv_*_{stock:X}.ppm"))[-1]
+            disp = sorted(dump.glob(f"disp_*_{stock:X}.ppm"))[-1]
+            m = agree(ppm(pv), ppm(disp), final)
+            agreement[f"{name}:{STOCKS[stock]}"] = m
+            key = f"A1 {name} {STOCKS[stock]}"
+            chk(f"{key} tone: mean dL*", abs(m["dl"]) <= TOL["pv_dl"], f"{m['dl']:+.2f}")
+            chk(f"{key} tone: dL* p10/p50/p90", max(m["dl_p10_p50_p90"]) <= TOL["pv_lp"],
+                "/".join(f"{v:.1f}" for v in m["dl_p10_p50_p90"]))
+            chk(f"{key} colour: blurred dE00", m["de_blur"] <= TOL["pv_de_blur"],
+                f"{m['de_blur']:.2f} (per-pixel {m['de']:.2f})")
+            if m["chroma_final"] > 4:
+                lo, hi = TOL["pv_chroma"]
+                chk(f"{key} chroma ratio", lo <= m["chroma_ratio"] <= hi, f"{m['chroma_ratio']:.2f}")
+            chk(f"{key} panel (dithered, 4x4) dE00", m["de_display"] <= TOL["disp_de"], f"{m['de_display']:.2f}")
+        report["agreement"] = agreement
+        if a.out:
+            for p in sorted(dump1.glob("disp_*.ppm")):
+                Image.open(p).save(a.out / (p.stem + ".png"))
+
+        controls = {}
+        if not a.no_controls:
+            for mutant, must in (("IGNORE_STOCK", "L1 14 distinct previews"),
+                                 ("ABOVE_MAX", "L1 folder highest number unchanged (Canon next capture)"),
+                                 ("NO_RESTORE", "L1 Canon palette restored")):
+                print(f"== control {mutant} (must fail: {must})")
+                mb = build(tmp / f"m_{mutant}", mutant)
+                mc = Checker()
+                l1(mb, tmp, a.cr2, mc, None, tag=f"C_{mutant}")
+                rejected = any(f.startswith("C_" + mutant) and f.endswith(must[3:]) for f in mc.fail)
+                controls[mutant] = {"failed": mc.fail, "rejected": rejected}
+                chk(f"control {mutant} rejected", rejected, ", ".join(mc.fail) or "accepted (BAD)")
+        report["controls"] = controls
+
+    for p, h in src_hash.items():
+        chk(f"source {p.name} unchanged", sha(p) == h, "")
+    tq = report["timing_qemu_ms"]
+    print(f"timing (qemu-arm wall): first preview {tq['first']} ms, stock switch avg {tq['switch_avg']} "
+          f"max {tq['switch_max']} ms")
+    if a.ratio:
+        est = {k: round(v * a.ratio / 1000.0, 2) for k, v in tq.items() if k in ("first", "switch_avg", "switch_max")}
+        report["camera_estimate_s"] = est
+        print(f"camera ESTIMATE (x{a.ratio}): first {est['first']} s, switch avg {est['switch_avg']} s, "
+              f"max {est['switch_max']} s")
+    report["checks"] = [{"name": n, "ok": ok, "detail": d} for n, ok, d in chk.rows]
+    if a.out:
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / "q8_lab_report.json").write_text(json.dumps(report, indent=1, default=float))
+    print("PASS" if not chk.fail else f"FAIL ({len(chk.fail)}): " + "; ".join(chk.fail))
+    return 1 if chk.fail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

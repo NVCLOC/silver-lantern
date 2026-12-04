@@ -1420,6 +1420,158 @@ window, GUI mode, shutter, capture, and card session were all healthy:
      untouched. Auto power off remains untouched (avoiding custom MPU `0x72` per R-20); long develops
      should be tested with Canon's Auto power off set above the develop duration (e.g. 4 min or Off).
 
+### 4af. Q8 colour: why Q7c rendered flat, the 30D matrix, a Canon-matched base tone (2026-12-03, `[HOST]` `[EMU]`)
+
+The Q7c physical develop of `_MG_2758.CR2` (4 m 34 s, valid 3504×2334 JPEG) looked flat and
+muted. Traced stage by stage against two references for the same RAW: dcraw neutral
+(`-w -o 1 -g 2.4 12.92 -W`, no auto-brightening) and Canon's own in-camera rendering (the
+CR2's IFD0 JPEG, `dcraw -e`, 1728×1152, the camera's Picture Style for that exposure).
+Four EOS 30D CR2s were used (`_MG_2755`, `_MG_2756`, `_MG_2758`, `IMG_8676`; private, never
+in Git). The root causes, in order of weight:
+
+1. **No tone curve.** Q7 encoded linear light with the plain IEC 61966-2-1 curve. Canon's
+   rendering sits about 1.25 EV brighter in the midtones with a toe and a highlight
+   shoulder. On `IMG_8676`, Q7c's L* spread was 12.3 against Canon's 21.3, and its L* p1
+   was 20.8 against 5.4 ("milky" blacks).
+2. **Identity colour matrix.** `sl_cr2src` leaves `opts.ccm` as identity, so camera RGB was
+   written as sRGB. Mean chroma on `IMG_8676` was 5.2 against Canon's 12.3.
+3. **White 4095 and black 128.** The 30D clips at 3,168–3,690 (it varies with ISO), so the
+   brightest stops never reached code 255 and clipped highlights could turn magenta.
+4. **Zero-index menu preset.** The options live in zeroed resident BSS, so an untouched menu
+   developed HILIGHT SOFT and CONTR −2, the flattest combination. The Q7c run's preset is
+   unconfirmed, but this is its default.
+5. The stock choice **does** reach the renderer: the 14 Q7c renders are byte-distinct. They
+   all inherited the flat base, though, and the pushed B&W stocks blew out because
+   `push_pull` applied as exposure gain.
+
+**Fix (`payload/q7/render.c`, `tools/q8_base_tone.py`):**
+- **Camera matrix.** dcraw's EOS 30D `rgb_cam`, fitted by least squares from `dcraw -o 0` vs
+  `-o 1` linear output (rms 1e-5, identical to 1e-4 across the three scenes). It is stored in
+  Q16 with each row normalised to exactly 1.0, so white stays white:
+  `{121228, −65286, 9594; −2510, 87648, −19602; 3690, −22997, 84843}`.
+  A coefficient set recalled from memory differed by up to 0.024 and was discarded.
+- **Raw range.** Black 128 and white 3,100, which is below the lowest measured clip.
+- **Base tone.** A 4,096-entry table, `q8_base16`, built by `tools/q8_base_tone.py` (its
+  `--check` mode regenerates and compares). The input is dcraw scene-linear luminance
+  (black 127, saturation 4,095). The output is the median Canon embedded-JPEG sRGB code of
+  the same blocks: about 124 k blocks at 1/8 scale over the four CR2s, as 30 knots.
+  - The codes are smoothed with a three-point running mean and fitted with PCHIP in log-x,
+    using a linear toe below the first knot.
+  - A designed shoulder, (0.55, 240) and (0.749, 255), takes the curve to 255 at the
+    developer's clip. Canon has no data there.
+- **Stock tone.** The stock's own contrast, shadow lift, highlight softness and `push_pull`
+  become a mid-grey-anchored curve in the encoded domain: a power S-curve about
+  sRGB(0.18), a matte floor of 0.15 × lift, and `t + (h − 0.5)·t·(1 − t)` above mid-grey.
+  It is folded into the same 12-bit row table. `push_pull` adds contrast instead of exposure.
+  The film stage keeps the stock's white balance, matrix, saturation, hue and spatial effects.
+- **Neutral defaults.** The menu's first open sets HILIGHT STD and CONTR 0 once per boot
+  (`Q8_OPTS_SET`).
+
+**Measured** with `tools/q8_color_check.py`, which runs the exact `ENGINE.BIN` under qemu-arm:
+
+| Scene | STD vs Canon (ΔE00) | L* p1/p50/p99 (STD vs Canon) | L* spread (STD vs Canon) | Chroma (STD vs Canon) |
+|---|---|---|---|---|
+| `_MG_2758` | 2.29 | 0.4/18.8/90.4 vs 0.5/19.0/90.2 | 28.4 vs 28.3 | — |
+| `_MG_2756` | 4.12 | 0.0/2.2/66.1 vs 0.0/2.4/68.6 | 16.3 vs 16.5 | 7.7 vs 5.8 |
+| `IMG_8676` | 3.94 | 5.9/64.6/82.7 vs 5.4/65.8/83.2 | 21.2 vs 21.3 | 12.6 vs 12.3 |
+
+The Q7c build is the negative control. It is rejected with 10 failures, among them L* spread
+21.3 vs 28.3 on `_MG_2758` and ΔE00 10.7 on `IMG_8676`.
+
+**Stock distinctness.** All 14 renders are byte-distinct, and every colour stock is at least
+1.0 ΔE00 (perceptible) from STD. Distinct (≥ 2.0 ΔE00 on every scene):
+- EKTAR, GOLD, VELVIA, CINE800T and UMAX400.
+- TRI-X, HP5+, DELTA32 and TMAX32 are distinct from the colour stocks.
+
+Subtle (1.0–2.0 ΔE00 on at least one scene, visible side by side):
+- PROVIA, SUPERIA and PORT160.
+- PORTRA, on `IMG_8676` only.
+
+The four B&W stocks are near-duplicates of each other (0.2–0.9 ΔE00) with grain OFF. They
+differ in grain and in push contrast.
+
+**IFD2 source for the preview.** The 30D CR2's IFD2 is 384×256 uncompressed 8-bit RGB
+(`StripByteCounts` 294,912, `Compression` tagged 6 although the strip is raw) in
+camera-native RGB, with no WB or matrix and one curve shared by R, G and B within 2%.
+- **Curve.** The inverse curve was regressed against the 2×2-binned RAW and normalised to
+  the 3,100 white. Code → linear: 4 → 0.0061, 8 → 0.0120, 16 → 0.0225, 32 → 0.0442,
+  64 → 0.0865, 96 → 0.136, 128 → 0.216, 144 → 0.274, 160 → 0.358, 176 → 0.46, 192 → 0.566.
+  Above 192 it is ∝ code^2.48.
+- **Frame means.** IFD2-derived camera means track the RAW to within 3% per channel on
+  `_MG_2758` and `IMG_8676`. On the very dark `_MG_2756` they are within 10% (R), 3% (G) and
+  8% (B).
+- **Registration.** IFD2 covers the half-res active area from origin (40, 8) with a 4.56
+  cell, which is the JPEG frame.
+
+### 4ag. Q8 Develop Lab and DCIM export: playback photo, overlay palette, DCF catalog (2026-12-03, `[RE]` `[EMU]` `[HOST]`)
+
+**Playback photo.**
+- **Current image ID.** It is `WORD(0x4198)`, read by getter `0xFF84144C`
+  (`ldr r3, =0x4198; ldr r0, [r3]; mov pc, lr`), which has 27 callers.
+- **Folder and file numbers.** `0xFFAA0994` is `GetDirNumFromDcfID` (log string
+  `0xFFA9F150`) and `0xFFAA092C` is `GetFileNumFromDcfID` (`0xFFA9F134`).
+  - Each takes the ID in r0, logs through `0xFFB1F4C0`, builds a message (0x1A / 0x19) with
+    `0xFFB1FB00`, and dispatches it synchronously through `0xFFAA1118` under the DCF
+    manager.
+  - Both assert through `0xFFB286F4` when the manager object `[0xD198]` is NULL. The module
+    checks `[0xD198] != 0` and that the ID is neither 0 nor −1 before calling, then
+    validates folder 100–999 and file 1–9999.
+  - All six entry/literal words are pinned in `MODULE_ROM_WORDS`.
+- **JUMP in single-image playback is Canon's.** JUMP (`0x810`) starts Canon's Jump UI in
+  single-image playback (`0xFF82D6C0` → `StartPlJumpNApp`, §4k), so taking JUMP in PLAY
+  would remove a Canon feature.
+- **Panel validator.** The resident's panel validator accepts GUI modes 0 and 2 only, and
+  needs the shooting background.
+- **Q8 entry, therefore:** the lab resolves the photo playback **last showed**. The operator
+  views a photo in playback, leaves playback, and opens the lab with MENU → Trash; with JUMP
+  from IDLE the panel is read-only (Q6b). A real in-playback entry stays open (R-89).
+
+**Overlay palette.**
+- The palette routine is `SetYUVPaletteToDisplayDevice` `0xFFA1173C`
+  (`push {r4-r11, lr}; mov r1, #5`; E9/E10 in `tools/verify_native_gui.py`). It copies 16 ×
+  `{flag, Y, U, V}` to `0x1B908`, using BT.601 full range with U and V offset by 128, then
+  projects them to RGB at `0x1B948` under semaphore `[0x1BB2C]`.
+- The lab saves the 64 live bytes and programs 14 image colours plus black and white, with
+  Canon's own highest opacity flag (≥ 0xF0).
+- It restores the saved bytes only if the live table is still the lab's own. All of this
+  happens on `sl_task` inside the job, so every exit restores it before the resident
+  destroys the panel: SET, MENU/JUMP, half-shutter, capture, loss and errors.
+
+**DCF catalog and naming (what playback indexes).**
+- **Scan filter.** `fpEntryScan` (`0xFFA9D310`, logs "dcf ignore" / "ext ignore" / "add")
+  adds a directory entry to Canon's catalog only after two tests: a DCF-name test (a virtual
+  method 0x3A on the catalog object `[0x2471C]` via `0xFFABBE1C` → `0xFFABCDC0`) and an
+  extension test against the list at `catalog + 0x100` (`0xFFA9DABC`). The exact name rule
+  behind the virtual call is not resolved.
+- **Writes Canon makes.** Canon itself writes through `CreateNextDcfFile` (`0xFFA9E718`
+  string), which takes the **next** number. `FC_ReScanFile` (`0xFFA9B7D0` string) re-scans
+  a single file into the catalog.
+- **SL does not call either.** It writes the export with plain FIO and relies on Canon's
+  next card scan to index it. Whether that scan happens at power-on, card-door or playback
+  entry is not proven (R-90).
+
+**Export numbering (Canon's next capture number).** One pass over `DCIM/<folder>` marks
+every DCF-named object's number (any 4-character prefix, any extension) and the folder's
+highest number. The export is `IMG_nnnn.JPG`, where nnnn is the highest free number below
+the source CR2, else the highest free number between the source and the folder's highest.
+With neither free, it is `NO FREE DCF NUMBER`. The folder's highest number never rises.
+Two ways Canon's next number could still move are not proven on this body (R-90):
+- if Canon counts files rather than taking max + 1;
+- if a per-folder file limit makes Canon open a new folder.
+
+**Copy, not rename.** No FIO rename wrapper was found among the 1.0.6 `FIO_*` strings. The
+lab therefore:
+1. develops to `A:/SL/Snnnn_kk.JPG` (the proven Q7 path);
+2. copies it into DCIM through the uncached bounce buffer, polling the session before every
+   chunk;
+3. verifies the size.
+
+A full card or a cancel removes the partial DCIM file and keeps the `A:/SL` JPEG. A lost
+session makes zero further card calls, so a partial DCIM file can remain (R-91). Q8's JPEG
+is JFIF 4:2:0 with no Exif. Canon's own files are Exif 4:2:2, and the playback decoder
+handles them through `jpgExifReadAttributeProlog` etc. (`0xFFA996F0`...). Whether Canon
+playback opens a JFIF 4:2:0 file is unproven (R-90).
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

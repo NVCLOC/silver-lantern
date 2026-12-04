@@ -6,6 +6,8 @@
 #include "sl_runtime.h"
 #include "expo.h"
 #include "bracket.h"
+#include "render.h"
+#include "lab.h"
 #include "profile_io.h"
 #include "profiles.inc"
 #include <string.h>
@@ -46,6 +48,7 @@ static sl_status_t prepare_input(job *j, unsigned i, SlArena *arena) {
         (i && (s->width != j->input[0].width || s->height != j->input[0].height ||
                s->crop_x != j->input[0].crop_x || s->crop_y != j->input[0].crop_y)))
         return SL_ERR_UNSUPPORTED;
+    q8_src_tune(s); /* Q8: 30D matrix, clip-safe white, measured black */
     return sl_cr2src_start(s, arena, j->header, n);
 }
 
@@ -53,7 +56,7 @@ static sl_status_t next_row(const q7_request *r, sl_cr2src_t *s, int y, uint8_t 
     int ready = 0;
     while (!ready) {
         if (r->cancelled(r->ctx, (unsigned)y)) return SL_ERR_BUSY;
-        sl_status_t rc = sl_cr2src_row(s, rgb, &ready);
+        sl_status_t rc = q8_src_row(s, rgb, &ready);
         if (rc != SL_OK) return rc;
     }
     return SL_OK;
@@ -76,9 +79,12 @@ static int build_film(sl_profile_t *prof, sl_film_t *film, const uint8_t o[9]) {
     prof->highlight_soft = fx_clamp01(prof->highlight_soft + (1 - (int)o[2]) * (FX_ONE / 4));
     prof->contrast += ((int)o[3] - 2) * (FX_ONE / 8);
     sl_color_init();
+    q8_tone_take(prof); /* Q8: stock tone moves into the 12-bit row table (render.c) */
     sl_film_compile(film, prof);
     return 0;
 }
+
+int q8_build_film(void *prof, void *film, const uint8_t o[9]) { return build_film(prof, film, o); }
 
 /* Compute exact upper bound for an EOS 30D CR2 (3596x2360 stored, 3504x2334 active). */
 static sl_profile_t g_est_prof;
@@ -155,6 +161,9 @@ static int develop(q7_request *r, SlArena *a) {
     uint8_t *rgb = sl_arena_alloc(a, samples, 8);
     fx_t *tile = NULL, *acc = NULL;
     q7_bracket *bracket = NULL;
+    /* Q8: multi-exposure sources stay plain sRGB so frames add in linear light; the base
+     * and stock tone apply once to the blend. HDR has its own tonemap (bracket.c). */
+    q8_encode_mode(!o[5] && r->frames > 1 ? Q8_ENC_PLAIN : Q8_ENC_JOB);
     if (o[5]) {
         bracket = sl_arena_alloc(a, sizeof *bracket, 8);
         if (!bracket) return SL_ERR_NOMEM;
@@ -187,7 +196,7 @@ static int develop(q7_request *r, SlArena *a) {
         }
         if (acc) {
             sl_expo_finalize(&expo);
-            for (size_t k = 0; k < samples; ++k) rgb[k] = sl_linear_to_srgb8(acc[k]);
+            for (size_t k = 0; k < samples; ++k) rgb[k] = q8_job_encode(acc[k]);
         }
         int rc = j->nr ? sl_denoise_stream_push(j->nr, y, rgb) : film_row(j, y, rgb);
         if (rc != 0) return SL_ERR_IO;

@@ -42,8 +42,10 @@ cflags=(-march=armv5te -marm -mfloat-abi=soft -Os -fno-common -ffreestanding -fn
     -Wall -Wextra
     -I"$hdr" -I"$out/frozen" -I"$out" -Ipayload/q7 -Iruntime -Igui -Iengine/src -Iengine -Ipayload/text
     "-ffile-prefix-map=$root=." "-ffile-prefix-map=$out=.")
+# Test-only mutants for negative controls (tools/q8_lab_check.py); empty for every release build.
+if [[ -n "${Q8_MUTANT:-}" ]]; then cflags+=("-DQ8_MUTANT_${Q8_MUTANT}"); fi
 objects=()
-for src in payload/q7/{main,ui,develop,bracket}.c "$hdr/sl_hdr.c" "$out"/frozen/{sl_cr2src,cr2_meta}.c \
+for src in payload/q7/{main,ui,develop,bracket,render,lab}.c "$hdr/sl_hdr.c" "$out"/frozen/{sl_cr2src,cr2_meta}.c \
     runtime/{sl_runtime,sl_denoise_stream}.c engine/src/{lj92,raw_dev,film,expo,color,grain,jpeg,profile_io}.c \
     arm_alpha/freestanding/{ft_libc,ft_math}.c; do
     obj="$out/objects/$(basename "${src%.c}").o"
