@@ -7,7 +7,8 @@
  * through the same film stream with the halation radius scaled to the preview (at least
  * 1 pixel); demosaic, NR and grain are absent. The render is
  * then quantised to 14 colours plus black and white for the camera's 16-entry 4bpp
- * overlay palette, with 4x4 ordered dithering. GPLv2. Part of Silver Lantern. */
+ * overlay palette and error-diffused at panel-nibble resolution (Q8.3c; it replaced the
+ * 4x4 ordered dither, whose grid was visible on the 30D). GPLv2. Part of Silver Lantern. */
 #ifndef SL_Q8_LAB_H
 #define SL_Q8_LAB_H
 #include <stddef.h>
@@ -30,7 +31,10 @@ typedef struct {
     uint8_t row[Q8_IFD2_W * 3u];
     uint32_t acc[Q8_PV_W * 3u];
     uint8_t enc[Q8_PV_W * 3u];             /* one toned row entering the film stream */
-    uint8_t spatial[32768];                /* film stream for halation/bloom stocks */
+    union {                                /* render, then quantise: never live together */
+        uint8_t spatial[32768];            /* film stream for halation/bloom stocks */
+        int16_t err[2][Q8_PV_W * 2u + 2u][3]; /* diffusion rows, 1/16 units, 1 pad each side */
+    };
 } q8_preview;
 
 /* Read IFD2 of the probed 30D CR2 (s: after sl_cr2src_probe and q8_src_tune) into p->base.
@@ -43,9 +47,11 @@ sl_status_t q8_preview_load(q8_preview *p, const sl_platform_t *pf, sl_file_t fd
  * into p->rgb. Returns 0, or -1 for an unparsable stock. */
 int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend);
 
-/* Quantise p->rgb into packed (Q8_PV_H rows of Q8_PV_W bytes, two dithered 4-bit screen
- * pixels per byte, high nibble first) and the 16-entry YUV palette yuv[64] {flag,Y,U,V}
- * (BT.601 full range, U/V + 128, as SetYUVPaletteToDisplayDevice takes it). */
+/* Quantise p->rgb into packed (Q8_PV_H rows of Q8_PV_W bytes, two 4-bit screen pixels per
+ * byte, high nibble first) and the 16-entry YUV palette yuv[64] {flag,Y,U,V} (BT.601 full
+ * range, U/V + 128, as SetYUVPaletteToDisplayDevice takes it). Each screen pixel is chosen
+ * by serpentine Floyd-Steinberg error diffusion over the 576x170 nibble grid (carry clamped,
+ * far palette entries refused); p->err reuses p->spatial, so call it after the render. */
 void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_t flag);
 
 /* IFD2 code -> camera-linear (Q16, 1.0 = raw white above black), for tools and tests. */

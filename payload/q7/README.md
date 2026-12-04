@@ -106,6 +106,10 @@ rendering, STD is 2.3–4.1 mean ΔE00, and the L* spread is 28.4 vs 28.3 on `_M
    programmed into Canon's overlay palette (`0xFFA1173C`).
    - The caption shows the stock, `ddd-nnnn` and `MS:first/switch`.
    - SET is accepted only once the shown preview is the selected stock.
+   - **Q8.3c (`RESEARCH.md` §4al):** each of the 576×170 panel nibbles is chosen by serpentine
+     Floyd–Steinberg error diffusion (carry clamped to ±16 per channel, picks more than 20 codes
+     further than the pixel's own nearest colour refused) instead of Q8.3b's 4×4 Bayer dither,
+     whose grid was visible on the camera. The error rows share the halation stream buffer.
 5. **SET.** It develops that CR2 with the chosen stock (single frame, HDR and multi-exposure
    off) into `A:/SL/Snnnn_kk.JPG`, then copies it to `DCIM/ddd*/IMG_mmmm.JPG`. The number
    mmmm is the highest free one below the source, else the highest free one below the folder's
@@ -140,6 +144,7 @@ See [the 30D qualification sequence](../../docs/Q83_DEVELOP_LAB_30D.md).
 
 | Check | What it runs |
 |---|---|
+| `q8_preview_quality.py` | Q8.3c. The lab job of the candidate and of the Q8.3b dither (`Q8_MUTANT=BAYER_DITHER`) on real 30D CR2s, every stock. Q1 renders byte-identical; panel vs render: Q2 4×4 grid structure, Q3 isolated off-colour dots, Q4 S-CIELAB at the 30D panel geometry, Q5 block ΔE00 and L* bias, Q6 stock distinctness kept, Q7 cost (lab switch and `q8_preview_quantize` alone via `q8_quant_bench.c`), Q8 module memory. Mutants `BAYER_DITHER` (Q2) and `ED_UNGUARDED` (Q3) must fail. |
 | `q8_bend_check.py` | Real 30D CR2s under ARM emulation. INFO and both dial directions, three chroma faults, independent sync, ignored early SET, preview-to-JPEG agreement, palette restore and original hashes. The chroma-disabled, sync-disabled and export-disabled controls fail. |
 
 | Check | What it runs |

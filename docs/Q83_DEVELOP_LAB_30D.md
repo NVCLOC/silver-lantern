@@ -1,17 +1,26 @@
-# Q8.3b Develop Lab qualification on the EOS 30D
+# Q8.3c Develop Lab qualification on the EOS 30D
 
-Use a spare qualification CF card with the verified Q8.3b RAM-only pair and the
+Use a spare qualification CF card with the verified Q8.3c RAM-only pair and the
 EOS 30D 1.0.6 body already configured for the previous Q7c card. The local source
-image is `Q83b_lab_fat16.img` (64 MiB, superseding `Q83_lab_fat16.img`, which
-showed a white photo area due to `dev_prog` repaint starvation; see `RESEARCH.md`
-§4ak and `RISK_REGISTER.md` R-88). Check it against `Q83b_lab_SHA256SUMS`.
-The image itself contains no photos. Use copies of EOS 30D images on the spare
-card. This test has no firmware update, bootflag change or live write to firmware.
+image is `Q83c_lab_fat16.img` (64 MiB). It supersedes `Q83b_lab_fat16.img`, whose
+preview Ari confirmed working on the camera (2026-12-04) but whose 4×4 ordered
+dither grid was visibly distracting (`RESEARCH.md` §4al). `Q83_lab_fat16.img`
+showed a white photo area (`dev_prog` repaint starvation, §4ak, R-88) and must not
+be used. Check the image against `Q83c_lab_SHA256SUMS` (staged in
+`D:/SilverLantern_Qual_014cfbf/card/`): `Q83c_lab_fat16.img` 67,108,864 B
+`e5c23f66bcf944d07f2c1dadc413ca7fff9b30989e1548cfd4ccb2e26525c3b8`, `AUTOEXEC.BIN`
+(`r78_q83c.bin`) `ef3a6884…44c8`, `SL/ENGINE.BIN` (`ENGINE_q83c.BIN`) `404ffe87…4114`.
+Flash it to the spare card with the same tool and byte-for-byte readback used for Q8.3b. Q8.3c changes only how the
+preview's colours are placed on the panel (error diffusion instead of the Bayer
+grid); the render, palette programming, repaint/`SET` gating, Canon palette
+restore, export and card interlocks are the Q8.3b ones. The image itself contains
+no photos. Use copies of EOS 30D images on the spare card. This test has no
+firmware update, bootflag change or live write to firmware.
 
 ## Prepare the card and camera
 
 1. Keep a backup of the spare card and the files used for the test. Power on with
-   the Q8.3b pair and verify that Canon starts normally. Set **Auto power off** to
+   the Q8.3c pair and verify that Canon starts normally. Set **Auto power off** to
    **Off** or **8 min**. Keep a charged battery in the camera.
 2. In one Canon folder, record a JPEG-only test shot and then three RAW+JPEG
    shots (or copy the preserved baseline RAW+JPEG pairs onto the freshly flashed
@@ -52,6 +61,36 @@ card. This test has no firmware update, bootflag change or live write to firmwar
    returns to the same photo with normal palette and controls. Repeat with the
    JPEG-only frame. The Lab should show **NO RAW** with its folder/file number and
    create no output. Return to the original test frame.
+
+## Check preview quality (Q8.3c)
+
+Do this right after step 5, on the same card. If a Q8.3b card is still at hand,
+the A/B comparison in step Q4 is the most useful single record.
+
+Q1. Open **DEVELOP LAB** on the daylight frame with open sky or another smooth
+    gradient (a plain wall or backdrop works too). Look at the sky from your
+    normal viewing distance and then up close. Q8.3b drew a fine regular grid of
+    horizontal dashes over flat areas. Q8.3c should show no regular grid or
+    stripes; a fine, irregular grain is expected (14 colours plus black and white
+    is still all the overlay holds). Record **grid visible: yes / no** at arm's
+    length and at about 20 cm.
+Q2. On the same flat area look for isolated dots of a clearly different colour
+    (for example cream or white specks in a grey or blue area). A few near
+    edges are possible; scattered specks across a flat area fail this check.
+    Record **specks: none / few near edges / many**.
+Q3. Dial **STD → GOLD → SUPERIA → TRI-X → CINE800T**, then back to **STD**. Each
+    stock must still look different (warmth, contrast, B&W for TRI-X), and the
+    gradient must not band into hard steps. Record the **MS** values (first and
+    switch, typical and slowest) and compare them with the Q8.3b values you
+    recorded earlier; Q8.3c should be about the same (offline estimate
+    +0.07 s per switch, VERIFICATION.md). Repeat Q1–Q3 on the detailed frame
+    (foliage, text, fabric): fine detail should read at least as well as before.
+Q4. *(Optional A/B.)* With the same photo and stock, photograph the LCD with a
+    phone held at the same distance, once with the Q8.3b card and once with the
+    Q8.3c card. Keep both photos with the run record.
+Q5. The interlocks are unchanged and are rechecked by steps 5–10: an early **SET**
+    while the preview is updating must be ignored, **MENU** must restore Canon's
+    palette, and **SET** develops the stock shown on screen.
 
 ## Check commit, Canon playback and numbering
 
@@ -98,5 +137,6 @@ card. This test has no firmware update, bootflag change or live write to firmwar
   Develop Lab's preview is the place to judge color before saving.
 
 Record the firmware revision, lens, ISO, settings, file numbers, timings,
-preview photos and any error code. Physical color, resource use, DCIM indexing
-and capture numbering remain to be qualified (R-87–R-95).
+preview photos and any error code, and the Q1–Q4 preview-quality notes. Physical
+color, resource use, DCIM indexing and capture numbering remain to be qualified
+(R-87–R-96).

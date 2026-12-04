@@ -4836,3 +4836,71 @@ Staged outside Git (physical CF card `E:\` untouched, not flashed): `D:/SilverLa
 | 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN` + `A:/SL/ENGINE.BIN`; zero flash, bootflag, NVRAM, or MPU writes; physical CF card `E:\` and camera state untouched. Existing Q7c clock-tick, capture, half-shutter, shutdown, CF-protect, and read-only-originals guards preserved. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real `ENGINE.BIN` on real 30D CR2s (`_MG_2762` incl.) under qemu-arm; real resident + module + Canon 1.0.6 ROM in Unicorn; 55 + 8 + 3 + 11 + 6 + 17 + 15 + 5 controls rejected, including direct controls for dirty-repaint starvation and unpainted-`SET` refusal. |
 | 7 | Evidence tags and scope | **Pass.** Q8.3b carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only; Q7c develop/VIEW LAST remain `[EXEC]` `[FEAT]` from operator report; no `[EXEC]`/`[FEAT]`/`[PHOTO]` claim for Q8.3b Develop Lab until verified on the 30D. Both release gates remain `WITHHELD`. |
+
+## 2026-12-04 — Q8.3c Develop Lab preview quality (`platform/q83b-preview-quality`) `[SRC]` `[EMU]` `[HOST]`
+
+Base commit: `2eabfa198d2e38e376d347e1cb8702af9117aae2` (deployed Q8.3b). Branch: `platform/q83b-preview-quality`. Paths owned: `payload/q7/lab.c`, `payload/q7/lab.h`, `payload/q7/README.md`, `tools/q8_preview_quality.py`, `tools/q8_quant_bench.c`, `docs/Q83_DEVELOP_LAB_30D.md`, `PROJECT_STATE.md`, `RESEARCH.md` (§4al), `RISK_REGISTER.md` (R-88 wording, R-96), `ROADMAP.md`, `VERIFICATION.md`. Research: `RESEARCH.md` §4al. Risk: R-96.
+
+### Physical input (no new tag)
+
+Ari confirmed on the EOS 30D that the Q8.3b Develop Lab preview works (`ENGINE.BIN` `e35a04cd…7a46`) and that its 4×4 ordered dither pattern is visibly distracting. This is an operator report on preview appearance only; it does not change the Develop Lab's recorded tags.
+
+### Change
+
+`payload/q7/lab.c` `dither_rows`: serpentine Floyd–Steinberg over the 576×170 panel nibbles, carry clamped ±16 per channel, picks more than 20 codes (per channel, `dist3` 2:4:3 metric) further than the pixel's own nearest entry refused. Error rows (3,468 B) share `q8_preview.spatial` via an anonymous union (`_Static_assert`). The render, palette build, YUV programming, `render_gen`/`painted_gen` repaint and `SET` gating, Canon palette restore, export and card interlocks are untouched. Test-only mutants: `Q8_MUTANT=BAYER_DITHER` (the Q8.3b code) and `ED_UNGUARDED`.
+
+### Preview quality and cost (`tools/q8_preview_quality.py`, 7 CR2 copies × 14 stocks, ARM module under qemu-arm)
+
+CR2s (copies, never in Git): `IMG_8676`, `IMG_9013` (`artifacts/fixtures/canonraw`), `_MG_2756`, `_MG_2758` (`card/pre-Q7c-9221c026`), `_MG_2761`, `_MG_2762`, `_MG_2763` (`card/q83-run1-ro`). Panel model: 2.5" 4:3, 240 rows over 38.1 mm, nibble 0.444 row wide, viewed at 30 cm (R-96).
+
+| Measure | Q8.3c | Q8.3b Bayer (control build) | Gate |
+|---|---:|---:|---|
+| Q1 renders identical to control | 98/98 identical; 98/98 panels differ | — | all identical |
+| Q2 grid4 mean / max (L*) | **0.041 / 0.105** | 3.024 / 4.144 | ≤ 0.5 / ≤ 1.0 |
+| Q3 off-colour nibbles (‰ of flat) | **2.39** (0.72×) | 3.29 | ≤ 3.0 and ≤ 0.85× control |
+| Q4 panel S-CIELAB ΔE mean (p95) | **2.585** (8.51), 0.80× | 3.218 (10.00) | ≤ 2.75 and ≤ 0.85× control |
+| Q5 block ΔE00 72×42; mean ΔL* | **1.699; +0.055** | 1.947; +0.231 | ≤ 1.75; abs ≤ 0.5 |
+| Q6 stock distinctness kept mean / p5 | **0.991 / 0.915** | 0.983 / 0.873 | ≥ 0.95 / ≥ 0.90 |
+| Q7 `q8_preview_quantize` (best of 30, qemu) | **6.70 ms** (1.48×) | 4.54 ms | ≤ 15 ms, ≤ 2× control |
+| Q7 lab first preview / switch avg / switch max (qemu wall) | 95 / 36 / 93 ms | 93 / 34 / 82 ms | switch avg ≤ 80 ms |
+| Q8 `Q7_MEMORY` | 149,168 B (+968 B code) | 148,200 B | growth ≤ 2,048 B |
+
+Camera time is an **estimate** (×34, as for Q8): about +0.07 s per stock switch from the quantiser (0.23 s vs 0.15 s). Negative controls: `BAYER_DITHER` **rejected** (fails Q2–Q6; grid4 3.02), `ED_UNGUARDED` **rejected** (fails Q3–Q5; 15.56 ‰). All seven source CR2s hash-identical after the run. Host-prototype sweep of the alternatives (no dither, Bayer ±8, anisotropic blue noise, FS variants, linear-light FS, clamp and guard): `RESEARCH.md` §4al.
+
+### Offline verification & reproducible build
+
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, `arm-linux-gnueabi-gcc`, qemu-arm 8.2.2, Python 3.12.3 (NumPy 1.26.4, SciPy 1.11.4), Unicorn 2.1.4. ROM `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`), bootloader `30D_F87F0000_64K.bin` (`8b0ec62d…1080e`).
+
+| Artifact | Size | SHA-256 |
+|---|---:|---|
+| `AUTOEXEC.BIN` (`r78_q83c.bin`) | 7,724 B | `ef3a6884d8ec22fb702d2201892f5656392075ddc498155f18f5edbafe2b44c8` |
+| `SL/ENGINE.BIN` (`ENGINE_q83c.BIN`) | 81,660 B | `404ffe8762fe21d25a65eff071b7c62e979565dc38e878e8cb52c3f9ba434114` |
+| `boot/r78.elf` (`r78_q83c.elf`) | 16,084 B | `ff418a8fb96ce6fcdc9531bd4bec4386f090d770744cfe699be4969fe88b2662` |
+| `Q83c_lab_fat16.img` | 67,108,864 B | `e5c23f66bcf944d07f2c1dadc413ca7fff9b30989e1548cfd4ccb2e26525c3b8` |
+
+Staged outside Git (physical CF card and camera firmware untouched, nothing flashed): `D:/SilverLantern_Qual_014cfbf/card/Q83c_lab_fat16.img` beside `r78_q83c.bin`, `r78_q83c.elf`, `ENGINE_q83c.BIN` and `Q83c_lab_SHA256SUMS` (`sha256sum -c` OK). A/B review images (render, Q8.3b, Q8.3c at panel aspect) and the JSON report: `D:/SilverLantern_Qual_014cfbf/Q83/previews_q83c/`.
+
+| Check | Result |
+|---|---|
+| `payload/q7/build.sh` ×2 (`b1`, `b2`) | Byte-identical `AUTOEXEC.BIN`, `SL/ENGINE.BIN`, `engine.elf`, `engine.syms`, `pair.inc`, `boot/r78.bin`, `boot/r78.elf`, `boot/r78.syms`. Module image 80,696 B, memory 149,168 B, storage 149,184 B, 237 relocations. Resident source unchanged (only the paired digest): load + BSS **8,168 B / 8,192 B**. |
+| `tools/q8_preview_quality.py` | **PASS Q1–Q8; 2/2 controls rejected** (table above). |
+| `tools/q8_lab_check.py` (`IMG_8676.CR2`, `_MG_2762.CR2`, `--cr2-portrait _MG_2762.CR2`) | **PASS L1–L13, E1, D1–D3, A1; 8/8 mutants rejected** (incl. `ALLOW_UNPAINTED_SET`, `NO_RESTORE`). A1 panel 4×4 ΔE00 0.44–4.27 (gate 7.5). qemu: first preview 93 ms, switch avg 35 / max 72 ms. |
+| `tools/q8_bend_check.py` (`IMG_8676.CR2`, `_MG_2758.CR2`) | **PASS; 3/3 mutants rejected.** Export vs bent 4.47 (`IMG_8676`) / 7.14 (`_MG_2758`). |
+| `tools/r78_check.py` | **PASS 25 scenario groups, 55 controls rejected**, incl. `lab_preview_session` (paint_lab VRAM, `0xFFA1173C`, early-`SET` refusal, `MENU` palette restore, blocked paint `0x113`). Reproduces `AUTOEXEC.BIN` `ef3a6884…44c8`, `r78.elf` `ff418a8f…2662`, `ENGINE.BIN` `404ffe87…4114`. `sl_task` peak 1,012 B / 4,084 B. |
+| `tools/q7_rom_check.py` | **PASS** all interlock scenarios and every mutant control. |
+| `tools/loader_contract_check.py` (built `boot/r78.bin`) | **PASS LC1–LC8, 17 controls rejected** (7,724 B image, 250 D-cache lines cleaned, 2 I-cache invalidates). |
+| `tools/autoload_card.py self-test` | **PASS 33 checks, 15/15 controls rejected.** |
+| `tools/q7_card.py self-test` + `build` ×2 + `verify` | **self-test PASS: 35 checks, 5/5 controls rejected.** `b1`/`b2` images byte-identical (`e5c23f66…c3b8`); `verify` **35/35 PASS** on the staged image. |
+| Not rerun | `q8_color_check`, `q7_photo_check`, `make -C engine test`: the develop path, engine and colour pipeline are untouched (only the lab quantiser and the `q8_preview` union changed; renders proven identical by Q1). |
+
+### Self-review (AGENTS.md checklist, M1 for the Q8.3c physical check)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with the panel model labelled (R-96).** Overlay geometry and palette are 30D 1.0.6 RE (§4aa, §4ab, §4ak); 230k dots is `[DOC]`; LCD response and scaler are unmeasured. A full-colour layer and a resolution change were rejected for lack of 30D evidence (§4al). |
+| 2 | Addresses traced | **Pass.** No new firmware call, address or ROM word. |
+| 3 | No related-model carry-over | **Pass.** Only 30D CR2s and 30D ROM facts; the 5Dc-family YUV buffer layout was explicitly not used. |
+| 4 | Performance measured or labelled | **Pass.** qemu-arm measurements; camera times are labelled ×34 estimates. |
+| 5 | Reversibility and brick safety | **Pass.** RAM-only pair; no flash, bootflag, NVRAM or MPU writes; card writes unchanged; physical CF card and camera untouched. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Exact ARM `ENGINE.BIN` on genuine 30D CR2s; 2 new controls rejected plus 8 + 3 + 55 existing ones. |
+| 7 | Evidence tags | **Pass.** Q8.3c carries `[SRC]` `[EMU]` `[HOST]` only. Remaining camera verification: `docs/Q83_DEVELOP_LAB_30D.md` Q1–Q5 (grid, specks, stock distinctness, `MS` timings, interlocks) plus the open Q8.3b steps (R-87–R-96). Release gates remain `WITHHELD`. |
