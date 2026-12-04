@@ -81,7 +81,7 @@ PALETTE = [(0x00, 0x00), (0x80, 0x10), *[(0xFF, 16 * i) for i in range(2, 7)], (
 PAPER, INK = 0x22, 0xEE
 CMD_MENU, JUMP, CMD_SET, CMD_INFO = 0x80F, 0x810, 0x812, 0x829
 CMD_DIAL_CW, CMD_DIAL_CCW = 0x82B, 0x82C
-CMD_PLAY, CMD_DELETE, CMD_SET_IDLE = 0x10000000, 0x10000001, 0x10000034
+CMD_PLAY, CMD_DELETE, CMD_CLOCK_TICK, CMD_SET_IDLE = 0x10000000, 0x10000001, 0x10000006, 0x10000034
 SL_TASK_MAX_STACK = 1024
 CTRL_OBSERVER_MAX_STACK = 256
 GUI_DRAW_MAX_STACK = 256
@@ -1181,6 +1181,193 @@ def view_session(rom, built):
     assert f.card == originals and not f.fio_open, "VIEW changed the card"
 
 
+def clock_tick_coexistence(rom, built):
+    """Q7c: Canon's Menu/Info 1 s RTC minute-rollover timer (0xFF82EF54 -> 0xFF82AFEC ->
+    GuiMainTask 0xFF825C18 case 3 -> CMD_SEND 0x10000006) must coexist cleanly with
+    Silver Lantern without cancelling an open menu or an active develop job, while
+    non-0x10000006 commands (incl. 0x00000006 and 0x10000007), half-shutter, and
+    Canon card-protect loss keep their exact cancel/loss guards."""
+    # 1) Execute Canon's real 1.0.6 ROM timer/poster/dispatcher chain in Unicorn.
+    f0 = Fixture(rom, built)
+    m0 = f0.m
+    tm_min_addr = SCRATCH + 0x100
+    m0.wr(0x2A000, 0x2A004)
+    m0.wr(0x1F38, 0)
+    m0.wr(0x11390, 41)
+    m0.wr(tm_min_addr, 41)
+    posted_gui = []
+    armed_timers = []
+    sent_cmds = []
+    m0.stubs[0xFF8339C4] = lambda _: tm_min_addr
+    m0.stubs[0xFFB153D4] = lambda _: 0
+    m0.stubs[0xFFB153E0] = lambda _: 0
+    m0.stubs[0xFFB15EE4] = lambda mc: (
+        posted_gui.append((
+            mc.u.reg_read(UC_ARM_REG_R0),
+            struct.unpack("<4I", bytes(mc.u.mem_read(mc.u.reg_read(UC_ARM_REG_R1), 16))),
+        )),
+        0,
+    )[1]
+    m0.stubs[0xFFB1ED50] = lambda mc: (
+        armed_timers.append((mc.u.reg_read(UC_ARM_REG_R0), mc.u.reg_read(UC_ARM_REG_R1))),
+        0x42,
+    )[1]
+    m0.stubs[0xFFB1EBFC] = lambda mc: (mc.wr(mc.u.reg_read(UC_ARM_REG_R0), 0x12345), 0)[1]
+    m0.stubs[0xFF90F0F4] = lambda mc: (
+        sent_cmds.append((
+            mc.u.reg_read(UC_ARM_REG_R0),
+            mc.u.reg_read(UC_ARM_REG_R1),
+            mc.u.reg_read(UC_ARM_REG_R2),
+            mc.u.reg_read(UC_ARM_REG_R3),
+        )),
+        0,
+    )[1]
+    # Unchanged minute: no GUI post, timer still re-arms for 1000 ms.
+    m0.call(0xFF82EF54)
+    assert posted_gui == [], f"unchanged minute posted {posted_gui}"
+    assert armed_timers == [(1000, 0xFF82EF54)] and m0.rd(0x2190) == 0x42
+    # Minute rolls over 41 -> 42: posts {5, 3, 0, 0} to [0x2A000], updates [0x11390], re-arms.
+    m0.wr(tm_min_addr, 42)
+    m0.call(0xFF82EF54)
+    assert posted_gui == [(0x2A004, (5, 3, 0, 0))], f"minute rollover posted {posted_gui}"
+    assert m0.rd(0x11390) == 42 and armed_timers == [(1000, 0xFF82EF54), (1000, 0xFF82EF54)]
+    # GuiMainTask case 5 calls 0xFF825C18(msg[1]=3, msg[2]=0) -> CMD_SEND(0x10000006, ...).
+    m0.call(0xFF825C18, (posted_gui[0][1][1], posted_gui[0][1][2]))
+    assert sent_cmds == [(CMD_CLOCK_TICK, 0x12345, 0, 3)], f"0xFF825C18 sent {sent_cmds}"
+
+    # 2) Coexistence in Canon MENU (GUI_MODE == 2) with real Canon heap and CtrlSrv.
+    f = Fixture(rom, built)
+    m = f.m
+    heap = 0x200000
+    del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+    for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+        m.stubs[addr] = lambda _: 0
+    m.wr(0xDFA8, 5)
+    assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
+    cr2 = b"II*\0\x10\0\0\0CR\x02\0" + bytes(8192)
+    f.card["A:/DCIM/100CANON/IMG_0003.CR2"] = cr2
+    originals = dict(f.card)
+    f.install()
+    menu_win = m.call(CREATE, (0, 0, VIEW_W, 480), (BACKGROUND_DRAW, 0xCAFE))
+    assert m.call(SHOW, (menu_win,)) == 0 and m.rd(WINDOW_HEAD) == menu_win
+    f.wr(GUI_MODE, 2)
+    baseline = m.rd(heap + 0x20)
+    s = f.symbols["S"]
+
+    # 2a) Panel closed in MENU: 0x10000006 passes through to Canon and does not open SL.
+    m.executed.clear()
+    f.send(CMD_CLOCK_TICK)
+    assert 0xFF8249E8 in m.executed, "0x10000006 blocked from Canon while SL was closed"
+    f.step()
+    assert m.rd(WINDOW_HEAD) == menu_win
+
+    # 2b) Pending open race: non-0x10000006 (incl. 0x00000006) MUST cancel a pending DELETE
+    #     before sl_task opens the panel, while exact CMD_CLOCK_TICK (0x10000006) survives.
+    f.send(CMD_DELETE)
+    f.send(0x00000006)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == menu_win, \
+        "0x00000006 failed to cancel pending DELETE open request (blanket 0x06 check)"
+    m.executed.clear()
+    f.send(CMD_DELETE)
+    f.send(CMD_CLOCK_TICK)
+    assert 0xFF8249E8 in m.executed, "0x10000006 blocked before controller linked"
+    f.step()
+    guest = m.rd(WINDOW_HEAD)
+    assert guest != menu_win and m.rd(0x5958) == s + S_CTRL, \
+        "0x10000006 cancelled pending DELETE open request"
+
+    # 2c) Panel open & idle: 0x10000006 consumed cleanly, no Canon leak, no dirty repaint.
+    m.executed.clear()
+    f.send(CMD_CLOCK_TICK)
+    assert 0xFF8249E8 not in m.executed, "0x10000006 leaked to Canon while SL menu open"
+    assert m.u.mem_read(s + 0x44 + 0x50, 1)[0] == 0, "0x10000006 spuriously dirtied menu"
+    f.step()
+    assert m.rd(WINDOW_HEAD) == guest and m.rd(0x5958) == s + S_CTRL
+
+    # 2d) Mid-develop: 0x10000006 fires while sl_task is preempted at creat -> NOT cancelled!
+    for _ in range(3):
+        f.send(CMD_INFO)
+    f.step()
+    assert_panel(f.frame(), tab=3)
+
+    def start_and_pause(after_pause):
+        created = []
+
+        def on_create(path):
+            if not path.endswith(".JPG"):
+                return
+            created.append(path)
+            f.paused = True
+            m.u.emu_stop()
+
+        f.on_create = on_create
+        f.card_log.clear()
+        f.send(CMD_SET)
+        f.step(pause=True)
+        assert created == ["A:/SL/S0003_00.JPG"] and m.u.mem_read(s + S_DEV_BUSY, 1)[0] == 1
+        after_pause()
+        f.step()
+
+    def card_without_diags():
+        return {k: v for k, v in f.card.items() if not k.startswith("A:/SL/Q7DIAG")}
+
+    def inject_clock_tick():
+        req_before = m.rd(s + 0x44 + 0x38)
+        m.executed.clear()
+        f.send(CMD_CLOCK_TICK)
+        assert 0xFF8249E8 not in m.executed, "0x10000006 leaked to Canon during develop"
+        assert m.rd(s + 0x44 + 0x38) == req_before, "0x10000006 moved S.ui.request during develop"
+
+    start_and_pause(inject_clock_tick)
+    code = m.rd(s + S_DEV_CODE)
+    rec = struct.unpack("<14I", bytes(m.u.mem_read(s + S_DIAG, 56)))
+    assert code not in (0x107, 0x108), f"0x10000006 cancelled/lost develop: code={code:#x}"
+    assert not (rec[0] >> 24 & Q7_WHY_REQUEST), f"0x10000006 recorded Q7_WHY_REQUEST: {rec[0]:#x}"
+    assert m.rd(WINDOW_HEAD) == guest and m.rd(0x5958) == s + S_CTRL, \
+        "0x10000006 closed panel during develop"
+    assert card_without_diags() == originals and (m.rd(REC_FLAG + 8) & 1) == 1
+
+    # 2e) Differential non-blanket controls: 0x00000006 (NOT 0x10000006), 0x10000005, and
+    #     CMD_PLAY (0x10000000) MUST STILL cancel develop immediately with Q7_WHY_REQUEST!
+    for bad_cmd in (0x00000006, 0x10000005, CMD_PLAY):
+        def send_bad(cmd=bad_cmd):
+            m.executed.clear()
+            f.send(cmd)
+            assert 0xFF8249E8 in m.executed, f"{cmd:#010x} was swallowed instead of forwarded"
+
+        start_and_pause(send_bad)
+        code = m.rd(s + S_DEV_CODE)
+        rec = struct.unpack("<14I", bytes(m.u.mem_read(s + S_DIAG, 56)))
+        assert code == 0x107 and (rec[0] >> 24 & Q7_WHY_REQUEST) and rec[7] == bad_cmd, \
+            f"{bad_cmd:#010x} failed to cancel develop: code={code:#x} rec0={rec[0]:#x} k={rec[7]:#x}"
+        f.step()
+        assert m.rd(WINDOW_HEAD) == menu_win and m.rd(0x5958) == SCRATCH + 0x30
+        assert m.rd(heap + 0x20) == baseline and card_without_diags() == originals
+        # Re-open in MENU for the next check (cur_tab persists as TAB_DEV).
+        f.send(CMD_DELETE)
+        f.step()
+        guest = m.rd(WINDOW_HEAD)
+        assert guest != menu_win
+
+    # 2f) After surviving 0x10000006, half-shutter still cancels immediately (STOCK).
+    def tick_then_half_shutter():
+        inject_clock_tick()
+        f.wr(SHUTTER_STATE, 4)
+
+    start_and_pause(tick_then_half_shutter)
+    code = m.rd(s + S_DEV_CODE)
+    rec = struct.unpack("<14I", bytes(m.u.mem_read(s + S_DIAG, 56)))
+    assert code == 0x107 and (rec[0] >> 24 & Q7_WHY_STOCK), \
+        f"half-shutter after clock tick failed: code={code:#x} rec0={rec[0]:#x}"
+    f.step()
+    f.wr(SHUTTER_STATE, 0)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == menu_win and m.rd(heap + 0x20) == baseline
+    assert card_without_diags() == originals and (m.rd(REC_FLAG + 8) & 1) == 1 and not f.fio_open
+    assert m.call(DELETE, (menu_win,)) == 0
+
+
 def menu_mode_and_half_shutter(rom, built):
     """Q6b: (1) half-shutter SW1 (0x286C0 bits 0..2) immediately dismisses Silver Lantern;
     (2) in Canon MENU (GUI_MODE == 2), DELETE (0x10000001) opens Silver Lantern over Canon's
@@ -1872,7 +2059,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
         cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu, develop_session,
-                 view_session,
+                 view_session, clock_tick_coexistence,
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
@@ -1997,6 +2184,16 @@ def main():
              ("ui", "unsigned p0 = f > ((b >> x) & 15u) ? hi : lo;", "unsigned p0 = lo;")),
             ("q7b_view_takes_oldest", view_session,
              ("main", "if (key > best_key) { best_key = key;", "if (!best_key || key < best_key) { best_key = key;")),
+            # Q7c clock-tick coexistence and non-blanket controls.
+            ("q7c_clock_tick_cancels_develop", clock_tick_coexistence,
+             ("if (command == CMD_CLOCK_TICK) return 1;",
+              "if (0 && command == CMD_CLOCK_TICK) return 1;")),
+            ("q7c_clock_tick_leaks_to_canon", clock_tick_coexistence,
+             ("ui", "if (cmd == CMD_CLOCK_TICK) return 0;",
+              "if (0 && cmd == CMD_CLOCK_TICK) return 0;")),
+            ("q7c_clock_tick_blanket_06", clock_tick_coexistence,
+             ("if (command == CMD_CLOCK_TICK) return 1;",
+              "if ((command & 0xFFu) == 6u) return 1;")),
             ("q7_skip_icache_inv", interactive_menu,
              ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
               "rc0(R_DC_CLEAN_ALL);")),

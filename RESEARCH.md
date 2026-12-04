@@ -1358,6 +1358,68 @@ operator report about a failed develop; it is recorded in `VERIFICATION.md` and 
      thumbnail for Canon's playback index either. Writing into `DCIM` risks Canon's numbering and
      cache state for no gain over (i).
 
+### 4ae. Q7b hardware diagnostic and `0x10000006` RTC minute-rollover clock tick (Q7c) (2026-12-03, `[RE]` `[EMU]`)
+
+Addresses are EOS 30D 1.0.6 (`item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`). Two Q7b physical runs
+implicated a CtrlSrv command advancing `S.ui.request` (`Q7_WHY_REQUEST`, `ERR 0107`) while LCD,
+window, GUI mode, shutter, capture, and card session were all healthy:
+
+- **Run 1 (operator-transcribed):** `K=00000006 V=9 Q=A N=00010000 T=00007E86` (32,390 ms; pre-pass
+  `P=00007D8C` = 32,140 ms; row 3) `E=00007E90 R=00030003 G=00010002 C=0000010E S=00000100`.
+- **Run 2 (exact card record `A:/SL/Q7DIAG00.TXT`):**
+  `Q7D1 10010107 0000C026 00AD00AD 0000C044 00007F08 00000004 00000003 10000006 00030002 00010002 0000010C 00000100 0060CA90 0060CA90`.
+  - `HEAD = 0x10010107`: only `Q7_WHY_REQUEST` (bit 28) + `Q7D_LCD_ON` (bit 16) + `Q7_E_CANCEL` (`0x0107`);
+    zero panel/stock/capture/loss flags.
+  - `T_EVENT = 0xC026` (49,190 ms; pre-pass `0x7F08` = 32,520 ms; row 173 = `0xAD`), `Q = 4 = V + 1`,
+    `LAST_CMD = 0x10000006`, `GUI = 0x00010002` (`[0x1BEC]=0`, `[0x5C2C]=1`, `[0x286C0]=0`,
+    `[0x1E90]=2`), `CAPTURE = 0x10C`, `MAIN_STATE = 0x100`, `HEAD_WIN == OWN_WIN == 0x0060CA90`.
+
+**ROM trace of `0x10000006` (re-executed in Unicorn by `tools/r78_check.py clock_tick_coexistence`):**
+
+1. **Origin — Canon's 1-second Menu/Info RTC minute-rollover timer.**
+   - Entering Canon Menu (`GUI_MODE == 2`) calls `StartMenuMode` (`0xFF82ED64`–`0xFF82ED88`), which
+     reads `*(uint32_t *)0xFF8339C4(7, 0)` (calls `GetRTC 0xFFB284B4` → `LocalTime 0xFFB286A8` →
+     `FormatDateTime 0xFF832974` case 7 at `0xFF832CBC` → returns `&tm_min` at `0x11424`), caches
+     `tm_min` in `[0x11390]`, and arms `SetTimerAfter(1000 ms, 0xFF82EF54)` (`0xFFB1ED50`), saving
+     the timer handle in `[0x2190]`. `StopMenuMode` (`0xFF82EE18`) cancels `[0x2190]`. (INFO mode
+     runs an identical timer `0xFF82E500`, cache `[0x1138C]`, handle `[0x11388]`, `0xFF82E43C`–`0xFF82E4F8`.)
+   - Every 1,000 ms, `0xFF82EF54` re-reads `tm_min` via `0xFF8339C4(7, 0)` and compares against
+     `[0x11390]`. When the wall-clock minute changes (every 60 s, at a random offset 0..59 s from
+     develop start, explaining 32.4 s in Run 1 and 49.2 s in Run 2), it calls `0xFF82AFEC`
+     (`../GUI/GuiAPI.c`), updates `[0x11390]`, and unconditionally re-arms `SetTimerAfter(1000 ms)`
+     with zero `CtrlSrv` acknowledgement or handshake.
+   - `0xFF82AFEC` posts `{5, 3, 0, 0}` to `GuiMainTask` queue `[0x2A000]`. `GuiMainTask`
+     (`0xFF8246D8` case 5 → `0xFF824774` `bl 0xFF825C18(3, 0)` → `0xFF825C48` case 3 → `0xFF825C98`
+     `mov r0, #0x10000006`) calls `CMD_SEND` (`0xFF90F0F4`) with `(0x10000006, GetCurrentTime(), 0, 3)`.
+2. **All consumers in the 1.0.6 ROM.** Exhaustive scan of immediate and literal `0x10000006` finds
+   exactly four `CtrlSrv` handlers: `0xFF850C54` → `0xFF851E70` and `0xFF84EFC8` → `0xFF850700`
+   (Canon Menu `MnMainApp`), plus `0xFF8392D8` → `0xFF83931C` and `0xFF839884` → `0xFF8398C8`
+   (`InfoAutoApp.c` / `InfoApp`). Every one solely formats Date/Time (`0xFF8261DC`/`0xFF83015C`/
+   `0xFF8339C4`), updates one dialog text widget (`0xFF82F104`/`0xFF82EFF4`), and redraws its dialog
+   (`0xFF912354`/`0xFF911834`/`0xFF9123B8`). `IDLEHandler` (`0xFF8249E8`) ignores `0x10000006`.
+   It has zero effect on capture, shutter, power, shutdown, or CF state.
+3. **`0x00000006` never enters `CtrlSrv`.** Exhaustive audit of `[0x128F4]` (CtrlSrv queue),
+   `0xFF90FD54` (single caller `0xFF90F0F4`), and all 8 callers of `0xFF90F0F4` shows every posted
+   command lies in `0x803..0x82C` or `0x10000000..0x1000004A`. Run 1's `K=00000006` was a visual
+   transcription misread of `10000006` (or the 4-digit bottom-bar `K:0006`). Silver Lantern must
+   therefore match exact `0x10000006` only, never `0x00000006` or low-byte `0x06`.
+4. **No other periodic timer runs in Canon Menu.** Auditing all 23 GUI `SetTimerAfter` callers
+   (`0xFF8257E4`..`0xFF866368`) confirms `0xFF82EF54` is the sole periodic timer active while
+   Canon's Menu is open.
+5. **Coexistence fix (Q7c).**
+   - `runtime/sl_r78_30d.c` (`observe_body`): `if (command == CMD_CLOCK_TICK) return 1;` preserves
+     `S.ui.request` across both active panels and pending open requests, while still forwarding
+     `0x10000006` to Canon whenever Silver Lantern is closed or unlinked so Canon's visible Menu/Info
+     clock updates normally.
+   - `payload/q7/ui.c` (`q7_menu_cmd`): `if (cmd == CMD_CLOCK_TICK) return 0;` consumes `0x10000006`
+     while Silver Lantern's modal panel covers Canon's Menu (no `menu_dirty`, no concurrent hidden-dialog
+     redraw from `0xFF851E70`/`0xFF850700` mid-develop).
+   - `payload/q7/main.c` (`MODULE_ROM_WORDS`, now 26 words): pins `0xFF825C98` (`0xE3A00261`),
+     `0xFF82EF7C` (`0xEBFFF01A`), and `0xFF850C54` (`0xE3540261`).
+   - All stock capture, half-shutter, shutdown, CF-protect, and non-`0x10000006` command guards stay
+     untouched. Auto power off remains untouched (avoiding custom MPU `0x72` per R-20); long develops
+     should be tested with Canon's Auto power off set above the develop duration (e.g. 4 min or Off).
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

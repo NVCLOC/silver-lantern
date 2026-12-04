@@ -4,11 +4,13 @@ Status: `[SRC]` `[RE]` `[EMU]` `[HOST]`. RAM-only by design: no flash, bootflag,
 writes. The only card writes are Silver Lantern's own files in `A:/SL/`: `Snnnn_kk.JPG`, its
 `Snnnn_kk.THM` preview, and `Q7DIAGkk.TXT` diagnostic logs.
 
-**First physical run (Q7, 2026-12-03): failed.** The develop was cancelled between rows 128 and
-192 (`ROW:0080`, then the menu closed, `ERR 0107`). No output was written, both CR2s were unchanged,
-cleanup was clean and nothing crashed. The cause is not proven offline. **Q7b** adds the
-diagnostic that names the failed condition (`RESEARCH.md` §4ad, `RISK_REGISTER.md` R-86). No
-`[EXEC]`, `[FEAT]` or `[PHOTO]` claim exists for develop.
+**Q7/Q7b hardware runs (2026-12-03): develop cancelled (`ERR 0107`); root cause proven & fixed in Q7c.**
+Q7b's exact card log `A:/SL/Q7DIAG00.TXT` (`HEAD=0x10010107`, `K=0x10000006`, `Q=4, V=3`, `T=49.19 s`,
+`R=0xAD`, all LCD/GUI/window/capture/CF fields healthy) proved the cancel came from Canon's 1 s Menu
+RTC minute-rollover Date/Time refresh (`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98`, `RESEARCH.md` §4ae,
+`RISK_REGISTER.md` R-86). **Q7c** coexists with exact `0x10000006` without weakening any capture,
+half-shutter, shutdown, CF-protect, or non-`0x10000006` cancel guard. No `[EXEC]`, `[FEAT]` or `[PHOTO]`
+claim exists for develop until Q7c runs on hardware.
 
 ## The pair
 

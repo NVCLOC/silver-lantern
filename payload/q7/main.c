@@ -45,7 +45,10 @@ static const uint32_t MODULE_ROM_WORDS[][2] = {
     {0xFFB2FF18u, 0xEE070F5Eu}, /*   mcr p15, 0, r0, c7, c14, 2 */
     {0xFFB1EC24u, 0xE5963008u}, /* GetCurrentTime: ldr r3, [r6, #8] (ms clock [0xE01C]) */
     {0xFFB1EC38u, 0x0000E014u}, /*   literal: timer block 0xE014 */
-    {0xFFB1F080u, 0xE584C008u}  /* tick callback: str ip, [r4, #8] (ms += 1e9/rate/1e6) */
+    {0xFFB1F080u, 0xE584C008u}, /* tick callback: str ip, [r4, #8] (ms += 1e9/rate/1e6) */
+    {0xFF825C98u, 0xE3A00261u}, /* GuiMainTask case 3: mov r0, #0x10000006 (RTC minute tick) */
+    {0xFF82EF7Cu, 0xEBFFF01Au}, /* Menu 1 s clock timer 0xFF82EF54: bl 0xFF82AFEC */
+    {0xFF850C54u, 0xE3540261u}  /* MnMainApp Menu handler: cmp r4, #0x10000006 */
 };
 
 enum {

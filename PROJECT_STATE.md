@@ -1,6 +1,6 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-03 with **Q7's first physical run FAILED: the develop was cancelled between rows 128 and 192 (`ERR 0107`), with no output, CR2s unchanged and no crash. Q7b adds a diagnostic and an in-panel VIEW, built and staged as `Q7b_staged_fat16.img` (not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** (R-86, `RESEARCH.md` §4ad). Before that: **Q7 built and verified offline (`[SRC]` `[RE]` `[EMU]` `[HOST]`, branch `platform/q7-staged-develop-3f7c`)**: route-B `AUTOEXEC.BIN` + `A:/SL/ENGINE.BIN` pair that develops real CR2s on the card into new `A:/SL/Snnnn_kk.JPG` files inside Canon's own CF permit; not yet run on a camera. Previously: **Q6b PASSED on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`, `IMG_6066.jpg`)**: full interactive 4-tab Silver Lantern menu via `MENU`→Trash (`DELETE`) with native rear wheel, top Main Dial, `SET` editing, `INFO.` tab switching, clean close, crisp charcoal/white neutral-chroma palette, and **live Canon app-heap measurement `0x0020F714` = `2,160,404 B` (`2,109 KiB` / `2.06 MiB` free)** (`R-28` measured on hardware — >5× the ~402 KiB frozen photography engine code+arena footprint!). Next: **Q7** on-camera photography engine loading & CR2→JPEG development. Both release gates remain `WITHHELD`._
+_Last updated 2026-12-03 with **Q7b hardware diagnostic (`Q7DIAG00.TXT`) proving `ERR 0107` was caused by Canon's 1 s Menu RTC minute-rollover clock tick `0x10000006` (`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98`), and Q7c trace-supported fix built and verified offline (`platform/q7b-develop-cancel-fix`, `Q7c_staged_fat16.img` `8303e180…2e99`, not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** (R-86, `RESEARCH.md` §4ae). Before that: Q7b diagnostic + in-panel VIEW (`Q7b_staged_fat16.img`); Q7 staged photography engine; Q6b PASSED on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`, `IMG_6066.jpg`, live free app heap `2,160,404 B`). No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim yet for develop. Both release gates remain `WITHHELD`._
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -48,6 +48,14 @@ higher one without the stated evidence (see `VERIFICATION.md`).
     - `ENGINE.BIN` `336aca60a5b6b43268bd30bb5d15412a6064b0be29c48248b3ea5c16384e7690` (54,060 B, 111,016 B storage).
     - Card `Q7b_staged_fat16.img` `3e3ba992c0dc0a6d5464cf8f8028dfc93e717c3d78a43da2da18e8383fb96fd5`, staged and not flashed.
   - **Verified:** `r78_check` 22 scenario groups, 48 controls rejected (6 new Q7b controls); `q7_rom_check` 6 scenarios + 6/6 mutants; `q7_photo_check` 15 modes + 11 controls, plus 13 Q7b runs (7 cases and 6 refusals), 16 previews within 0.80 luma of their JPEGs, stack 1,920 B; LC1–LC8 17/17; card 33/33 + 15/15; `q7_card` 35 checks + 5/5 and verify 35/35; two independent builds byte-identical.
+- **Q7b hardware diagnostic + Q7c `0x10000006` clock-tick coexistence fix (`platform/q7b-develop-cancel-fix`, `[SRC]` `[RE]` `[EMU]` `[HOST]`, staged, not flashed).**
+  - **Root cause proven (`RESEARCH.md` §4ae, R-86).** Exact card log `A:/SL/Q7DIAG00.TXT` (`HEAD=0x10010107`, `T=49.19 s`, `R=0xAD`, `Q=4, V=3, K=0x10000006`, all LCD/GUI/window/capture/CF fields healthy) and Run 1 (`T=32.39 s`, `R=3`, `Q=A, V=9`) identified `CtrlSrv` command `0x10000006`. Disassembly of the 1.0.6 ROM proved `0x10000006` is solely Canon's 1 s Menu/Info RTC minute-rollover Date/Time text refresh (`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98` → `0xFF851E70`/`0xFF850700`); `0x00000006` is never sent to `CtrlSrv`.
+  - **Q7c fix.** `observe_body` ignores exact `CMD_CLOCK_TICK (0x10000006)` for `S.ui.request` (forwarding to Canon when closed/unlinked); `q7_menu_cmd` consumes `0x10000006` (`return 0`, no dirty repaint) while Silver Lantern covers Canon's Menu; `MODULE_ROM_WORDS` pins `0xFF825C98`/`0xFF82EF7C`/`0xFF850C54` (26 words). Zero weakening of capture/half-shutter/shutdown/CF/non-`0x10000006` guards.
+  - **Pair & card (reproducible across two independent builds):**
+    - `AUTOEXEC.BIN` `804215b53b0a752e9a34f0d89758a89a5c464d8bcd638f79aad38fd543368229` (7,724 B, load + BSS 8,168 B / 8,192 B).
+    - `ENGINE.BIN` `82c491c4157440c7e59f43f18a42f32421ff7ef5d25ce36ed210d20b8e5a5d4e` (54,100 B, 111,056 B storage).
+    - Card `Q7c_staged_fat16.img` `8303e180c11093aac7ad920b1a8c8a3f6a1ad34c5327942006532bc255cc2e99` (67,108,864 B, staged, not flashed).
+  - **Verified:** `r78_check` 23 scenario groups, 51 controls rejected (adds `clock_tick_coexistence` running Canon's real `0xFF82EF54`/`0xFF82AFEC`/`0xFF825C18` + 3 new controls incl. blanket-`0x06`); `q7_rom_check` 6 scenarios + 6/6 mutants; `q7_photo_check` 15 modes + 11 Q7 controls + 13 Q7b runs, peak arena 647,008 B, stack 1,920 B; LC1–LC8 17/17; card 33/33 + 15/15; `q7_card` 35/35 + 5/5. No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim for develop until Q7c runs on hardware.
 
 **Q2 bootflag enabler and qualification package (2026-12-02, `platform/q2-bootflag-fir-c4e1`): Q2 GO conditional on Q1; nothing deployed** (`docs/Q2_BOOTFLAG_ENABLER_30D.md`, `docs/QUALIFICATION_PACKAGE_30D.md`).
 - **Q2 FIR** `30D00107.FIR` `64bb6cd9…ded66` (blob `704acb70…03f7`), reproducible. Canon's flasher with the two SL input words. Its only persistent effect is Canon's own block RMW `0x8022A8(0xF8000004, -1)`, the routine Canon's update runs on the same sector from the same task. The first key reads; SET twice on the action page writes; any dial step disarms; sector 0 and the MTD geometry are re-read before the write and verified after it. `[SRC]` `[RE]` `[EMU]`.
@@ -787,12 +795,14 @@ exposure, and low-light remain the primary objectives.
 - [ ] Run `tools/transition_audit.py` on every FIR before it goes to the card.
 - [x] Q7 physical test, first run (2026-12-03): **failed**. Develop was cancelled between rows 128
       and 192 (`ERR 0107`); no output; originals unchanged; no crash (R-86).
-- [ ] Q7b physical diagnostic (M1 review in `VERIFICATION.md` Q7b entry): flash
-      `Q7b_staged_fat16.img` (`3e3ba992…6fd5`) and repeat the develop. After the cancel, photograph
-      `DEV` and `SYS`, then run `VIEW LAST` once so that `A:/SL/Q7DIAG00.TXT` is written. Read the
-      record against `RESEARCH.md` §4ad.4, and note the camera's Auto power off setting. A fix comes
-      only after the record names the condition. Then: develop time, `SYS` heap with the module
-      loaded, a half-shutter cancel mid-job, originals byte-identical (R-29, R-85).
+- [x] Q7b physical diagnostic (2026-12-03): ran on EOS 30D 1.0.6; `A:/SL/Q7DIAG00.TXT` proved
+      `Q7_WHY_REQUEST` from `0x10000006` (Canon's 1 s Menu RTC minute-rollover clock tick,
+      `RESEARCH.md` §4ae, R-86). No output written; 3 original CR2s intact.
+- [ ] Q7c physical re-test (M1 review in `VERIFICATION.md` Q7c entry): set Canon Auto power off to
+      Off (or ≥ 8 min), stage/flash `Q7c_staged_fat16.img` (`8303e180…2e99`) with existing CR2s,
+      run `MENU` → Trash → `DEV` → `DEVELOP LATEST` past at least one minute rollover, then verify
+      `STATE:DONE`, `VIEW LAST`, output JPEG/THM on card, develop timing, `SYS` heap, a half-shutter
+      cancel mid-job, and original CR2 immutability (R-29, R-85, R-86).
 - [ ] Before any residency claim, measure Canon's heap occupancy read-only with its own
       memory-reporting commands (`memShow`/`GetMemoryInformation`; name strings at
       `0xFFB291FC`/`0xFFB29220`) and prove that a ~305 KB request succeeds while Canon is

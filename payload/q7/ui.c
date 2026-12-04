@@ -25,6 +25,7 @@ enum {
     CMD_DIAL_CW = 0x82Bu,
     CMD_DIAL_CCW = 0x82Cu,
     CMD_DELETE = 0x10000001u,
+    CMD_CLOCK_TICK = 0x10000006u,
     CMD_SET_IDLE = 0x10000034u
 };
 
@@ -138,6 +139,7 @@ int q7_menu_cmd(q7_cmd_arg *a) {
     q7_ui_state *u = a->ui;
     unsigned cmd = a->cmd;
     uint32_t pending = a->pending;
+    if (cmd == CMD_CLOCK_TICK) return 0;
     if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {
         u->request = pending + 1u;
         return 0;

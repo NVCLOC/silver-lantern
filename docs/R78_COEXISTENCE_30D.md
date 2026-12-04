@@ -339,6 +339,33 @@ Verified offline (`VERIFICATION.md` Q7b entry):
 - Card: 33/33 + 15/15.
 - `tools/q7_card.py`: 35 checks + 5/5, and verify 35/35.
 
+### Q7b hardware diagnostic and Q7c `0x10000006` clock-tick fix (2026-12-03) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+**Q7b hardware result (`RESEARCH.md` §4ae, R-86).** Two runs on the EOS 30D 1.0.6 produced exact
+card record `A:/SL/Q7DIAG00.TXT` (`HEAD=0x10010107`, `T=49.19 s`, `R=0xAD`, `P=32.52 s`, `Q=4, V=3`,
+`K=0x10000006`, LCD/GUI/window/capture/CF healthy) and Run 1 (`T=32.39 s`, `R=3`, `Q=A, V=9`).
+ROM disassembly proved `0x10000006` is Canon's 1 s Menu/Info RTC minute-rollover clock-text refresh
+(`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98` → `0xFF851E70`/`0xFF850700`), with zero effect on
+capture, power, shutdown, or CF state; `0x00000006` is never posted to `CtrlSrv`.
+
+**Q7c fix (`platform/q7b-develop-cancel-fix`).**
+- `runtime/sl_r78_30d.c` (`observe_body`): ignores exact `CMD_CLOCK_TICK (0x10000006)` for
+  `S.ui.request` while forwarding it to Canon when Silver Lantern is closed or unlinked.
+- `payload/q7/ui.c` (`q7_menu_cmd`): consumes `0x10000006` (`return 0`, no dirty repaint) while
+  Silver Lantern's panel covers Canon's Menu.
+- `payload/q7/main.c`: pins `0xFF825C98`, `0xFF82EF7C`, and `0xFF850C54` in `MODULE_ROM_WORDS` (26 words).
+- All stock capture, half-shutter, shutdown, CF-protect, and non-`0x10000006` cancel guards stay intact.
+
+Q7c build hashes (two independent output directories, byte-identical):
+- `AUTOEXEC.BIN` SHA-256 `804215b53b0a752e9a34f0d89758a89a5c464d8bcd638f79aad38fd543368229` (**7,724 B**, load + BSS **8,168 B / 8,192 B**)
+- `r78.elf` SHA-256 `1733420b8296ea58799d121720acab798a643b10a1520ae55d6dbc15b17e2ab0` (**16,084 B**)
+- `SL/ENGINE.BIN` SHA-256 `82c491c4157440c7e59f43f18a42f32421ff7ef5d25ce36ed210d20b8e5a5d4e` (**54,100 B**, 111,056 B storage)
+- Card `Q7c_staged_fat16.img` SHA-256 `8303e180c11093aac7ad920b1a8c8a3f6a1ad34c5327942006532bc255cc2e99` (staged, not flashed)
+
+Verified offline (`VERIFICATION.md` Q7c entry): `r78_check` 23 groups / 51 controls (adds
+`clock_tick_coexistence` + 3 mutants); `q7_photo_check` 15 modes + 11 Q7 controls + 13 Q7b runs;
+`q7_rom_check` 6 scenarios + 6/6 mutants; LC1–LC8 17/17; card 33/33 + 15/15; `q7_card` 35/35 + 5/5.
+
 ## Independent qualification review (2026-12-02, `review/r78-offline-qual-11aa`)
 
 The review rebuilt and re-ran everything from a clean export of `96176b6`. It reproduced:

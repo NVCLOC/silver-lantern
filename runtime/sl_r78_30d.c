@@ -76,6 +76,7 @@ enum {
     CMD_DIAL_CW = 0x82Bu,
     CMD_DIAL_CCW = 0x82Cu,
     CMD_DELETE = 0x10000001u,
+    CMD_CLOCK_TICK = 0x10000006u, /* Canon 1 s Menu/Info RTC minute-rollover UI refresh */
     CMD_SET_IDLE = 0x10000034u,
     LCD_WAKE_POLLS = 30,
     VIEW_W = 720,
@@ -388,6 +389,7 @@ static THUMB_NI int observe_body(unsigned command) {
     if (S.retired || WORD(CTRL_PREFILTER) != (uintptr_t)observe_command) return 1;
     S.cmd_count++;
     S.ui.last_cmd = command;
+    if (command == CMD_CLOCK_TICK) return 1;
     if (panel_active(pending)) {
         if (S.ctrl_linked && is_menu_cmd(command)) return 1;
         S.ui.request = pending + 1u;
