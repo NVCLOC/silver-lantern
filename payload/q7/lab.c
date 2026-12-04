@@ -169,7 +169,7 @@ static int render_spatial(q8_preview *p) {
     if (!s) return -1;
     const uint16_t *b = p->base;
     for (unsigned y = 0; y < Q8_PV_H; ++y) {
-        for (unsigned k = 0; k < Q8_PV_W * 3u; ++k) p->enc[k] = q8_job_encode(*b++);
+        for (unsigned k = 0; k < Q8_PV_W * 3u; ++k) p->enc[k] = q8_look_lut[k % 3u][q8_job_encode(*b++)];
         if (sl_film_stream_push(s, (int)y, p->enc, (int)Q8_PV_W) != 0) return -1;
     }
     return sl_film_stream_finish(s) ? -1 : 0;
@@ -183,10 +183,10 @@ int q8_preview_render(q8_preview *p, const uint8_t o[9]) {
     uint8_t *d = p->rgb;
     for (unsigned i = 0; i < Q8_PV_W * Q8_PV_H; ++i, b += 3, d += 3) {
         /* Exactly the full develop's per-pixel path: base+stock tone encode (render.c),
-         * then film.c's stream stage: sRGB8 -> linear -> sl_film_pixel -> sRGB8. */
-        fx_t r = sl_srgb8_to_linear(q8_job_encode(b[0]));
-        fx_t g = sl_srgb8_to_linear(q8_job_encode(b[1]));
-        fx_t bl = sl_srgb8_to_linear(q8_job_encode(b[2]));
+         * then the stock's look curves (develop.c), then film.c's stream stage: sRGB8 -> linear -> sl_film_pixel -> sRGB8. */
+        fx_t r = sl_srgb8_to_linear(q8_look_lut[0][q8_job_encode(b[0])]);
+        fx_t g = sl_srgb8_to_linear(q8_look_lut[1][q8_job_encode(b[1])]);
+        fx_t bl = sl_srgb8_to_linear(q8_look_lut[2][q8_job_encode(b[2])]);
         sl_film_pixel(&g_film, &r, &g, &bl);
         d[0] = sl_linear_to_srgb8(r);
         d[1] = sl_linear_to_srgb8(g);

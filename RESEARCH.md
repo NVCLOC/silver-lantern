@@ -1572,6 +1572,101 @@ is JFIF 4:2:0 with no Exif. Canon's own files are Exif 4:2:2, and the playback d
 handles them through `jpgExifReadAttributeProlog` etc. (`0xFFA996F0`...). Whether Canon
 playback opens a JFIF 4:2:0 file is unproven (R-90).
 
+### 4ah. Q8.1: the actual Q7c `S2759_00.JPG` against its own CR2; Exif orientation; duplicate numbers (2026-12-04, `[EXEC]` `[EMU]` `[HOST]`)
+
+**Identity of the evidence.** The physical card was mounted **read-only** on PioneerPad (`/dev/sdb1`, `ro`) and read over SSH. Only these files were copied, to private storage outside Git: `DCIM/101CANON/_MG_2759.CR2`, `SL/S2759_00.JPG`, `S2759_00.THM`, `Q7DIAG05.TXT`, `ENGINE.BIN` and `AUTOEXEC.BIN`. The hashes matched on both ends:
+- `_MG_2759.CR2` `00a7c003…a892`, 7,173,678 B, `Canon EOS 30D`, ISO 100, 1/60 s, f/1.4, 50 mm, IFD0 Orientation **8** (portrait).
+- `S2759_00.JPG` `2d84abf2…7c64`, 692,682 B, 3504×2334. It is byte-identical to the operator's local copy.
+- `ENGINE.BIN` `82c491c4…5d4e` and `AUTOEXEC.BIN` `804215b5…8229`. These are exactly the staged Q7c pair.
+- `Q7DIAG05.TXT`: rows 0x91D (2,333), `E` = 0x639C0 = **408 s (6 min 48 s)**, `P` = 0x7EE0 = 32.5 s.
+
+**Which preset Q7c used (proven by exact reproduction).** The card's `ENGINE.BIN` was run on the card's `_MG_2759.CR2` under qemu-arm across the film-option space. Option string `100000000` reproduces `S2759_00.JPG` **byte for byte**: **PORTRA, grain OFF, HILIGHT SOFT, CONTR −2**. Those are index 0 for highlight and contrast, the zero-BSS defaults that §4af identified as the flattest combination. The operator picked the stock but never moved HILIGHT or CONTR.
+
+**Same-photo comparison.** Mean CIEDE2000 against Canon's in-camera rendering of this frame (the CR2's embedded JPEG), on a common 576×384 grid:
+
+| Render of `_MG_2759` | ΔE00 vs Canon | L* p1 / p50 / p99 | L* spread | Mean chroma |
+|---|---|---|---|---|
+| Canon in-camera JPEG | 0 | 1.3 / 37.4 / 87.0 | 31.4 | 7.6 |
+| **Q7c card `S2759_00.JPG`** (PORTRA, SOFT, −2) | **14.84** | 18.1 / 53.2 / 73.9 | 16.3 | 3.5 |
+| Q7c, PORTRA STD 0 (preset only fixed) | 11.47 | 13.4 / 47.5 / 76.1 | 19.0 | 4.3 |
+| Q7c, STD STD 0 | 8.78 | 3.9 / 32.6 / 71.3 | 22.2 | 4.7 |
+| Q8, the identical PORTRA SOFT −2 | 6.16 | 6.3 / 40.8 / 84.5 | 26.9 | 8.9 |
+| **Q8, PORTRA STD 0** | **5.33** | 3.7 / 38.0 / 87.7 | 30.3 | 9.9 |
+| **Q8, STD** | **4.23** | 1.1 / 36.6 / 85.4 | 31.3 | 9.3 |
+
+What the table shows:
+- **The preset alone explains only part of the flatness.** Moving Q7c from SOFT/−2 to STD/0 takes it from 14.8 to 11.5.
+- **The base pipeline is the dominant cause.** At the same PORTRA STD 0, going from Q7c to Q8 takes it from 11.5 to 5.3. That base is the missing camera matrix, the white at 4095, and the plain sRGB curve with no tone curve (§4af).
+- **Per-channel means show white balance was already close.** R/G and B/G are 1.022/0.994 for Q7c, 1.038/0.956 for Q8 STD and 1.038/0.954 for Canon. Chroma halved because the identity matrix was used, not because of white balance.
+- **Q8 STD now matches Canon.** Its black, midtone and white points (1.1/36.6/85.4 vs 1.3/37.4/87.0) and its contrast (31.3 vs 31.4) all line up. Its chroma is about 20% higher than Canon's (9.3 vs 7.6); this is recorded in R-87.
+
+`tools/q8_color_check.py` now includes `_MG_2759`. Q8 STD measures 4.15 ΔE00 there, and all 13 stocks are ≥ 2.0 ΔE00 from STD (DISTINCT).
+
+**Orientation (new defect, fixed).** `_MG_2759` is a portrait frame: IFD0 Orientation is 8. Canon's own JPEG is stored unrotated and carries the tag. Q7/Q8 wrote JFIF with no Exif, so viewers and Canon playback show the frame sideways. Q8.1's develop sink (`payload/q7/develop.c` `exif_sink`) now writes a 146-byte Exif APP1 immediately after SOI, built from the frozen parser's `meta.orientation`. The shared `engine/src/jpeg.c` is unchanged. The segment holds:
+- IFD0: Make `Canon`, Model `Canon EOS 30D`, Orientation, and a pointer to the Exif IFD;
+- Exif IFD: ExifVersion `0221`, ColorSpace 1 (sRGB), PixelX/YDimension.
+
+The DCIM copy is byte-identical, so it carries the same Exif. `q8_lab_check` E1 decodes both files and checks that Orientation equals the CR2's own IFD0 0x0112 (8 for `_MG_2759`, 1 for `IMG_8676`). The `ORIENT1` mutant must fail E1. Q8.1 still writes 4:2:0 JFIF-plus-Exif, not Canon's Exif 4:2:2 with an IFD1 thumbnail, so R-90 stays open. *(Q8.2, §4ai: the exports are now Exif-only 4:2:2 like Canon's; there is still no IFD1 thumbnail.)*
+
+**Repeated numbers.** The playback DCF ID gives only a folder number and a file number.
+- **Across folders, it is exact.** `100CANON/IMG_8676.CR2` and `101CANON/_MG_8676.CR2` resolve by folder (L10).
+- **Within one folder, it is ambiguous.** Two CR2s can share a number, for example `IMG_nnnn` (sRGB) beside `_MG_nnnn` (Adobe RGB) copied in from a PC. The ID cannot tell them apart. Q8 used to take the first one in readdir order. Q8.1 refuses with `0x112` `DUPLICATE CR2 NUMBER ddd-ffff` and writes nothing (L11; the `TAKE_FIRST` mutant must fail). A RAW+JPEG pair with the same number still resolves to its single CR2 (L1).
+
+**Entry from inside playback: still not achievable in the resident (R-89).** Re-checked against the Q8.1 resident:
+- **Budget.** Load + BSS is 8,168 B of the 8,192 B reserve (24 B spare). The PLAY-mode key filter, the playback window check and a return-to-photo handoff all need resident code.
+- **Keys.** In single-image PLAY, Canon owns JUMP (Jump UI, §4k) and Trash (erase); `r78_check` asserts both stay stock.
+- **Panel validator.** `stock_allows_panel` accepts only GUI modes 0 and 2 with the shooting background.
+
+The supported flow is unchanged:
+1. View the photo in PLAY.
+2. Leave playback and open the lab with MENU → Trash. The lab reads `[0x4198]`, the photo playback last showed.
+3. After MENU, PLAY should return to that same photo; camera step 8 checks this.
+
+The export takes a free number below the source, so it never becomes playback's "last" image.
+
+A real in-PLAY entry needs three things:
+- a playback key that Canon leaves unused;
+- moving resident logic into the module to free budget;
+- a new M1 review.
+
+### 4ai. Q8.2: Canon-layout DCIM JPEGs, DEVELOP LATEST to DCIM, distinct stocks, playback rotation (2026-12-04, `[RE]` `[EMU]` `[HOST]`)
+
+**What Canon's own JPEG looks like on this body.** The JPEG embedded in `_MG_2759.CR2` was written by this camera's firmware. Its marker order is `SOI, APP1 Exif, DQT, SOF0, DHT…`, with no JFIF APP0. SOF0 is 1728×1152 with component 1 sampled `0x21` and components 2/3 `0x11`, which is **4:2:2 (H2V1)**. Q8.1 wrote `SOI, APP1 Exif, APP0 JFIF, …` with luma `0x22` (4:2:0). Playback has a refusal path: the ROM string "Incompatible JPEG format" (file `0x8c44c`) and the decoder's `DecodeJpegPass Error01..08` (`0xFFA41448…`, referenced from `0xFFA41460`, `0xFFA4166C`, `0xFFA42608`, `0xFFA42854` and `0xFFA430E0`). The function at `0xFFA4244C` maps a format field ([..+0x1c] = 0/1/2) to bytes per pixel, so the decoder is format-aware. Which formats it rejects is not traced. Q8.2 removes the difference instead of relying on the decoder.
+- **`engine/src/jpeg.c`: an opt-in 4:2:2 sink mode.** `SL_JPEG_H2V1`, with `sl_jpeg_footprint_ex` and `sl_jpeg_begin_sink_ex`. Chroma is averaged over horizontal pairs only, Cb/Cr bands hold 16 rows, and each 16×8 MCU is `Y Y Cb Cr`. The band is 35·W bytes instead of 27·W. Flags 0 is byte-for-byte the old encoder; the golden test and every existing engine test still pass. New `test_jpeg_stream` cases cover:
+  - 9 sizes from 1×1 to 255×257;
+  - row-chunking byte identity;
+  - SOF `0x21`, and decoding by PIL at the right size;
+  - PSNR no worse than 4:2:0 on the same image;
+  - refusal of a 4:2:0-sized buffer.
+
+  The control: one-row red/blue stripes keep their chroma in 4:2:2 (mean |R−B| error 1.1), and the 4:2:0 encode loses it (190.0).
+- **`payload/q7/develop.c`.** The develop encodes 4:2:2, and `exif_sink` drops the encoder's JFIF APP0 (DCF files are Exif-only). Every A:/SL JPEG and DCIM copy is therefore `SOI, APP1 Exif, DQT, DQT, SOF0(0x21,0x11,0x11), DHT…`, the same layout as Canon's. `q8_lab_check` E1 checks both files; the `420` mutant must fail it. Still different from Canon: no IFD1 thumbnail and no MakerNote, so whether Canon's own index screen shows a thumbnail remains a camera test (R-90).
+
+**DEVELOP LATEST also exports.** `latest_job` (`main.c`) runs the unchanged `develop_job`, re-scans the folder's DCF numbers (`scan_folder`) and calls the lab's `export_dcim`. Every rule of the lab copy carries over: highest free number below the source, never above the folder's highest number, never overwriting, verified size, removal on failure, zero card calls after a loss. Two CR2s sharing the newest number refuse the lab (L11), but do not stop this export: the newest-CR2 scan has already chosen one by name. New checks:
+- `q8_lab_check` D1: `IMG_8676.CR2` → `S8676_00.JPG` plus `IMG_8675.JPG`, byte-identical; the folder's highest number stays 8680; the copy is Exif-first 4:2:2. The `NO_LATEST_EXPORT` mutant must fail it.
+- D2: numbers contiguous from 0001 → `0x110` NO FREE DCF NUMBER, with the A:/SL JPEG kept.
+- D3: card full → `0x111`, no partial file.
+- `q7_photo_check` now requires every successful DEVELOP LATEST to leave exactly one new DCIM JPEG equal to its A:/SL output, and no DCIM change from a failed job. Its HDR fixtures moved from `IMG_0001..0003` to `IMG_0101..0103`, because a bracket numbered from 0001 has no free number below it. That case is D2.
+
+**Distinct stocks.** In Q8.1 the shared `engine/profiles` differed mostly in grain, and the menu's GRAIN value replaces the stock grain. Near-duplicates on `_MG_2759`: DELTA32|TMAX32 0.24 ΔE00, TRI-X|TMAX32 0.62, PORTRA|PORT160 0.94, GOLD|UMAX400 1.24. The profiles are shared with the runtime, simulator and arm_alpha, so Q8.2 adds a camera-side layer in `develop.c` (`LOOKS[]`, `q8_look_apply`) instead of editing them. Per stock it adds:
+- WB gains (for B&W stocks, a filter before the luma: TRI-X mild yellow, DELTA32 yellow, TMAX32 red);
+- saturation, contrast, shadow lift and highlight softness;
+- per-channel sRGB curves: a fade (raised black) plus a quadratic shadow and highlight tint. Examples: PORTRA warm highlights and cool lifted shadows; CINE800T teal shadows and orange highlights; SUPERIA green-cyan shadows; VELVIA dense magenta-blue shadows; TMAX32 crushed blacks and bright whites.
+
+The curves run in `film_row` (after NR, before the film stage) and in the lab preview at the same point (`lab.c`), so the preview and the final develop still agree (A1). Lab-preview measurement on four scenes (`IMG_8676`, `_MG_2756`, `_MG_2758`, `_MG_2759`): the closest pair is now STD|PORT160 at 3.37 mean ΔE00, then TRI-X|TMAX32 3.59, TRI-X|HP5+ 3.94 and PORTRA|PORT160 4.31. In Q8.1 the closest was 0.24. `q8_color_check` C6 gates the full develops (results in `VERIFICATION.md` Q8.2): every pair must average ≥ 3.0 ΔE00 over the scenes and reach ≥ 1.5 on each one. The `NO_LOOK` mutant must fail C6. These looks are designed renditions, not measurements of the film stocks.
+
+**Playback auto-rotate with live tilt: what the firmware has.** Requested: "tilt the camera to portrait and it use portrait when there's portrait photos in the playback menu."
+- **What exists.** The capture path records the frame's orientation: `_MG_2759` IFD0 Orientation is 8. Q8.1/Q8.2 exports carry it. The playback rotation code is traced only as far as strings and their references:
+  - `auto_rotate` (`0xFF935144`, ref `0xFFB5D3A8`);
+  - `ExifOrientation [%d]` / `Changed ExifOrientation [%d]` / `RotateOption 1/2 [%d]` (refs `0xFF9B3E08`, `0xFF9B3E34`, `0xFF9B3DB8`);
+  - the `PB IM` rotation routines;
+  - `[GRAP] SetOrientationJpegFileData` (`0xFF8295B4`, called from `0xFF82C31C/C340/C358` with constant arguments `(6|r6|0xC, 0x12)`; it posts to the queue at `[0x10334]` and waits on event flag `0x180` at `[0x10338]`).
+
+  Everything else matching rotate, orient or angle belongs to Direct Print (`Dp_*`).
+- **What is not found.** No string or routine names a posture, tilt or gravity sensor. The sensor value that capture writes into the CR2 has not been traced to its source (GPIO, MPU message or property), so there is no known live readout to poll during playback.
+- **What it would take.** Live-tilt playback needs that source found, preferably by a read-only on-camera trace. It also needs a hook on Canon's playback redraw, and the resident has 24 B spare (§4ah) with Canon owning playback. That means resident restructuring and a new M1 review. Writing Canon's `auto_rotate` setting from code would persist it, which counts as an M4-class persistent change. None of this is done.
+- **What the camera already offers (Canon's manual, `[DOC]`, not tested on this body).** The 30D's Auto rotate menu has three settings: On (camera and computer), On (computer only) and Off. With On (camera and computer), playback turns portrait frames upright and therefore small. That is why the review right after a shot (never rotated) looks right when the camera is held vertically, and playback does not. With **On (computer only)**, playback shows every frame unrotated at full size. Held vertically, a portrait frame then fills the screen upright, and the Exif tag still rotates it on a computer. Canon's own JPEGs and the Q8.2 exports carry the same Orientation tag, so both behave the same way under either setting. The operator changes this setting in Canon's menu; the payload never writes it.
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

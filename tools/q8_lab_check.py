@@ -21,6 +21,17 @@ EOS 30D CR2s (never the originals, never in Git):
   L8 session lost during the copy -> LOST with zero card calls after the loss (a partial DCIM
      file may remain by design: no card call is safe once the session is gone).
   L9 no free DCF number below the folder's highest -> NO FREE DCF NUMBER, nothing in DCIM.
+  L10 the same number in two folders (100CANON/IMG_8676, 101CANON/_MG_8676): playback 101-8676
+     develops the 101 CR2 (scene check) and exports into 101CANON; 100CANON is untouched.
+  L11 two CR2s share the number in one folder (IMG_8676.CR2 + _MG_8676.CR2): the DCF ID cannot
+     tell them apart -> DUPLICATE CR2 NUMBER (0x112), nothing written, palette untouched.
+  E1 Exif APP1 right after SOI in the A:/SL JPEG and its DCIM copy: Orientation equals the CR2's
+     IFD0 0x0112 (--cr2-portrait gives a rotated frame), Make/Model, ExifVersion, sRGB, size;
+     the layout Canon's own JPEGs use: SOF0 4:2:2 (Y 0x21, Cb/Cr 0x11) and no JFIF APP0.
+  D1 DEVELOP LATEST also copies its JPEG into DCIM (IMG_8675.JPG below IMG_8676.CR2, the folder's
+     highest IMG_8680 unchanged), byte-identical to A:/SL, Exif-first 4:2:2.
+  D2 DEVELOP LATEST with no free number (IMG_0001/0002) -> NO FREE DCF NUMBER, A:/SL JPEG kept.
+  D3 DEVELOP LATEST, card full in the copy -> DCIM COPY FAILED, no partial file, A:/SL kept.
   A1 agreement: preview vs final JPEG (box-downscaled to 288x170) for several stocks on two
      scenes. Tone is gated tightly: mean L* and the L* p10/p50/p90 within 1.5 / 3.0. Colour is
      gated on 8x-blurred CIEDE2000 (36x21, the scale the preview is for) and the chroma
@@ -30,16 +41,20 @@ EOS 30D CR2s (never the originals, never in Git):
      looser (RISK_REGISTER R-88). The dithered panel (4x4-averaged) is gated likewise.
 Negative controls (each must FAIL the named check): Q8_MUTANT=IGNORE_STOCK (dial never
 reaches the renderer -> L1 distinct previews), ABOVE_MAX (export above the folder's highest
--> L1 next-number check), NO_RESTORE (palette left programmed -> L1/L4 palette restore).
+-> L1 next-number check), NO_RESTORE (palette left programmed -> L1/L4 palette restore),
+TAKE_FIRST (duplicate number takes the first CR2 -> L11), ORIENT1 (Orientation forced to 1 ->
+E1, needs --cr2-portrait), NO_LATEST_EXPORT (DEVELOP LATEST skips the copy -> D1), 420 (the
+develop encodes 4:2:0 -> E1 SOF0).
 
 Timings are qemu-arm wall clock on the host. --ratio R also prints camera estimates
 (R = physical Q7c develop time / qemu develop time of the same CR2; see VERIFICATION.md).
 
-Usage (WSL): python3 tools/q8_lab_check.py --cr2 A.CR2 --cr2b B.CR2 [--out DIR] [--ratio 34]
-             [--build DIR] [--no-controls]
+Usage (WSL): python3 tools/q8_lab_check.py --cr2 A.CR2 --cr2b B.CR2 [--cr2-portrait P.CR2]
+             [--out DIR] [--ratio 34] [--build DIR] [--no-controls]
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -58,7 +73,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STOCKS = ["STD", "PORTRA", "EKTAR", "GOLD", "TRI-X", "VELVIA", "CINE800T", "PORT160",
           "PROVIA", "SUPERIA", "UMAX400", "HP5+", "DELTA32", "TMAX32"]
 ST = {"DONE": 0, "CANCEL": 0x107, "LOST": 0x108, "NORAW": 0x10D, "PHOTO": 0x10E,
-      "DCF": 0x110, "EXPORT": 0x111}
+      "DCF": 0x110, "EXPORT": 0x111, "AMBIG": 0x112}
 TOL = {"pv_dl": 1.5, "pv_lp": 3.0, "pv_de_blur": 7.0, "pv_chroma": (0.75, 1.35), "disp_de": 7.5}
 
 
@@ -93,9 +108,11 @@ def make_card(root, files):
     return {name: sha(d / name) for name in files}
 
 
-def run(b, card, script, opts="001200000", photo=None, extra=(), dump=None):
+def run(b, card, script, opts="001200000", photo=None, extra=(), dump=None, jobs="L"):
     cmd = ["qemu-arm", "-cpu", "arm926", str(b / "runner"), str(b / "SL/ENGINE.BIN"), str(card), opts,
-           "--ui", "--syms", str(b / "engine.syms"), "--jobs", "L", "--lab", script]
+           "--ui", "--syms", str(b / "engine.syms"), "--jobs", jobs]
+    if script is not None:
+        cmd += ["--lab", script]
     if photo:
         cmd += ["--photo", photo]
     if dump:
@@ -184,10 +201,148 @@ def l1(b, tmp, cr2a, chk, out=None, tag="L1"):
     return r, dump, final
 
 
+def cr2_orientation(path):
+    """IFD0 Orientation (0x0112) of a little-endian CR2, read directly from the TIFF header."""
+    d = Path(path).read_bytes()[:65536]
+    assert d[:2] == b"II", path
+    ifd = int.from_bytes(d[4:8], "little")
+    for k in range(int.from_bytes(d[ifd:ifd + 2], "little")):
+        e = ifd + 2 + 12 * k
+        if int.from_bytes(d[e:e + 2], "little") == 0x0112:
+            return int.from_bytes(d[e + 8:e + 10], "little")
+    return 1
+
+
+def median_l(img):
+    return float(np.percentile(to_lab(down(img, (288, 192)))[..., 0], 50))
+
+
+def l10(b, tmp, cr2a, cr2b, chk):
+    """Same number in two folders: the playback folder decides; the other folder is untouched."""
+    card = tmp / "L10"
+    before = make_card(card, {"IMG_8676.CR2": cr2a})
+    other = card / "DCIM/101CANON"
+    other.mkdir()
+    shutil.copyfile(cr2b, other / "_MG_8676.CR2")
+    h_other = sha(other / "_MG_8676.CR2")
+    r = run(b, card, "0S", photo="101-8676")
+    dcim100, _ = listing(card)
+    new101 = sorted(p.name for p in other.iterdir() if p.name != "_MG_8676.CR2")
+    chk("L10 resolved 101-8676, not 100-8676", r["status"] == 0 and r["dir"] == 101 and r["file"] == 8676,
+        f"status={r['status']:#x} {r['dir']}-{r['file']}")
+    chk("L10 export in 101CANON only", new101 == ["_MG_8675.JPG"] or new101 == ["IMG_8675.JPG"], str(new101))
+    chk("L10 100CANON and the 101 CR2 untouched", dcim100 == before and sha(other / "_MG_8676.CR2") == h_other, "")
+    if new101:
+        got = median_l(np.asarray(Image.open(other / new101[0]).convert("RGB")))
+        want = {n: median_l(np.asarray(Image.open(io.BytesIO(
+            subprocess.check_output(["dcraw", "-e", "-c", str(p)]))).convert("RGB"))) for n, p in (("a", cr2a), ("b", cr2b))}
+        chk("L10 developed the 101 CR2 (scene check)", abs(got - want["b"]) < abs(got - want["a"]),
+            f"L*50 {got:.1f} vs 101 {want['b']:.1f} / 100 {want['a']:.1f}")
+
+
+def l11(b, tmp, cr2a, cr2b, chk, tag="L11"):
+    """Two CR2s share the number in one folder (IMG_ + _MG_): ambiguous, refused, nothing written."""
+    card = tmp / f"{tag}_card"
+    before = make_card(card, {"IMG_8676.CR2": cr2a, "_MG_8676.CR2": cr2b})
+    r = run(b, card, "0S", photo="100-8676")
+    dcim, sl = listing(card)
+    chk(f"{tag} duplicate CR2 number refused", r["status"] == ST["AMBIG"], f"{r['status']:#x}")
+    chk(f"{tag} nothing written, palette untouched", dcim == before and not sl and r["palette_calls"] == 0, "")
+
+
+def jpeg_layout(raw):
+    """(markers up to SOS, SOF0 component sampling bytes) of a baseline JPEG."""
+    marks, samp, i = [], None, 2
+    while i + 4 <= len(raw) and raw[i] == 0xFF:
+        m, n = raw[i + 1], raw[i + 2] << 8 | raw[i + 3]
+        marks.append(m)
+        if m == 0xC0:
+            samp = [raw[i + 4 + 6 + 3 * k + 1] for k in range(raw[i + 9])]
+        if m == 0xDA:
+            break
+        i += 2 + n
+    return marks, samp
+
+
+def d1(b, tmp, cr2, jpg, chk, tag="D1"):
+    """DEVELOP LATEST also copies its JPEG into DCIM: below the source, byte-identical, 4:2:2."""
+    card = tmp / f"{tag}_card"
+    before = make_card(card, {"IMG_8676.CR2": cr2, "IMG_8680.JPG": jpg})
+    r = run(b, card, None, jobs="D")
+    dcim, sl = listing(card)
+    new = sorted(set(dcim) - set(before))
+    sljpg = sorted(n for n in sl if n.endswith(".JPG"))
+    chk(f"{tag} DEVELOP LATEST status DONE", r["status"] == 0, f"{r['status']:#x}")
+    chk(f"{tag} DEVELOP LATEST DCIM copy IMG_8675.JPG", new == ["IMG_8675.JPG"] and r.get("out_file") == 8675,
+        f"{new} out_file={r.get('out_file')}")
+    chk(f"{tag} DCIM copy byte-identical to A:/SL", len(sljpg) == 1 and new and dcim[new[0]] == sl[sljpg[0]],
+        f"{sljpg}")
+    chk(f"{tag} originals untouched, folder highest unchanged",
+        all(dcim[k] == v for k, v in before.items()) and dcf_max(dcim) == 8680, "")
+    if new:
+        marks, samp = jpeg_layout((card / "DCIM/100CANON" / new[0]).read_bytes())
+        chk(f"{tag} DCIM copy is Exif-first 4:2:2", marks[0] == 0xE1 and 0xE0 not in marks and samp == [0x21, 0x11, 0x11],
+            f"{[hex(m) for m in marks[:3]]} {samp}")
+
+
+def d2(b, tmp, cr2, chk):
+    """DEVELOP LATEST failure paths: no free number (contiguous from 0001), card full."""
+    card = tmp / "D2_card"
+    before = make_card(card, {"IMG_0001.CR2": cr2, "IMG_0002.CR2": cr2})
+    r = run(b, card, None, jobs="D")
+    dcim, sl = listing(card)
+    chk("D2 contiguous numbers -> NO FREE DCF NUMBER, DCIM unchanged", r["status"] == ST["DCF"] and dcim == before,
+        f"{r['status']:#x}")
+    chk("D2 A:/SL JPEG kept", any(n.endswith(".JPG") for n in sl), str(sorted(sl)))
+    card = tmp / "D3_card"
+    before = make_card(card, {"IMG_8676.CR2": cr2})
+    r = run(b, card, None, jobs="D", extra=["--dcim-full"])
+    dcim, sl = listing(card)
+    chk("D3 card full in the copy -> DCIM COPY FAILED, no partial DCIM file",
+        r["status"] == ST["EXPORT"] and dcim == before, f"{r['status']:#x}")
+    chk("D3 A:/SL JPEG kept", any(n.endswith(".JPG") for n in sl), str(sorted(sl)))
+
+
+def e1(b, tmp, cr2, chk, tag="E1"):
+    """Exif APP1: Orientation equals the CR2's IFD0 value; Make/Model; the DCIM copy carries it."""
+    want = cr2_orientation(cr2)
+    num = int(cr2.stem[-4:])
+    card = tmp / f"{tag}_card"
+    make_card(card, {cr2.name: cr2})
+    r = run(b, card, "0S", photo=f"100-{num:04d}")
+    dcim, sl = listing(card)
+    new = sorted(set(dcim) - {cr2.name})
+    ok = r["status"] == 0 and len(new) == 1
+    chk(f"{tag} develop + export", ok, f"status={r['status']:#x} {new}")
+    if not ok:
+        return
+    for label, path in (("A:/SL", next(p for p in (card / "SL").iterdir() if p.suffix == ".JPG")),
+                        ("DCIM", card / "DCIM/100CANON" / new[0])):
+        raw = path.read_bytes()
+        im = Image.open(path)
+        ex = im.getexif()
+        chk(f"{tag} {label} Exif APP1 directly after SOI", raw[2:4] == b"\xff\xe1" and raw[6:12] == b"Exif\0\0", "")
+        chk(f"{tag} {label} Orientation == CR2 IFD0 ({want})", ex.get(0x0112) == want, f"{ex.get(0x0112)}")
+        chk(f"{tag} {label} Make/Model", ex.get(0x010F) == "Canon" and ex.get(0x0110) == "Canon EOS 30D",
+            f"{ex.get(0x010F)!r} {ex.get(0x0110)!r}")
+        sub = ex.get_ifd(0x8769)
+        chk(f"{tag} {label} Exif IFD (version, sRGB, size)",
+            sub.get(0x9000) == b"0221" and sub.get(0xA001) == 1 and (sub.get(0xA002), sub.get(0xA003)) == im.size,
+            f"{sub.get(0x9000)!r} cs={sub.get(0xA001)} {sub.get(0xA002)}x{sub.get(0xA003)} vs {im.size}")
+        marks, samp = jpeg_layout(raw)
+        chk(f"{tag} {label} SOF0 4:2:2 like Canon (Y 0x21, Cb/Cr 0x11)", samp == [0x21, 0x11, 0x11], f"{samp}")
+        chk(f"{tag} {label} no JFIF APP0 (DCF Exif-only)", 0xE0 not in marks, f"{[hex(m) for m in marks]}")
+        im.load()
+        chk(f"{tag} {label} decodes fully", im.size == (3504, 2334), f"{im.size}")
+    return want
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cr2", type=Path, required=True)
     ap.add_argument("--cr2b", type=Path, required=True)
+    ap.add_argument("--cr2-portrait", type=Path,
+                    help="a portrait EOS 30D CR2 (IFD0 Orientation 6 or 8) for E1 and the ORIENT1 control")
     ap.add_argument("--build", type=Path, help="reuse this build dir (default: build fresh)")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--ratio", type=float, default=0.0)
@@ -267,6 +422,20 @@ def main():
         dcim, sl = listing(card)
         chk("L9 NO FREE DCF NUMBER, DCIM unchanged", r["status"] == ST["DCF"] and dcim == before, f"{r['status']:#x}")
 
+        print("== L10 same number in two folders")
+        l10(b, tmp, a.cr2, a.cr2b, chk)
+        print("== L11 two CR2s share the number in one folder")
+        l11(b, tmp, a.cr2, a.cr2b, chk)
+        print("== E1 Exif orientation")
+        portrait = a.cr2_portrait or a.cr2
+        o = e1(b, tmp, portrait, chk)
+        if a.cr2_portrait:
+            chk("E1 portrait source is rotated (6 or 8)", o in (6, 8), f"{o}")
+        print("== D1 DEVELOP LATEST copies into DCIM")
+        d1(b, tmp, a.cr2, jpg, chk)
+        print("== D2/D3 DEVELOP LATEST: no free number, card full")
+        d2(b, tmp, a.cr2, chk)
+
         print("== A1 preview vs final agreement")
         agreement = {}
         cases = [(a.cr2, "IMG_8676.CR2", "100-8676", 1, (dump1, final1))]
@@ -310,6 +479,23 @@ def main():
                 mc = Checker()
                 l1(mb, tmp, a.cr2, mc, None, tag=f"C_{mutant}")
                 rejected = any(f.startswith("C_" + mutant) and f.endswith(must[3:]) for f in mc.fail)
+                controls[mutant] = {"failed": mc.fail, "rejected": rejected}
+                chk(f"control {mutant} rejected", rejected, ", ".join(mc.fail) or "accepted (BAD)")
+            extra_controls = [("TAKE_FIRST", "C_TAKE_FIRST duplicate CR2 number refused",
+                               lambda mb, mc: l11(mb, tmp, a.cr2, a.cr2b, mc, tag="C_TAKE_FIRST")),
+                              ("NO_LATEST_EXPORT", "C_NO_LATEST_EXPORT DEVELOP LATEST DCIM copy",
+                               lambda mb, mc: d1(mb, tmp, a.cr2, jpg, mc, tag="C_NO_LATEST_EXPORT")),
+                              ("420", "C_420 DCIM SOF0 4:2:2",
+                               lambda mb, mc: e1(mb, tmp, a.cr2, mc, tag="C_420"))]
+            if a.cr2_portrait:
+                extra_controls.append(("ORIENT1", "C_ORIENT1 DCIM Orientation",
+                                       lambda mb, mc: e1(mb, tmp, a.cr2_portrait, mc, tag="C_ORIENT1")))
+            for mutant, must, scenario in extra_controls:
+                print(f"== control {mutant} (must fail: {must})")
+                mb = build(tmp / f"m_{mutant}", mutant)
+                mc = Checker()
+                scenario(mb, mc)
+                rejected = any(f.startswith(must) for f in mc.fail)
                 controls[mutant] = {"failed": mc.fail, "rejected": rejected}
                 chk(f"control {mutant} rejected", rejected, ", ".join(mc.fail) or "accepted (BAD)")
         report["controls"] = controls

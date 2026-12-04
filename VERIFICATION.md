@@ -4644,3 +4644,47 @@ Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009
 | 5 | Reversibility and brick safety | **Pass.** RAM-only pair. The only new card writes are an exclusive `IMG_mmmm.JPG` in the playback folder, never above its highest number and never overwriting. CR2s and other files are untouched. No flash, bootflag, NVRAM or MPU writes. The Q7c clock-tick fix and the capture, half-shutter, shutdown and CF guards are unchanged (resident source untouched; their `r78_check` groups and controls pass). |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** The exact `ENGINE.BIN` runs on genuine 30D CR2s under qemu-arm, and the real resident with Canon's code runs in Unicorn. Controls rejected: the Q7c colour control, 3 lab mutants, 2 new r78 mutants, and every existing control. |
 | 7 | Evidence tags and scope | **Pass.** Q8 carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only. The Q7c develop and VIEW LAST are `[EXEC]` `[FEAT]` from the operator report. No `[PHOTO]` claim. Both release gates stay `WITHHELD`. |
+
+## 2026-12-04 — Q8.2 stock looks and Canon-style JPEG `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Base Q7c `e6585f970e7891f103a688b5a616013dbbe55ca2`, Q8 parent `7b58ad9`.
+See §4ah–4ai of `RESEARCH.md` for the same-photo diagnosis and feature details.
+
+- The Q7c field JPEG for `_MG_2759` was reproduced byte for byte with PORTRA, SOFT,
+  −2. It measured 14.84 ΔE00 from the same CR2's Canon JPEG. Q8 STD was 4.23,
+  with L* spread 31.3 versus 31.4. The Q8.2 full develops on four 30D scenes had a
+  closest pair of 3.48 mean ΔE00 (STD and PORT160). The next closest pairs were
+  TRI-X and TMAX32 (3.59), TRI-X and HP5+ (3.94), and PORTRA and PORT160 (4.15).
+  Q7c failed the baseline color gate and the Q8.2 NO_LOOK control failed C6.
+- The Lab uses the image Canon playback last showed. JPEG-only and missing
+  files are reported, duplicate CR2 numbers within a folder are refused, and
+  a repeated number across folders is resolved by folder.
+  `q8_lab_check` passed L1–L11, A1, D1–D3 and E1, rejecting all seven mutants.
+  Both develop routes produce Exif-first baseline 4:2:2 files with CR2 orientation.
+  Failed copies preserve the A:/SL JPEG. A lost card session can leave a partial
+  DCIM file, as recorded in R-91.
+- qemu-arm 8.2.2 wall clock, on `IMG_8676`: first preview 88 ms, stock switch
+  37 ms mean / 76 ms maximum. The 30D measurements remain pending.
+- `q7_photo_check` passed film, HDR, multi-exposure, blend, NR, output and VIEW
+  cases with their controls. Peak arena 685,576 B and ARM stack 2,324 B.
+  ROM, loader LC1–LC8, legacy autoload, card and engine checks passed.
+  `r78_check` passed 24 groups and rejected 53 controls, including clock tick,
+  capture, shutter, shutdown and CF guards. Resident load + BSS was 8,168 B of
+  8,192 B. Dynamic resident `sl_task` peak 1,012 B of 4,084 B.
+- Two independent builds with arm-none-eabi-gcc 13.2.1 and Python 3.12.3
+  produced byte-identical resident, module, ELF, symbol table and pair manifest.
+  `AUTOEXEC.BIN` 7,724 B, SHA-256
+  `c1bc8315984e40889919c010c5f1f93c0763e2c406e9e58ebbf349a2fe7f7e71`.
+  `SL/ENGINE.BIN` 79,244 B, SHA-256
+  `102bba9d27b9f7404682aa5dfe59ccb63bceadc46890fdd5f69f9df0dfa884a5`.
+  Two images built byte-identically. The local `Q82_lab_fat16.img` (67,108,864 B)
+  passed 35/35 readback checks, SHA-256
+  `017f4faa64239cea78d7b76eee4a479ebf14e413f909f0f2cb40e78e20c3c8e9`.
+
+Self-review. Hardware assumptions and function identities are traced in §4af–4ai.
+The JPEG format was checked against 30D files. Timings above are host measurements.
+The card image is a local file. The installed firmware and bootflag require no
+write for this build. Regression used genuine CR2s and the ROM-backed emulator
+with the listed failing controls. Q8.2 carries the offline tags above. Direct PLAY
+entry, playback indexing and capture numbering on the body, live tilt, and
+physical developed image quality remain open (R-87–R-93).

@@ -414,6 +414,11 @@ int main(int argc, char **argv) {
             printf(" flags=%02x diag=", g_ui->diag_flags);
             for (unsigned i = 0; i < Q7D_WORDS; ++i) printf(i ? ",%08x" : "%08x", g_ui->sys[i]);
         }
+        if (*j == 'D' && syms) {        /* DEVELOP LATEST's DCIM copy (q8_lab fields) */
+            const q8_lab_state *ls = (const q8_lab_state *)((uint8_t *)entry + off_lab);
+            printf(" dir=%u file=%u latest=%u out_file=%u dcim_creates=%u",
+                   ls->dir, ls->file, ls->latest, ls->out_file, g_dcim_creates);
+        }
         if (g_lab) {
             printf(" lab_first_ms=%.0f lab_switch_avg_ms=%.0f lab_switch_max_ms=%.0f switches=%u "
                    "renders=%u phase=%u dir=%u file=%u latest=%u out_file=%u palette_calls=%u "

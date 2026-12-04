@@ -7,6 +7,8 @@ arena high-water marks, cancel cleanup, zero-I/O session-loss unwind, and origin
 immutability. Q7b: every developed JPEG gets an A:/SL/Snnnn_kk.THM luma preview that must
 match a box-downscaled copy of that JPEG; the diagnostic record of a cancelled or lost job and
 its A:/SL/Q7DIAGkk.TXT card log; and VIEW in-session, by directory scan, and its refusals.
+Q8.2: every successful develop also leaves exactly one new DCIM JPEG, byte-identical to its
+A:/SL output; failed jobs (except a lost session) leave DCIM unchanged.
 
 Usage (WSL):
   python3 tools/q7_photo_check.py BUILD_DIRECTORY IMG_8676.CR2 IMG_9013.CR2
@@ -175,6 +177,7 @@ def main():
             nonlocal max_stack, max_arena
             before_sl = {p.name: digest(p) for p in (card / "SL").glob("*.JPG")}
             before_thm = {p.name: digest(p) for p in (card / "SL").glob("*.THM")}
+            before_dcim = {str(p.relative_to(card)): digest(p) for p in card.glob("DCIM/*/*")}
             res = subprocess.run(
                 ["qemu-arm", "-cpu", "arm926", runner, blob, card, opts, *extra],
                 capture_output=True, text=True, timeout=300,
@@ -200,6 +203,16 @@ def main():
             for fname, h in before_thm.items():
                 assert after_thm.get(fname) == h, f"{name}: existing preview {fname} mutated"
             new_thm = sorted(set(after_thm) - set(before_thm))
+            after_dcim = {str(p.relative_to(card)): digest(p) for p in card.glob("DCIM/*/*")}
+            for fname, h in before_dcim.items():
+                assert after_dcim.get(fname) == h, f"{name}: original {fname} changed"
+            new_dcim = sorted(set(after_dcim) - set(before_dcim))
+            if expect_status == Q7_DONE:
+                # Q8.2: DEVELOP LATEST also copies its JPEG into DCIM for Canon playback.
+                assert len(new_dcim) == 1 and new_dcim[0].endswith(".JPG"), f"{name}: DCIM copy {new_dcim}"
+                assert after_dcim[new_dcim[0]] == after_sl[new_files[0]], f"{name}: DCIM copy differs"
+            elif expect_status != Q7_E_LOST:
+                assert not new_dcim, f"{name}: DCIM written by a failed job: {new_dcim}"
             if expect_status == Q7_DONE:
                 assert len(new_files) == 1, f"{name}: expected 1 new JPEG, got {new_files}"
                 out = card / "SL" / new_files[0]
@@ -289,10 +302,10 @@ def main():
         for dst, div in zip(b1, (1000, 500, 250)):
             altered_shutter(args.cr2[0], dst, div)
         card_hdr = work / "card_hdr"
-        make_card(card_hdr, {"101CANON": {f"IMG_000{i+1}.CR2": b1[i] for i in range(3)}})
+        make_card(card_hdr, {"101CANON": {f"IMG_010{i+1}.CR2": b1[i] for i in range(3)}})
         hdr1, _ = run("hdr-1ev", card_hdr, "001201000")
         card_hdr_rev = work / "card_hdr_rev"
-        make_card(card_hdr_rev, {"101CANON": {f"IMG_000{i+1}.CR2": b1[2 - i] for i in range(3)}})
+        make_card(card_hdr_rev, {"101CANON": {f"IMG_010{i+1}.CR2": b1[2 - i] for i in range(3)}})
         hdr1_rev, _ = run("hdr-1ev-reverse", card_hdr_rev, "001201000")
         assert digest(hdr1) == digest(hdr1_rev) != digest(plain)
         run("hdr-wrong-spacing", card_hdr, "001202000", expect_rc=1, expect_status=-1)
@@ -301,12 +314,12 @@ def main():
         for dst, div in zip(b2, (1600, 400, 100)):
             altered_shutter(args.cr2[0], dst, div)
         card_hdr2 = work / "card_hdr2"
-        make_card(card_hdr2, {"101CANON": {f"IMG_000{i+1}.CR2": b2[i] for i in range(3)}})
+        make_card(card_hdr2, {"101CANON": {f"IMG_010{i+1}.CR2": b2[i] for i in range(3)}})
         hdr2, _ = run("hdr-2ev", card_hdr2, "001202000")
         assert digest(hdr2) != digest(hdr1)
 
         card_same = work / "card_same"
-        make_card(card_same, {"101CANON": {f"IMG_000{i+1}.CR2": args.cr2[0] for i in range(3)}})
+        make_card(card_same, {"101CANON": {f"IMG_010{i+1}.CR2": args.cr2[0] for i in range(3)}})
         run("hdr-same-exp", card_same, "001201000", expect_rc=1, expect_status=-1)
 
         # 5. Negative controls: policy, arena, missing inputs, corrupt module, cancel, session loss, full slots.

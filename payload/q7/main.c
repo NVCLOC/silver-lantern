@@ -832,6 +832,7 @@ static int dcf_used(const q7_io *io, unsigned n) { return (io->dcf_used[n >> 3] 
  * marks dcf_used and raises dcf_max; the CR2 named "XXXXnnnn.CR2" for file becomes input 0. */
 static int scan_folder(q7_io *io, unsigned file, int *has_cr2, int *has_jpg) {
     *has_cr2 = *has_jpg = 0;
+    int dup = 0;
     memset(io->dcf_used, 0, sizeof io->dcf_used);
     io->dcf_max = 0;
     if (join_path(io->path, sizeof io->path, io->svc->root, "DCIM", io->folder, NULL) != 0)
@@ -857,7 +858,9 @@ static int scan_folder(q7_io *io, unsigned file, int *has_cr2, int *has_jpg) {
         if (num > io->dcf_max) io->dcf_max = num;
         if (num != file) continue;
         char e0 = up(name[9]), e1 = up(name[10]), e2 = up(name[11]);
-        if (e0 == 'C' && e1 == 'R' && e2 == '2' && !*has_cr2) {
+        if (e0 == 'C' && e1 == 'R' && e2 == '2' && *has_cr2) {
+            dup = 1; /* e.g. IMG_nnnn.CR2 and _MG_nnnn.CR2: the DCF ID cannot tell them apart */
+        } else if (e0 == 'C' && e1 == 'R' && e2 == '2') {
             memcpy(io->cr2_name[0], name, 13u);
             io->cr2_num[0] = (uint16_t)num;
             *has_cr2 = 1;
@@ -867,6 +870,11 @@ static int scan_folder(q7_io *io, unsigned file, int *has_cr2, int *has_jpg) {
     }
     if (!session_alive(io)) return Q7_E_LOST;
     io->svc->closedir(dir);
+#ifndef Q8_MUTANT_TAKE_FIRST /* negative control for tools/q8_lab_check.py only */
+    if (dup) return Q8_E_AMBIG;
+#else
+    (void)dup;
+#endif
     return Q7_DONE;
 }
 
@@ -1101,6 +1109,31 @@ static int lab_job(q7_ctx *ctx, q7_io *io) {
     return rc;
 }
 
+/* DEVELOP LATEST: develop the newest CR2 into A:/SL, then copy it into DCIM exactly as the
+ * lab does, so Canon playback shows it beside the original. A failed copy is reported with
+ * the lab's codes; the A:/SL JPEG stays either way. */
+static int latest_job(q7_ctx *ctx, q7_io *io) {
+    memset((void *)&q8_lab, 0, sizeof q8_lab);
+    int rc = develop_job(ctx, io);
+    if (rc != Q7_DONE) return rc;
+#ifndef Q8_MUTANT_NO_LATEST_EXPORT /* negative control for tools/q8_lab_check.py only */
+    unsigned dir = 0;
+    parse_digits(io->folder, 3u, &dir);
+    q8_lab.dir = (uint16_t)dir;
+    q8_lab.file = io->cr2_num[0];
+    q8_lab.latest = 1;
+    int has_cr2 = 0, has_jpg = 0;
+    rc = scan_folder(io, io->cr2_num[0], &has_cr2, &has_jpg);
+    /* Two CR2s sharing the number only matter for picking a source; the used-number set is
+     * complete either way, and the newest-CR2 scan already chose one by name. */
+    if (rc == Q8_E_AMBIG) rc = Q7_DONE;
+    if (rc != Q7_DONE) return rc;
+    io->cancelled = 0;
+    rc = export_dcim(io);
+#endif
+    return rc;
+}
+
 int __attribute__((section(".text.q7_entry"))) q7_entry(unsigned op, void *arg) {
     if (!arg) return Q7_E_ABI;
     if (op == Q7_OP_CMD) return q7_menu_cmd((q7_cmd_arg *)arg);
@@ -1140,7 +1173,7 @@ int q7_main(q7_ctx *ctx) {
     if (g_io.lost) diag_event(&g_io, Q7_LOST);
     unsigned act = u ? u->dev_act : Q7_ACT_DEVELOP;
     int rc = act == Q7_ACT_VIEW ? view_job(ctx, &g_io) : act == Q8_ACT_LAB ? lab_job(ctx, &g_io)
-                                                                             : develop_job(ctx, &g_io);
+                                                                             : latest_job(ctx, &g_io);
     diag_end(&g_io, rc);
     return rc;
 }

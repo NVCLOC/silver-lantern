@@ -15,9 +15,14 @@ EOS 30D CR2s and measures, on 432x288 box-downscaled renders in CIELAB (D65):
                      glance) or SUBTLE (1.0..2.0, visible side by side); the pairwise table's
                      pairs below 2.0 are reported as near-duplicates (informational).
   C5 neutral ref   : dcraw (-w -o 1, sRGB curve, no auto-brightening) is reported for context.
+  C6 every stock   : Q8.2. Every pair of the 14 stocks (STD included) must differ by a mean
+     its own look    dE00 >= 3.0 averaged over the given scenes, and >= 1.5 on each scene
+                     (Q8.1 measured DELTA32|TMAX32 at 0.24, PORTRA|PORT160 at 0.94).
 
 A negative control is a build that must FAIL C1/C3: pass --expect-fail (e.g. the Q7c
-ENGINE.BIN, whose identity matrix and untoned encode render 1.25 EV flat).
+ENGINE.BIN, whose identity matrix and untoned encode render 1.25 EV flat). With
+--expect-fail-check PREFIX the control must fail that check in particular (the
+Q8_MUTANT=NO_LOOK build, without the camera-side stock looks, must fail C6).
 
 Usage (WSL):
   python3 tools/q8_color_check.py BUILD_DIR CR2 [CR2 ...] [--out DIR] [--expect-fail]
@@ -40,7 +45,8 @@ STOCKS = ["STD", "PORTRA", "EKTAR", "GOLD", "TRI-X", "VELVIA", "CINE800T", "PORT
 BW = {"TRI-X", "HP5+", "DELTA32", "TMAX32"}
 SIZE = (432, 288)
 TOL = {"de_std": 6.0, "dl_p1": 4.0, "dl_p50": 6.0, "dl_p99": 6.0, "lstd_ratio": (0.85, 1.15),
-       "chroma_ratio": (0.75, 1.5), "stock_vs_std": 1.0, "distinct": 2.0}
+       "chroma_ratio": (0.75, 1.5), "stock_vs_std": 1.0, "distinct": 2.0,
+       "pair_mean": 3.0, "pair_scene": 1.5}
 
 
 def srgb_to_lin(c):
@@ -133,6 +139,7 @@ def main():
     ap.add_argument("cr2", type=Path, nargs="+")
     ap.add_argument("--out", type=Path, help="keep renders and the report here")
     ap.add_argument("--expect-fail", action="store_true", help="negative control: the build must fail")
+    ap.add_argument("--expect-fail-check", help="the control must fail a check whose label starts with this")
     a = ap.parse_args()
     module = a.build / "SL/ENGINE.BIN"
     failures, report = [], {"build": str(a.build), "engine_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
@@ -140,6 +147,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sl-q8-color-") as tmp:
         work = Path(tmp)
         runner = build_runner(a.build, work)
+        pairs_all = {}
         for cr2 in a.cr2:
             info = subprocess.check_output(["dcraw", "-i", "-v", str(cr2)], text=True)
             assert "Camera: Canon EOS 30D" in info, cr2
@@ -190,6 +198,10 @@ def main():
             for i, s1 in enumerate(STOCKS):
                 for s2 in STOCKS[i + 1:]:
                     pair[f"{s1}|{s2}"] = float(de2000(labs[s1], labs[s2]).mean())
+                    pairs_all.setdefault(f"{s1}|{s2}", []).append(pair[f"{s1}|{s2}"])
+            lo = min(pair, key=pair.get)
+            checks.append(("C6 closest stock pair on this scene", pair[lo] >= TOL["pair_scene"],
+                           f"{lo} {pair[lo]:.2f} >= {TOL['pair_scene']}"))
             near = sorted((v, k) for k, v in pair.items() if v < TOL["distinct"])
             tier = {s: ("DISTINCT" if v >= TOL["distinct"] else "SUBTLE" if v >= TOL["stock_vs_std"] else "SAME")
                     for s, v in vs_std.items()}
@@ -205,10 +217,22 @@ def main():
                     failures.append(f"{name}: {label} ({detail})")
             print("  stock dE00 vs STD: " + ", ".join(f"{s} {v:.1f} {tier[s]}" for s, v in vs_std.items()))
             print("  near-duplicate pairs (dE00 < 2): " + (", ".join(f"{k} {v:.2f}" for v, k in near) or "none"))
+    mean = {k: sum(v) / len(v) for k, v in pairs_all.items()}
+    closest = sorted((v, k) for k, v in mean.items())[:6]
+    report["pair_mean"] = mean
+    ok = closest[0][0] >= TOL["pair_mean"]
+    detail = ", ".join(f"{k} {v:.2f}" for v, k in closest)
+    print(f"  {'PASS' if ok else 'FAIL'} C6 closest stock pairs (mean over {len(a.cr2)} scenes): {detail}")
+    if not ok:
+        failures.append(f"all: C6 closest stock pair mean ({detail})")
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
         (a.out / "q8_color_report.json").write_text(json.dumps(report, indent=1, default=float))
-    if a.expect_fail:
+    if a.expect_fail or a.expect_fail_check:
+        if a.expect_fail_check:
+            hit = [f for f in failures if f.split(": ", 1)[-1].startswith(a.expect_fail_check)]
+            print(f"CONTROL {'REJECTED' if hit else 'ACCEPTED'} by {a.expect_fail_check}: {len(hit)} failures")
+            return 0 if hit else 1
         if failures:
             print(f"CONTROL REJECTED as expected ({len(failures)} failures)")
             return 0

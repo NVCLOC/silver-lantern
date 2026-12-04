@@ -53,4 +53,6 @@ uint16_t q8_ifd2_linear(uint8_t code);
 
 /* develop.c: the job's film for menu options o (also loads the stock tone, render.c). */
 int q8_build_film(void *profile, void *film, const uint8_t o[9]);
+/* develop.c: the stock's per-channel look curves (sRGB code -> code), set by q8_build_film. */
+extern uint8_t q8_look_lut[3][256];
 #endif

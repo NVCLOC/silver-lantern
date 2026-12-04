@@ -52,6 +52,14 @@ typedef int (*sl_jpeg_sink_fn)(void *user, const unsigned char *data, size_t len
 size_t sl_jpeg_footprint(int width);   /* 0 for an invalid width */
 sl_jpeg_encoder_t *sl_jpeg_begin_sink(void *mem, size_t mem_size, sl_jpeg_sink_fn sink,
                                       void *user, int width, int height, int quality);
+/* Sink mode with flags. SL_JPEG_H2V1 writes 4:2:2 (luma 2x1, chroma full height), the
+ * sampling Canon's EOS 30D uses for its own JPEGs; 0 is the default 4:2:0. The footprint
+ * depends on the flags. */
+#define SL_JPEG_H2V1 1u
+size_t sl_jpeg_footprint_ex(int width, unsigned flags);
+sl_jpeg_encoder_t *sl_jpeg_begin_sink_ex(void *mem, size_t mem_size, sl_jpeg_sink_fn sink,
+                                         void *user, int width, int height, int quality,
+                                         unsigned flags);
 
 /* Feed RGB rows (stride bytes per row). rows<=0 or NULL inputs are ignored. */
 void sl_jpeg_rows(sl_jpeg_encoder_t *j, const unsigned char *rgb, int stride, int rows);

@@ -22,9 +22,74 @@ typedef struct {
     sl_jpeg_encoder_t *jpeg;
     sl_denoise_stream_t *nr;
     uint8_t header[SL_CR2SRC_HEADER];
+    int exif_done;
+    uint8_t *look_row; /* the row after the stock's look curves (q8_look_lut) */
 } job;
 
 static size_t align8(size_t n) { return (n + 7u) & ~(size_t)7u; }
+
+/* Q8: minimal Exif APP1 written right after SOI, so viewers and Canon playback can rotate a
+ * portrait frame. IFD0: Make, Model, Orientation (the CR2's IFD0 0x0112), ExifIFD pointer;
+ * Exif IFD: ExifVersion 0221, ColorSpace sRGB, PixelX/YDimension. Little-endian TIFF. */
+enum { Q8_EXIF_LEN = 2u + 2u + 6u + 136u };
+static void put16le(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32le(uint8_t *p, uint32_t v) { put16le(p, v & 0xFFFFu); put16le(p + 2, v >> 16); }
+static uint8_t *ifd_entry(uint8_t *p, unsigned tag, unsigned type, uint32_t count, uint32_t value) {
+    put16le(p, tag); put16le(p + 2, type); put32le(p + 4, count);
+    if (type == 3u && count == 1u) { put16le(p + 8, value); put16le(p + 10, 0); }
+    else put32le(p + 8, value);
+    return p + 12;
+}
+static void q8_exif_app1(uint8_t out[Q8_EXIF_LEN], unsigned orient, unsigned w, unsigned h) {
+    memset(out, 0, Q8_EXIF_LEN);
+    out[0] = 0xFF; out[1] = 0xE1;
+    out[2] = (uint8_t)((Q8_EXIF_LEN - 2u) >> 8); out[3] = (uint8_t)(Q8_EXIF_LEN - 2u);
+    memcpy(out + 4, "Exif\0\0", 6);
+    uint8_t *t = out + 10;                       /* TIFF header: offsets below are from t */
+    memcpy(t, "II*\0", 4); put32le(t + 4, 8);
+    uint8_t *p = t + 8;
+    put16le(p, 4); p += 2;
+    p = ifd_entry(p, 0x010Fu, 2u, 6u, 62u);       /* Make  -> t+62 */
+    p = ifd_entry(p, 0x0110u, 2u, 14u, 68u);      /* Model -> t+68 */
+    p = ifd_entry(p, 0x0112u, 3u, 1u, orient >= 1u && orient <= 8u ? orient : 1u);
+    p = ifd_entry(p, 0x8769u, 4u, 1u, 82u);       /* Exif IFD -> t+82 */
+    put32le(p, 0); p += 4;                         /* t+62 */
+    memcpy(p, "Canon\0", 6); p += 6;
+    memcpy(p, "Canon EOS 30D\0", 14); p += 14;     /* t+82 */
+    put16le(p, 4); p += 2;
+    p = ifd_entry(p, 0x9000u, 7u, 4u, 0);
+    memcpy(p - 4, "0221", 4);
+    p = ifd_entry(p, 0xA001u, 3u, 1u, 1u);
+    p = ifd_entry(p, 0xA002u, 4u, 1u, w);
+    p = ifd_entry(p, 0xA003u, 4u, 1u, h);
+    put32le(p, 0);                                 /* ends at t+136 */
+}
+
+/* Encoder sink: forwards SOI, inserts the Exif APP1 once, then passes everything through. */
+static int exif_sink(void *user, const unsigned char *data, size_t len) {
+    job *j = user;
+    const q7_request *r = j->req;
+    if (j->exif_done || len < 2u || data[0] != 0xFFu || data[1] != 0xD8u)
+        return r->write_stage(r->ctx, data, len);
+    j->exif_done = 1;
+    uint8_t app1[Q8_EXIF_LEN];
+    unsigned orient = (unsigned)j->input[0].meta.orientation;
+#ifdef Q8_MUTANT_ORIENT1 /* negative control for tools/q8_lab_check.py only */
+    orient = 1u;
+#endif
+    q8_exif_app1(app1, orient, (unsigned)j->input[0].width, (unsigned)j->input[0].height);
+    int rc = r->write_stage(r->ctx, data, 2u);
+    if (!rc) rc = r->write_stage(r->ctx, app1, sizeof app1);
+    /* DCF files are Exif-only, like Canon's: drop the encoder's JFIF APP0 when it is whole
+     * in this first chunk (the encoder's headers always are). */
+    size_t skip = 2u;
+    if (len >= 6u && data[2] == 0xFFu && data[3] == 0xE0u) {
+        size_t seg = 2u + ((size_t)data[4] << 8 | data[5]);
+        if (len >= 2u + seg) skip += seg;
+    }
+    if (!rc && len > skip) rc = r->write_stage(r->ctx, data + skip, len - skip);
+    return rc;
+}
 
 static int jpeg_row(int y, const uint8_t *row, int width, void *context) {
     job *j = context;
@@ -36,7 +101,13 @@ static int jpeg_row(int y, const uint8_t *row, int width, void *context) {
 
 static int film_row(void *ctx, int y, uint8_t *rgb) {
     job *j = ctx;
-    return sl_film_stream_push(j->film_rows, y, rgb, j->input[0].width);
+    unsigned n = (unsigned)j->input[0].width * 3u;
+    for (unsigned k = 0; k < n; k += 3u) {
+        j->look_row[k] = q8_look_lut[0][rgb[k]];
+        j->look_row[k + 1u] = q8_look_lut[1][rgb[k + 1u]];
+        j->look_row[k + 2u] = q8_look_lut[2][rgb[k + 2u]];
+    }
+    return sl_film_stream_push(j->film_rows, y, j->look_row, j->input[0].width);
 }
 
 static sl_status_t prepare_input(job *j, unsigned i, SlArena *arena) {
@@ -73,8 +144,69 @@ unsigned q7_frames(const uint8_t o[9]) {
     return o[5] ? 3u : (unsigned)o[6] + 1u;
 }
 
+/* Q8.2 camera-side stock signatures, on top of the shared engine/profiles (which the
+ * runtime, simulator and arm_alpha also use, so they stay as they are). Q8.1 measured
+ * near-duplicate stocks (DELTA32|TMAX32 0.24 dE00, PORTRA|PORT160 0.94, ...): the shared
+ * profiles differ mostly in grain, and the menu's GRAIN replaces the stock's grain.
+ * Each entry adds to the profile, in hundredths: WB gains (for B&W stocks a colour
+ * filter before the luma: TMAX32 red, DELTA32 yellow), saturation, contrast, shadow lift
+ * and highlight softness; then per-channel curves in sRGB codes (fade: black raised to
+ * that code; sh/hi: tint at black/white, falling off quadratically) give each colour
+ * stock its split tone. Applied identically by the develop (film_row) and the lab
+ * preview (lab.c), before the film stage. */
+typedef struct {
+    int8_t wb[3], sat, con, lift, soft;
+    uint8_t fade;
+    int8_t sh[3], hi[3];
+} q8_look_t;
+
+static const q8_look_t LOOKS[Q7_STOCKS] = {
+    /*            wb r  g   b   sat con lift soft fade  shadow r g b   highlight r g b */
+    /* STD     */ {{  0,  0,   0},  0,  0,  0,   0,  0, {  0, 0,  0}, {  0, 0,   0}},
+    /* PORTRA  */ {{  4,  0,  -3}, -6,-10, 10,  12, 10, { -2, 0,  4}, { 10, 3,  -8}},
+    /* EKTAR   */ {{  1,  0,   0}, 32, 16, -6, -10,  0, {  0, 0,  2}, {  4, 0,  -3}},
+    /* GOLD    */ {{  5,  1,  -8}, 10,  4,  0,   0,  4, {  2, 2, -4}, { 10, 8, -14}},
+    /* TRI-X   */ {{  8,  0, -12},  0, 14,  0,  -2,  2, {  0, 0,  0}, {  0, 0,   0}},
+    /* VELVIA  */ {{ -2,  0,   2}, 45, 24,-10, -12,  0, {  4,-4,  8}, {  0, 2,   0}},
+    /* CINE800T*/ {{ -6,  0,  10},  4, -4,  6,   8, 10, { -8, 4, 10}, { 12, 2,  -6}},
+    /* PORT160 */ {{ -1,  0,   2},-18, -4,  2,   4,  2, {  0, 0,  3}, {  0, 1,   1}},
+    /* PROVIA  */ {{ -1,  0,   6},  8, 10, -4,  -6,  0, { -3, 0,  6}, {  0, 0,   2}},
+    /* SUPERIA */ {{ -3,  4,   0}, 12,  2,  4,   0,  6, { -6, 6,  4}, {  3,-2,   4}},
+    /* UMAX400 */ {{  8, -1,  -4}, 20, 10,  0,  -4,  3, {  4,-1, -2}, { 10, 0,  -6}},
+    /* HP5+    */ {{  0,  0,   0},  0,-12, 10,  10, 10, {  0, 0,  0}, {  0, 0,   0}},
+    /* DELTA32 */ {{ 15,  5, -35},  0,-14, 28,  12, 30, {  0, 0,  0}, {  0, 0,   0}},
+    /* TMAX32  */ {{ 40, -5, -60},  0, 56,-14, -20,  0, {-12,-12,-12}, { 10,10,  10}},
+};
+
+uint8_t q8_look_lut[3][256];
+
+static void q8_look_apply(sl_profile_t *prof, unsigned stock) {
+    q8_look_t L = LOOKS[stock];
+#ifdef Q8_MUTANT_NO_LOOK /* negative control for tools/q8_color_check.py only */
+    memset(&L, 0, sizeof L);
+#endif
+    const fx_t c = FX_ONE / 100;
+    prof->wb_r += L.wb[0] * c;
+    prof->wb_g += L.wb[1] * c;
+    prof->wb_b += L.wb[2] * c;
+    prof->saturation += L.sat * c;
+    prof->contrast += L.con * c;
+    prof->shadow_lift += L.lift * c;
+    if (prof->shadow_lift < 0) prof->shadow_lift = 0;
+    prof->highlight_soft = fx_clamp01(prof->highlight_soft + L.soft * c);
+    for (int ch = 0; ch < 3; ++ch) {
+        for (int e = 0; e < 256; ++e) {
+            int32_t v = ((int32_t)L.fade * (255 - e) + 255 * e + 127) / 255;
+            int32_t t = (int32_t)L.sh[ch] * (255 - e) * (255 - e) + (int32_t)L.hi[ch] * e * e;
+            v += (t + (t >= 0 ? 32512 : -32512)) / 65025;
+            q8_look_lut[ch][e] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+    }
+}
+
 static int build_film(sl_profile_t *prof, sl_film_t *film, const uint8_t o[9]) {
     if (sl_profile_parse(prof, profiles[o[0]]) != 0) return -1;
+    q8_look_apply(prof, o[0]);
     prof->grain_intensity = (fx_t)o[1] * (FX_ONE / 4);
     prof->highlight_soft = fx_clamp01(prof->highlight_soft + (1 - (int)o[2]) * (FX_ONE / 4));
     prof->contrast += ((int)o[3] - 2) * (FX_ONE / 8);
@@ -112,7 +244,8 @@ size_t q7_arena_need(const uint8_t o[9]) {
     } else if (frames > 1u) {
         need += 2u * align8(samples * sizeof(fx_t));
     }
-    need += align8(sl_jpeg_footprint(W));
+    need += align8(sl_jpeg_footprint_ex(W, SL_JPEG_H2V1));
+    need += align8(samples); /* look_row */
     return align8(need + 8192u);
 }
 
@@ -159,6 +292,8 @@ static int develop(q7_request *r, SlArena *a) {
     }
     size_t samples = (size_t)w * 3u;
     uint8_t *rgb = sl_arena_alloc(a, samples, 8);
+    j->look_row = sl_arena_alloc(a, samples, 8);
+    if (!j->look_row) return SL_ERR_NOMEM;
     fx_t *tile = NULL, *acc = NULL;
     q7_bracket *bracket = NULL;
     /* Q8: multi-exposure sources stay plain sRGB so frames add in linear light; the base
@@ -174,10 +309,17 @@ static int develop(q7_request *r, SlArena *a) {
         acc = sl_arena_alloc(a, samples * sizeof *acc, 8);
         if (!acc || !tile) return SL_ERR_NOMEM;
     }
-    size_t jpeg_bytes = sl_jpeg_footprint(w);
+    /* 4:2:2 like Canon's own JPEGs (R-90); Q8_MUTANT_420 is the negative control. */
+#ifndef Q8_MUTANT_420
+    const unsigned jflags = SL_JPEG_H2V1;
+#else
+    const unsigned jflags = 0;
+#endif
+    size_t jpeg_bytes = sl_jpeg_footprint_ex(w, jflags);
     void *mem = sl_arena_alloc(a, jpeg_bytes, 8);
     if (!rgb || !mem || !j->film_rows) return SL_ERR_NOMEM;
-    j->jpeg = sl_jpeg_begin_sink(mem, jpeg_bytes, r->write_stage, r->ctx, w, h, SL_RT_JPEG_QUALITY);
+    j->exif_done = 0;
+    j->jpeg = sl_jpeg_begin_sink_ex(mem, jpeg_bytes, exif_sink, j, w, h, SL_RT_JPEG_QUALITY, jflags);
     if (!j->jpeg) return SL_ERR_IO;
     for (int y = 0; y < h; ++y) {
         sl_expo_t expo;

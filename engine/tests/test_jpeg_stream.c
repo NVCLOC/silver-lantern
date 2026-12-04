@@ -1031,6 +1031,143 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
     }
 }
 
+/* ---------- 4:2:2 (SL_JPEG_H2V1) sink mode ---------- */
+typedef struct { uint8_t *buf; size_t len, cap; } h2_sinkbuf;
+static int h2_sink(void *user, const unsigned char *d, size_t n) {
+    h2_sinkbuf *s = user;
+    if (s->len + n > s->cap) {
+        size_t nc = (s->len + n) * 2 + 4096;
+        uint8_t *nb = realloc(s->buf, nc);
+        if (!nb) return 1;
+        s->buf = nb; s->cap = nc;
+    }
+    memcpy(s->buf + s->len, d, n); s->len += n;
+    return 0;
+}
+/* Encode rgb in sink mode, feeding `chunk` rows at a time. Returns malloc'd bytes. */
+static uint8_t *h2_encode(const uint8_t *rgb, int w, int h, unsigned flags, int chunk, size_t *len) {
+    size_t need = sl_jpeg_footprint_ex(w, flags);
+    void *mem = NULL;
+    if (!need || posix_memalign(&mem, 16, need)) return NULL;
+    h2_sinkbuf s = {0};
+    sl_jpeg_encoder_t *e = sl_jpeg_begin_sink_ex(mem, need, h2_sink, &s, w, h, 90, flags);
+    if (!e) { free(mem); return NULL; }
+    for (int y = 0; y < h; y += chunk) {
+        int n = h - y < chunk ? h - y : chunk;
+        sl_jpeg_rows(e, rgb + (size_t)y * w * 3, w * 3, n);
+    }
+    int ok = sl_jpeg_end(e);
+    free(mem);
+    if (!ok) { free(s.buf); return NULL; }
+    *len = s.len;
+    return s.buf;
+}
+/* Sampling factor of component 1 from SOF0, or -1. */
+static int h2_sof_y_sampling(const uint8_t *b, size_t n) {
+    for (size_t i = 2; i + 12 < n; i++)
+        if (b[i] == 0xFF && b[i + 1] == 0xC0) return b[i + 11];
+    return -1;
+}
+static int h2_decode(const uint8_t *jpg, size_t n, const char *tag, uint8_t **rgb, int *w, int *h) {
+    char path[256];
+    snprintf(path, sizeof path, "/tmp/sl_h2v1_%d_%s.jpg", (int)getpid(), tag);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    fwrite(jpg, 1, n, f); fclose(f);
+    int ok = decode_jpeg_to_rgb(path, rgb, w, h);
+    unlink(path);
+    return ok;
+}
+/* Mean absolute error of the Cb/Cr-like chroma (R-B) between two RGB images. */
+static double h2_chroma_err(const uint8_t *a, const uint8_t *b, int n_px) {
+    double s = 0;
+    for (int i = 0; i < n_px; i++) {
+        int ca = (int)a[i * 3] - (int)a[i * 3 + 2], cb = (int)b[i * 3] - (int)b[i * 3 + 2];
+        s += abs(ca - cb);
+    }
+    return s / n_px;
+}
+
+static void test_sink_h2v1(void) {
+    printf("4:2:2 sink mode (SL_JPEG_H2V1)\n");
+    CHECK(sl_jpeg_footprint_ex(64, 0) == sl_jpeg_footprint(64), "flags 0 footprint == 4:2:0 footprint");
+    CHECK(sl_jpeg_footprint_ex(64, SL_JPEG_H2V1) > sl_jpeg_footprint(64), "4:2:2 band is larger");
+    CHECK(sl_jpeg_footprint_ex(0, SL_JPEG_H2V1) == 0, "4:2:2 footprint rejects width 0");
+    {   /* Control: the 4:2:0 footprint is too small for a 4:2:2 encoder. */
+        size_t small = sl_jpeg_footprint(64);
+        void *mem = NULL;
+        h2_sinkbuf s = {0};
+        if (!posix_memalign(&mem, 16, small)) {
+            CHECK(sl_jpeg_begin_sink_ex(mem, small, h2_sink, &s, 64, 48, 90, SL_JPEG_H2V1) == NULL,
+                  "4:2:2 refuses a 4:2:0-sized buffer");
+            free(mem);
+        }
+    }
+    int sizes[][2] = { {1,1},{2,3},{15,7},{16,8},{17,19},{33,31},{64,48},{255,257},{100,9} };
+    for (unsigned si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
+        int w = sizes[si][0], h = sizes[si][1];
+        uint8_t *rgb = malloc((size_t)w * h * 3);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            uint8_t *p = rgb + ((size_t)y * w + x) * 3;
+            p[0] = (uint8_t)(x * 255 / (w > 1 ? w - 1 : 1));
+            p[1] = (uint8_t)(y * 255 / (h > 1 ? h - 1 : 1));
+            p[2] = (uint8_t)(((x / 4 + y / 4) & 1) ? 200 : 40);
+        }
+        size_t n1 = 0, n2 = 0;
+        uint8_t *j1 = h2_encode(rgb, w, h, SL_JPEG_H2V1, h, &n1);
+        uint8_t *j2 = h2_encode(rgb, w, h, SL_JPEG_H2V1, 3, &n2);
+        char msg[160];
+        snprintf(msg, sizeof msg, "4:2:2 %dx%d encodes", w, h);
+        CHECK(j1 && j2, msg);
+        if (j1 && j2) {
+            snprintf(msg, sizeof msg, "4:2:2 %dx%d row chunking is byte-identical", w, h);
+            CHECK(n1 == n2 && memcmp(j1, j2, n1) == 0, msg);
+            snprintf(msg, sizeof msg, "4:2:2 %dx%d SOF Y sampling 0x21", w, h);
+            CHECK(h2_sof_y_sampling(j1, n1) == 0x21, msg);
+            uint8_t *dec = NULL; int dw = 0, dh = 0;
+            snprintf(msg, sizeof msg, "4:2:2 %dx%d decodes at size", w, h);
+            int ok = h2_decode(j1, n1, "g", &dec, &dw, &dh) && dw == w && dh == h;
+            CHECK(ok, msg);
+            size_t n0 = 0;
+            uint8_t *j0 = h2_encode(rgb, w, h, 0, h, &n0);
+            snprintf(msg, sizeof msg, "4:2:0 sink %dx%d keeps SOF Y sampling 0x22", w, h);
+            CHECK(j0 && h2_sof_y_sampling(j0, n0) == 0x22, msg);
+            uint8_t *dec0 = NULL; int w0 = 0, h0 = 0;
+            if (ok && j0 && h2_decode(j0, n0, "z", &dec0, &w0, &h0) && w0 == w && h0 == h) {
+                /* 4:2:2 keeps twice the chroma rows, so it must not be worse than 4:2:0. */
+                double p2 = psnr_rgb(rgb, dec, w * h * 3), p0 = psnr_rgb(rgb, dec0, w * h * 3);
+                snprintf(msg, sizeof msg, "4:2:2 %dx%d PSNR %.1f >= 4:2:0 %.1f - 0.2", w, h, p2, p0);
+                CHECK(p2 >= p0 - 0.2, msg);
+            }
+            free(dec0); free(j0);
+            free(dec);
+        }
+        free(j1); free(j2); free(rgb);
+    }
+    {   /* Real behaviour: one-row red/blue stripes keep their vertical chroma in 4:2:2;
+         * the 4:2:0 control averages row pairs and must lose it. */
+        int w = 64, h = 48;
+        uint8_t *rgb = malloc((size_t)w * h * 3);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            uint8_t *p = rgb + ((size_t)y * w + x) * 3;
+            p[0] = (y & 1) ? 30 : 220; p[1] = 90; p[2] = (y & 1) ? 220 : 30;
+        }
+        size_t n2 = 0, n0 = 0;
+        uint8_t *j2 = h2_encode(rgb, w, h, SL_JPEG_H2V1, 5, &n2);
+        uint8_t *j0 = h2_encode(rgb, w, h, 0, 5, &n0);
+        uint8_t *d2 = NULL, *d0 = NULL; int a = 0, b = 0, c = 0, d = 0;
+        int ok = j2 && j0 && h2_decode(j2, n2, "s2", &d2, &a, &b) && h2_decode(j0, n0, "s0", &d0, &c, &d);
+        CHECK(ok, "stripe images decode");
+        if (ok) {
+            double e2 = h2_chroma_err(rgb, d2, w * h), e0 = h2_chroma_err(rgb, d0, w * h);
+            printf("    stripe chroma error: 4:2:2 %.1f, 4:2:0 %.1f\n", e2, e0);
+            CHECK(e2 < 40.0, "4:2:2 keeps one-row chroma stripes");
+            CHECK(e0 > 2.0 * e2, "control: 4:2:0 loses one-row chroma stripes");
+        }
+        free(d2); free(d0); free(j2); free(j0); free(rgb);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--helper") == 0) {
         if (strcmp(argv[2], "write_file") == 0) {
@@ -1060,6 +1197,7 @@ int main(int argc, char **argv) {
     test_deterministic_encoding();
     test_decode_and_quantitative_error();
     test_memory_consumption_by_height();
+    test_sink_h2v1();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

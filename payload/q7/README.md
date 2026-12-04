@@ -41,7 +41,8 @@ Menu tabs:
 
 `DEVELOP LATEST` works on the newest DCF folder in `A:/DCIM` (`100`–`999`). It takes the 1–4 newest
 `XXXXnnnn.CR2` there and writes `A:/SL/Snnnn_kk.JPG` (exclusive name, `kk` = 00–99, `nnnn` from the
-newest CR2). Originals are only ever opened read-only.
+newest CR2). Since Q8.2 it then copies that JPEG into the same DCIM folder as `IMG_mmmm.JPG`,
+following the lab's export rules below. Originals are only ever opened read-only.
 
 **Preview and `VIEW LAST` (Q7b):**
 - **Preview file:** each developed row is also box-averaged into a 288×170 luma preview. A develop
@@ -118,10 +119,21 @@ rendering, STD is 2.3–4.1 mean ΔE00, and the L* spread is 28.4 vs 28.3 on `_M
 The lab does **not** open from inside PLAY (R-89). It is unproven that Canon playback indexes
 and opens the export (R-90).
 
+**Q8.1 (`RESEARCH.md` §4ah):**
+- **Same-photo check.** Running the card's Q7c `ENGINE.BIN` on the card's `_MG_2759.CR2` reproduces the real `S2759_00.JPG` byte for byte with PORTRA, SOFT, −2. That JPEG is 14.8 ΔE00 from Canon's own rendering; Q8 PORTRA STD 0 is 5.3, and Q8 STD is 4.2.
+- **Exif.** Every JPEG (`A:/SL` and the DCIM copy) now starts with an Exif APP1: Orientation copied from the CR2, Make/Model, ExifVersion, sRGB and size. Portrait frames therefore display upright.
+- **Duplicate numbers.** When two CR2s share the photo's number in one folder, the lab refuses with `DUPLICATE CR2 NUMBER ddd-ffff` (`0x112`). The same number in different folders resolves by folder.
+
+**Q8.2 (`RESEARCH.md` §4ai):**
+- **Canon's JPEG layout.** Develops encode 4:2:2 (`SL_JPEG_H2V1`, `engine/src/jpeg.c`), and the file is Exif-only (no JFIF APP0): `SOI, APP1 Exif, DQT, SOF0(0x21/0x11/0x11), DHT…`, as in Canon's own JPEG embedded in the 30D's CR2s.
+- **DEVELOP LATEST → DCIM.** DEVELOP LATEST also copies its JPEG into the folder, with the lab's rules: highest free number below the source, never above the folder's highest number, never overwriting. A failed copy reports `0x110`/`0x111`/`0x107`/`0x108`, and the `A:/SL` JPEG stays.
+- **Stock looks.** A camera-side look layer (`develop.c` `LOOKS[]`) gives each stock its own WB, saturation, contrast, fade and split tone. B&W stocks get colour-filter responses (TMAX32 red, DELTA32 yellow, TRI-X mild yellow). The develop and the lab preview apply it at the same point. `engine/profiles` is unchanged.
+- **Playback rotation.** Not implemented (R-93). Canon's Auto rotate set to On (computer only) shows portrait frames full-size and upright when the camera is held vertically.
+
 | Check | What it runs |
 |---|---|
-| `q8_color_check.py` | `ENGINE.BIN` under qemu-arm on three CR2s against Canon's embedded JPEG: STD ΔE00, L* percentiles and chroma, plus stock distinctness (≥ 1.0 ΔE00, DISTINCT/SUBTLE tier). `--expect-fail` on a Q7c build is the negative control. |
-| `q8_lab_check.py` | The lab job in the qemu runner (`test_develop.c --lab`). The scenarios cover:<ul><li>L1–L9: preview, every stock, switch timing, SET agreement, RAW+JPEG pair, JPEG-only, missing photo, collisions, full card, cancel, loss, MENU exit and palette restore, CR2 hashes, the folder's highest number;</li><li>A1: preview vs exported JPEG (tone, blurred ΔE00, chroma).</li></ul>Mutants `IGNORE_STOCK`, `ABOVE_MAX` and `NO_RESTORE` must fail. |
+| `q8_color_check.py` | `ENGINE.BIN` under qemu-arm on three CR2s against Canon's embedded JPEG: STD ΔE00, L* percentiles and chroma, plus stock distinctness (≥ 1.0 ΔE00, DISTINCT/SUBTLE tier) and, since Q8.2, C6: every pair of stocks ≥ 3.0 mean ΔE00 over the scenes and ≥ 1.5 per scene. `--expect-fail` on a Q7c build is the negative control. `--expect-fail-check C6` on a `Q8_MUTANT=NO_LOOK` build must fail C6. |
+| `q8_lab_check.py` | The lab job in the qemu runner (`test_develop.c --lab`). The scenarios cover:<ul><li>L1–L9: preview, every stock, switch timing, SET agreement, RAW+JPEG pair, JPEG-only, missing photo, collisions, full card, cancel, loss, MENU exit and palette restore, CR2 hashes, the folder's highest number;</li><li>Q8.1 L10: the same number in two folders;</li><li>Q8.1 L11: duplicate CR2 numbers in one folder;</li><li>Q8.1 E1: Exif orientation, using a portrait CR2 via `--cr2-portrait`;</li><li>Q8.2 E1: Canon layout (SOF0 4:2:2, no JFIF APP0, full decode);</li><li>Q8.2 D1–D3: DEVELOP LATEST copy into DCIM (byte-identical, below the source), no free number, card full;</li><li>A1: preview vs exported JPEG (tone, blurred ΔE00, chroma).</li></ul>Mutants `IGNORE_STOCK`, `ABOVE_MAX`, `NO_RESTORE`, `TAKE_FIRST`, `ORIENT1`, `NO_LATEST_EXPORT` and `420` must fail. |
 | `r78_check.py` `lab_session` | The real resident runs the lab job through Canon's FIO and the pinned DCF entry points: JPEG-only `0x10D`, no preview `0x10F`, and a NULL DCF manager never entered. In all three the card, the palette and the heap are unchanged. Mutants `q8_lab_skips_manager_check` and `q8_lab_noraw_not_reported` must fail. |
 
 ## Card session (R-29, `RESEARCH.md` §4ac)

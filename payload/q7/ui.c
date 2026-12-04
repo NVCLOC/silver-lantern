@@ -49,10 +49,10 @@ static const uint8_t OPT_CNT[9]  = {14, 4,  3,  5,  1,  3,  4,  3,  4};
 
 static const char DEV_STATES[] = "IDLE\0BUSY\0DONE\0ERR";
 static const char DEV_ACTS[] = "DEVELOP LATEST\0VIEW LAST\0DEVELOP LAB";
-/* Q8 statuses 0x10D..0x111 as one DEV-tab line each (glyph set: 0-9 A-Z : + - / >). */
+/* Q8 statuses 0x10D..0x112 as one DEV-tab line each (glyph set: 0-9 A-Z : + - / >). */
 static const char Q8_ERRS[] =
     "NO RAW: JPEG ONLY PHOTO\0PHOTO NOT ON CARD\0CR2 HAS NO PREVIEW\0"
-    "NO FREE DCF NUMBER\0DCIM COPY FAILED - CARD FULL";
+    "NO FREE DCF NUMBER\0DCIM COPY FAILED - CARD FULL\0DUPLICATE CR2 NUMBER";
 static const char PHASES[] = "\0PREVIEW\0DEVELOP\0EXPORT\0DONE";
 static const char SYS_FMT[] =
     "HEAP \10 KB:\4\0"
@@ -441,9 +441,9 @@ void q7_paint_row(const q7_paint_arg *a) {
                 p = draw_str(p, nth_str(DEV_STATES, u->dev_state & 3u), gr, ink);
                 p = draw_fmt(p, " CODE:\4 ROW:\4 ", g_disp, 0, gr, ink);
                 draw_str(p, u->dev_act == Q8_ACT_LAB ? nth_str(PHASES, q8_lab.phase & 7u) : "", gr, ink);
-            } else if (idx == 4u && code >= Q8_E_NORAW && code <= Q8_E_EXPORT) {
+            } else if (idx == 4u && code >= Q8_E_NORAW && code <= Q8_E_AMBIG) {
                 volatile uint8_t *p = draw_str(dst + 10, nth_str(Q8_ERRS, code - Q8_E_NORAW), gr, ink);
-                if (code <= Q8_E_PHOTO && q8_lab.dir) {
+                if ((code <= Q8_E_PHOTO || code == Q8_E_AMBIG) && q8_lab.dir) {
                     p = draw_dec(p + 6, g_disp[5], 3, gr, ink);
                     p = draw_str(p, "-", gr, ink);
                     draw_dec(p, q8_lab.file, 4, gr, ink);
