@@ -4688,3 +4688,94 @@ write for this build. Regression used genuine CR2s and the ROM-backed emulator
 with the listed failing controls. Q8.2 carries the offline tags above. Direct PLAY
 entry, playback indexing and capture numbering on the body, live tilt, and
 physical developed image quality remain open (R-87–R-93).
+
+## 2026-12-04 — Q8.3 Develop Lab Glitch `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Assignment base `e6585f970e7891f103a688b5a616013dbbe55ca2` (Q7c).
+Q8.2 parent `5992ab3915cf0434d2bef149f56934c1ab833d60`.
+Worktree `platform/q8-develop-lab`. The Q8.3 qualification sequence is
+[Q83_DEVELOP_LAB_30D.md](docs/Q83_DEVELOP_LAB_30D.md).
+
+### What the build shows
+
+| Feature | Evidence | Remaining qualification |
+|---|---|---|
+| Q7c Develop and VIEW LAST | The operator reported a 3504×2334 JPEG in 274 s, a 288×170 luma preview and identical CR2 hashes | Q8.3 performance and image quality on the body |
+| Q8 stock colors and tone | Q8.3 color gate C1–C6 passes. All 56 JPEGs on four 30D RAWs match Q8.2 byte for byte with Glitch off. Closest stock pair 3.48 mean ΔE00. Q8.2 Q7c and NO_LOOK negatives fail. Canon embedded and dcraw neutral are reference renders. | Calibrated film and print comparisons, tungsten/flash/high-ISO coverage, physical LCD appearance |
+| Film controls | `q7_photo_check` exercises individual stock outputs and grain. HILIGHT adjusts shoulder, CONTR changes slope, KEEP CR2 is locked. CINE800T uses a red halation stage and bloom on both render paths. | Per-value curve and grain validation, neon response on the 30D, exact film matches |
+| Lab stock and Glitch preview | `q8_lab_check` L1–L11/A1 with 7 rejected mutants across the lab suite, and `q8_bend_check` with 3 rejected mutants. Cached IFD2 source, 288×170 pixels with a narrow controls strip, 16 palette entries. INFO switches fields and the rear dial changes values. | Direct entry inside PLAY, return to the same photo, physical palette and timings |
+| DCIM export | L1, L5–L9, D1–D3, E1. Copies byte for byte to an unused DCF number below the source or folder high number. Baseline Exif 4:2:2 and CR2 orientation. Full-card and cancel cleanup, zero FIO after session loss. | Canon discovery, opening, zoom and index thumbnail. Next capture number on the body. A partial DCIM JPEG can remain on loss (R-91). |
+| HDR | `q7_photo_check` bracket and reverse-order cases. Requires an Exif-verified shutter bracket. | Physical tripod AEB run and photo quality |
+| Multi-exposure and blend | `q7_photo_check` covers 2×–4× and ADD, AVG, LIGHTEN and DARKEN. | Physical aligned exposure series and results |
+| NR | `q7_photo_check` exercises standalone and multi-exposure configurations, including CINE800T. | High-ISO noise/detail measurement and physical result |
+
+### Timing and Glitch controls
+
+The scripted Lab uses the camera module's own INFO and dial handlers. On two
+genuine EOS 30D CR2s, color-only changes at SYNC 0 measure 14.52–39.54 mean ΔE00
+from the clean preview. SYNC alone preserves the clean scanline samples and
+displaces selected rows. The committed CROSS + SYNC 2 JPEG was 4.67–5.52 blurred
+ΔE00 from that preview and 24.60–29.92 from the clean preview. Both DCIM copies
+matched their staged JPEGs and all input file hashes were preserved.
+`NO_CHROMA_BEND` fails the color-only gate. `NO_SYNC_BEND` fails the sync gate.
+`NO_BEND_EXPORT` fails commit
+agreement. An early SET while the selection still differs from the displayed
+frame is exercised by the runner.
+
+| Measurement | qemu-arm wall clock |
+|---|---|
+| Glitch (two scenes) | 93–101 ms to first preview. 22–24 ms mean / 24–37 ms maximum per switch in the final run. |
+| Stock sweep (concurrent suite) | 122 ms to first preview. 45 ms mean / 93 ms maximum per switch. |
+| _MG_2758 complete Lab job, including DCIM copy (3 runs each) | Median 4.80 s STD and 5.45 s CROSS + SYNC 2. |
+| Stock preview agreement | A1 blurred RGB before quantization 0.31–4.60 mean ΔE00, absolute mean ΔL* ≤ 0.50. |
+
+### Rebuild and self-review
+
+The toolchain used WSL Ubuntu 24.04, GCC arm-none-eabi 13.2.1 (20231009),
+qemu-arm 8.2.2 and Python 3.12.3. Three independent builds compare byte-for-byte across
+AUTOEXEC, module, both ELF files, symbol table and pairing manifest. The
+module ELF reports ARMv5TE. `ENGINE.BIN` uses 147,808 B of paired module
+storage. The stock photo suite peaked at 685,576 B arena and 2,332 B ARM
+stack. Glitch reuses one existing row buffer at each resolution.
+
+| Artifact | Size | SHA-256 |
+|---|---:|---|
+| AUTOEXEC.BIN | 7,724 B | `66be1d86f35bf21319ed77ffefc7652f916d905b3d70fa473d8b57f62545744c` |
+| SL/ENGINE.BIN | 80,288 B | `45292ec6f70aceb13cdd757600d17815af3281a68813d7e610ce2f56584c5473` |
+| r78.elf | 16,084 B | `20f068597f4a5ab7b98f20cc186ef3944868c8193022ddbb015f5419f0cddfd1` |
+| Q83_lab_fat16.img | 67,108,864 B | `6e4d2cbc49f207f235307a243a155252ba5d096f4021991acd224a887f504480` |
+
+The FAT16 image rebuilt byte-for-byte from the independent pair and passed
+35/35 readback checks. It is staged at
+`D:/SilverLantern_Qual_014cfbf/card/Q83_lab_fat16.img` beside the paired
+files and `Q83_lab_SHA256SUMS`. ROM, loader LC1–LC8, legacy autoload,
+Q7 card, photo, Lab, color and host engine regressions passed. The host engine
+run with a 12-bit 30D RAW passed 191 engine checks, plus 715 JPEG stream,
+392 spatial stream, 154 film/JPEG and 16 golden checks.
+The ROM-backed `r78_check` passed all 24 scenario groups and rejected 53
+controls, including the clock-refresh, capture, half-shutter, shutdown and
+CF checks. It independently reproduced the paired binaries above. Resident
+load plus BSS occupied **8,168 B of 8,192 B**. The resident's static worst
+frame was 88 B. Observed stack peaks were 1,004 B of 4,084 B on `sl_task`,
+104 B on `ctrl_observer` and 224 B on `gui_draw`.
+
+The local film research bundle contains Gold and Superia print-model trials,
+released separately at 17³, 33³ and 65³. Two independent regenerations
+matched all six .cube files byte for byte. The Film Lab inspector passed
+their bounds, gray axis and local slope gates. On IMG_8676 these trials are
+2.41 mean ΔE00 apart. The camera presets are 11.74 apart on the same scene.
+The trial sky patches are brighter and lean toward cyan relative to STD,
+with minor hue shifts on near-neutral regions. No scanned film target
+qualifies these trials. See §4aj and R-95.
+
+1. The stock/preview inputs and Exif layout come from genuine 30D files.
+2. No new ROM call or address is needed. Existing dependencies are traced
+   in §4af–4ai. The Glitch algorithm is described in §4aj.
+3. No compatibility claim comes from a related camera.
+4. Above times are measured on qemu. Timing on the 30D remains open.
+5. The paired build is RAM-only. Physical media and the bootflag were left
+   alone by this task. It uses the existing exclusivity and cancellation checks.
+6. Negative controls use the exact ARM module, copied genuine CR2s and
+   the ROM-backed resident regression.
+7. Evidence for this candidate stops at offline tags. R-87–R-95 track the
+   physical and film-validation gaps. Both release gates remain WITHHELD.

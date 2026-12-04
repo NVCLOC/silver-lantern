@@ -36,6 +36,13 @@ builds, with 11/11 controls. It resolves the offline part of SL-034 and adds no 
 - **BLOCKED:** a prerequisite or safety gate is unresolved.
 - **PLANNED:** the stated acceptance condition has not yet been met.
 
+**2026-12-04, Q8.2 / Q8.3 Develop Lab:** the last-played photo resolves to
+a single 30D CR2 for stock and Glitch previews. Both develop routes write an
+Exif 4:2:2 file in DCIM under a free number below the source or folder high
+number. Physical playback discovery, return to the selected photo, and capture
+numbering are open, as are direct entry inside PLAY and live-tilt playback.
+See the [30D qualification sequence](docs/Q83_DEVELOP_LAB_30D.md).
+
 Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and PLANNED count as zero. This measures milestone coverage, not effort, release readiness, time remaining or probability of success. Category totals do not overlap. Evidence: `[DOC]` documentation; `[RE]` firmware analysis; `[SRC]` compilation/source; `[HOST]` host test; `[EMU]` emulator; `[EXEC]` physical execution; `[FEAT]` physical feature; `[PHOTO]` photographic validation. Evidence tags describe the claimed scope, not independent verification by the author of this snapshot.
 
 ## Platform (P)

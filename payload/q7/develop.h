@@ -9,6 +9,7 @@
 typedef struct {
     uint8_t options[9]; /* Q6b FILM then EXP, in physical menu order */
     uint8_t frames;
+    uint8_t bend;       /* Lab Glitch settings, 0 for ordinary development */
     void *ctx;
     sl_status_t (*read_at)(void *, sl_file_t, uint64_t, void *, size_t, size_t *);
     int (*write_stage)(void *, const uint8_t *, size_t);

@@ -130,6 +130,18 @@ and opens the export (R-90).
 - **Stock looks.** A camera-side look layer (`develop.c` `LOOKS[]`) gives each stock its own WB, saturation, contrast, fade and split tone. B&W stocks get colour-filter responses (TMAX32 red, DELTA32 yellow, TRI-X mild yellow). The develop and the lab preview apply it at the same point. `engine/profiles` is unchanged.
 - **Playback rotation.** Not implemented (R-93). Canon's Auto rotate set to On (computer only) shows portrait frames full-size and upright when the camera is held vertically.
 
+**Q8.3 Glitch.** While the Develop Lab image is showing, INFO cycles
+between STOCK, GLITCH and SYNC. The rear Quick Control Dial changes the
+highlighted field. GLITCH offers OFF, BRIDGE, CROSS and STUCK. SYNC 0–3
+controls horizontal tears independently. Both start at OFF/0 whenever the
+Lab opens. SET develops and saves the selection on screen. These controls
+apply to this Lab session. The preview is 288×170 with a narrow settings strip.
+See [the 30D qualification sequence](../../docs/Q83_DEVELOP_LAB_30D.md).
+
+| Check | What it runs |
+|---|---|
+| `q8_bend_check.py` | Real 30D CR2s under ARM emulation. INFO and both dial directions, three chroma faults, independent sync, ignored early SET, preview-to-JPEG agreement, palette restore and original hashes. The chroma-disabled, sync-disabled and export-disabled controls fail. |
+
 | Check | What it runs |
 |---|---|
 | `q8_color_check.py` | `ENGINE.BIN` under qemu-arm on three CR2s against Canon's embedded JPEG: STD ΔE00, L* percentiles and chroma, plus stock distinctness (≥ 1.0 ΔE00, DISTINCT/SUBTLE tier) and, since Q8.2, C6: every pair of stocks ≥ 3.0 mean ΔE00 over the scenes and ≥ 1.5 per scene. `--expect-fail` on a Q7c build is the negative control. `--expect-fail-check C6` on a `Q8_MUTANT=NO_LOOK` build must fail C6. |

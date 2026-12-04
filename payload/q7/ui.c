@@ -151,6 +151,17 @@ static void q8_defaults(q7_ui_state *u) {
     u->diag_flags |= Q8_OPTS_SET;
 }
 
+static void lab_dial(int clockwise) {
+    static const uint8_t shift[Q8_LAB_FIELDS] = {0, Q8_LAB_GLITCH_SHIFT, Q8_LAB_SYNC_SHIFT};
+    unsigned field = q8_lab.field;
+    unsigned count = field == Q8_LAB_STOCK ? Q7_STOCKS : 4u;
+    unsigned mask = field == Q8_LAB_STOCK ? Q8_LAB_STOCK_MASK : 3u;
+    unsigned selected = q8_lab.selection;
+    unsigned value = (selected >> shift[field]) & mask;
+    value = clockwise ? (value + 1u == count ? 0u : value + 1u) : (value ? value - 1u : count - 1u);
+    q8_lab.selection = (uint8_t)((selected & ~(mask << shift[field])) | (value << shift[field]));
+}
+
 int q7_menu_cmd(q7_cmd_arg *a) {
     q7_ui_state *u = a->ui;
     q8_defaults(u);
@@ -162,12 +173,14 @@ int q7_menu_cmd(q7_cmd_arg *a) {
         return 0;
     }
     if (u->dev_busy) {
-        if (q8_lab.show && !q8_lab.commit) {      /* lab preview: dial stocks, SET commits */
-            unsigned s = q8_lab.stock;
-            if (cmd == CMD_DIAL_CW) q8_lab.stock = (uint8_t)(s + 1u < Q7_STOCKS ? s + 1u : 0u);
-            else if (cmd == CMD_DIAL_CCW) q8_lab.stock = (uint8_t)(s ? s - 1u : Q7_STOCKS - 1u);
-            else if (cmd == CMD_SET || cmd == CMD_SET_IDLE) {
-                if (q8_lab.stock == q8_lab.shown) q8_lab.commit = 1; /* commit what is on screen */
+        if (q8_lab.show && !q8_lab.commit) {
+            if (cmd == CMD_DIAL_CW || cmd == CMD_DIAL_CCW) lab_dial(cmd == CMD_DIAL_CW);
+            else if (cmd == CMD_INFO) {
+                unsigned field = q8_lab.field + 1u;
+                q8_lab.field = (uint8_t)(field < Q8_LAB_FIELDS ? field : 0u);
+                u->menu_dirty = 1;
+            } else if (cmd == CMD_SET || cmd == CMD_SET_IDLE) {
+                if (!q8_lab.rendering && q8_lab.selection == q8_lab.shown) q8_lab.commit = 1;
             }
         }
         if (cmd == CMD_DIAL_CW || cmd == CMD_DIAL_CCW || cmd == CMD_SET ||
@@ -353,19 +366,26 @@ static void paint_lab(volatile uint8_t *dst, unsigned r, unsigned ink) {
         const uint8_t *src = q7_thumb[r - 2u];
         for (unsigned x = 0; x < Q7_THUMB_W; ++x) dst[4u + x] = src[x];
     } else if (r >= 175u && r < 182u) {
-        unsigned gr = r - 175u, s = q8_lab.shown < Q7_STOCKS ? q8_lab.shown : 0u;
-        volatile uint8_t *p = draw_str(dst + 8, nth_str(VALS_S, s), gr, ink);
-        p = draw_str(p + 12, q8_lab.stock != q8_lab.shown ? "--" : "", gr, ink);
-        p = draw_dec(dst + 80, q8_lab.dir, 3, gr, ink);
+        unsigned gr = r - 175u, shown = q8_lab.shown;
+        unsigned field = q8_lab.field;
+        unsigned hi = ((ink & 0xFFu) << 8) | (ink >> 8);
+        draw_str(dst + 8, nth_str(VALS_S, shown & Q8_LAB_STOCK_MASK), gr,
+                 field == Q8_LAB_STOCK ? hi : ink);
+        draw_str(dst + 47, nth_str("OFF\0BRIDGE\0CROSS\0STUCK", (shown >> Q8_LAB_GLITCH_SHIFT) & 3u), gr,
+                 field == Q8_LAB_GLITCH ? hi : ink);
+        volatile uint8_t *p = draw_str(dst + 86, "SYNC", gr, field == Q8_LAB_SYNC ? hi : ink);
+        draw_dec(p + 2, shown >> Q8_LAB_SYNC_SHIFT, 1, gr, field == Q8_LAB_SYNC ? hi : ink);
+        if (q8_lab.selection != shown) draw_str(dst + 116, "--", gr, ink);
+        p = draw_dec(dst + 128, q8_lab.dir, 3, gr, ink);
         p = draw_str(p, "-", gr, ink);
         p = draw_dec(p, q8_lab.file, 4, gr, ink);
         p = draw_str(p, q8_lab.latest ? " NEWEST" : "", gr, ink);
-        p = draw_str(dst + 178, "MS:", gr, ink);
+        p = draw_str(dst + 204, "MS:", gr, ink);
         p = draw_dec(p, q8_lab.t_first > 99999u ? 99999u : q8_lab.t_first, 5, gr, ink);
         p = draw_str(p, "/", gr, ink);
         draw_dec(p, q8_lab.t_switch > 99999u ? 99999u : q8_lab.t_switch, 5, gr, ink);
     } else if (r >= 183u && r < 190u) {
-        draw_str(dst + 8, "DIAL:STOCK  SET:DEVELOP+SAVE  MENU:EXIT", r - 183u, ink);
+        draw_str(dst + 8, "INFO:CONTROL DIAL:ADJUST SET:SAVE MENU:EXIT", r - 183u, ink);
     }
 }
 

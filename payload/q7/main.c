@@ -161,6 +161,7 @@ typedef struct {
     char out_path[Q7_PATH_MAX];
     /* Q8 lab: the photo resolved before the job, and its folder's DCF numbers in use. */
     int resolved;
+    uint8_t bend;
     unsigned dcf_max;
     uint8_t dcf_used[10000u / 8u + 1u];
     char dcim_path[Q7_PATH_MAX];
@@ -672,6 +673,7 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
     memset(&req, 0, sizeof req);
     memcpy(req.options, ctx->options, sizeof req.options);
     req.frames = (uint8_t)io->frames;
+    req.bend = io->bend;
     req.ctx = io;
     req.read_at = io_read_at;
     req.write_stage = io_write_stage;
@@ -932,8 +934,8 @@ static void lab_restore_palette(q7_io *io, int programmed) {
     io->svc->palette(g_lab.saved);
 }
 
-/* Preview loop. Returns Q7_DONE on SET (commit) with *stock_out, else a status. */
-static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *stock_out) {
+/* Preview loop. Returns Q7_DONE on SET (commit) with *selection_out, else a status. */
+static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     const q7_services *svc = io->svc;
     void *arena = NULL;
     void *raw = alloc_workspace(svc, sizeof(q8_preview) + 64u + Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
@@ -981,20 +983,23 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *stock_out) {
     unsigned prog = 64u;
     uint32_t t_dial = 0;
     for (;;) {
-        unsigned want = q8_lab.stock;
-        if (q8_lab.commit) { *stock_out = q8_lab.shown; break; }
-        if (want != q8_lab.shown && want < Q7_STOCKS) {
-            o[0] = (uint8_t)want;
+        unsigned want = q8_lab.selection;
+        if (q8_lab.commit) break;
+        if (want != q8_lab.shown) {
+            q8_lab.rendering = 1;
+            if (q8_lab.commit) break;
+            o[0] = (uint8_t)(want & Q8_LAB_STOCK_MASK);
 #ifdef Q8_MUTANT_IGNORE_STOCK /* negative control: the dial never reaches the renderer */
             o[0] = ctx->options[0];
 #endif
-            if (q8_preview_render(pv, o) != 0) { rc = SL_ERR_CORRUPT; break; }
+            if (q8_preview_render(pv, o, want >> Q8_LAB_GLITCH_SHIFT) != 0) { rc = SL_ERR_CORRUPT; break; }
             st = poll_session(io, prog);
             if (st != Q7_GO) { rc = status_of(st); break; }
             q8_preview_quantize(pv, &q7_thumb[0][0], g_lab.yuv, flag);
             if (svc->palette) { svc->palette(g_lab.yuv); programmed = 1; }
             q8_lab.shown = (uint8_t)want;
             q8_lab.show = 1;
+            q8_lab.rendering = 0;
             uint32_t now = now_ms(io);
             if (q8_lab.renders++ == 0) q8_lab.t_first = now - io->t0;
             else q8_lab.t_switch = now - t_dial;
@@ -1003,8 +1008,9 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *stock_out) {
         st = poll_session(io, prog);
         if (st == Q7_GO) st = poll_session(io, prog + 8u); /* every call sleeps one tick */
         if (st != Q7_GO) { rc = status_of(st); break; }
-        if (q8_lab.stock != q8_lab.shown) t_dial = now_ms(io);
+        if (q8_lab.selection != q8_lab.shown) t_dial = now_ms(io);
     }
+    *selection_out = q8_lab.shown;
 done:
     if (!io->lost && io->in_fd[0] >= 0 && session_alive(io)) svc->close(io->in_fd[0]);
     io->in_fd[0] = -1;
@@ -1086,18 +1092,22 @@ static int lab_job(q7_ctx *ctx, q7_io *io) {
     if (!q7_options_valid(ctx->options)) return SL_ERR_UNSUPPORTED;
     memset((void *)&q8_lab, 0, sizeof q8_lab);
     q8_lab.shown = 0xFFu;
-    q8_lab.stock = ctx->options[0];
+    q8_lab.selection = ctx->options[0];
     q8_lab.phase = Q8_PH_PREVIEW;
     q7_thumb_out = 0; /* q7_thumb now holds palette indices, not a VIEW luma preview */
     int rc = resolve_photo(io);
     if (rc != Q7_DONE) return rc;
-    unsigned stock = 0;
-    rc = lab_preview(ctx, io, &stock);
+    unsigned selection = 0;
+    rc = lab_preview(ctx, io, &selection);
     if (rc != Q7_DONE) return rc;
-    /* Commit: the dialled stock, single frame (the lab previews one CR2). */
-    ctx->options[0] = (uint8_t)stock;
+    /* Commit the exact preview selection to a single-frame develop. */
+    ctx->options[0] = (uint8_t)(selection & Q8_LAB_STOCK_MASK);
     ctx->options[5] = ctx->options[6] = 0;
-    if (io->ui) io->ui->opts[0] = (uint8_t)stock;
+    if (io->ui) io->ui->opts[0] = ctx->options[0];
+    io->bend = (uint8_t)(selection >> Q8_LAB_GLITCH_SHIFT);
+#ifdef Q8_MUTANT_NO_BEND_EXPORT
+    io->bend = 0;
+#endif
     io->frames = 1;
     q8_lab.phase = Q8_PH_DEVELOP;
     rc = develop_job(ctx, io);

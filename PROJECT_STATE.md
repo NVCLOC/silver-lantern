@@ -1,6 +1,10 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-04 with **Q8 colour, Develop Lab and DCIM export (`platform/q8-develop-lab`, `Q8_lab_fat16.img` `dfd9a998…a665`, not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** after the Q7c physical develop (`[EXEC]` `[FEAT]`, operator report). Before that: **Q7b hardware diagnostic (`Q7DIAG00.TXT`) proving `ERR 0107` was caused by Canon's 1 s Menu RTC minute-rollover clock tick `0x10000006` (`0xFF82EF54` → `0xFF82AFEC` → `0xFF825C98`), and Q7c trace-supported fix built and verified offline (`platform/q7b-develop-cancel-fix`, `Q7c_staged_fat16.img` `8303e180…2e99`, not flashed, `[SRC]` `[RE]` `[EMU]` `[HOST]`)** (R-86, `RESEARCH.md` §4ae). Before that: Q7b diagnostic + in-panel VIEW (`Q7b_staged_fat16.img`); Q7 staged photography engine; Q6b PASSED on physical EOS 30D 1.0.6 (`[EXEC]` `[FEAT]`, `IMG_6066.jpg`, live free app heap `2,160,404 B`). No `[EXEC]`/`[FEAT]`/`[PHOTO]` claim yet for develop. Both release gates remain `WITHHELD`._
+_Last updated 2026-12-04 for Q8.3 Develop Lab and Glitch on
+`platform/q8-develop-lab`. Q8.3 has source, ROM trace, emulator and host
+evidence. Q7c has operator-reported physical develop and VIEW LAST evidence.
+Photographic and release qualification are still open._
+
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
@@ -75,6 +79,16 @@ higher one without the stated evidence (see `VERIFICATION.md`).
     - `q7_photo_check`: all modes and controls.
     - `q7_rom_check`, LC1–LC8, autoload 15/15, and `q7_card` 35/35 + 5/5.
   - Both release gates remain `WITHHELD`.
+
+- **Q8.2 and Q8.3 (`platform/q8-develop-lab`, offline candidate).** Q8.2
+  increases stock separation and writes baseline Exif 4:2:2 JPEGs from both develop
+  routes. Q8.3 adds BRIDGE, CROSS and STUCK chroma faults and independent SYNC to
+  the 288×170 Develop Lab preview and its export. INFO changes the field and the
+  rear dial changes its setting. The paired `Q83_lab_fat16.img` is staged as
+  a local file. Direct PLAY entry, live tilt, and Canon playback discovery and
+  numbering are open. Q7c's develop and VIEW LAST have operator-reported
+  `[EXEC]`/`[FEAT]` evidence. Release gates remain `WITHHELD`.
+  See `VERIFICATION.md`, `RESEARCH.md` §4ah–4aj and `docs/Q83_DEVELOP_LAB_30D.md`.
 
 **Q2 bootflag enabler and qualification package (2026-12-02, `platform/q2-bootflag-fir-c4e1`): Q2 GO conditional on Q1; nothing deployed** (`docs/Q2_BOOTFLAG_ENABLER_30D.md`, `docs/QUALIFICATION_PACKAGE_30D.md`).
 - **Q2 FIR** `30D00107.FIR` `64bb6cd9…ded66` (blob `704acb70…03f7`), reproducible. Canon's flasher with the two SL input words. Its only persistent effect is Canon's own block RMW `0x8022A8(0xF8000004, -1)`, the routine Canon's update runs on the same sector from the same task. The first key reads; SET twice on the action page writes; any dial step disarms; sector 0 and the MTD geometry are re-read before the write and verified after it. `[SRC]` `[RE]` `[EMU]`.

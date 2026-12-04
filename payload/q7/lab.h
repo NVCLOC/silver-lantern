@@ -41,7 +41,7 @@ sl_status_t q8_preview_load(q8_preview *p, const sl_platform_t *pf, sl_file_t fd
 
 /* Render p->base for menu options o (stock, hilight, contrast; grain/NR/EXP ignored)
  * into p->rgb. Returns 0, or -1 for an unparsable stock. */
-int q8_preview_render(q8_preview *p, const uint8_t o[9]);
+int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend);
 
 /* Quantise p->rgb into packed (Q8_PV_H rows of Q8_PV_W bytes, two dithered 4-bit screen
  * pixels per byte, high nibble first) and the 16-entry YUV palette yuv[64] {flag,Y,U,V}

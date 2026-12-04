@@ -122,9 +122,11 @@ enum {
  * palette indices (two screen pixels per byte) under the lab's own palette. */
 typedef struct {
     volatile uint8_t show;      /* panel shows the colour preview (palette is the lab's) */
-    volatile uint8_t stock;     /* stock the user dialled (CtrlSrv) */
-    volatile uint8_t shown;     /* stock of the preview on screen, 0xFF: none yet */
-    volatile uint8_t commit;    /* SET: develop the dialled stock at full resolution */
+    volatile uint8_t selection; /* stock and Glitch settings requested by CtrlSrv */
+    volatile uint8_t shown;     /* complete selection on screen, 0xFF: none yet */
+    volatile uint8_t commit;    /* SET accepted for the shown selection */
+    volatile uint8_t rendering; /* blocks SET while a new preview is being drawn */
+    volatile uint8_t field;     /* INFO cycles STOCK, GLITCH, SYNC */
     volatile uint8_t phase;     /* Q8_PH_* */
     volatile uint8_t latest;    /* 1: the photo is the newest CR2 (no playback selection) */
     uint16_t dir, file;         /* source DCF folder and file numbers */
@@ -135,6 +137,10 @@ typedef struct {
 } q8_lab_state;
 enum { Q8_PH_PREVIEW = 1u, Q8_PH_DEVELOP = 2u, Q8_PH_EXPORT = 3u, Q8_PH_DONE = 4u };
 extern q8_lab_state q8_lab;
+enum {
+    Q8_LAB_STOCK = 0, Q8_LAB_GLITCH = 1, Q8_LAB_SYNC = 2, Q8_LAB_FIELDS = 3,
+    Q8_LAB_STOCK_MASK = 0x0F, Q8_LAB_GLITCH_SHIFT = 4, Q8_LAB_SYNC_SHIFT = 6
+};
 
 /* Persistent UI/develop state kept in resident BSS across module load/unload cycles.
  * sys[] holds the Q7b diagnostic record (Q7D_*); the module keeps display values elsewhere. */

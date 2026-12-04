@@ -6,7 +6,8 @@
  * q7_ui_state (diagnostic record, DEV action), a deterministic clock, job sequences
  * (develop / VIEW / module reload), and the module's preview BSS read via engine.syms.
  * Q8: job L runs the Develop Lab with a scripted user (--lab SCRIPT: stock digits 0-D to
- * dial to and dump, then S commit or M menu-exit), a playback selection (--photo DDD-FFFF),
+ * dial to and dump, b/c/k for Glitch modes, n/t for sync or both, then S commit or M exit),
+ * a playback selection (--photo DDD-FFFF),
  * an emulated YUV palette device, wall-clock preview timings, and export faults
  * (--dcim-full, --export-cancel K, --export-lost K). GPLv2. */
 #define _GNU_SOURCE
@@ -169,34 +170,52 @@ static void dump_display(unsigned step) {
     fclose(f);
 }
 
+/* Exercise the same INFO/QCD handlers used on the camera. */
+static void lab_select(unsigned target) {
+    static const unsigned mask[] = {0x0Fu, 0x30u, 0xC0u};
+    for (unsigned count = 0; count < Q8_LAB_FIELDS; ++count) {
+        unsigned field = g_lab->field;
+        for (unsigned k = 0; k < 14u && ((g_lab->selection ^ target) & mask[field]); ++k)
+            send_cmd(field == Q8_LAB_SYNC ? 0x82Cu : 0x82Bu);
+        send_cmd(0x829u);
+    }
+}
+
+static unsigned lab_target(char c) {
+    switch (c) {
+    case 'b': return 0x10u; /* BRIDGE */
+    case 'c': return 0x20u; /* CROSS */
+    case 'k': return 0x30u; /* STUCK */
+    case 'n': return 0x80u; /* sync only */
+    case 't': return 0xA0u; /* CROSS plus sync */
+    default: return (unsigned)(c >= 'A' ? 10 + c - 'A' : c - '0');
+    }
+}
+
 static void lab_drive(void) {
     if (!g_lab || !g_script) return;
     char c = g_script[g_step];
     if (!c) return;
     if (c == 'S' || c == 'M') {
-        if (!g_lab->show || g_lab->stock != g_lab->shown) return;
+        if (!g_lab->show || g_lab->selection != g_lab->shown || g_lab->rendering) return;
         send_cmd(c == 'S' ? 0x812u : 0x80Fu);
         g_step++;
         return;
     }
-    unsigned target = (unsigned)(c >= 'A' ? 10 + c - 'A' : c - '0');
-    if (g_lab->show && g_lab->shown == target && g_lab->stock == target) {
+    unsigned target = lab_target(c);
+    if (g_lab->show && g_lab->shown == target && g_lab->selection == target && !g_lab->rendering) {
         double now = wall_ms();
         if (g_first < 0) g_first = now - g_t0;
         else { double sw = now - g_t_dial; g_sw_sum += sw; if (sw > g_sw_max) g_sw_max = sw; g_switches++; }
         dump_display(g_step);
         g_step++;
-        c = g_script[g_step];
-        if (c && c != 'S' && c != 'M') {
-            unsigned next = (unsigned)(c >= 'A' ? 10 + c - 'A' : c - '0');
-            g_t_dial = wall_ms();
-            for (unsigned k = 0; k < 14u && g_lab->stock != next; ++k) send_cmd(0x82Bu); /* QCD CW */
-        }
         return;
     }
-    if (g_lab->show && g_lab->stock != target && g_lab->stock == g_lab->shown && g_step == 0) {
+    if (g_lab->show && g_lab->selection != target && g_lab->selection == g_lab->shown &&
+        !g_lab->rendering) {
         g_t_dial = wall_ms();
-        for (unsigned k = 0; k < 14u && g_lab->stock != target; ++k) send_cmd(0x82Bu);
+        lab_select(target);
+        if (c == 't') send_cmd(0x812u); /* SET on a stale preview must be ignored */
     }
 }
 

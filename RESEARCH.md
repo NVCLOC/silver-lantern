@@ -1667,6 +1667,47 @@ The curves run in `film_row` (after NR, before the film stage) and in the lab pr
 - **What it would take.** Live-tilt playback needs that source found, preferably by a read-only on-camera trace. It also needs a hook on Canon's playback redraw, and the resident has 24 B spare (§4ah) with Canon owning playback. That means resident restructuring and a new M1 review. Writing Canon's `auto_rotate` setting from code would persist it, which counts as an M4-class persistent change. None of this is done.
 - **What the camera already offers (Canon's manual, `[DOC]`, not tested on this body).** The 30D's Auto rotate menu has three settings: On (camera and computer), On (computer only) and Off. With On (camera and computer), playback turns portrait frames upright and therefore small. That is why the review right after a shot (never rotated) looks right when the camera is held vertically, and playback does not. With **On (computer only)**, playback shows every frame unrotated at full size. Held vertically, a portrait frame then fills the screen upright, and the Exif tag still rotates it on a computer. Canon's own JPEGs and the Q8.2 exports carry the same Orientation tag, so both behave the same way under either setting. The operator changes this setting in Canon's menu; the payload never writes it.
 
+### 4aj — Virtual circuit bending for the Develop Lab (Q8.3)
+
+Melted Electronics documents manipulating color-difference signals separately
+from luma and sync. Virtual Camera Bender documents a software signal-chain
+approach to still-image glitch. Q8.3 is a creative simulation of these fault
+families. The actual circuitry behind the reference image is unknown.
+[Melted Electronics](https://meltedelectronics.com/)
+[Virtual Camera Bender](https://github.com/resonantcircuits/virtual-camera-bender)
+
+The model uses full-range BT.601-style YCbCr with one chroma sample pair
+per two pixels. BRIDGE pulls two chroma bits high together, CROSS couples
+luma bits into the chroma sign bits, and STUCK sets a chroma bit high.
+These yield abrupt hue changes and posterization with SYNC at 0. SYNC wraps
+horizontal scanlines in bands defined as fractions of frame size.
+[ITU-T T.871](https://www.itu.int/rec/T-REC-T.871)
+
+The preview and JPEG use the same transform on encoded stock RGB, just before
+palette quantization and JPEG encoding. It reuses the existing encoded preview
+row and full develop look row. The module packs stock, color and sync into a
+byte for UI handoff. SET commits a fully shown selection. INFO and the rear dial
+use the existing command path and resident guards.
+
+Kodak E-7022 and Fujifilm AF3-0217E provide characteristic, spectral sensitivity
+and neutral dye-density traces under stated conditions. An RGB render identifies
+a set of possible input spectra. The sheets leave scanner and print choices,
+interlayer interactions and full dye separation underdetermined. The local Gold
+and Superia LUT trials assume smooth reflectances, fitted dyes, 5500 K light and
+an ENDURA print model. Their input is Q8 STD and output is display sRGB. The
+stronger Q8.2 creative looks remain the camera choices. CineStill describes
+halation as a red glow around overexposed highlights. The existing CINE800T
+stock applies a spatial halo and bloom. An isolated host test used the same
+spatial stream at the CINE800T settings with and without those effects. At one
+pixel outside a white target the RGB changes were +54, +21, +11. A bright green
+target (110,255,160) gave +9, +5, +4. Pure red and blue targets gave no halo
+because their luma is below the stage thresholds. This is a synthetic
+post-color test. The response to real neon on the EOS 30D needs qualification.
+[Kodak E-7022](https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/E7022_Gold_200.pdf)
+[Fujifilm AF3-0217E](https://asset.fujifilm.com/www/mm/files/2020-10/ae72e4c27dd6921540466f69f210ae10/films_superia-xtra400_datasheet_01.pdf)
+[RGB metamer-set study](https://opg.optica.org/josaa/abstract.cfm?uri=josaa-23-8-1814)
+[CineStill 800T](https://cinestillfilm.com/blogs/news/cinestill-800t-in-your-toolbox)
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

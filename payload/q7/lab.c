@@ -1,5 +1,6 @@
 /* Q8 Develop Lab preview (see lab.h). No camera addresses, paths or opens. GPLv2. */
 #include "lab.h"
+#include "bend.h"
 #include "render.h"
 #include "film.h"
 #include "color.h"
@@ -175,10 +176,7 @@ static int render_spatial(q8_preview *p) {
     return sl_film_stream_finish(s) ? -1 : 0;
 }
 
-int q8_preview_render(q8_preview *p, const uint8_t o[9]) {
-    if (q8_build_film(&g_prof, &g_film, o) != 0) return -1;
-    q8_encode_mode(Q8_ENC_JOB);
-    if ((g_prof.halation_intensity > 0 || g_prof.bloom > 0) && render_spatial(p) == 0) return 0;
+static void render_pixels(q8_preview *p) {
     const uint16_t *b = p->base;
     uint8_t *d = p->rgb;
     for (unsigned i = 0; i < Q8_PV_W * Q8_PV_H; ++i, b += 3, d += 3) {
@@ -191,6 +189,20 @@ int q8_preview_render(q8_preview *p, const uint8_t o[9]) {
         d[0] = sl_linear_to_srgb8(r);
         d[1] = sl_linear_to_srgb8(g);
         d[2] = sl_linear_to_srgb8(bl);
+    }
+}
+
+int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend) {
+    if (q8_build_film(&g_prof, &g_film, o) != 0) return -1;
+    q8_encode_mode(Q8_ENC_JOB);
+    if ((g_prof.halation_intensity <= 0 && g_prof.bloom <= 0) || render_spatial(p) != 0)
+        render_pixels(p);
+    if (bend) {
+        for (unsigned y = 0; y < Q8_PV_H; ++y) {
+            uint8_t *row = p->rgb + y * Q8_PV_W * 3u;
+            q8_bend_row(p->enc, row, Q8_PV_W, Q8_PV_H, y, bend);
+            memcpy(row, p->enc, sizeof p->enc);
+        }
     }
     return 0;
 }

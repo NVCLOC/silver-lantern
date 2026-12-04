@@ -6,6 +6,7 @@
 #include "sl_runtime.h"
 #include "expo.h"
 #include "bracket.h"
+#include "bend.h"
 #include "render.h"
 #include "lab.h"
 #include "profile_io.h"
@@ -93,6 +94,10 @@ static int exif_sink(void *user, const unsigned char *data, size_t len) {
 
 static int jpeg_row(int y, const uint8_t *row, int width, void *context) {
     job *j = context;
+    if (j->req->bend) {
+        q8_bend_row(j->look_row, row, width, j->input[0].height, y, j->req->bend);
+        row = j->look_row;
+    }
     if (j->req->thumb_row)
         j->req->thumb_row(j->req->ctx, y, row, width, j->input[0].height);
     sl_jpeg_row(j->jpeg, row);
