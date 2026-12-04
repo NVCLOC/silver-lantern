@@ -73,7 +73,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STOCKS = ["STD", "PORTRA", "EKTAR", "GOLD", "TRI-X", "VELVIA", "CINE800T", "PORT160",
           "PROVIA", "SUPERIA", "UMAX400", "HP5+", "DELTA32", "TMAX32"]
 ST = {"DONE": 0, "CANCEL": 0x107, "LOST": 0x108, "NORAW": 0x10D, "PHOTO": 0x10E,
-      "DCF": 0x110, "EXPORT": 0x111, "AMBIG": 0x112}
+      "DCF": 0x110, "EXPORT": 0x111, "AMBIG": 0x112, "DISPLAY": 0x113}
 TOL = {"pv_dl": 1.5, "pv_lp": 3.0, "pv_de_blur": 7.0, "pv_chroma": (0.75, 1.35), "disp_de": 7.5}
 
 
@@ -248,6 +248,50 @@ def l11(b, tmp, cr2a, cr2b, chk, tag="L11"):
     dcim, sl = listing(card)
     chk(f"{tag} duplicate CR2 number refused", r["status"] == ST["AMBIG"], f"{r['status']:#x}")
     chk(f"{tag} nothing written, palette untouched", dcim == before and not sl and r["palette_calls"] == 0, "")
+
+
+def l12(b, tmp, cr2, chk, tag="L12"):
+    """Unpainted preview (--block-paint): SET must be ignored, lab fails closed with Q8_E_DISPLAY,
+    palette untouched, nothing written to SL/ or DCIM/."""
+    card = tmp / f"{tag}_card"
+    before = make_card(card, {"IMG_8676.CR2": cr2})
+    r = run(b, card, "0S", photo="100-8676", extra=["--block-paint"])
+    dcim, sl = listing(card)
+    chk(f"{tag} unpainted preview refused with Q8_E_DISPLAY", r["status"] == ST["DISPLAY"], f"{r['status']:#x}")
+    chk(f"{tag} SET blocked when unpainted (commit=0)", r.get("commit", -1) == 0, f"commit={r.get('commit')}")
+    chk(f"{tag} nothing written, palette untouched", dcim == before and not sl and r["palette_calls"] == 0,
+        f"sl={sorted(sl)} pal={r['palette_calls']}")
+
+
+def l13(b, tmp, cr2a, cr2b, jpg, chk, tag="L13"):
+    """Middle of 3 RAW+JPEG pairs + pre-existing 0-byte SL orphan: selects middle shot, previews
+    STD/GOLD/SUPERIA + Glitch, skips 0-byte orphan to next slot, exports below source, preserves
+    originals and orphan."""
+    card = tmp / f"{tag}_card"
+    before = make_card(card, {
+        "_MG_2761.CR2": cr2a, "_MG_2761.JPG": jpg,
+        "_MG_2762.CR2": cr2b, "_MG_2762.JPG": jpg,
+        "_MG_2763.CR2": cr2a, "_MG_2763.JPG": jpg,
+    })
+    orphan = card / "SL/S2762_00.JPG"
+    orphan.write_bytes(b"")
+    dump = tmp / f"{tag}_dump"
+    r = run(b, card, "039tS", photo="100-2762", dump=dump)
+    dcim, sl = listing(card)
+    new = sorted(set(dcim) - set(before))
+    chk(f"{tag} middle-shot recovery status DONE", r["status"] == ST["DONE"] and r["phase"] == 4,
+        f"status={r['status']:#x} phase={r['phase']}")
+    chk(f"{tag} resolved middle shot 100-2762", r["dir"] == 100 and r["file"] == 2762 and r["latest"] == 0,
+        f"{r['dir']}-{r['file']} latest={r['latest']}")
+    chk(f"{tag} skipped 0-byte orphan to S2762_01.JPG",
+        "S2762_00.JPG" in sl and orphan.stat().st_size == 0 and "S2762_01.JPG" in sl, str(sorted(sl)))
+    chk(f"{tag} DCIM export IMG_2760.JPG (below 2762, skipping 2761)",
+        new == ["IMG_2760.JPG"] and dcim.get("IMG_2760.JPG") == sl.get("S2762_01.JPG"), str(new))
+    chk(f"{tag} all 6 originals byte-identical and max unchanged",
+        all(dcim.get(k) == v for k, v in before.items()) and dcf_max(dcim) == 2763, "")
+    pv = sorted(dump.glob("disp_*.ppm"))
+    chk(f"{tag} STD/GOLD/SUPERIA/Glitch previews all distinct in painted framebuffer",
+        len(pv) == 4 and len({sha(p) for p in pv}) == 4, f"{len(pv)} dumps")
 
 
 def jpeg_layout(raw):
@@ -426,6 +470,10 @@ def main():
         l10(b, tmp, a.cr2, a.cr2b, chk)
         print("== L11 two CR2s share the number in one folder")
         l11(b, tmp, a.cr2, a.cr2b, chk)
+        print("== L12 unpainted preview refuses SET and fails closed (Q8_E_DISPLAY)")
+        l12(b, tmp, a.cr2, chk)
+        print("== L13 middle of 3 RAW+JPEG pairs + 0-byte SL orphan recovery")
+        l13(b, tmp, a.cr2, a.cr2b, jpg, chk)
         print("== E1 Exif orientation")
         portrait = a.cr2_portrait or a.cr2
         o = e1(b, tmp, portrait, chk)
@@ -483,6 +531,8 @@ def main():
                 chk(f"control {mutant} rejected", rejected, ", ".join(mc.fail) or "accepted (BAD)")
             extra_controls = [("TAKE_FIRST", "C_TAKE_FIRST duplicate CR2 number refused",
                                lambda mb, mc: l11(mb, tmp, a.cr2, a.cr2b, mc, tag="C_TAKE_FIRST")),
+                              ("ALLOW_UNPAINTED_SET", "C_ALLOW_UNPAINTED_SET unpainted preview refused",
+                               lambda mb, mc: l12(mb, tmp, a.cr2, mc, tag="C_ALLOW_UNPAINTED_SET")),
                               ("NO_LATEST_EXPORT", "C_NO_LATEST_EXPORT DEVELOP LATEST DCIM copy",
                                lambda mb, mc: d1(mb, tmp, a.cr2, jpg, mc, tag="C_NO_LATEST_EXPORT")),
                               ("420", "C_420 DCIM SOF0 4:2:2",

@@ -130,12 +130,12 @@ and opens the export (R-90).
 - **Stock looks.** A camera-side look layer (`develop.c` `LOOKS[]`) gives each stock its own WB, saturation, contrast, fade and split tone. B&W stocks get colour-filter responses (TMAX32 red, DELTA32 yellow, TRI-X mild yellow). The develop and the lab preview apply it at the same point. `engine/profiles` is unchanged.
 - **Playback rotation.** Not implemented (R-93). Canon's Auto rotate set to On (computer only) shows portrait frames full-size and upright when the camera is held vertically.
 
-**Q8.3 Glitch.** While the Develop Lab image is showing, INFO cycles
-between STOCK, GLITCH and SYNC. The rear Quick Control Dial changes the
+**Q8.3 Glitch & Q8.3b preview-display recovery (`RESEARCH.md` §4aj, §4ak).** While the Develop Lab image is showing, INFO cycles
+between STOCK, GLITCH and SYNC (updating the strip immediately via `menu_dirty`). The rear Quick Control Dial changes the
 highlighted field. GLITCH offers OFF, BRIDGE, CROSS and STUCK. SYNC 0–3
 controls horizontal tears independently. Both start at OFF/0 whenever the
-Lab opens. SET develops and saves the selection on screen. These controls
-apply to this Lab session. The preview is 288×170 with a narrow settings strip.
+Lab opens. SET develops and saves the selection on screen **only after** `paint_lab()` confirms all 170 photo rows of the current `render_gen` have painted (`painted_gen == render_gen`); if repaint fails to complete, the Lab aborts fail-closed with `0x113` (`PREVIEW DISPLAY FAILED`) without touching Canon's palette. These controls
+apply to this Lab session. The preview is 288×170 with a narrow non-overlapping settings strip.
 See [the 30D qualification sequence](../../docs/Q83_DEVELOP_LAB_30D.md).
 
 | Check | What it runs |
@@ -144,9 +144,9 @@ See [the 30D qualification sequence](../../docs/Q83_DEVELOP_LAB_30D.md).
 
 | Check | What it runs |
 |---|---|
-| `q8_color_check.py` | `ENGINE.BIN` under qemu-arm on three CR2s against Canon's embedded JPEG: STD ΔE00, L* percentiles and chroma, plus stock distinctness (≥ 1.0 ΔE00, DISTINCT/SUBTLE tier) and, since Q8.2, C6: every pair of stocks ≥ 3.0 mean ΔE00 over the scenes and ≥ 1.5 per scene. `--expect-fail` on a Q7c build is the negative control. `--expect-fail-check C6` on a `Q8_MUTANT=NO_LOOK` build must fail C6. |
-| `q8_lab_check.py` | The lab job in the qemu runner (`test_develop.c --lab`). The scenarios cover:<ul><li>L1–L9: preview, every stock, switch timing, SET agreement, RAW+JPEG pair, JPEG-only, missing photo, collisions, full card, cancel, loss, MENU exit and palette restore, CR2 hashes, the folder's highest number;</li><li>Q8.1 L10: the same number in two folders;</li><li>Q8.1 L11: duplicate CR2 numbers in one folder;</li><li>Q8.1 E1: Exif orientation, using a portrait CR2 via `--cr2-portrait`;</li><li>Q8.2 E1: Canon layout (SOF0 4:2:2, no JFIF APP0, full decode);</li><li>Q8.2 D1–D3: DEVELOP LATEST copy into DCIM (byte-identical, below the source), no free number, card full;</li><li>A1: preview vs exported JPEG (tone, blurred ΔE00, chroma).</li></ul>Mutants `IGNORE_STOCK`, `ABOVE_MAX`, `NO_RESTORE`, `TAKE_FIRST`, `ORIENT1`, `NO_LATEST_EXPORT` and `420` must fail. |
-| `r78_check.py` `lab_session` | The real resident runs the lab job through Canon's FIO and the pinned DCF entry points: JPEG-only `0x10D`, no preview `0x10F`, and a NULL DCF manager never entered. In all three the card, the palette and the heap are unchanged. Mutants `q8_lab_skips_manager_check` and `q8_lab_noraw_not_reported` must fail. |
+| `q8_color_check.py` | `ENGINE.BIN` under qemu-arm on four CR2s against Canon's embedded JPEG: STD ΔE00, L* percentiles and chroma, plus stock distinctness (≥ 1.0 ΔE00, DISTINCT/SUBTLE tier) and, since Q8.2, C6: every pair of stocks ≥ 3.0 mean ΔE00 over the scenes and ≥ 1.5 per scene. `--expect-fail` on a Q7c build is the negative control. `--expect-fail-check C6` on a `Q8_MUTANT=NO_LOOK` build must fail C6. |
+| `q8_lab_check.py` | The lab job in the qemu runner (`test_develop.c --lab`), with an emulated 4bpp panel framebuffer (`g_fb`) driven through `Q7_OP_PREP`/`Q7_OP_PAINT`. Scenarios:<ul><li>L1–L9: preview, every stock, switch timing, SET agreement, RAW+JPEG pair, JPEG-only, missing photo, collisions, full card, cancel, loss, MENU exit and palette restore, CR2 hashes, the folder's highest number;</li><li>Q8.1 L10–L11: same number across folders; duplicate CR2 numbers in one folder;</li><li>Q8.1/Q8.2 E1: Exif orientation (`--cr2-portrait`), Canon layout (SOF0 4:2:2, no JFIF APP0, full decode);</li><li>Q8.2 D1–D3: DEVELOP LATEST copy into DCIM, no free number, card full;</li><li>Q8.3b L12–L13: blocked-repaint fail-closed (`0x113` `PREVIEW DISPLAY FAILED`, `commit=0`, palette untouched, 0 writes); middle of 3 RAW+JPEG pairs + pre-existing 0-byte `S2762_00.JPG` orphan recovery → `S2762_01.JPG` + `IMG_2760.JPG`, STD/GOLD/SUPERIA/Glitch distinct in `g_fb`;</li><li>A1: preview vs exported JPEG (tone, blurred ΔE00, chroma).</li></ul>Mutants `IGNORE_STOCK`, `ABOVE_MAX`, `NO_RESTORE`, `TAKE_FIRST`, `ORIENT1`, `NO_LATEST_EXPORT`, `420`, and `ALLOW_UNPAINTED_SET` must fail. |
+| `r78_check.py` `lab_session` + `lab_preview_session` | The real resident runs the lab job through Canon's FIO, GUI window compositor, and pinned DCF entry points: refusal paths (JPEG-only `0x10D`, no preview `0x10F`, NULL DCF manager), plus full middle-shot `101-2762` preview session verifying `paint_lab` VRAM, `dev_prog == 0`, `0xFFA1173C` palette, `CMD_CLOCK_TICK` survival, `CMD_INFO` immediate repaint, `CMD_DIAL_CW` `BRIDGE`, early `SET` refusal, `CMD_MENU` clean cancel/palette restore/0 heap leak, and blocked-repaint fail-closed `0x113` (`PREVIEW DISPLAY FAILED`). Mutants `q8_lab_skips_manager_check`, `q8_lab_noraw_not_reported`, `q8_lab_skips_dirty_repaint`, and `q8_lab_allows_unpainted_set` must fail. |
 
 ## Card session (R-29, `RESEARCH.md` §4ac)
 

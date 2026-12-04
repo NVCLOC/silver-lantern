@@ -912,7 +912,8 @@ static int resolve_photo(q7_io *io) {
 }
 
 static int lab_cancelled(void *ctx, unsigned row) {
-    return poll_session((q7_io *)ctx, row) != Q7_GO;
+    /* Stay below the 64-step progress repaint threshold while still yielding every 8 rows. */
+    return poll_session((q7_io *)ctx, row & 63u) != Q7_GO;
 }
 
 /* Probe + IFD2 preview workspace, kept off the small sl_task stack. */
@@ -965,7 +966,7 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
         q8_src_tune(&g_lab.src);
         ss = q8_preview_load(pv, &pf, 0, &g_lab.src, lab_cancelled, io);
     }
-    if (io->lost) { rc = Q7_E_LOST; goto done; }
+    if (io->lost || !session_alive(io)) { rc = Q7_E_LOST; goto done; }
     svc->close(io->in_fd[0]);
     io->in_fd[0] = -1;
     if (io->cancelled) { rc = Q7_E_CANCEL; goto done; }
@@ -980,7 +981,7 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     }
     uint8_t o[9];
     memcpy(o, ctx->options, sizeof o);
-    unsigned prog = 64u;
+    unsigned idle_tick = 8u;
     uint32_t t_dial = 0;
     for (;;) {
         unsigned want = q8_lab.selection;
@@ -993,20 +994,31 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
             o[0] = ctx->options[0];
 #endif
             if (q8_preview_render(pv, o, want >> Q8_LAB_GLITCH_SHIFT) != 0) { rc = SL_ERR_CORRUPT; break; }
-            st = poll_session(io, prog);
+            st = poll_session(io, 1u);
             if (st != Q7_GO) { rc = status_of(st); break; }
             q8_preview_quantize(pv, &q7_thumb[0][0], g_lab.yuv, flag);
-            if (svc->palette) { svc->palette(g_lab.yuv); programmed = 1; }
-            q8_lab.shown = (uint8_t)want;
-            q8_lab.show = 1;
-            q8_lab.rendering = 0;
             uint32_t now = now_ms(io);
             if (q8_lab.renders++ == 0) q8_lab.t_first = now - io->t0;
             else q8_lab.t_switch = now - t_dial;
-            prog += 64u; /* the resident repaints the panel on a 64-step progress advance */
+            uint32_t gen = q8_lab.render_gen + 1u;
+            q8_lab.shown = (uint8_t)want;
+            q8_lab.render_gen = gen;
+            q8_lab.show = 1;
+            if (io->ui) io->ui->menu_dirty = 1;
+            /* Trigger a synchronous panel repaint and prove paint_lab completed every row
+             * before programming Canon's overlay palette or unlocking SET. */
+            st = poll_session(io, 1u);
+            if (st != Q7_GO) { rc = status_of(st); break; }
+#ifndef Q8_MUTANT_ALLOW_UNPAINTED_SET /* negative control only */
+            if (q8_lab.painted_gen != gen) { rc = Q8_E_DISPLAY; break; }
+#endif
+            if (svc->palette) { svc->palette(g_lab.yuv); programmed = 1; }
+            st = poll_session(io, 1u);
+            if (st != Q7_GO) { rc = status_of(st); break; }
+            q8_lab.rendering = 0;
         }
-        st = poll_session(io, prog);
-        if (st == Q7_GO) st = poll_session(io, prog + 8u); /* every call sleeps one tick */
+        st = poll_session(io, idle_tick);
+        idle_tick ^= 8u; /* alternates 0 and 8: yields 10 ms per poll, repaints on menu_dirty */
         if (st != Q7_GO) { rc = status_of(st); break; }
         if (q8_lab.selection != q8_lab.shown) t_dial = now_ms(io);
     }
@@ -1014,6 +1026,9 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
 done:
     if (!io->lost && io->in_fd[0] >= 0 && session_alive(io)) svc->close(io->in_fd[0]);
     io->in_fd[0] = -1;
+    q8_lab.rendering = 0;
+    q8_lab.render_gen = 0;
+    q8_lab.painted_gen = 0;
     lab_restore_palette(io, programmed);
     q8_lab_rgb = NULL;
     svc->free(raw);
@@ -1110,10 +1125,14 @@ static int lab_job(q7_ctx *ctx, q7_io *io) {
 #endif
     io->frames = 1;
     q8_lab.phase = Q8_PH_DEVELOP;
+    if (io->ui) { io->ui->dev_prog = 0; io->ui->menu_dirty = 1; }
+    int st = poll_session(io, 1u);
+    if (st != Q7_GO) return status_of(st);
     rc = develop_job(ctx, io);
     if (rc != Q7_DONE) return rc;
     q8_lab.phase = Q8_PH_EXPORT;
     io->cancelled = 0;
+    if (io->ui) io->ui->menu_dirty = 1;
     rc = export_dcim(io);
     if (rc == Q7_DONE) q8_lab.phase = Q8_PH_DONE;
     return rc;

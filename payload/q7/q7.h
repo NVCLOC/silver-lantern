@@ -114,7 +114,8 @@ enum {
     Q8_E_PREVIEW = 0x10F, /* LAB: the CR2 has no readable 384x256 IFD2 preview */
     Q8_E_DCF = 0x110,     /* LAB export: no free DCF number below the folder's highest */
     Q8_E_EXPORT = 0x111,  /* LAB export: the DCIM copy failed (card full?); removed, A:/SL kept */
-    Q8_E_AMBIG = 0x112    /* LAB: two CR2 files share the photo's number in its folder */
+    Q8_E_AMBIG = 0x112,   /* LAB: two CR2 files share the photo's number in its folder */
+    Q8_E_DISPLAY = 0x113  /* LAB: preview repaint did not complete on screen */
 };
 
 /* Q8 Develop Lab state shared by main.c (sl_task job) and ui.c (CtrlSrv commands, GUI
@@ -134,6 +135,8 @@ typedef struct {
     volatile uint32_t t_first;  /* ms from job start to the first preview on screen */
     volatile uint32_t t_switch; /* ms from the last dial to its preview on screen */
     volatile uint32_t renders;  /* previews rendered this session */
+    volatile uint32_t render_gen;  /* generation of q7_thumb awaiting paint */
+    volatile uint32_t painted_gen; /* generation fully painted by paint_lab */
 } q8_lab_state;
 enum { Q8_PH_PREVIEW = 1u, Q8_PH_DEVELOP = 2u, Q8_PH_EXPORT = 3u, Q8_PH_DONE = 4u };
 extern q8_lab_state q8_lab;

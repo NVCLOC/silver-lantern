@@ -4779,3 +4779,60 @@ qualifies these trials. See §4aj and R-95.
    the ROM-backed resident regression.
 7. Evidence for this candidate stops at offline tags. R-87–R-95 track the
    physical and film-validation gaps. Both release gates remain WITHHELD.
+
+## 2026-12-04 — Q8.3 physical white-preview root cause and Q8.3b Develop Lab recovery (`platform/q83-develop-lab-recovery`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Base commit: `9ac4ccb59ea787a263a04badb0c23aac8da5dc42` (`platform/q8-develop-lab`, exact deployed Q8.3 candidate). Branch: `platform/q83-develop-lab-recovery`. Root-cause trace: `RESEARCH.md` §4ak. Updated operator procedure: `docs/Q83_DEVELOP_LAB_30D.md`. Risks: R-88, R-91, R-94.
+
+### Physical Q8.3 observations (deployed `9ac4ccb`, `ENGINE.BIN` `45292ec6…5473`; no `[EXEC]`/`[FEAT]`/`[PHOTO]` claim for Develop Lab)
+
+- Flashed 64 MiB `Q83_lab_fat16.img` verified byte-for-byte on EOS 30D 1.0.6; Canon booted and menus worked.
+- With three RAW+JPEG pairs (`_MG_2761`, `_MG_2762`, `_MG_2763`) and the middle shot selected in PLAY, `MENU → Trash → INFO → DEV → DEVELOP LAB → SET` turned the photo area white while Silver Lantern UI stayed visible; a second `SET` while white was accepted.
+- Read-only card inspection: `A:/SL/S2762_00.JPG` = 0 B (`2026-12-04 12:04:18`), no new DCIM export, all 6 originals intact, `A:/SL/Q7DIAG00.TXT` (`2026-12-04 12:05:10`):
+  `Q7D1 10010107 0000140A 00000000 0000140A 00000000 00000002 00000001 10000001 00010003 00010002 0000010C 00000100 00616630 00616630`.
+- **Reproduced live in Unicorn** on exact deployed `9ac4ccb` binary + 1.0.6 ROM + copied `_MG_2762.CR2`: IFD2 load advanced `S.ui.dev_prog` to 192 (3 `DEV` repaints matching `COUNTS=00010003`), starving `lab_preview`'s repaint (`128 < 192 + 64`) so `paint_lab()` never ran while `0xFFA1173C` programmed palette index `1` (DEV background ink) to pure white `(255, 255, 255)` and unlocked `SET` without verifying VRAM was painted.
+
+### Q8.3b changes
+
+- `runtime/sl_r78_30d.c`: `q7_check_body` checks `u->menu_dirty` on every poll (`if (progress >= u->dev_prog + 64u) { u->dev_prog = progress; u->menu_dirty = 1; } if (u->menu_dirty) repaint_panel(req);`); removes a dead `w[0..15] = 0` pre-clear in `q7_verify_relocate` to keep `r78.bin` at 7,724 B (`_image_end = 0x17FE2C`, `_bss_end = 0x17FFE8`, 24 B spare).
+- `payload/q7/q7.h`, `ui.c`, `main.c`: adds `Q8_E_DISPLAY = 0x113` (`"PREVIEW DISPLAY FAILED"`) and `render_gen`/`painted_gen` handshake (`painted_gen` updates only on `r == PANEL_ROWS - 1u` after all 170 photo rows of `render_gen` paint); `lab_preview` repaints first, verifies `painted_gen == gen` before touching Canon's palette (else fails closed with `0x113` and leaves palette untouched), and `q7_menu_cmd` blocks `SET` unless `!rendering && render_gen != 0 && painted_gen == render_gen && selection == shown`; `lab_cancelled` passes `row & 63u` (no bogus DEV repaints during IFD2 load); `lab_job` resets `dev_prog = 0`, sets `menu_dirty = 1`, and repaints `DEV` before `develop_job`; `lab_preview` guards `svc->close` with `session_alive`; `paint_lab` uses non-overlapping control-strip columns (`+4`, `+54`, `+92`, `+123`, `+137`, `+206`).
+- `payload/q7/test_develop.c`, `tools/q8_lab_check.py`, `tools/r78_check.py`: emulated 4bpp panel framebuffer (`g_fb`) in `test_develop.c`, `--block-paint` + `L12`/`L13` + `ALLOW_UNPAINTED_SET` mutant in `q8_lab_check.py`, and `lab_preview_session` (25th group) + 2 controls (`q8_lab_skips_dirty_repaint`, `q8_lab_allows_unpainted_set`) in `r78_check.py`.
+
+### Offline verification & reproducible build (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, `arm-linux-gnueabi-gcc`, `qemu-arm 8.2.2`, Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7. ROM `item1_MAIN_FIRMWARE.bin` (`0eb3bf7f…88e3`), bootloader `30D_F87F0000_64K.bin` (`8b0ec62d…1080e`). Private CR2 copies kept outside Git (`IMG_8676`, `IMG_9013`, `_MG_2756`, `_MG_2758`, `_MG_2759`, `_MG_2762`).
+
+| Artifact | Size | SHA-256 |
+|---|---:|---|
+| `AUTOEXEC.BIN` (`r78_q83b.bin`) | 7,724 B | `be060ca362351ffb1de7a75ef813ec64f3676bc3451fc06d90adb5f7f3028e22` |
+| `SL/ENGINE.BIN` (`ENGINE_q83b.BIN`) | 80,696 B | `e35a04cdcb5985b3420ebf1e2d1303ad4750d264e930a66be88c0708ee5a7a46` |
+| `boot/r78.elf` (`r78_q83b.elf`) | 16,084 B | `5aa4e8a0304e28e18f2af14393f3b4b8cc1fcdb30450273c992370b775764d91` |
+| `Q83b_lab_fat16.img` | 67,108,864 B | `1da0cef9eaa0ac77d6d04086dd2246943ec395b981052a868cef85db09dd6b83` |
+
+Staged outside Git (physical CF card `E:\` untouched, not flashed): `D:/SilverLantern_Qual_014cfbf/card/Q83b_lab_fat16.img` beside `r78_q83b.bin`, `r78_q83b.elf`, `ENGINE_q83b.BIN`, and `Q83b_lab_SHA256SUMS`.
+
+| Check | Result |
+|---|---|
+| `payload/q7/build.sh` (×2 independent dirs `b1`, `b2`, plus ×2 inside `r78_check.py`) | Byte-identical across `AUTOEXEC.BIN`, `SL/ENGINE.BIN`, `engine.elf`, `engine.syms`, `pair.inc`, `boot/r78.bin`, `boot/r78.elf`, `boot/r78.syms`. Resident load + BSS **8,168 B / 8,192 B** (`_start 0x17E000`, `_image_end 0x17FE2C`, `_bss_start 0x17FE40`, `_bss_end 0x17FFE8`). Module image 79,728 B, memory 148,200 B, storage 148,216 B, 238 relocations. |
+| `tools/r78_check.py` | **PASS 25 scenario groups, 55 controls rejected.** Reproduces `AUTOEXEC.BIN` `be060ca3…8e22`, `r78.elf` `5aa4e8a0…4d91`, `ENGINE.BIN` `e35a04cd…7a46`. New `lab_preview_session` proves middle-shot `101-2762`, `dev_prog == 0`, `paint_lab` VRAM rows 2..171 + non-overlapping captions, `0xFFA1173C` palette, `CMD_CLOCK_TICK` (`0x10000006`) survival, immediate `CMD_INFO` repaint, `CMD_DIAL_CW` `BRIDGE` + early `SET` refusal, `CMD_MENU` clean cancel/palette restore/0 heap leak, and blocked-repaint fail-closed `0x113` (`PREVIEW DISPLAY FAILED`). New controls `q8_lab_skips_dirty_repaint` and `q8_lab_allows_unpainted_set` rejected, plus all 53 existing controls (incl. Q7c clock tick, capture, half-shutter, shutdown, CF). Static worst frame **88 B** (`draw_panel_body`); dynamic peaks `sl_task` **1,012 B / 4,084 B** (3,072 B headroom), `ctrl_observer` **104 B**, `gui_draw` **224 B**. |
+| `tools/q8_lab_check.py` (`IMG_8676.CR2`, `_MG_2762.CR2`, `--cr2-portrait _MG_2762.CR2`) | **PASS L1–L13, E1 (portrait Orient 8, Exif-first 4:2:2), D1–D3, A1; 8/8 mutants rejected** (adds `L12` blocked-paint `0x113` refusal, `L13` middle of 3 RAW+JPEG pairs + 0-byte `S2762_00.JPG` orphan recovery → `S2762_01.JPG` + `IMG_2760.JPG` + STD/GOLD/SUPERIA/Glitch distinct in `g_fb`, and `ALLOW_UNPAINTED_SET` mutant). qemu-arm wall clock: first preview 91 ms, switch avg 32 ms / max 68 ms. |
+| `tools/q8_bend_check.py` (`IMG_8676.CR2`, `_MG_2758.CR2`) | **PASS; 3/3 mutants rejected** (`NO_CHROMA_BEND`, `NO_SYNC_BEND`, `NO_BEND_EXPORT`). Blurred export-vs-bent ΔE00 4.67 (`IMG_8676`) / 7.14 (`_MG_2758`); `_MG_2762` scene-threshold note recorded in R-94. |
+| `tools/q8_color_check.py` (4 scenes: `IMG_8676`, `_MG_2756`, `_MG_2758`, `_MG_2759`) | **PASS C1–C6**; closest stock pair `STD\|PORT160` 3.48 mean ΔE00. |
+| `tools/q7_photo_check.py` (`IMG_8676.CR2`, `IMG_9013.CR2`) | **PASS** all 15 modes + 11 Q7 controls + 13 Q7b runs; peak arena **685,576 B**, peak ARM stack **2,340 B / 4,084 B**, 16 previews worst luma diff 0.81, originals intact. |
+| `tools/q7_rom_check.py` | **PASS `recorder_gate` + 6 scenarios, 6/6 resident mutants rejected.** |
+| `tools/loader_contract_check.py` | **PASS LC1–LC8, 17/17 controls rejected** (7,724 B image, 250 D-cache lines cleaned, 2 I-cache invalidates). |
+| `tools/autoload_card.py self-test` | **PASS 33/33 checks, 15/15 controls rejected.** |
+| `tools/q7_card.py self-test` + `build` ×2 + `verify` | **self-test PASS: 35 checks, 5/5 controls rejected.** Two independent images from `b1`/`b2` byte-identical (`1da0cef9…6b83`); `verify` **35/35 PASS** on staged `Q83b_lab_fat16.img`. |
+| `make -C engine test` (with `IMG_8676.CR2`) | **PASS 1,468 checks** (191 + 715 + 392 + 154 + 16, 0 failed); frozen photography files untouched. |
+
+### Self-review (AGENTS.md 7-item checklist, M1 for Q8.3b physical re-test)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with open physical items labelled.** Root cause was proven from physical `Q7DIAG00.TXT` (`COUNTS=00010003`) + 1.0.6 ROM disassembly (`0xFFA1173C` → `0x89D4`) + Unicorn reproduction on the exact deployed `9ac4ccb` binary and copied `_MG_2762.CR2`. Physical palette appearance, timings, DCIM catalog discovery, and next-capture numbering remain to be verified on the 30D (R-87–R-95). |
+| 2 | Addresses traced | **Pass.** No new firmware call or RAM address added; existing 39 resident + 36 module ROM words unchanged and `0xFFA1173C` chain documented in `RESEARCH.md` §4ak. |
+| 3 | No related-model carry-over | **Pass.** 100% EOS 30D 1.0.6 ROM and 30D CR2 evidence. |
+| 4 | Performance measured or labelled | **Pass.** All timings (91 ms first / 32 ms avg / 68 ms max) and stack/arena numbers are measured under qemu-arm / Unicorn and labelled as offline measurements; camera timings remain pending. |
+| 5 | Reversibility and brick safety | **Pass.** 100% RAM-only `AUTOEXEC.BIN` + `A:/SL/ENGINE.BIN`; zero flash, bootflag, NVRAM, or MPU writes; physical CF card `E:\` and camera state untouched. Existing Q7c clock-tick, capture, half-shutter, shutdown, CF-protect, and read-only-originals guards preserved. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Real `ENGINE.BIN` on real 30D CR2s (`_MG_2762` incl.) under qemu-arm; real resident + module + Canon 1.0.6 ROM in Unicorn; 55 + 8 + 3 + 11 + 6 + 17 + 15 + 5 controls rejected, including direct controls for dirty-repaint starvation and unpainted-`SET` refusal. |
+| 7 | Evidence tags and scope | **Pass.** Q8.3b carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only; Q7c develop/VIEW LAST remain `[EXEC]` `[FEAT]` from operator report; no `[EXEC]`/`[FEAT]`/`[PHOTO]` claim for Q8.3b Develop Lab until verified on the 30D. Both release gates remain `WITHHELD`. |

@@ -1,9 +1,10 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-04 for Q8.3 Develop Lab and Glitch on
-`platform/q8-develop-lab`. Q8.3 has source, ROM trace, emulator and host
-evidence. Q7c has operator-reported physical develop and VIEW LAST evidence.
-Photographic and release qualification are still open._
+_Last updated 2026-12-04 for Q8.3b Develop Lab white-preview recovery on
+`platform/q83-develop-lab-recovery` (from deployed Q8.3 commit `9ac4ccb`).
+Q8.3b has source, ROM trace, emulator and host evidence. Q7c has
+operator-reported physical develop and VIEW LAST evidence. Physical Q8.3b
+Develop Lab, photographic and release qualification are still open._
 
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
@@ -80,7 +81,16 @@ higher one without the stated evidence (see `VERIFICATION.md`).
     - `q7_rom_check`, LC1–LC8, autoload 15/15, and `q7_card` 35/35 + 5/5.
   - Both release gates remain `WITHHELD`.
 
-- **Q8.2 and Q8.3 (`platform/q8-develop-lab`, offline candidate).** Q8.2
+- **Q8.3 physical failure & Q8.3b Develop Lab recovery (`platform/q83-develop-lab-recovery`, `[SRC]` `[RE]` `[EMU]` `[HOST]`, staged, not flashed).**
+  - **Physical Q8.3 failure (`9ac4ccb`, `Q83_lab_fat16.img`, `ENGINE.BIN` `45292ec6…5473`):** on EOS 30D 1.0.6 with three RAW+JPEG pairs (`_MG_2761/2762/2763`, middle selected in PLAY), `DEVELOP LAB → SET` turned the photo area white while SL UI remained visible, and a second `SET` while white was accepted; card read-only inspection showed 0-byte `SL/S2762_00.JPG`, no DCIM export, all 6 originals intact, and `SL/Q7DIAG00.TXT` (`HEAD=10010107`, `LAST_CMD=10000001`, `COUNTS=00010003`, `T=5,130 ms`).
+  - **Proven root cause (`RESEARCH.md` §4ak, reproduced in Unicorn on exact deployed `9ac4ccb` binary + 1.0.6 ROM + `_MG_2762.CR2`):** `q8_preview_load` passed IFD2 row `0..255` into `q7_check_body`, advancing `S.ui.dev_prog` to 192 (3 `DEV` repaints matching `COUNTS=00010003`). `lab_preview` then polled `128 < 192 + 64`, so `repaint_panel()` / `paint_lab()` **never ran**, while `0xFFA1173C` programmed palette index `1` (DEV background ink) to pure white `(255, 255, 255)` and unlocked `SET` without verifying VRAM was painted. Also fixed `INFO` dirty repaint starvation, post-commit `dev_prog` reset, `lab_preview` `close` after session loss, and overlapping bottom-strip columns.
+  - **Q8.3b pair & card (reproducible across independent builds, staged outside Git, not flashed):**
+    - `AUTOEXEC.BIN` `be060ca362351ffb1de7a75ef813ec64f3676bc3451fc06d90adb5f7f3028e22` (7,724 B; load + BSS **8,168 B / 8,192 B**, 24 B spare).
+    - `SL/ENGINE.BIN` `e35a04cdcb5985b3420ebf1e2d1303ad4750d264e930a66be88c0708ee5a7a46` (80,696 B; storage 148,216 B, 238 relocs).
+    - Card `D:/SilverLantern_Qual_014cfbf/card/Q83b_lab_fat16.img` `1da0cef9eaa0ac77d6d04086dd2246943ec395b981052a868cef85db09dd6b83` (67,108,864 B, `verify` 35/35 PASS).
+  - **Key guarantees:** `painted_gen == render_gen` handshake proves all 170 photo rows painted before touching Canon's palette (else fails closed with `0x113` `PREVIEW DISPLAY FAILED`) and before accepting `SET`; `q7_check_body` honors `menu_dirty`; `lab_cancelled` passes `row & 63u`. Physical Q8.3b qualification, direct PLAY entry, live tilt, Canon playback discovery/numbering, and `[PHOTO]` remain open (R-87–R-95). Both release gates remain `WITHHELD`. See `VERIFICATION.md`, `RESEARCH.md` §4ak, and `docs/Q83_DEVELOP_LAB_30D.md`.
+
+- **Q8.2 and Q8.3 (`platform/q8-develop-lab`, superseded by Q8.3b above).** Q8.2
   increases stock separation and writes baseline Exif 4:2:2 JPEGs from both develop
   routes. Q8.3 adds BRIDGE, CROSS and STUCK chroma faults and independent SYNC to
   the 288×170 Develop Lab preview and its export. INFO changes the field and the

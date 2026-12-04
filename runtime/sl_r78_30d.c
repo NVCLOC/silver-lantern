@@ -653,16 +653,18 @@ static THUMB_NI int q7_check_body(unsigned progress) {
         rc1(R_SLEEP_MS, 10);
     }
     if (!card_session_held()) return Q7_LOST;
-    uint32_t req = S.ui.dev_req;
-    unsigned why = (req != S.ui.request ? Q7_WHY_REQUEST : 0u) |
+    q7_ui_state *u = &S.ui;
+    uint32_t req = u->dev_req;
+    unsigned why = (req != u->request ? Q7_WHY_REQUEST : 0u) |
                    (panel_active(req) ? 0u : Q7_WHY_PANEL) |
                    (stock_allows_panel() ? 0u : Q7_WHY_STOCK) |
                    (capture_idle() ? 0u : Q7_WHY_CAPTURE);
     if (why) return (int)(why | Q7_CANCEL);
-    if (progress >= (unsigned)S.ui.dev_prog + 64u) {
-        S.ui.dev_prog = (uint16_t)progress;
-        repaint_panel(S.ui.dev_req);
+    if (progress >= (unsigned)u->dev_prog + 64u) {
+        u->dev_prog = (uint16_t)progress;
+        u->menu_dirty = 1;
     }
+    if (u->menu_dirty) repaint_panel(req);
     return Q7_GO;
 }
 
@@ -691,7 +693,6 @@ static THUMB_NI void *q7_verify_relocate(uint8_t *storage, uint32_t *scratch) {
     for (unsigned i = 0; i < 8u; ++i) h[i] = iv[i];
     unsigned padded = (Q7_FILE + 9u + 63u) & ~63u;
     for (unsigned blk = 0; blk < padded; blk += 64u) {
-        for (unsigned i = 0; i < 16u; ++i) w[i] = 0;
         for (unsigned i = 0; i < 64u; ++i) {
             unsigned p = blk + i;
             uint8_t b = p < Q7_FILE ? storage[p] : (p == Q7_FILE ? 0x80u :

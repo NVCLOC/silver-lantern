@@ -124,9 +124,10 @@ static unsigned g_step;
 static double g_t0, g_t_dial, g_first = -1, g_sw_sum, g_sw_max;
 static unsigned g_switches;
 static uint8_t g_live[64], g_pal_calls;
-static uint8_t *g_thumb_ptr;
 static uint8_t *volatile *g_rgb_ptr;   /* module's q8_lab_rgb */
 static int g_export_cancel = -1, g_export_lost = -1, g_export_checks;
+static int g_block_paint = 0;          /* --block-paint: simulate repaint failure */
+static uint8_t g_fb[192][296];         /* 4bpp panel framebuffer painted by Q7_OP_PAINT */
 static void s_palette(const uint8_t *yuv) { memcpy(g_live, yuv, 64); g_pal_calls++; }
 static int s_photo_dir = 0, s_photo_file = 0;
 static int s_photo(unsigned *d, unsigned *f) {
@@ -142,7 +143,8 @@ static void send_cmd(unsigned cmd) {
 
 static uint8_t clip8(double v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5); }
 
-/* Dump what the panel shows (packed indices through the live YUV palette, 576x170). */
+/* Dump what the painted panel framebuffer shows (packed indices from g_fb through the live
+ * YUV palette, 576x170), proving paint_lab actually rendered the preview on screen. */
 static void dump_display(unsigned step) {
     if (!g_dump) return;
     char path[600];
@@ -159,12 +161,15 @@ static void dump_display(unsigned step) {
     FILE *f = fopen(path, "wb");
     if (!f) return;
     fprintf(f, "P6\n%u %u\n255\n", 2u * Q7_THUMB_W, Q7_THUMB_H);
-    for (unsigned i = 0; i < Q7_THUMB_W * Q7_THUMB_H; ++i) {
-        for (unsigned h = 0; h < 2u; ++h) {
-            unsigned idx = h ? g_thumb_ptr[i] & 15u : g_thumb_ptr[i] >> 4;
-            double y = g_live[idx * 4 + 1], u = g_live[idx * 4 + 2] - 128.0, v = g_live[idx * 4 + 3] - 128.0;
-            uint8_t rgb[3] = {clip8(y + 1.402 * v), clip8(y - 0.344136 * u - 0.714136 * v), clip8(y + 1.772 * u)};
-            fwrite(rgb, 1, 3, f);
+    for (unsigned y = 0; y < Q7_THUMB_H; ++y) {
+        for (unsigned x = 0; x < Q7_THUMB_W; ++x) {
+            uint8_t px = g_fb[2u + y][4u + x];
+            for (unsigned h = 0; h < 2u; ++h) {
+                unsigned idx = h ? px & 15u : px >> 4;
+                double yy = g_live[idx * 4 + 1], u = g_live[idx * 4 + 2] - 128.0, v = g_live[idx * 4 + 3] - 128.0;
+                uint8_t rgb[3] = {clip8(yy + 1.402 * v), clip8(yy - 0.344136 * u - 0.714136 * v), clip8(yy + 1.772 * u)};
+                fwrite(rgb, 1, 3, f);
+            }
         }
     }
     fclose(f);
@@ -219,11 +224,42 @@ static void lab_drive(void) {
     }
 }
 
+static void emulate_repaint(void) {
+    if (!g_ui->menu_dirty) return;
+    g_ui->menu_dirty = 0;
+    if (g_block_paint) {
+        /* Negative test: simulate repaint failing while preview is requested, and inject SET
+         * to prove ui.c never commits an unpainted preview. */
+        if (g_lab && g_lab->show) send_cmd(0x812u);
+        return;
+    }
+    if (g_lab && g_lab->show) {
+        q7_prep_arg prep = {g_ui, 0, 0x10Cu, g_head->cmd_count, 0, g_head->draw_count};
+        unsigned ink = (unsigned)((int (*)(unsigned, void *))g_entry)(Q7_OP_PREP, &prep);
+        if (ink) {
+            q7_paint_arg pa = {0, 0, ink, g_ui};
+            for (unsigned r = 0; r < 192u; ++r) {
+                pa.dst = g_fb[r];
+                pa.row = r;
+                ((int (*)(unsigned, void *))g_entry)(Q7_OP_PAINT, &pa);
+            }
+            g_head->draw_count++;
+        }
+    } else {
+        g_head->draw_count++;
+    }
+}
+
 static int check_cb(unsigned row) {
     g_ms += 3u;                  /* deterministic clock: 3 ms per check */
     if (g_lab) {
         static unsigned long watchdog;
         if (++watchdog > 4000000ul) return (int)(Q7_CANCEL | Q7_WHY_PANEL); /* script stalled */
+        if (row >= (unsigned)g_ui->dev_prog + 64u) {
+            g_ui->dev_prog = (uint16_t)row;
+            g_ui->menu_dirty = 1;
+        }
+        emulate_repaint();
         lab_drive();
         /* the resident: a request moved by MENU/JUMP cancels the job */
         if (g_ui->request != g_ui->dev_req) return (int)(Q7_CANCEL | Q7_WHY_REQUEST);
@@ -330,6 +366,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dcim-full")) g_dcim_full = 1;
         else if (!strcmp(argv[i], "--export-cancel") && i + 1 < argc) g_export_cancel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--export-lost") && i + 1 < argc) g_export_lost = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--block-paint")) g_block_paint = 1;
         else return 2;
     }
     long off_thumb = -1, off_out = -1, off_view = -1, off_lab = -1, off_rgb = -1;
@@ -394,10 +431,11 @@ int main(int argc, char **argv) {
         if (*j == 'L' && (!with_ui || !syms || !g_script)) return 2;
         g_entry = entry;
         g_lab = *j == 'L' ? (q8_lab_state *)((uint8_t *)entry + off_lab) : NULL;
-        g_thumb_ptr = syms ? (uint8_t *)entry + off_thumb : NULL;
         g_rgb_ptr = syms && off_rgb >= 0 ? (uint8_t *volatile *)((uint8_t *)entry + off_rgb) : NULL;
         g_step = 0; g_first = -1; g_sw_sum = g_sw_max = 0; g_switches = 0; g_export_checks = 0;
         g_pal_calls = 0; g_dcim_creates = 0;
+        memset(g_fb, 0, sizeof g_fb);
+        if (with_ui) { g_ui->dev_prog = 0; g_ui->menu_dirty = 0; }
         memcpy(g_live, live0, sizeof live0);
         g_t0 = wall_ms();
         g_is_lost = 0;                   /* each job runs in a fresh resident card session */
@@ -441,11 +479,12 @@ int main(int argc, char **argv) {
         if (g_lab) {
             printf(" lab_first_ms=%.0f lab_switch_avg_ms=%.0f lab_switch_max_ms=%.0f switches=%u "
                    "renders=%u phase=%u dir=%u file=%u latest=%u out_file=%u palette_calls=%u "
-                   "palette_restored=%d dcim_creates=%u steps=%u mod_first=%u mod_switch=%u",
+                   "palette_restored=%d dcim_creates=%u steps=%u mod_first=%u mod_switch=%u "
+                   "render_gen=%u painted_gen=%u commit=%u",
                    g_first, g_switches ? g_sw_sum / g_switches : 0.0, g_sw_max, g_switches,
                    g_lab->renders, g_lab->phase, g_lab->dir, g_lab->file, g_lab->latest, g_lab->out_file,
                    g_pal_calls, !memcmp(g_live, live0, sizeof live0), g_dcim_creates, g_step,
-                   g_lab->t_first, g_lab->t_switch);
+                   g_lab->t_first, g_lab->t_switch, g_lab->render_gen, g_lab->painted_gen, g_lab->commit);
         }
         if (syms) {
             const uint8_t *base = entry;

@@ -1708,6 +1708,34 @@ post-color test. The response to real neon on the EOS 30D needs qualification.
 [RGB metamer-set study](https://opg.optica.org/josaa/abstract.cfm?uri=josaa-23-8-1814)
 [CineStill 800T](https://cinestillfilm.com/blogs/news/cinestill-800t-in-your-toolbox)
 
+### 4ak — Q8.3 physical white-preview root cause, palette/VRAM handshake, and Q8.3b recovery (2026-12-04, `[RE]` `[EMU]` `[HOST]`)
+
+**Physical evidence (deployed commit `9ac4ccb59ea787a263a04badb0c23aac8da5dc42`, `Q83_lab_fat16.img`, `ENGINE.BIN` `45292ec6…5473`).**
+On the EOS 30D 1.0.6 with three RAW+JPEG pairs (`_MG_2761`, `_MG_2762`, `_MG_2763`) and the middle photo selected in PLAY, `MENU → Trash → INFO → DEV → DEVELOP LAB → SET` turned the photo region white while Silver Lantern UI text/borders remained visible. A second `SET` while white was accepted. Read-only inspection of the CF card showed:
+- `A:/SL/S2762_00.JPG`: 0 bytes (`2026-12-04 12:04:18`);
+- no new DCIM export; all six originals (`_MG_2761..2763.{CR2,JPG}`) intact;
+- `A:/SL/Q7DIAG00.TXT` (`2026-12-04 12:05:10`, 132 B):
+  `Q7D1 10010107 0000140A 00000000 0000140A 00000000 00000002 00000001 10000001 00010003 00010002 0000010C 00000100 00616630 00616630`
+  (`HEAD=0x10010107` `Q7_WHY_REQUEST|Q7D_LCD_ON|Q7_E_CANCEL`, `T_EVENT == T_TOTAL == 0x140A` = 5,130 ms, `ROWS=0`, `T_PREPASS=0`, `REQUEST=2`, `DEV_REQ=1`, `LAST_CMD=0x10000001` `CMD_DELETE`, `COUNTS=0x00010003` = 1 command + 3 draws, `GUI=0x00010002`, `CAPTURE=0x10C`, `MAIN_STATE=0x100`, `HEAD_WIN == OWN_WIN == 0x616630`).
+
+**IFD2 decode and Canon palette ROM verification.**
+- Offline decode of the copied `_MG_2761/2762/2763.CR2` IFD2 strips (384×256 RGB) succeeded cleanly and matched Canon's JPEGs; the quantized 14-color palettes and 288×170 preview buffers were normal and non-white.
+- Disassembly of Canon 1.0.6 `SetYUVPaletteToDisplayDevice` (`0xFFA1173C`) → `0xFFA112F8` → `0xFFA13D4C` → `0x89D4` (`0xC0F14080..BC`) confirmed full-range BT.601 YUV, offset-128 U/V, `flag >= 0xF0` mapping to opaque `0x03000000`, synchronous VSYNC commit, and that `REPAINT_HELPER` (`0xFF92F8CC`) does not rewrite the palette.
+
+**Root cause (reproduced live in Unicorn on the exact deployed `9ac4ccb` binary + 1.0.6 ROM + `_MG_2762.CR2`).**
+1. **IFD2 load vs `lab_preview` repaint starvation (primary cause of the white screen):** `q8_preview_load` passed IFD2 row `y = 0..255` to `lab_cancelled()` → `q7_check_body(y)`. At `y = 64, 128, 192`, `q7_check_body` advanced `S.ui.dev_prog` to `64, 128, 192` and executed **3 repaints of the `DEV` tab** (`ROW:0040`, `ROW:0080`, `ROW:00C0`) — matching `Q7DIAG00.TXT` `COUNTS = 0x00010003` (`draw_count` delta = 3) exactly. When `lab_preview` then set `q8_lab.show = 1`, initialized `prog = 64`, incremented to `128`, and polled `128`/`136`, `q7_check_body` checked `progress >= S.ui.dev_prog + 64` (`>= 256`). That test was **false**, so `repaint_panel()` and `paint_lab()` **never ran**. Meanwhile `svc->palette(g_lab.yuv)` (`0xFFA1173C`) **did** run and programmed palette index `1` (the `DEV` tab's charcoal background ink) to pure white `(255, 255, 255)` (index `0` black, `2..15` photo colors), immediately turning the still-displayed `DEV` tab background pure white while its UI text and borders stayed visible.
+2. **Premature `SET` unlock:** `lab_preview` set `q8_lab.shown = want` and cleared `q8_lab.rendering = 0` without verifying that `paint_lab()` actually painted the framebuffer. Pressing `SET` while white therefore set `q8_lab.commit = 1` and launched `develop_job` on `_MG_2762.CR2`.
+3. **`INFO` repaint starvation:** pressing `INFO` inside Develop Lab set `u->menu_dirty = 1` in `q7_menu_cmd`, but `q7_check_body` never checked `u->menu_dirty` during an active job, so switching between `STOCK`, `GLITCH`, and `SYNC` did not repaint until the next dial step.
+4. **Post-commit `develop_job` repaint starvation:** after `lab_preview` returned `1` and restored Canon's palette, `lab_job` entered `develop_job` without resetting `S.ui.dev_prog = 0` or repainting the `DEV` tab, leaving stale VRAM until `row >= dev_prog + 64`.
+5. **Lifecycle & layout issues:** `lab_preview` called `svc->close(io->in_fd[0])` without checking `io->lost || !session_alive(io)`; `paint_lab` column offsets (`+8`, `+47`, `+83`, `+116`) overlapped 7–8 char stock names (`CINE800T`, `SUPERIA`, `VELVIA50`) with the Glitch label and `SYNC0` with `--`.
+
+**Card timeline reconciliation.** `SL/S2762_00.JPG` (0 B, `12:04:18`) was created by `develop_job` after the accepted second `SET` and left 0 B when power-off/session-loss ended the job before the first JPEG flush (a clean cancel deletes partial JPEGs via `FIO_RemoveFile`, as verified in Q7/Q7b). `Q7DIAG00.TXT` (`12:05:10`) was recorded by a subsequent Trash (`CMD_DELETE = 0x10000001`) cancel during `lab_preview` after the 3 IFD2 draws (`COUNTS=00010003`, `T_EVENT==T_TOTAL==5130 ms`, 0 `SET`s) and flushed by the next job.
+
+**Q8.3b fixes (`platform/q83-develop-lab-recovery`).**
+- `runtime/sl_r78_30d.c` (`q7_check_body`, `q7_verify_relocate`): checks `u->menu_dirty` on every poll (`if (progress >= (unsigned)u->dev_prog + 64u) { u->dev_prog = (uint16_t)progress; u->menu_dirty = 1; } if (u->menu_dirty) repaint_panel(req);`), and drops a redundant `w[0..15] = 0` pre-clear in `q7_verify_relocate` (every bit is shifted out by the 4-byte load loop), keeping `r78.bin` at 7,724 B and load + BSS at 8,168 B / 8,192 B (24 B spare, `_image_end = 0x17FE2C`, `_bss_end = 0x17FFE8`).
+- `payload/q7/q7.h`, `ui.c`, `main.c`: adds `render_gen`/`painted_gen` handshake (`q8_lab.painted_gen` updates only on `r == PANEL_ROWS - 1u` after all 170 photo rows of `render_gen` paint); `lab_preview` repaints first, verifies `painted_gen == gen` before calling `svc->palette()`, and fails closed with `Q8_E_DISPLAY` (`0x113`, `"PREVIEW DISPLAY FAILED"`) without touching Canon's palette if repaint did not complete; `q7_menu_cmd` refuses `SET` unless `!rendering && render_gen != 0 && painted_gen == render_gen && selection == shown`; `lab_cancelled` passes `row & 63u` (yielding every 8 rows without advancing `dev_prog`); `lab_job` resets `dev_prog = 0`, sets `menu_dirty = 1`, and repaints `DEV` before `develop_job`; `lab_preview` guards `svc->close` with `session_alive`; `paint_lab` uses non-overlapping columns (`+4`, `+54`, `+92`, `+123`, `+137`, `+206`).
+- **Scene threshold note (R-94):** on `_MG_2762.CR2`, scene median luma (~199) straddles the bit-5 (`0xBF`/`0xC0`) boundary used by `bend.c`'s `CROSS` XOR, producing blurred export-vs-bent ΔE00 18.92 vs 4.67 (`IMG_8676`) and 7.14 (`_MG_2758`); recorded under R-94.
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02
