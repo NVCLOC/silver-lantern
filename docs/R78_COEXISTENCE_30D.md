@@ -295,6 +295,50 @@ Answerable only on the camera (Q7 physical test, M1 first):
    2.4 KiB of 4,084 B.
 4. Canon's app heap with `MENU` open and the module loaded, read on the `SYS` tab.
 
+### Q7 first physical run and Q7b (2026-12-03) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+**What happened.** The operator ran `MENU` → Trash, then `DEV` → `DEVELOP LATEST`, on the Q7 card
+with two CR2s in `DCIM/101CANON`. The progress reached `ROW:0080`, and then the menu closed with no
+key pressed. Reopening the menu showed `ERR 0107` (`Q7_E_CANCEL`), and a repeat run stopped at the
+same row. The card read back intact: no JPEG and no partial file in `SL/`, both CR2s unchanged. The
+camera did not crash and cleanup was clean. This is a failed develop: there is no `[EXEC]`, `[FEAT]`
+or `[PHOTO]` claim for develop.
+
+**Analysis** (`RESEARCH.md` §4ad, `RISK_REGISTER.md` R-86):
+- **Status:** `0107` means `check()` returned `CANCEL` while the card session was still held.
+- **When:** the display is hex, so the cancel came between rows 128 and 192, or at the row-192
+  repaint.
+- **Ruled out offline:** Silver Lantern's I/O is uniform across that window, and starvation is
+  excluded.
+- **Still open:** which of the four conditions failed. The candidates are Canon-driven: an internal
+  CtrlSrv command, a refused repaint, a GUI-state change, an auto-power-off step, or capture.
+
+**Q7b.**
+- **Diagnostic.** `q7_check_body` returns the failed conditions as `Q7_WHY_*` bits. Cancel
+  behaviour, the R-29 interlock and coexistence are unchanged. `ENGINE.BIN` records the first
+  non-`GO` check, with Canon's LCD, GUI, capture and window state, the last command and the times
+  from Canon's millisecond clock. The record is shown on `DEV`/`SYS`, and the next job saves it to
+  `A:/SL/Q7DIAGkk.TXT`.
+- **Preview.** A successful develop also writes `A:/SL/Snnnn_kk.THM`, a 288×170 luma preview.
+  `DEV` → `VIEW LAST` shows it dithered in the panel.
+- **What VIEW touches.** VIEW reads only inside the card session and writes nothing to the card
+  except the pending diagnostic log. No file goes into `DCIM` (`RESEARCH.md` §4ad.6).
+
+Q7b build hashes (two independent output directories, byte-identical):
+- `AUTOEXEC.BIN` SHA-256 `db97a35c15a733d7e6f2a95b580eb7a0c21f089e1ca137ce509e8fe04e966f15` (**7,716 B**, load + BSS **8,168 B / 8,192 B**)
+- `r78.elf` SHA-256 `2f37d8e1d95b042396bb9887d50fb4f1795806cfa0db22b5b712aa6a66c2cd37` (**16,076 B**)
+- `SL/ENGINE.BIN` SHA-256 `336aca60a5b6b43268bd30bb5d15412a6064b0be29c48248b3ea5c16384e7690` (**54,060 B**, 111,016 B storage)
+- Card `Q7b_staged_fat16.img` SHA-256 `3e3ba992c0dc0a6d5464cf8f8028dfc93e717c3d78a43da2da18e8383fb96fd5` (staged, not flashed)
+
+Verified offline (`VERIFICATION.md` Q7b entry):
+- `tools/r78_check.py`: 22 scenario groups, 48 controls rejected (6 new Q7b controls).
+- `tools/q7_photo_check.py`: 15 modes and 11 controls, plus 13 Q7b runs (7 positive, 6 refusals) and
+  16 previews checked against their JPEGs.
+- `tools/q7_rom_check.py`: 6 scenarios, 6/6 mutants.
+- LC1–LC8: 17/17.
+- Card: 33/33 + 15/15.
+- `tools/q7_card.py`: 35 checks + 5/5, and verify 35/35.
+
 ## Independent qualification review (2026-12-02, `review/r78-offline-qual-11aa`)
 
 The review rebuilt and re-ran everything from a clean export of `96176b6`. It reproduced:

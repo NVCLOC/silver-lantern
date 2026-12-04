@@ -47,17 +47,27 @@ static const uint8_t OPT_BASE[9] = {0, 14, 18, 21, 26, 27, 30, 34, 37};
 static const uint8_t OPT_CNT[9]  = {14, 4,  3,  5,  1,  3,  4,  3,  4};
 
 static const char DEV_STATES[] = "IDLE\0BUSY\0DONE\0ERR";
+static const char DEV_ACTS[] = "DEVELOP LATEST\0VIEW LAST";
 static const char SYS_FMT[] =
     "HEAP \10 KB:\4\0"
     "B:\10 V:\10\0"
     "M:\1 W:\1 L:\1\1 H:\1 F:\3 C:\4\0"
     "K:\10 T:\4 D:\4";
 static const uint8_t SYS_VOFF[4] = {0, 2, 4, 11};
-static const char DEV_FMT[] =
-    "CODE:\4 ROW:\4\0"
-    "OUT:S\4-\2\0"
-    "FRAMES:\1 KEEP CR2:ON";
-static const uint8_t DEV_VOFF[3] = {0, 2, 4};
+/* Q7b diagnostic record q7_ui_state.sys[] (q7.h Q7D_*), three words per line in record
+ * order: DEV tab lines 4..7 show words 0..11, SYS tab line 4 shows words 12..13. */
+static const char DIAG_FMT[] =
+    "D:\10 T:\10 R:\10\0"
+    "E:\10 P:\10 Q:\10\0"
+    "V:\10 K:\10 N:\10\0"
+    "G:\10 C:\10 S:\10\0"
+    "H:\10 W:\10";
+
+/* Display values computed by q7_prep_draw (module BSS; sys[] is the diagnostic record). */
+static uint32_t g_disp[14];
+/* VIEW: per-luma palette pair and 1/16 mix (lo | hi << 4 | frac << 8) for the live inks. */
+static uint16_t g_lut[256];
+static const uint16_t BAYER4[4] = {0xA280u, 0x6E4Cu, 0x91B3u, 0x5D7Fu}; /* 4x4, nibble x */
 
 static const char GLYPHS[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ:+-/>";
 static const uint8_t FONT[sizeof GLYPHS - 1][7] = {
@@ -140,15 +150,22 @@ int q7_menu_cmd(q7_cmd_arg *a) {
         return 1;
     }
     unsigned t = u->cur_tab;
-    if (cmd == CMD_INFO) {
+    if (q7_viewing && (cmd == CMD_DIAL_CW || cmd == CMD_DIAL_CCW || cmd == CMD_SET ||
+                       cmd == CMD_SET_IDLE || cmd == CMD_INFO)) {
+        q7_viewing = 0;          /* any navigation key returns from VIEW to the DEV tab */
+    } else if (cmd == CMD_INFO) {
         u->cur_tab = (uint8_t)((t + 1u) & 3u);
     } else if (cmd == CMD_DIAL_CW || cmd == CMD_DIAL_CCW) {
+        unsigned cw = cmd == CMD_DIAL_CW;
         if (t < 2u) {
             unsigned n = t ? 4u : 5u, r = u->cur_row[t];
-            u->cur_row[t] = (uint8_t)(cmd == CMD_DIAL_CW ? (r + 1u < n ? r + 1u : 0u)
-                                                         : (r ? r - 1u : n - 1u));
+            u->cur_row[t] = (uint8_t)(cw ? (r + 1u < n ? r + 1u : 0u)
+                                         : (r ? r - 1u : n - 1u));
+        } else if (t == TAB_DEV && cw == (u->dev_act == Q7_ACT_DEVELOP)) {
+            u->dev_act = (uint8_t)(cw ? Q7_ACT_VIEW : Q7_ACT_DEVELOP); /* the DEV tab's 2 lines */
         } else {
-            u->cur_tab = (uint8_t)((cmd == CMD_DIAL_CW ? t + 1u : t + 3u) & 3u);
+            u->dev_act = Q7_ACT_DEVELOP;
+            u->cur_tab = (uint8_t)((cw ? t + 1u : t + 3u) & 3u);
         }
     } else if (cmd == CMD_SET || cmd == CMD_SET_IDLE) {
         if (t < 2u) {
@@ -171,46 +188,116 @@ int q7_menu_cmd(q7_cmd_arg *a) {
     return 0;
 }
 
-static unsigned visible_inks(void) {
+/* The live palette entry i passes pass p: opaque enough and near-neutral chroma. */
+static int ink_ok(unsigned p, unsigned i) {
+    unsigned fl = p < 2u ? 0xEFu : 0x3Fu, mc = (p & 1u) ? 512u : 24u;
+    const volatile uint8_t *e = (const volatile uint8_t *)(LIVE_YUV_PALETTE + i * 4u);
+    if (e[0] <= fl) return 0;
+    int u = (int)e[2] - 0x80, v = (int)e[3] - 0x80;
+    return (unsigned)(u < 0 ? -u : u) + (unsigned)(v < 0 ? -v : v) <= mc;
+}
+
+static unsigned ink_y(unsigned i) {
+    return ((const volatile uint8_t *)(LIVE_YUV_PALETTE + i * 4u))[1];
+}
+
+unsigned q7_visible_inks(void) {
     for (unsigned p = 0; p < 4u; ++p) {
-        unsigned fl = p < 2u ? 0xEFu : 0x3Fu, mc = (p & 1u) ? 512u : 24u;
         unsigned dark = 0, light = 0, low = 256, high = 0;
         for (unsigned i = 0; i < 16u; ++i) {
-            const volatile uint8_t *e = (const volatile uint8_t *)(LIVE_YUV_PALETTE + i * 4u);
-            if (e[0] <= fl) continue;
-            int u = (int)e[2] - 0x80, v = (int)e[3] - 0x80;
-            if ((unsigned)(u < 0 ? -u : u) + (unsigned)(v < 0 ? -v : v) > mc) continue;
-            if (e[1] < low) { low = e[1]; dark = i; }
-            if (e[1] > high) { high = e[1]; light = i; }
+            if (!ink_ok(p, i)) continue;
+            if (ink_y(i) < low) { low = ink_y(i); dark = i; }
+            if (ink_y(i) > high) { high = ink_y(i); light = i; }
         }
         if (low < high) return (light * 0x11u) << 8 | dark * 0x11u;
     }
     return 0;
 }
 
+/* VIEW: every distinct-Y neutral ink of the first pass that has two, sorted by Y, then
+ * the preview luma 0..255 maps linearly onto [darkest, lightest] between neighbours. */
+static void build_lut(unsigned ink) {
+    uint8_t li[16], ly[16];
+    unsigned n = 0;
+    for (unsigned p = 0; p < 4u && n < 2u; ++p) {
+        n = 0;
+        for (unsigned i = 0; i < 16u; ++i) {
+            if (!ink_ok(p, i)) continue;
+            unsigned y = ink_y(i), k = n, dup = 0;
+            for (unsigned j = 0; j < n; ++j) dup |= ly[j] == y;
+            if (dup) continue;
+            while (k && ly[k - 1u] > y) { ly[k] = ly[k - 1u]; li[k] = li[k - 1u]; --k; }
+            ly[k] = (uint8_t)y; li[k] = (uint8_t)i; ++n;
+        }
+    }
+    if (n < 2u) { /* unreachable when prep found inks; fall back to the two menu inks */
+        n = 2; li[0] = (uint8_t)(ink & 15u); li[1] = (uint8_t)((ink >> 8) & 15u); ly[0] = 0; ly[1] = 255;
+    }
+    for (unsigned l = 0, k = 0; l < 256u; ++l) {
+        unsigned t = ly[0] * 255u + l * (unsigned)(ly[n - 1u] - ly[0]);
+        while (k + 2u < n && ly[k + 1u] * 255u <= t) ++k;
+        unsigned lo = ly[k] * 255u, span = ly[k + 1u] * 255u - lo;
+        unsigned frac = ((t - lo) * 16u + span / 2u) / span;
+        g_lut[l] = (uint16_t)(li[k] | li[k + 1u] << 4 | frac << 8);
+    }
+}
+
 unsigned q7_prep_draw(q7_prep_arg *a) {
-    unsigned ink = visible_inks();
+    unsigned ink = q7_visible_inks();
     if (!ink) return 0;
     q7_ui_state *u = a->ui;
-    if (u->cur_tab == TAB_SYS) {
+    if (q7_viewing) {
+        build_lut(ink);
+    } else if (u->cur_tab == TAB_SYS) {
         uintptr_t heap = WORD(APP_HEAP_PTR);
         int ok = !(heap & 3u) && heap >= SL_MM_APP_HEAP_START && heap <= SL_MM_APP_HEAP_END - 0x24u;
         uint32_t hfree = ok ? WORD(heap + 0x20u) : 0u;
-        u->sys[0] = hfree; u->sys[1] = hfree >> 10;
-        u->sys[2] = a->ctx_fb; u->sys[3] = WORD(SCANOUT);
-        u->sys[4] = WORD(GUI_MODE); u->sys[5] = WORD(SHUTTER_STATE);
-        u->sys[6] = WORD(LCD_ON); u->sys[7] = WORD(LCD_DISABLED);
-        u->sys[8] = WORD(GUI_HALF_HEIGHT); u->sys[9] = a->cap_bits;
-        u->sys[10] = a->cmd_count; u->sys[11] = u->last_cmd;
-        u->sys[12] = a->tick_count; u->sys[13] = a->draw_count;
+        g_disp[0] = hfree; g_disp[1] = hfree >> 10;
+        g_disp[2] = a->ctx_fb; g_disp[3] = WORD(SCANOUT);
+        g_disp[4] = WORD(GUI_MODE); g_disp[5] = WORD(SHUTTER_STATE);
+        g_disp[6] = WORD(LCD_ON); g_disp[7] = WORD(LCD_DISABLED);
+        g_disp[8] = WORD(GUI_HALF_HEIGHT); g_disp[9] = a->cap_bits;
+        g_disp[10] = a->cmd_count; g_disp[11] = u->last_cmd;
+        g_disp[12] = a->tick_count; g_disp[13] = a->draw_count;
     } else if (u->cur_tab == TAB_DEV) {
-        u->sys[0] = u->dev_code & 0xFFFFu;
-        u->sys[1] = u->dev_prog;
-        u->sys[2] = (u->dev_out >> 8) & 0xFFFFu;
-        u->sys[3] = u->dev_out & 0xFFu;
-        u->sys[4] = u->opts[5] ? 3u : (unsigned)u->opts[6] + 1u;
+        g_disp[0] = u->dev_code & 0xFFFFu;
+        g_disp[1] = u->dev_prog;
+        g_disp[2] = (u->dev_out >> 8) & 0xFFFFu;
+        g_disp[3] = u->dev_out & 0xFFu;
+        g_disp[4] = u->opts[5] ? 3u : (unsigned)u->opts[6] + 1u;
     }
     return ink;
+}
+
+/* VIEW: q7_thumb at panel rows 2..171, bytes 4..291, each nibble ordered-dithered. */
+static void paint_view(volatile uint8_t *dst, unsigned r, unsigned ink) {
+    uint8_t bg = (uint8_t)ink, fg = (uint8_t)(ink >> 8);
+    if (r == 0 || r == PANEL_ROWS - 1u) {
+        fill_bytes(dst, PANEL_BYTES, fg);
+        return;
+    }
+    fill_bytes(dst, PANEL_BYTES, bg);
+    dst[0] = fg;
+    dst[PANEL_BYTES - 1u] = fg;
+    if (r >= 2u && r < 2u + Q7_THUMB_H) {
+        unsigned ty = r - 2u, b = BAYER4[ty & 3u];
+        const uint8_t *src = q7_thumb[ty];
+        for (unsigned tx = 0; tx < Q7_THUMB_W; ++tx) {
+            unsigned e = g_lut[src[tx]], f = e >> 8, x = (tx & 1u) * 8u;
+            unsigned hi = (e >> 4) & 15u, lo = e & 15u;
+            unsigned p0 = f > ((b >> x) & 15u) ? hi : lo;
+            unsigned p1 = f > ((b >> (x + 4u)) & 15u) ? hi : lo;
+            dst[4u + tx] = (uint8_t)(p0 << 4 | p1);
+        }
+    } else if (r >= 175u && r < 182u) {
+        unsigned gr = r - 175u;
+        uint32_t out = q7_thumb_out;
+        volatile uint8_t *p = draw_str(dst + 8, "VIEW S", gr, ink);
+        p = draw_hex(p, (out >> 8) & 0xFFFFu, 4, gr, ink);
+        p = draw_str(p, "-", gr, ink);
+        p = draw_hex(p, out & 0xFFu, 2, gr, ink);
+        draw_str(p, "  DIAL/SET/INFO:BACK MENU:EXIT", gr, ink);
+    }
 }
 
 void q7_paint_row(const q7_paint_arg *a) {
@@ -219,6 +306,10 @@ void q7_paint_row(const q7_paint_arg *a) {
     const q7_ui_state *u = a->ui;
     unsigned inv = ((ink & 0xFFu) << 8) | (ink >> 8);
     uint8_t bg = (uint8_t)ink, fg = (uint8_t)(ink >> 8);
+    if (q7_viewing) {
+        paint_view(dst, r, ink);
+        return;
+    }
     if (r == 0 || r == PANEL_ROWS - 1u || r == 19u || r == 35u || r == 168u) {
         fill_bytes(dst, PANEL_BYTES, fg);
         return;
@@ -258,18 +349,26 @@ void q7_paint_row(const q7_paint_arg *a) {
             draw_str(dst + 18, nth_str(LABELS_S, oi), gr, ri);
             draw_str(dst + 150, nth_str(VALS_S, OPT_BASE[oi] + u->opts[oi]), gr, ri);
         }
-    } else if (t == TAB_SYS && idx < 4u && off >= 4u && gr < 7u) {
-        draw_fmt(dst + 10, nth_str(SYS_FMT, idx), u->sys, SYS_VOFF[idx], gr, ink);
-    } else if (t == TAB_DEV && idx < 5u) {
-        if (idx == 0u) {
-            fill_bytes(dst + 4, PANEL_BYTES - 8u, (uint8_t)inv);
-            if (off >= 4u && gr < 7u) draw_str(dst + 10, "> DEVELOP LATEST", gr, inv);
+    } else if (t == TAB_SYS && idx < 5u && off >= 4u && gr < 7u) {
+        if (idx < 4u) draw_fmt(dst + 10, nth_str(SYS_FMT, idx), g_disp, SYS_VOFF[idx], gr, ink);
+        else draw_fmt(dst + 10, nth_str(DIAG_FMT, 4u), u->sys, 12u, gr, ink);
+    } else if (t == TAB_DEV) {
+        if (idx < 2u) {
+            unsigned sel = idx == u->dev_act, ri = sel ? inv : ink;
+            fill_bytes(dst + 4, PANEL_BYTES - 8u, (uint8_t)ri);
+            if (off >= 4u && gr < 7u) {
+                glyph_row(dst + 10, sel ? '>' : ' ', gr, ri);
+                draw_str(dst + 22, nth_str(DEV_ACTS, idx), gr, ri);
+            }
         } else if (off >= 4u && gr < 7u) {
-            if (idx == 1u) {
+            if (idx == 2u) {
                 volatile uint8_t *p = draw_str(dst + 10, "STATE:", gr, ink);
-                draw_str(p, nth_str(DEV_STATES, u->dev_state & 3u), gr, ink);
+                p = draw_str(p, nth_str(DEV_STATES, u->dev_state & 3u), gr, ink);
+                draw_fmt(p, " CODE:\4 ROW:\4", g_disp, 0, gr, ink);
+            } else if (idx == 3u) {
+                draw_fmt(dst + 10, "OUT:S\4-\2 FRAMES:\1 KEEP CR2:ON", g_disp, 2, gr, ink);
             } else {
-                draw_fmt(dst + 10, nth_str(DEV_FMT, idx - 2u), u->sys, DEV_VOFF[idx - 2u], gr, ink);
+                draw_fmt(dst + 10, nth_str(DIAG_FMT, idx - 4u), u->sys, (idx - 4u) * 3u, gr, ink);
             }
         }
     }

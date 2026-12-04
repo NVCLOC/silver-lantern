@@ -13,6 +13,8 @@ typedef struct {
     sl_status_t (*read_at)(void *, sl_file_t, uint64_t, void *, size_t, size_t *);
     int (*write_stage)(void *, const uint8_t *, size_t);
     int (*cancelled)(void *, unsigned row);
+    /* Optional: every final sRGB row exactly as it enters the JPEG encoder (Q7b preview). */
+    void (*thumb_row)(void *, int y, const uint8_t *rgb, int width, int height);
     size_t high_water;  /* out: arena bytes the job used */
 } q7_request;
 

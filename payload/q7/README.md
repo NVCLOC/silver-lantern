@@ -1,8 +1,14 @@
 # payload/q7: route-B staged photography engine (Q7)
 
-Status: `[SRC]` `[RE]` `[EMU]` `[HOST]`. Offline only, **not run on a camera**. RAM-only by
-design: no flash, bootflag, NVRAM or MPU writes. The only card writes are Silver Lantern's own
-`A:/SL/Snnnn_kk.JPG` outputs.
+Status: `[SRC]` `[RE]` `[EMU]` `[HOST]`. RAM-only by design: no flash, bootflag, NVRAM or MPU
+writes. The only card writes are Silver Lantern's own files in `A:/SL/`: `Snnnn_kk.JPG`, its
+`Snnnn_kk.THM` preview, and `Q7DIAGkk.TXT` diagnostic logs.
+
+**First physical run (Q7, 2026-12-03): failed.** The develop was cancelled between rows 128 and
+192 (`ROW:0080`, then the menu closed, `ERR 0107`). No output was written, both CR2s were unchanged,
+cleanup was clean and nothing crashed. The cause is not proven offline. **Q7b** adds the
+diagnostic that names the failed condition (`RESEARCH.md` §4ad, `RISK_REGISTER.md` R-86). No
+`[EXEC]`, `[FEAT]` or `[PHOTO]` claim exists for develop.
 
 ## The pair
 
@@ -11,7 +17,7 @@ Q7 is two files on an ordinary FAT16 card:
 | File | Size | Lives in | Role |
 |---|---|---|---|
 | `AUTOEXEC.BIN` (`runtime/sl_r78_30d.c` via `payload/r78/build.sh`) | load + BSS ≤ 8 KiB | `[0x17E000, 0x180000)` | Coexistence, CtrlSrv, window, LCD power, card session (R-29), SHA-256 pairing, loading and freeing the module |
-| `A:/SL/ENGINE.BIN` (`main.c`, `ui.c`, `develop.c`, `bracket.c` + frozen engine) | about 48 KB | Canon app heap `0xFFB17F1C`, only while the menu is open | Menu logic, 4bpp rows, DCF discovery, CR2 → JPEG |
+| `A:/SL/ENGINE.BIN` (`main.c`, `ui.c`, `develop.c`, `bracket.c` + frozen engine) | about 53 KB file, 111,000 B in memory (Q7b) | Canon app heap `0xFFB17F1C`, only while the menu is open | Menu logic, 4bpp rows, DCF discovery, CR2 → JPEG, preview, Q7b record |
 
 - **Loading:** the resident loads `ENGINE.BIN` when the menu opens (`MENU` → Trash, or `JUMP` in
   IDLE) and frees it when the menu closes. Shooting therefore holds 0 B of Canon's heap.
@@ -20,13 +26,53 @@ Q7 is two files on an ordinary FAT16 card:
 - **Interface:** `q7.h` is the ABI. The module's only entry point is
   `q7_entry(op, arg)` at offset 0.
 
-Menu: `FILM` (14 stocks, grain, highlights, contrast, `KEEP CR2` locked on), `EXP` (3-frame HDR
-1 EV / 2 EV, 2X–4X multi-exposure, NR, ADD/AVG/LIGHTEN/DARKEN blend), `SYS` (live heap and state),
-`DEV` (`> DEVELOP LATEST`, state, code, row, output name, frames).
+Menu tabs:
+- **`FILM`:** 14 stocks, grain, highlights, contrast, and `KEEP CR2` (locked on).
+- **`EXP`:** 3-frame HDR at 1 EV / 2 EV, 2X–4X multi-exposure, NR, and the ADD/AVG/LIGHTEN/DARKEN
+  blend.
+- **`SYS`:** live heap and state, plus Q7b record words `H` and `W`.
+- **`DEV`:**
+  - Two actions, `DEVELOP LATEST` and `VIEW LAST`. The dial moves between them; past the ends it moves
+    on to the `SYS` or `FILM` tab. `SET` runs the selected action.
+  - A state line (`STATE`, `CODE`, `ROW`) and an output line (`OUT`, `FRAMES`, `KEEP CR2`).
+  - Four lines with the Q7b record: `D T R`, `E P Q`, `V K N`, `G C S`.
 
 `DEVELOP LATEST` works on the newest DCF folder in `A:/DCIM` (`100`–`999`). It takes the 1–4 newest
 `XXXXnnnn.CR2` there and writes `A:/SL/Snnnn_kk.JPG` (exclusive name, `kk` = 00–99, `nnnn` from the
 newest CR2). Originals are only ever opened read-only.
+
+**Preview and `VIEW LAST` (Q7b):**
+- **Preview file:** each developed row is also box-averaged into a 288×170 luma preview. A develop
+  that succeeds writes the preview beside the JPEG as `A:/SL/Snnnn_kk.THM`: a 16-byte header
+  (`SLT1`, size, BCD name) followed by 48,960 samples. A name slot is free only if neither the
+  `.JPG` nor the `.THM` exists, so an old preview is never overwritten.
+- **What `VIEW LAST` shows:** the preview developed in this menu session, from memory. Otherwise it
+  reads the newest `.THM` in `A:/SL` inside the card session; the read is read-only. A missing or
+  malformed preview gives `ERR 010C`.
+- **Display:** the preview is dithered over the live neutral inks and fills the panel. `DIAL`,
+  `SET` or `INFO` returns to the menu, and `MENU` closes it.
+
+**Q7b diagnostic record:**
+- **When it is written:** at the first check of a job that is not `GO`.
+- **What it holds:** 14 words in resident BSS: the failed conditions, Canon state, times, rows and
+  command counts (`q7.h` `Q7D_*`).
+- **Where it goes:** the next job first writes the record to an exclusive `A:/SL/Q7DIAGkk.TXT`, as
+  one line: `Q7D1` + 14 hex words + CRLF.
+
+| Word | DEV/SYS label | Meaning |
+|---|---|---|
+| 0 `HEAD` | `D` | Bits 28..31 are `Q7_WHY_*` >> 4: 1 REQUEST, 2 PANEL, 4 STOCK, 8 CAPTURE. Bits 16..27 are flags: LCD_ON, LCD_DISABLED, GUI_SUSPENDED, BLIT_SUSPENDED, CMD_HOLD, POWER_OFF, NO_INK, LOST, NO_WINDOW, EVEN_REQ, DISMISSED, BLOCKED. The low 16 bits are the job status. |
+| 1 `T_EVENT` | `T` | ms from the job start to the event (Canon clock `[0xE01C]`) |
+| 2 `ROWS` | `R` | Row at the event << 16, plus the last row reached |
+| 3 `T_TOTAL` | `E` | ms for the whole job |
+| 4 `T_PREPASS` | `P` | ms to the first developed row |
+| 5 `REQUEST`, 6 `DEV_REQ` | `Q`, `V` | The resident's request counter and the job's request |
+| 7 `LAST_CMD` | `K` | The last CtrlSrv command the prefilter saw |
+| 8 `COUNTS` | `N` | Commands << 16, plus panel draws during the job |
+| 9 `GUI` | `G` | `[0x1BEC]` << 24, `[0x5C2C]` << 16, `[0x286C0]` << 8, `[0x1E90]` |
+| 10 `CAPTURE` | `C` | `CaptureEventFlag` bits |
+| 11 `MAIN_STATE` | `S` | `[0x27160]` |
+| 12 `HEAD_WIN`, 13 `OWN_WIN` | `H`, `W` (SYS) | Canon's top window `[0x5C48]` and the resident's window |
 
 ## Card session (R-29, `RESEARCH.md` §4ac)
 
@@ -35,10 +81,13 @@ newest CR2). Originals are only ever opened read-only.
   records Canon's protect generation `[0x1BEC]`.
 - **Per-call check:** the module calls `check()` before every card call and every developed row.
   - `CANCEL` (MENU/JUMP/DELETE/PLAY, half-shutter, capture) closes the files and removes the
-    partial output.
+    partial output. Since Q7b, a cancel also carries every failed condition as `Q7_WHY_*` bits
+    (`0x10` request, `0x20` panel, `0x40` stock state, `0x80` capture). These bits only label the
+    cancel; any non-zero bit still cancels, exactly as before.
   - `LOST` (generation moved, recorder unparked, power-off) stops with no further card call.
 - **Unlock:** `card_unlock` calls `CfProtectOff` only while the generation is unchanged.
-- **Yield:** the job sleeps one tick every 8 rows so `PowerMgr` (32) keeps running.
+- **Yield:** the job sleeps one tick every 8 rows. `PowerMgr` (32) is Canon's idle loop, so this
+  sleep is not needed; it is harmless (`RESEARCH.md` §4ad).
 
 ## Build and verify (WSL)
 
@@ -57,9 +106,9 @@ python3 tools/q7_card.py build $HOME/sl-q7 Q7.img && python3 tools/q7_card.py ve
 
 | Check | What it runs |
 |---|---|
-| `q7_photo_check.py` | The exact `ENGINE.BIN` under qemu-arm (ARM926) over real EOS 30D CR2s with POSIX services. Covers every film, HDR, multi-exposure, NR and blend mode, the stack watermark and arena high-water marks, cancel and loss unwinds, and original-CR2 hashes. |
+| `q7_photo_check.py` | The exact `ENGINE.BIN` under qemu-arm (ARM926) over real EOS 30D CR2s with POSIX services. Covers every film, HDR, multi-exposure, NR and blend mode, the stack watermark and arena high-water marks, cancel and loss unwinds, and original-CR2 hashes. Q7b adds: every `.THM` equals its JPEG box-downscaled; the diagnostic record and `Q7DIAGkk.TXT`; VIEW in-session, by scan, newest-first; corrupt-preview refusals; stale-preview exclusivity. |
 | `q7_rom_check.py` | Canon's real kernel objects and `SRec_Cf` body in Unicorn against the built resident's `card_lock`/`card_unlock`. Six scenarios, each with a resident mutant that must fail. |
-| `r78_check.py` | The whole resident with the whole module in Canon's GUI, CtrlSrv and heap code, including `develop_session`: `DEV` → `SET` through Canon's FIO and dirLib wrappers with half-shutter, MENU and card-loss interruptions. |
+| `r78_check.py` | The whole resident with the whole module in Canon's GUI, CtrlSrv and heap code, including `develop_session`: `DEV` → `SET` through Canon's FIO and dirLib wrappers with half-shutter, MENU and card-loss interruptions, each with its Q7b record and the `Q7DIAG00.TXT` save. `view_session` (Q7b) renders a `.THM` through the real resident draw path. |
 
 Host and emulator success is not evidence of camera compatibility (`AGENTS.md`). The CR2
 fixtures are private photographs and never enter Git.

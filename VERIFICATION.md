@@ -4438,3 +4438,86 @@ Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009
 | 5 | Reversibility and brick safety | **Pass.** RAM-only route-B `AUTOEXEC.BIN` + module. No flash, bootflag, NVRAM or MPU writes. Card writes are confined to new `A:/SL/Snnnn_kk.JPG` files, with exclusive create, and originals are opened read-only. Removing the card restores stock. A `LOST` session can leave an orphaned directory entry in `A:/SL` (R-85). |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Canon's real kernel, `SRec_Cf`, CtrlSrv, GUI, heap, FIO and dirLib code runs in Unicorn, and the real module runs on real CR2s under qemu-arm. Each check has paired controls (42 + 6 + 11 + 17 + 15 + 5). Hand-built fixtures are limited to the `r78_check` recorder objects; their layout is proven by `q7_rom_check` with Canon's creators. |
 | 7 | Evidence tags and scope | **Pass.** Q7 carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim until the physical test. Both release gates stay `WITHHELD`. |
+
+## 2026-12-03 — Q7 first physical run FAILED (develop cancelled at row 0x80–0xC0, `ERR 0107`) and Q7b diagnostic + in-panel VIEW (`platform/q7-staged-develop-3f7c`) `[SRC]` `[RE]` `[EMU]` `[HOST]`
+
+Base: `65321f7` (Q7). Branch `platform/q7-staged-develop-3f7c`. Analysis: `RESEARCH.md` §4ad. Risk: R-86 (new) and R-85.
+
+### Q7 hardware observations (operator report via the lead; **no `[EXEC]`, `[FEAT]` or `[PHOTO]` claim for develop**)
+
+| Item | Observation |
+|---|---|
+| Card | `Q7_staged_fat16.img` (`410a2db8…8813`): `AUTOEXEC.BIN` 7,680 B and `SL/ENGINE.BIN` 48,636 B, both as built. `DCIM/101CANON` has `_MG_2755.CR2` (6,975,466 B) and `_MG_2756.CR2` (6,961,847 B). |
+| Run | `MENU` → Trash, then `DEV` → `SET` (`DEVELOP LATEST`). The progress counter reached `ROW:0080`, and then the menu closed with no key pressed. Reopening the menu showed `STATE:ERR CODE:0107` (`Q7_E_CANCEL`). A repeat run stopped at the same row. |
+| Card afterwards | No JPEG and no partial file in `SL/`. Both CR2s are byte-unchanged. |
+| Camera | No crash, no freeze. Menus and shooting are normal. Cleanup is clean. |
+
+What this run does show on hardware, as recorded by the lead: the paired module loaded, and the
+develop started inside the card session and ran for more than 128 rows. The cancel then cleaned up
+and kept the originals. That is an observation of the safety path, not evidence that develop works.
+The only status claimed here is that develop **failed**.
+
+### Root cause status
+
+- **Proven from the code (`[SRC]`):**
+  - `0107` comes only from a `check()` result that is neither `GO` nor `LOST`. So the card session
+    was held at that check, and the partial output was removed as designed.
+  - The hex display and the 64-row repaint place the failing check between rows 129 and 192, or at
+    the first check after the row-192 repaint.
+- **Excluded offline:**
+  - Silver Lantern's own I/O does not change in that window (`[HOST]`: qemu I/O log, uniform reads
+    and writes).
+  - Starvation (`[RE]`: every Canon task outranks `sl_task` except the idle loop `PowerMgr`).
+  - A long Canon GUI timer (`[RE]`).
+  - A completed auto power-off: that gives `LOST` and a reboot, and `ERR 0107` survived.
+- **Not proven:** which of the four conditions failed. The ranked Canon-driven hypotheses and the
+  signature each leaves in the Q7b record are in `RESEARCH.md` §4ad.4. No fix is applied, because
+  none is proven (AGENTS scope rule; brief: "Fix only if proven").
+
+### Q7b changes
+
+- **Resident (`runtime/sl_r78_30d.c`):**
+  - `q7_check_body` returns every failed condition as `Q7_WHY_*` bits on top of `Q7_CANCEL`. Any
+    non-zero value still cancels, so cancel behaviour is unchanged.
+  - `ctx.ui = &S.ui`.
+  - A compile-time layout assert pins the read-only resident head that the module reads.
+  - The 39-word ROM fingerprint is unchanged.
+- **Module (`payload/q7/main.c`, `ui.c`, `develop.c`/`.h`, `q7.h`, ABI `0x51370005`):**
+  - **Diagnostic record:** 14 words in `S.ui.sys[]`, recorded at the first non-`GO` check.
+  - **Card log:** the next job saves the record as `A:/SL/Q7DIAGkk.TXT`.
+  - **Clock:** Canon's millisecond clock `[0xE01C]`; module fingerprint now 23 words.
+  - **Preview:** a 288×170 luma preview built from the final rows, written beside the JPEG as
+    `A:/SL/Snnnn_kk.THM`. A name slot is free only if neither the `.JPG` nor the `.THM` exists.
+  - **VIEW:** `DEV` → `VIEW LAST` shows the in-session preview, or else loads the newest `.THM`
+    (read-only, inside the card session). It is ordered-dithered over the live neutral inks.
+  - **DEV/SYS readout:** the DEV tab shows 12 record words and SYS shows 2. Display values moved to
+    module BSS.
+- **Tests:**
+  - `payload/q7/test_develop.c`: emulated resident head plus UI state, a deterministic clock, job
+    sequences `D`/`V`/`R`/`X`, and reads of the preview BSS through `engine.syms`.
+  - `tools/q7_photo_check.py` and `tools/r78_check.py`: the cases and controls below.
+
+### Offline verification & reproducible build (`[SRC]` `[RE]` `[EMU]` `[HOST]`)
+Toolchain: WSL Ubuntu 24.04, `arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009`, `arm-linux-gnueabi-gcc` (runner), Python 3.12.3, Unicorn 2.1.4, Capstone 5.0.7, Pillow 10.2.0, qemu-arm 8.2.2. ROM `item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`, bootloader `30D_F87F0000_64K.bin`.
+
+| Check | Result |
+|---|---|
+| `payload/q7/build.sh` (×2 independent out dirs `$HOME/sl-q7b1`, `$HOME/sl-q7b2`) | Byte-identical (`AUTOEXEC.BIN`, `r78.bin`, `r78.elf`, `r78.syms`, `engine.elf`, `SL/ENGINE.BIN`, `pair.inc`). `AUTOEXEC.BIN` **7,716 B** SHA-256 `db97a35c15a733d7e6f2a95b580eb7a0c21f089e1ca137ce509e8fe04e966f15`; `r78.elf` **16,076 B** `2f37d8e1d95b042396bb9887d50fb4f1795806cfa0db22b5b712aa6a66c2cd37`; load + BSS **8,168 B / 8,192 B** (`_bss_end` `0x17FFE8`); `SL/ENGINE.BIN` **54,060 B** `336aca60a5b6b43268bd30bb5d15412a6064b0be29c48248b3ea5c16384e7690` (image 53,480 B, memory 111,000 B, storage 111,016 B, 141 relocations); `pair.inc` pins that hash. Static-frame ≤ 128 B gate and ARMv5TE ROM-boundary gate PASS. |
+| `tools/r78_check.py` | **PASS 22 scenario groups, 48 controls rejected.** `develop_session` now also checks each mode's record. Half-shutter gives STOCK with `[0x286C0]` = 4. MENU gives REQUEST with `K` = `0x80F`, `Q` = `V`+1 and 2 commands. Loss gives the `LOST` flag. No-CR2 gives no event, and its next `SET` writes `A:/SL/Q7DIAG00.TXT`, equal to the record, before its own `opendir`. The new `view_session` loads the newest of two `.THM`s through Canon's FIO and paints it through the real resident draw path. The checks: caption `VIEW S0003-01`, black is `0x22`, white is `0xEE`, and the mid grey dithers exactly 8/16 between levels 8 and 9. The test then returns to `DEV`, closes, and leaves no heap leak and no card write. New controls: `q7b_why_bits_dropped`, `q7b_diag_not_recorded`, `q7b_card_log_not_saved`, `q7b_view_not_painted`, `q7b_view_not_dithered`, `q7b_view_takes_oldest`. `q7_menu_does_not_cancel`, `q7_partial_output_kept` and `q5b_palette_rule` keep the same mutations, retargeted at the new source text. Dynamic peaks: `sl_task` **848 B / 4,084 B**, `ctrl_observer` **104 B**, `gui_draw` **224 B** (the VIEW palette table; gate 256 B). Worst static frame **88 B** (`draw_panel_body`). The internal rebuild reproduces `ENGINE.BIN` `336aca60…7690`. |
+| `tools/q7_rom_check.py` | **PASS `recorder_gate` + 6 scenarios, 6/6 resident mutants rejected** (unchanged card session; the resident's Q7b change is only the `why` bits). |
+| `tools/q7_photo_check.py` (`ENGINE.BIN` `336aca60…7690` under qemu-arm, two private EOS 30D CR2s) | **PASS.** All 15 Q7 modes and 11 Q7 controls as before, and every developed JPEG now has its `.THM`. The 16 previews are within **0.80** mean absolute luma of the JPEG box-downscaled to 288×170, and each differs from the vertically flipped JPEG by **≥ 12.23** (the control). New Q7b runs, 7 positive: `diag-menu-cancel` (record `D:10000107`, `R` = 40/40, `Q` = `V`+1, `K` = `0x80F`, `N` = 1 command; then `Q7DIAG00.TXT` equal to the record), `diag-lost` (`D:00800108`, no card call after loss, log saved by the next job), `view-in-session` (preview from memory equals the `.THM` payload), `view-by-scan` (fresh module BSS loads the newest `.THM`), `view-no-card-copy` (in-session VIEW needs no card copy), `view-newest` (newest by number and slot), `stale-preview` (a stale `.THM` keeps its name; the develop takes the next slot). 6 refusals: `diag-stock-cancel` (`D:40000107`, a differential control), `view-none-control` (`0x10C`), and `view-bad-magic`/`dims`/`name`/`short` (each `0x10C`, card unchanged). Jobs without `ctx.ui` write no log. Peak arena **647,008 B**, peak stack **1,920 B / 4,084 B**, original CR2 hashes unchanged. |
+| `tools/loader_contract_check.py` (final `r78.bin` + `r78.syms`) | **PASS LC1–LC8, 17/17 controls rejected**. LC1: mode 6 enters the 7,716 B image at `0x800000`. LC5: 250 D-cache lines cleaned and 2 I-cache invalidates. |
+| `tools/autoload_card.py self-test --payload AUTOEXEC.BIN` | **PASS 33/33 checks, 15/15 controls rejected** |
+| `tools/q7_card.py self-test` / `build` + `verify` | **self-test PASS: 35 checks, 5/5 controls rejected.** The card `D:\SilverLantern_Qual_014cfbf\card\Q7b_staged_fat16.img` is outside Git and **not flashed**. `r78_q7b.bin` (`db97a35c…6f15`), `r78_q7b.elf` (`2f37d8e1…cd37`) and `ENGINE_q7b.BIN` (`336aca60…7690`) are staged beside it. The image is **67,108,864 B**, SHA-256 `3e3ba992c0dc0a6d5464cf8f8028dfc93e717c3d78a43da2da18e8383fb96fd5`, and `verify` passes **35/35**. The image built from the second independent build is byte-identical. |
+
+### Self-review (AGENTS.md 7-item checklist, M1 for the Q7b physical diagnostic)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, with labelled inferences.** Every new address is traced on the 1.0.6 ROM (§4ad.3). The Canon words the record reads are the same ones the resident already gates on (`0x8D68`, `0x8E78`, `0x5C6C`, `0x5C74`, `0x597C`, `0x27160`, `0x2CA20`, `0x286C0`, `0x286E0`, `0x1E90`, `0x5C2C`, `0x5C48`, `0x1BEC`). The hypothesis ranking is inference and is labelled as such. Develop timing on the camera is unmeasured (R-85); the record measures it. |
+| 2 | Addresses traced | **Pass.** The three new clock words are fingerprinted (`0xFFB1EC24`, `0xFFB1EC38`, `0xFFB1F080`). `rom_ok()` refuses to develop or view on any mismatch (`Q7_E_ROM`). The resident's 39 words are unchanged. |
+| 3 | No related-model carry-over | **Pass.** All of it comes from the 30D 1.0.6 ROM and from this body's Q7 run. |
+| 4 | Performance measured or labelled | **Labelled.** Stack and arena are measured under qemu-arm. Module storage grows by 56,736 B, from 54,280 B to 111,016 B. Estimate, based on the Q6b measurement (2,160,404 B free, menu open, no module): module storage plus the worst-case job (655,192 B arena + 4,192 B bounce) leaves about 1,390,004 B free. That is about 845 KiB above the 512 KiB floor that the allocator enforces. The SYS tab shows the live value. |
+| 5 | Reversibility and brick safety | **Pass.** RAM-only, with no flash, bootflag, NVRAM or MPU writes. New card writes are confined to new files in `A:/SL/`: `Snnnn_kk.THM` and `Q7DIAGkk.TXT`. Both are exclusive (never overwrite), and both are written only inside the R-29 card session after `check()`. VIEW only reads. Nothing is written under `DCIM`, and originals are read-only. Removing the card restores stock. |
+| 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** The real module runs on real CR2s under qemu. The real resident and module run with Canon's GUI, CtrlSrv, heap, FIO and dirLib code under Unicorn. Every new behaviour has a control that must fail: record/why bits (`q7b_why_bits_dropped`, `q7b_diag_not_recorded`), card log (`q7b_card_log_not_saved`), and VIEW (`q7b_view_not_painted`, `q7b_view_not_dithered`, `q7b_view_takes_oldest`). The photo check adds bad-preview, no-preview and flipped-image controls. |
+| 7 | Evidence tags and scope | **Pass.** Q7's first run is recorded as a **failed develop**. Q7b carries `[SRC]` `[RE]` `[EMU]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim exists for develop, VIEW or the diagnostic. Both release gates stay `WITHHELD`. |

@@ -15,6 +15,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -67,6 +68,11 @@ PANEL_ROW, PANEL_ROWS, PANEL_BYTES = 24, 192, 296
 S_WINDOW, S_WINDOW_REQUEST, S_BLOCKED_DRAW, S_CTRL = 0x00, 0x04, 0x08, 0x30
 # q7_ui_state (payload/q7/q7.h) lives at S+0x44: dev_code +0x44, dev_state +0x4E, dev_busy +0x4F.
 S_DEV_CODE, S_DEV_STATE, S_DEV_BUSY = 0x44 + 0x44, 0x44 + 0x4E, 0x44 + 0x4F
+# Q7b: diagnostic record sys[14] at +0x00, dev_act +0x5D, diag_flags +0x5E (q7.h Q7D_*).
+S_DIAG, S_DEV_ACT, S_DIAG_FLAGS = 0x44, 0x44 + 0x5D, 0x44 + 0x5E
+Q7D_LOST, Q7_WHY_REQUEST, Q7_WHY_STOCK = 1 << 23, 0x10, 0x40
+THUMB_W, THUMB_H, THUMB_MAGIC = 288, 170, 0x31544C53
+SL_OUTPUT = r"A:/SL/(S\d{4}_\d{2}\.(JPG|THM)|Q7DIAG\d{2}\.TXT)"
 # Palette {flag, Y}: flag <= 0x3F is transparent to Canon's encoder 0xFFA112F8 and > 0xEF
 # is its top level. Entry 0 (darkest) and 15 (lightest) are transparent, entries 1 and 7
 # are lower levels, so the top-level pair is 2 (paper) and 14 (ink); 12 top-level entries.
@@ -435,7 +441,7 @@ class Fixture:
     def _fio_creat(self, _):
         self._card_call("creat")
         path = self._cstr(self.reg(UC_ARM_REG_R0))
-        assert re.fullmatch(r"A:/SL/S\d{4}_\d{2}\.JPG", path), f"created {path}"
+        assert re.fullmatch(SL_OUTPUT, path), f"created {path}"
         assert path not in self.card, f"output {path} was not exclusive"
         assert self.reg(UC_ARM_REG_R1) == 0x1A4
         self.card[path] = b""
@@ -460,7 +466,7 @@ class Fixture:
         self._card_call("write")
         fd, src, n = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
         path, pos, writing = self.fds[fd]
-        assert writing and path.startswith("A:/SL/S"), f"write to {path}"
+        assert writing and re.fullmatch(SL_OUTPUT, path), f"write to {path}"
         assert (src & 0x10000000) == 0x10000000, "FIO_WriteFile did not use uncached DMA alias"
         self.card[path] += bytes(self.m.u.mem_read(src & ~0x10000000, n))
         return n
@@ -480,7 +486,7 @@ class Fixture:
     def _fio_remove(self, _):
         self._card_call("remove")
         path = self._cstr(self.reg(UC_ARM_REG_R0))
-        assert re.fullmatch(r"A:/SL/S\d{4}_\d{2}\.JPG", path), f"removed {path}"
+        assert re.fullmatch(SL_OUTPUT, path), f"removed {path}"
         assert not any(p == path for p, _, _ in self.fds.values()), "removed an open file"
         del self.card[path]
         return 0
@@ -925,16 +931,37 @@ def interactive_menu(rom, built):
         f"HEAP {hfree:08X} KB:{hfree >> 10:04X}", "SYS free-heap readout mismatch"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 21) == \
         f"B:{BACK_FB:08X} V:{FRONT_FB:08X}", "SYS buffer readout mismatch"
+    # Q7b: the diagnostic record's last two words (no job yet: zero).
+    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 21) == "H:00000000 W:00000000"
 
     # INFO switches to DEV tab; verify live develop trigger + state + frames readout.
     f.send(CMD_INFO)
     f.step()
     assert_panel(f.frame(), tab=3)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
-    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 10) == "STATE:IDLE"
-    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 18) == "CODE:0000 ROW:0000"
-    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 12) == "OUT:S0000-00"
-    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 20) == "FRAMES:2 KEEP CR2:ON"
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11) == "  VIEW LAST"
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 29) == "STATE:IDLE CODE:0000 ROW:0000"
+    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
+    for i, label in enumerate("DTR EPQ VKN GCS".split()):
+        assert decode(f.frame(), PANEL_ROW + 106 + 16 * i, PANEL_X // 2 + 10, 32) == \
+            " ".join(f"{c}:00000000" for c in label), f"DEV diagnostic line {i}"
+    # Q7b: the dial walks DEVELOP -> VIEW inside DEV, then leaves for FILM; CCW returns.
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert_panel(f.frame(), tab=3)
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16) == "  DEVELOP LATEST"
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 1
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert_panel(f.frame(), tab=0)
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0, "leaving DEV kept VIEW"
+    f.send(CMD_DIAL_CCW)                     # FILM rows wrap; INFO x3 returns to DEV
+    for _ in range(3):
+        f.send(CMD_INFO)
+    f.step()
+    assert_panel(f.frame(), tab=3)
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
 
     # MENU closes Silver Lantern cleanly WITHOUT leaking 0x80F to Canon IDLEHandler.
     m.executed.clear()
@@ -949,7 +976,7 @@ def interactive_menu(rom, built):
     f.press_jump()
     f.step()
     assert m.rd(0x5958) == s_ctrl
-    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 20) == "FRAMES:2 KEEP CR2:ON"
+    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
     m.executed.clear()
     f.send(CMD_PLAY)
     assert 0xFF8249E8 in m.executed, "PLAY was swallowed instead of forwarded to Canon"
@@ -965,7 +992,10 @@ def develop_session(rom, built):
     job is interrupted at the output create: half-shutter (cancel, partial output removed),
     MENU through Canon's CtrlSrv while sl_task is preempted mid-job (cancel), and Canon's
     protect handler taking the card (lost: no further card call, Canon keeps bit 0). The
-    fourth card has no CR2 at all. No pixel is developed here; that is q7_photo_check."""
+    fourth card has no CR2 at all. No pixel is developed here; that is q7_photo_check.
+    Q7b: each mode's diagnostic record names the failed condition with Canon's own state
+    (half-shutter: STOCK with [0x286C0] = 4; MENU: REQUEST with last command 0x80F; loss:
+    LOST), and the next job writes that record to A:/SL/Q7DIAG00.TXT before its own work."""
     cr2 = b"II*\0\x10\0\0\0CR\x02\0" + bytes(8192)
     for mode in ("half_shutter", "menu", "lost", "no_input"):
         f = Fixture(rom, built)
@@ -1035,16 +1065,41 @@ def develop_session(rom, built):
             assert f.card_log[-1] == "creat", f"card calls after loss: {f.card_log}"
             assert m.rd(REC_FLAG + 8) & 1 == 0, "unlock released Canon's own protection"
             assert len(f.fds) == 2
+        rec = struct.unpack("<14I", bytes(m.u.mem_read(s + S_DIAG, 56)))
+        flags = m.u.mem_read(s + S_DIAG_FLAGS, 1)[0]
+        assert flags == 1 and rec[0] & 0xFFFF == code, (mode, flags, hex(rec[0]))
+        assert (rec[13] != 0) == (mode != "no_input"), f"{mode}: own window {rec[13]:#x} at the event"
+        if mode == "half_shutter":
+            assert rec[0] >> 24 & Q7_WHY_STOCK and (rec[9] >> 8) & 0xFF == 4, \
+                f"half-shutter record {rec[0]:#010x} GUI {rec[9]:#010x}"
+            assert not rec[0] >> 24 & Q7_WHY_REQUEST, "half-shutter recorded a command"
+        if mode == "menu":
+            assert rec[0] >> 24 & Q7_WHY_REQUEST and rec[7] == CMD_MENU, \
+                f"MENU record {rec[0]:#010x} last {rec[7]:#x}"
+            assert rec[5] == rec[6] + 1 and rec[8] >> 16 == 2, ("REQUEST/DEV_REQ/COUNTS", rec[5:9])
+        if mode == "lost":
+            # LOST, no cancel bits; Canon's own LCD flags ride along (here LCD_ON, bit 16).
+            assert rec[0] & Q7D_LOST and not rec[0] >> 28, f"lost record {rec[0]:#010x}"
+        if mode == "no_input":
+            assert rec[0] == 0x105 and rec[1] == 0 and rec[2] >> 16 == 0, "no event expected"
         if mode in ("lost", "no_input"):
             # Panel stays up with the failure on the DEV tab.
-            assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 9) == "STATE:ERR"
-            assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 9) == \
-                f"CODE:{code:04X}"
+            assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 19) == \
+                f"STATE:ERR CODE:{code:04X}"
+            assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 10) == f"D:{rec[0]:08X}"
             if mode == "lost":                   # card door closed again: Canon's CfProtectOff
                 m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) | 1)
                 f.card_lost = False
                 f.fds.clear()
                 del f.card["A:/SL/S0003_00.JPG"]
+            if mode == "no_input":               # the next job saves the record first
+                f.card_log.clear()
+                f.send(CMD_SET)
+                f.step()
+                assert m.rd(s + S_DEV_CODE) == 0x105
+                log = "Q7D1 " + " ".join(f"{w:08X}" for w in rec) + "\r\n"
+                assert f.card.pop("A:/SL/Q7DIAG00.TXT", None) == log.encode(), "card log != record"
+                assert f.card_log.index("creat") < f.card_log.index("opendir"), f.card_log
             f.send(CMD_MENU)
             f.step()
         if mode == "half_shutter":
@@ -1058,6 +1113,72 @@ def develop_session(rom, built):
         assert m.rd(heap + 0x20) == baseline, f"{mode}: develop leaked heap"
         assert {k: v for k, v in f.card.items()} == originals, f"{mode}: card changed"
         assert m.rd(REC_FLAG + 8) & 1 == 1 and not f.fio_open
+
+
+def view_session(rom, built):
+    """Q7b VIEW: DEV dial to VIEW LAST, SET loads the newest A:/SL/Snnnn_kk.THM through
+    Canon's FIO under the card session, and the resident paints it: rows 2..171, bytes
+    4..291, every nibble an ordered dither between the two live neutral levels around the
+    sample. Black is the darkest top-level ink, white the lightest, and a mid sample mixes
+    two neighbouring levels exactly 8/16. Any navigation key returns to the menu."""
+    f = Fixture(rom, built)
+    m = f.m
+    heap = 0x200000
+    del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+    for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+        m.stubs[addr] = lambda _: 0
+    m.wr(0xDFA8, 5)
+    assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
+    baseline = m.rd(heap + 0x20)
+    # Left half black, right half white; rows 84.. a mid grey that lands between levels.
+    pixels = bytes((138 if y >= 84 else 0 if x < THUMB_W // 2 else 255)
+                   for y in range(THUMB_H) for x in range(THUMB_W))
+    f.card["A:/SL/S0002_07.THM"] = struct.pack("<4I", THUMB_MAGIC, THUMB_W | THUMB_H << 16,
+                                               0x000207, 0) + b"\x80" * (THUMB_W * THUMB_H)
+    f.card["A:/SL/S0003_01.THM"] = struct.pack("<4I", THUMB_MAGIC, THUMB_W | THUMB_H << 16,
+                                               0x000301, 0) + pixels
+    originals = dict(f.card)
+    f.install()
+    f.press_jump()
+    f.step()
+    for _ in range(3):
+        f.send(CMD_INFO)
+    f.send(CMD_DIAL_CW)                      # DEVELOP -> VIEW LAST
+    f.step()
+    f.card_log.clear()
+    f.send(CMD_SET)
+    f.step()
+    s = f.symbols["S"]
+    assert m.rd(s + S_DEV_CODE) == 0, f"VIEW returned {m.rd(s + S_DEV_CODE):#x}"
+    assert "creat" not in f.card_log and "write" not in f.card_log, f.card_log
+    frame = f.frame()
+    edge = bytes([INK]) * PANEL_BYTES
+    assert panel_row(frame, 0) == edge and panel_row(frame, PANEL_ROWS - 1) == edge
+    assert decode(frame, PANEL_ROW + 175, PANEL_X // 2 + 8, 13) == "VIEW S0003-01", "VIEW caption"
+    for ty in (0, 41, 83):
+        row = panel_row(frame, 2 + ty)
+        assert row[:4] == bytes([INK, PAPER, PAPER, PAPER]), f"left frame row {ty}"
+        assert row[4:4 + THUMB_W // 2] == bytes([PAPER]) * (THUMB_W // 2), f"black row {ty}"
+        assert row[4 + THUMB_W // 2:4 + THUMB_W] == bytes([INK]) * (THUMB_W // 2), f"white row {ty}"
+    nibbles = []
+    for ty in range(84, 168):
+        row = panel_row(frame, 2 + ty)[4:4 + THUMB_W]
+        nibbles += [b >> 4 for b in row] + [b & 15 for b in row]
+    levels = {v: nibbles.count(v) for v in set(nibbles)}
+    assert sorted(levels) == [8, 9] and levels[8] == levels[9], f"mid-grey dither {levels}"
+    assert panel_row(frame, 2 + THUMB_H)[4:4 + THUMB_W] == bytes([PAPER]) * THUMB_W
+    # DIAL returns to the DEV tab with VIEW LAST still selected and the result shown.
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert_panel(f.frame(), tab=3)
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 20) == "STATE:DONE CODE:0000"
+    assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 12) == "OUT:S0003-01"
+    f.send(CMD_MENU)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "VIEW: panel left open"
+    assert m.rd(heap + 0x20) == baseline, "VIEW leaked heap"
+    assert f.card == originals and not f.fio_open, "VIEW changed the card"
 
 
 def menu_mode_and_half_shutter(rom, built):
@@ -1751,6 +1872,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
         cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu, develop_session,
+                 view_session,
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
@@ -1826,8 +1948,8 @@ def main():
              ("last = (unsigned)(y + h - 1) >> hh;\n        q7_paint_arg pa = {0, 0, ink, &S.ui};\n        for (row = (unsigned)y >> hh;",
               "last = (unsigned)(y + h - 1);\n        q7_paint_arg pa = {0, 0, ink, &S.ui};\n        for (row = (unsigned)y;")),
             ("q5b_palette_rule", jump_and_restore,
-             ("ui", "if (e[0] <= fl) continue;",
-              "if (((void)fl, e[0] != 0 && e[0] != 0xFF)) continue;")),
+             ("ui", "if (e[0] <= fl) return 0;",
+              "if (((void)fl, e[0] != 0 && e[0] != 0xFF)) return 0;")),
             ("lower_level_ink", jump_and_restore,
              ("ui", "unsigned fl = p < 2u ? 0xEFu : 0x3Fu",
               "unsigned fl = 0x3Fu")),
@@ -1851,7 +1973,7 @@ def main():
              ("if (rc > 0) { q7_unload_module(1); sleep_lcd_if_woke(); }",
               "if (rc > 0) { q7_unload_module(0); sleep_lcd_if_woke(); }")),
             ("q7_menu_does_not_cancel", develop_session,
-             ("if (req != S.ui.request || !panel_active(req)", "if (!panel_active(req)")),
+             ("(req != S.ui.request ? Q7_WHY_REQUEST : 0u) |", "0u |")),
             ("q7_lost_session_released", develop_session,
              ("    int restore = BYTE(CF_PROTECT_GEN) == S.cf_gen;\n", "    int restore = 1;\n")),
             # The per-call poll is the module's loss latch: taking LOST for GO lets the job read
@@ -1861,7 +1983,20 @@ def main():
              ("main", "    if (st == Q7_LOST) { io->lost = 1; return Q7_LOST; }",
               "    if (st == Q7_LOST) st = Q7_GO;")),
             ("q7_partial_output_kept", develop_session,
-             ("main", "            else svc->remove(g_io.out_path);", "            else (void)0;")),
+             ("main", "            else svc->remove(io->out_path);", "            else (void)0;")),
+            # Q7b diagnostic record, card log and VIEW controls.
+            ("q7b_why_bits_dropped", develop_session,
+             ("if (why) return (int)(why | Q7_CANCEL);", "if (why) return Q7_CANCEL;")),
+            ("q7b_diag_not_recorded", develop_session,
+             ("main", "    if (st != Q7_GO) diag_event(io, st);", "    (void)0;")),
+            ("q7b_card_log_not_saved", develop_session,
+             ("main", "    if (u && (u->diag_flags & Q7D_UNSAVED)) save_diag(&g_io);", "    (void)u;")),
+            ("q7b_view_not_painted", view_session,
+             ("ui", "    if (q7_viewing) {\n        paint_view(dst, r, ink);", "    if (0) {\n        paint_view(dst, r, ink);")),
+            ("q7b_view_not_dithered", view_session,
+             ("ui", "unsigned p0 = f > ((b >> x) & 15u) ? hi : lo;", "unsigned p0 = lo;")),
+            ("q7b_view_takes_oldest", view_session,
+             ("main", "if (key > best_key) { best_key = key;", "if (!best_key || key < best_key) { best_key = key;")),
             ("q7_skip_icache_inv", interactive_menu,
              ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
               "rc0(R_DC_CLEAN_ALL);")),

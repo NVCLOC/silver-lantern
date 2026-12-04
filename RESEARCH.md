@@ -1263,7 +1263,100 @@ ROM and fingerprinted at run time by the resident (`ROM_ADDR`, 39 words) and the
    - **Not shown:** this is not evidence about the camera's actual timing or its DMA behaviour. That
      needs `[EXEC]`.
 
-## 5. Open research threads
+### 4ad. Q7 first physical run: the cancel between rows 128 and 192, the Q7b diagnostic, and the in-panel preview (2026-12-03, `[RE]` `[EMU]` `[HOST]`)
+
+Addresses are EOS 30D 1.0.6 (`item1_MAIN_FIRMWARE.bin` `0eb3bf7f…88e3`). The run itself is an
+operator report about a failed develop; it is recorded in `VERIFICATION.md` and gives no `[EXEC]`,
+`[FEAT]` or `[PHOTO]` claim for develop.
+
+1. **What the report proves from the code (`[SRC]`).**
+   - **The status is a cancel.** `ERR 0107` is `Q7_E_CANCEL`. `ENGINE.BIN` returns it only after
+     `check()` answered neither `GO` nor `LOST`. `LOST` (generation moved, `SRec_Cf` unparked, or
+     power-off) would have given `0108` and no cleanup. So at that check the card session was still
+     held. The cleanup removed the partial `A:/SL/S2756_00.JPG` as designed, which matches the card the
+     operator read back (no JPEG, no partial file, both CR2s unchanged).
+   - **Where it happened.** The progress display is hexadecimal. `q7_check_body` repaints when
+     `progress >= dev_prog + 64`, so `ROW:0080` is row 128, and the next repaint would have shown row
+     192 (`0x00C0`). The failed check is therefore at a row in 129..192, or at the first check after
+     the row-192 repaint. A draw that is blocked during that repaint sets `S.blocked_draw = dev_req`,
+     and the next check then fails `panel_active()`.
+   - **What the menu close means.** The resident closes the panel when the request is even, when it is
+     `S.dismissed`, or when it is `S.blocked_draw`. All four cancel conditions end with the panel
+     closed at the next tick. A closed panel alone does not tell them apart.
+2. **What the harnesses exclude (`[HOST]`, qemu-arm, the exact Q7 `ENGINE.BIN`).** An instrumented
+   copy of the runner logged every card call per row. It ran on the two private EOS 30D fixture CR2s
+   placed under the operator's names (`DCIM/101CANON/_MG_2755.CR2`, `_MG_2756.CR2`). The operator's
+   own files stay on the camera card. The I/O pattern is uniform from row 128 to row 192. Every 16
+   rows has 42 CR2 reads, five 1,024 B JPEG writes (at rows 143, 159, 175 and 191), and 95 checks,
+   the same as rows 0–127. No card event is special to that window. Silver Lantern's own I/O does not change there. Two harmless findings: the pre-pass (progress 0) never sleeps, and the 10 ms sleep every 8
+   rows is not needed by any Canon task (item 3). Neither changes the cancel.
+3. **New ROM facts (`[RE]`).**
+   - **No starvation.** Every Canon task in normal operation has priority ≤ `0x1D`, which outranks
+     `sl_task` (30). The only lower one, `PowerMgr` (`0x20`), is the idle loop (self-refresh and
+     wait-for-interrupt). A job that runs for minutes delays only idle.
+   - **No long GUI timer.** No `SetTimer` (`0xFFB1ED50`) caller arms a GUI timer long enough to fire
+     inside the window.
+   - **Canon's own CtrlSrv command sources.** GUI event handler `0xFF8252C8` (jump table
+     `0xFF825368`), CtrlSrv poster `CMD_SEND` `0xFF90F0F4`, and event sink `0xFF82A954`. Any command
+     that reaches the resident's prefilter while the panel is up, and is not one of the eight menu
+     commands that the menu controller consumes, advances `S.ui.request`. That cancels the job with
+     `Q7_WHY_REQUEST`. Which internal command (if any) does this on the camera is not determined
+     offline.
+   - **Auto power off is not disabled during a develop.** `DisableAutoPowerOff` `0xFF823364`
+     increments a nesting count at `[0x1E70]`. On the first level it clears bit 2 of `[0x1E6C]` and
+     sends MPU message `0x72`. Its 8 callers (`0xFF81C16C` … `0xFF820590`) are Canon's own long
+     operations (the `ReqGuiLock` path). Silver Lantern does not call it, so Canon's auto-power-off
+     timer keeps running while a develop runs with no key pressed. What the camera does when it
+     expires with the panel up is not traced to the end. An actual power-off would give `LOST`
+     (`0108`) and a reboot, which would clear `ERR 0107`. The operator saw `0107` after reopening, so a
+     completed power-off is excluded. An auto-power-off step that posts a GUI command before
+     shutting down is not excluded.
+   - **Canon's millisecond clock.** `GetCurrentTime` (`0xFFB1EBFC`) reads `[0xE014 + 8]` = `[0xE01C]`
+     (`ldr r3, [r6, #8]` at `0xFFB1EC24`, literal `0xE014` at `0xFFB1EC38`). The timer callback
+     advances it at `0xFFB1F080` (`str ip, [r4, #8]`), with the `1e9` constant built at
+     `0xFFB1F154`–`0xFFB1F15C`. The value is valid while `[0xE014] == 0`. `ENGINE.BIN` reads it for
+     the diagnostic times and fingerprints those 3 words (`MODULE_ROM_WORDS`, now 23).
+4. **Ranked hypotheses (inferred, not proven).** Each one has a distinct signature in the Q7b
+   record:
+
+   | Rank | Hypothesis (Canon-driven unless stated) | Q7b signature |
+   |---|---|---|
+   | 1 | A Canon-internal CtrlSrv command reaches the prefilter | `D:1xxx0107` (REQUEST), `Q` = `V`+1, `K` = the command, `N` high half ≥ 1 |
+   | 2 | The row-192 repaint is refused (LCD state, palette, or the drawing context) | `D:2…` (PANEL) with flag `BLOCKED` (bit 27); `LCD_ON`/`NO_INK` show which |
+   | 3 | A Canon GUI-state change (`[0x1E90]`, `[0x5C2C]`, LCD, half-shutter bits) | `D:4…` (STOCK); `G:` holds `[0x1BEC]`/`[0x5C2C]`/`[0x286C0]`/`[0x1E90]` |
+   | 4 | An auto-power-off step before shutdown | `T:` (ms to the event) near the APO setting (60,000 for 1 min), usually together with REQUEST |
+   | 5 | Capture state (`0x286E0`) | `D:8…` (CAPTURE), `C:` the flag bits |
+   | — | Silver Lantern bug (window lost without a Canon cause) | `D:2…` with `NO_WINDOW`/`DISMISSED` but `LCD_ON`, inks, and no command |
+
+5. **The Q7b diagnostic (`[SRC]` `[EMU]` `[HOST]`).**
+   - **Resident change:** `q7_check_body` now returns every failed condition as `Q7_WHY_*` bits
+     (`0x10` REQUEST, `0x20` PANEL, `0x40` STOCK, `0x80` CAPTURE) on top of `Q7_CANCEL`. The cancel
+     semantics are unchanged: any non-zero bit still cancels.
+   - **Record:** at the first non-`GO` check, the module copies 14 words into `S.ui.sys[]`, which is
+     resident BSS and survives module reloads. The words are the why bits and flags, the status, times
+     from the Canon clock, the rows, request/dev_req/last command, command and draw counts, and the
+     Canon GUI, capture, main-state, window-head and own-window words.
+   - **Display:** the record is on the DEV tab (`D T R` / `E P Q` / `V K N` / `G C S`) and the SYS tab
+     (`H W`).
+   - **Card log:** the next job (develop or VIEW) writes the previous record as one line, `Q7D1` + 14
+     hex words, to an exclusive `A:/SL/Q7DIAGkk.TXT`. It does this inside its own card session,
+     before its own work. The record is never written during the failing job, because that job has
+     just lost its permission to touch the card.
+6. **In-panel preview, two options compared.**
+   - **(i) VIEW in the panel (chosen).** During develop, every final sRGB row is box-averaged into
+     a 288×170 BT.601 luma preview (48,960 B module BSS). The preview is written beside the JPEG as
+     `A:/SL/Snnnn_kk.THM`: a 16-byte header (`SLT1`, size, BCD name), then the samples. DEV →
+     `VIEW LAST` shows the preview from memory if this menu session developed it, otherwise it loads
+     the newest `.THM`. It is ordered-dithered (4×4 Bayer, per nibble) across every distinct neutral
+     top-level palette ink. 576 buffer pixels at the panel's ≈0.444 pixel aspect make 170 rows a 3:2
+     image. Cost: +56,736 B of module memory (`Q7_STORAGE` 54,280 → 111,016 B), no new Canon call, and reads only
+     inside the card session.
+   - **(ii) DCF-named files in `DCIM` (rejected).** Canon tracks DCF file numbers and keeps a
+     playback file cache (`RemoveFileCacheTask`, `mcReGenerateFileID`). A file that Canon did not
+     create would need Canon to rescan before playback shows it. It would also move the next DCF
+     number, and it would collide with a shot that is taken while the job runs. The JPEG has no EXIF
+     thumbnail for Canon's playback index either. Writing into `DCIM` risks Canon's numbering and
+     cache state for no gain over (i).
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS

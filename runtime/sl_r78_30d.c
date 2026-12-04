@@ -166,6 +166,13 @@ static struct {
     uint8_t open_mode;
     uint32_t yield_row;
 } S;
+/* ENGINE.BIN reads this header read-only for its Q7b diagnostic record (q7.h). */
+#define S_AT(field) __builtin_offsetof(__typeof__(S), field)
+#define H_AT(field) __builtin_offsetof(q7_resident_head, field)
+typedef char s_layout[S_AT(ui) == Q7_UI_OFFSET && S_AT(window) == H_AT(window) &&
+                      S_AT(blocked_draw) == H_AT(blocked_draw) &&
+                      S_AT(dismissed) == H_AT(dismissed) && S_AT(cmd_count) == H_AT(cmd_count) &&
+                      S_AT(draw_count) == H_AT(draw_count) ? 1 : -1];
 
 static void draw_panel(uintptr_t, unsigned, int, int, int, int);
 static int observe_command(unsigned, unsigned);
@@ -636,7 +643,8 @@ static THUMB_NI int card_session_held(void) {
  * the whole job, so every 8th row it sleeps one 10 ms tick: PowerMgr (32) and other
  * lower-priority Canon tasks keep running (CtrlSrv 25 and GuiMainTask 24 preempt it
  * anyway). The session is re-proven after the sleep. MENU/JUMP/DELETE/PLAY advance
- * S.ui.request in the CtrlSrv task, which cancels the job here on the next call. */
+ * S.ui.request in the CtrlSrv task, which cancels the job here on the next call.
+ * Q7b: a cancel reports every failed condition (Q7_WHY_*) for the diagnostic record. */
 static THUMB_NI int q7_check_body(unsigned progress) {
     if (!(progress & 7u) && progress != S.yield_row) {
         S.yield_row = progress;
@@ -644,8 +652,11 @@ static THUMB_NI int q7_check_body(unsigned progress) {
     }
     if (!card_session_held()) return Q7_LOST;
     uint32_t req = S.ui.dev_req;
-    if (req != S.ui.request || !panel_active(req) || !stock_allows_panel() || !capture_idle())
-        return Q7_CANCEL;
+    unsigned why = (req != S.ui.request ? Q7_WHY_REQUEST : 0u) |
+                   (panel_active(req) ? 0u : Q7_WHY_PANEL) |
+                   (stock_allows_panel() ? 0u : Q7_WHY_STOCK) |
+                   (capture_idle() ? 0u : Q7_WHY_CAPTURE);
+    if (why) return (int)(why | Q7_CANCEL);
     if (progress >= (unsigned)S.ui.dev_prog + 64u) {
         S.ui.dev_prog = (uint16_t)progress;
         repaint_panel(S.ui.dev_req);
@@ -796,6 +807,7 @@ static THUMB_NI void q7_run_develop(uint32_t pending) {
         ctx.services = 0;
         ctx.output = 0;
         ctx.high_water = 0;
+        ctx.ui = &S.ui;
         status = call_mod(S.mod_entry, Q7_OP_DEVELOP, &ctx);
         S.ui.dev_out = ctx.output;
         card_unlock();

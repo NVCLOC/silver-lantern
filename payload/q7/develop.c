@@ -11,6 +11,7 @@
 #include <string.h>
 
 typedef struct {
+    const q7_request *req;
     sl_platform_t source;
     sl_cr2src_t input[4];
     sl_profile_t profile;
@@ -25,8 +26,8 @@ static size_t align8(size_t n) { return (n + 7u) & ~(size_t)7u; }
 
 static int jpeg_row(int y, const uint8_t *row, int width, void *context) {
     job *j = context;
-    (void)y;
-    (void)width;
+    if (j->req->thumb_row)
+        j->req->thumb_row(j->req->ctx, y, row, width, j->input[0].height);
     sl_jpeg_row(j->jpeg, row);
     return sl_jpeg_ok(j->jpeg) ? 0 : -1;
 }
@@ -132,6 +133,7 @@ static int develop(q7_request *r, SlArena *a) {
     job *j = sl_arena_alloc(a, sizeof *j, 8);
     if (!j) return SL_ERR_NOMEM;
     memset(j, 0, sizeof *j);
+    j->req = r;
     j->source.ctx = r->ctx;
     j->source.file_read_at = r->read_at;
     for (unsigned i = 0; i < r->frames; ++i) {

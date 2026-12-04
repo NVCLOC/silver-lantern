@@ -12,10 +12,16 @@
 #define SL_Q7_H
 #include <stdint.h>
 
-#define Q7_ABI 0x51370004u
+#define Q7_ABI 0x51370005u
 #define Q7_HEADER 16u                   /* "SLQ7", image bytes, memory bytes, fixup count */
 #define Q7_STOCKS 14u                   /* STD + all 13 shipped .film stocks */
 #define Q7_CANON_RESERVE (512u * 1024u) /* free Canon app-heap floor kept untouched */
+
+/* Q7b preview: 8-bit luma thumbnail of the developed rows, written as A:/SL/Snnnn_kk.THM.
+ * 288 x 170 samples fill the panel at the LCD's 0.444 buffer-pixel aspect (3:2 image). */
+#define Q7_THUMB_W 288u
+#define Q7_THUMB_H 170u
+#define Q7_THUMB_MAGIC 0x31544C53u     /* "SLT1" little-endian */
 
 /* Module entry operations (dispatched through q7_entry at offset 0 of ENGINE.BIN). */
 enum {
@@ -29,8 +35,64 @@ enum {
 enum { TAB_FILM = 0, TAB_EXP = 1, TAB_SYS = 2, TAB_DEV = 3, TAB_COUNT = 4 };
 enum { DEV_IDLE = 0, DEV_BUSY = 1, DEV_DONE = 2, DEV_ERR = 3 };
 
-/* check() results. */
+/* check() results. A cancel carries the failed resident conditions in bits 4..7 (Q7b
+ * diagnostic), so any value other than GO and LOST is a cancel. */
 enum { Q7_GO = 0, Q7_CANCEL = 1, Q7_LOST = 2 };
+enum {
+    Q7_WHY_REQUEST = 0x10u,  /* S.ui.request moved: a CtrlSrv command reached the observer */
+    Q7_WHY_PANEL = 0x20u,    /* panel_active() false: window gone, dismissed or draw blocked */
+    Q7_WHY_STOCK = 0x40u,    /* stock_allows_panel() false: Canon GUI/LCD/shutter state */
+    Q7_WHY_CAPTURE = 0x80u   /* capture_idle() false: CaptureEventFlag not idle */
+};
+
+/* DEV tab actions (q7_ui_state.dev_act). */
+enum { Q7_ACT_DEVELOP = 0, Q7_ACT_VIEW = 1 };
+
+/* Q7b diagnostic record in q7_ui_state.sys[] (resident BSS, survives module reloads).
+ * Written by ENGINE.BIN at the first non-GO check of a job and finalised when the job
+ * ends; shown on the DEV and SYS tabs and saved to A:/SL/Q7DIAGkk.TXT by the next job. */
+enum {
+    Q7D_HEAD = 0,     /* Q7_WHY_* << 24 (bits 28..31) | Q7D_* flags (16..27) | low 16: job status */
+    Q7D_T_EVENT,      /* ms from job start to the first non-GO check (0: none) */
+    Q7D_ROWS,         /* row at the first non-GO check << 16 | last row reached */
+    Q7D_T_TOTAL,      /* ms from job start to job end */
+    Q7D_T_PREPASS,    /* ms from job start to the first developed row */
+    Q7D_REQUEST,      /* S.ui.request at the event */
+    Q7D_DEV_REQ,      /* S.ui.dev_req at the event */
+    Q7D_LAST_CMD,     /* last CtrlSrv command the observer saw at the event */
+    Q7D_COUNTS,       /* CtrlSrv commands << 16 | panel draws, both during the job */
+    Q7D_GUI,          /* [0x1BEC] << 24 | [0x5C2C] << 16 | [0x286C0] << 8 | [0x1E90] (low bytes) */
+    Q7D_CAPTURE,      /* CaptureEventFlag bits at the event */
+    Q7D_MAIN_STATE,   /* [0x27160] at the event */
+    Q7D_HEAD_WIN,     /* GUI window head [0x5C48] at the event */
+    Q7D_OWN_WIN,      /* S.window at the event */
+    Q7D_WORDS
+};
+/* Q7D_HEAD bits 16..27 (bits 28..31 hold the resident's Q7_WHY_* >> 4). */
+enum {
+    Q7D_LCD_ON = 1u << 16,        /* [0x8D68] == 1 */
+    Q7D_LCD_DISABLED = 1u << 17,  /* [0x8E78] != 0 */
+    Q7D_GUI_SUSPENDED = 1u << 18, /* [0x5C74] != 0 */
+    Q7D_BLIT_SUSPENDED = 1u << 19,/* [0x5C6C] != 0 */
+    Q7D_CMD_HOLD = 1u << 20,      /* byte [0x597C] != 0 */
+    Q7D_POWER_OFF = 1u << 21,     /* [0x27160] & 0x4040 or [0x2CA20] */
+    Q7D_NO_INK = 1u << 22,        /* live palette has no two visible neutral inks */
+    Q7D_LOST = 1u << 23,          /* the first non-GO check was LOST */
+    Q7D_NO_WINDOW = 1u << 24,     /* S.window == 0 */
+    Q7D_EVEN_REQ = 1u << 25,      /* dev_req is even (closed) */
+    Q7D_DISMISSED = 1u << 26,     /* dev_req == S.dismissed */
+    Q7D_BLOCKED = 1u << 27        /* dev_req == S.blocked_draw */
+};
+/* ui->diag_flags */
+enum { Q7D_UNSAVED = 1u };
+
+/* Read-only view of the resident state that precedes q7_ui_state in S (runtime/sl_r78_30d.c
+ * asserts this layout at compile time). Used only to record diagnostics. */
+typedef struct {
+    uintptr_t window;
+    uint32_t window_request, blocked_draw, dismissed, cmd_count, tick_count, draw_count;
+} q7_resident_head;
+#define Q7_UI_OFFSET 0x44u
 
 /* Glue statuses. Engine failures are the negative sl_status_t values. */
 enum {
@@ -45,10 +107,12 @@ enum {
     Q7_E_LOST = 0x108,    /* session lost: no further card call was made */
     Q7_E_ARENA = 0x109,   /* job arena request refused by the heap reserve */
     Q7_E_OUTPUT = 0x10A,  /* output create/write/close failed (output removed) */
-    Q7_E_ABI = 0x10B
+    Q7_E_ABI = 0x10B,
+    Q7_E_VIEW = 0x10C     /* VIEW: no readable A:/SL/Snnnn_kk.THM preview */
 };
 
-/* Persistent UI/develop state kept in resident BSS across module load/unload cycles. */
+/* Persistent UI/develop state kept in resident BSS across module load/unload cycles.
+ * sys[] holds the Q7b diagnostic record (Q7D_*); the module keeps display values elsewhere. */
 typedef struct {
     uint32_t sys[14];
     volatile uint32_t request;
@@ -63,7 +127,10 @@ typedef struct {
     volatile uint8_t cur_tab;
     volatile uint8_t cur_row[2];
     volatile uint8_t opts[9];
+    volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
+    volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
 } q7_ui_state;
+typedef char q7_ui_state_size[sizeof(q7_ui_state) == 96u ? 1 : -1];
 
 typedef struct {
     q7_ui_state *ui;
@@ -97,6 +164,7 @@ typedef struct {
     const q7_services *services; /* NULL on the camera: Canon 1.0.6 ROM entry points */
     uint32_t output;             /* out: BCD 0x00nnnnkk for A:/SL/Snnnn_kk.JPG */
     uint32_t high_water;         /* out: peak job arena bytes used */
+    q7_ui_state *ui;             /* resident &S.ui: DEV action and Q7b diagnostic record (NULL: none) */
 } q7_ctx;
 
 /* Canon 1.0.6 calling shapes (docs/CF_READONLY_ACCESS.md, RESEARCH §4ac). */
@@ -120,6 +188,7 @@ struct q7_services {
     uintptr_t heap;                                      /* 0xDFA8 on camera; 0 on POSIX */
     uint32_t reserve;                                    /* Canon free-heap floor in bytes */
     uint32_t max_arena;                                  /* 0 = mode exact need; >0 overrides cap */
+    uint32_t (*now_ms)(void);                            /* camera: Canon ms clock [0xE01C]; NULL: none */
 };
 
 int q7_entry(unsigned op, void *arg);
@@ -127,4 +196,11 @@ int q7_main(q7_ctx *ctx);
 int q7_menu_cmd(q7_cmd_arg *a);
 unsigned q7_prep_draw(q7_prep_arg *a);
 void q7_paint_row(const q7_paint_arg *a);
+
+/* Preview state shared by main.c (develop/VIEW) and ui.c (rendering), in module BSS. */
+extern uint8_t q7_thumb[Q7_THUMB_H][Q7_THUMB_W];
+extern volatile uint32_t q7_thumb_out;  /* BCD of the output q7_thumb shows; 0: none */
+extern volatile uint8_t q7_viewing;     /* 1: the panel shows q7_thumb */
+/* ui.c: (light * 0x11) << 8 | dark * 0x11 for two visible neutral live-palette inks, else 0. */
+unsigned q7_visible_inks(void);
 #endif
