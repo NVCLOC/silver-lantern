@@ -322,6 +322,16 @@ def _cube_title(path: Path) -> str:
     return ""
 
 
+def _cube_colour_space_is_srgb(comment: str) -> bool:
+    """The rule of engine/experimental/film/sl_cube.c (cube_space_ok), per comment line."""
+    for key in ("Input Color Space:", "Output Color Space:"):
+        at = comment.find(key)
+        if at >= 0 and re.match(r"\s*sRGB(?![A-Za-z_-])", comment[at + len(key):],
+                                re.IGNORECASE) is None:
+            return False
+    return True
+
+
 def _validate_lut(path: Path) -> None:
     suffix = path.suffix.lower()
     size = path.stat().st_size
@@ -353,6 +363,10 @@ def _validate_lut(path: Path) -> None:
     if not LUT_MIN_SIZE <= n <= LUT_MAX_SIZE:
         raise LibraryError(f"{path.name} declares LUT_3D_SIZE {n}; the engine accepts "
                            f"{LUT_MIN_SIZE}..{LUT_MAX_SIZE}")
+    for line in text.splitlines():
+        if line.lstrip().startswith("#") and not _cube_colour_space_is_srgb(line.lstrip()):
+            raise LibraryError(f"{path.name} declares a colour space other than sRGB; Silver "
+                               "Lantern applies LUTs to display sRGB only")
     data_lines = sum(1 for line in text.splitlines()
                      if line.strip() and not line.lstrip().startswith("#")
                      and not re.match(r"^\s*(TITLE|LUT_3D_SIZE|DOMAIN_MIN|DOMAIN_MAX)\b",

@@ -143,6 +143,20 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(len(self.luts.list()), 1)
         self.assertTrue(second.sha256)
 
+    def test_non_srgb_cube_declarations_are_refused_at_import(self):
+        # Same rule as engine sl_cube.c: a declared input or output space must be sRGB.
+        body = "LUT_3D_SIZE 2\n" + "\n".join("0 0 0" for _ in range(8)) + "\n"
+        for header in ("# Input Color Space: Rec709", "# Output Color Space: linear",
+                       "# Input Color Space: sRGBx"):
+            bad = self.root / "non-srgb.cube"
+            bad.write_text(f"{header}\n{body}", encoding="utf-8")
+            with self.subTest(header=header), self.assertRaises(LibraryError):
+                self.luts.import_file(bad)
+        good = self.root / "srgb.cube"
+        good.write_text(f"# Input Color Space: sRGB\n# Output Color Space: SRGB\n{body}",
+                        encoding="utf-8")
+        self.assertTrue(self.luts.import_file(good).sha256)
+
     def test_default_paths_are_outside_the_repository(self):
         self.assertNotEqual(paths.library_dir(), paths.repo_root())
         self.assertIn(paths.data_dir(), paths.batch_queue_path().parents)
