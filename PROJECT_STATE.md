@@ -41,6 +41,8 @@ camera and offline development. It is **not** a full Magic Lantern port; it reus
 existing DIGIC II/VxWorks runtime work (ML 5Dc port, 400plus, 350D boot tooling) and
 adds a film-simulation / multiple-exposure / low-light / live-view layer on top.
 
+**Expanded interface [SRC] [HOST].** The standalone offline simulator exercises the six camera pages, physical controls, draft edits, capability gates and capture preemption. The reference R-78 native panel rebuilds byte-identically. See the [simulator and integration boundary](gui/offline/README.md) and [verification record](VERIFICATION.md#expanded-six-tile-interface-src-host).
+
 ## Verification legend
 
 Every claim in this repo carries one of these tags. Never promote a lower tag to a
