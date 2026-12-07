@@ -443,6 +443,9 @@ static THUMB_NI void draw_panel_body(uintptr_t owned, unsigned user, int x, int 
     } else {
         uintptr_t base = WORD(ctx + 0x10) + PANEL_ROW * ROW_BYTES + PANEL_X / 2;
         last = (unsigned)(y + h - 1) >> hh;
+        /* The module treats row PANEL_ROWS as a palette commit, with no VRAM
+         * write. It must pass the same ownership check as the visible rows. */
+        if (last == PANEL_ROWS - 1u) ++last;
         q7_paint_arg pa = {0, 0, ink, &S.ui};
         for (row = (unsigned)y >> hh; row <= last; ++row) {
             if (!may_draw(pending, owned)) { S.blocked_draw = pending; break; }
@@ -723,6 +726,8 @@ static THUMB_NI void *q7_verify_relocate(uint8_t *storage, uint32_t *scratch) {
 }
 
 static THUMB_NI void q7_unload_module(int do_free) {
+    uintptr_t entry = S.mod_entry;
+    if (entry) call_mod(entry, Q7_OP_THEME_OFF, 0);
     unsigned irq = lock_irq();
     void *raw = S.mod_raw;
     S.mod_entry = 0;
@@ -739,8 +744,7 @@ static THUMB_NI int q7_load_module(void) {
     uintptr_t heap = WORD(APP_HEAP_PTR);
     unsigned req = ((Q7_STORAGE + 31u) & ~31u) + 128u;
     uint32_t fb = app_heap_object(heap, 0x4Cu) ? WORD(heap + 0x20u) : 0u;
-    if (fb > SL_MM_APP_HEAP_END - SL_MM_APP_HEAP_START ||
-        fb < Q7_CANON_RESERVE || fb - Q7_CANON_RESERVE < req + 32u)
+    if (fb > SL_MM_APP_HEAP_END - SL_MM_APP_HEAP_START || fb < Q7_CANON_RESERVE + req + 32u)
         goto unlock;
     raw = alloc_heap(req);
     if (!raw || !app_heap_object((uintptr_t)raw, req)) { raw = 0; goto unlock; }
@@ -824,7 +828,7 @@ static THUMB_NI void q7_run_develop(uint32_t pending) {
     if (panel_active(pending)) repaint_panel(pending);
 }
 
-static THUMB void clear_lcd_wake(void) { S.woke_lcd = 0; S.wake_request = 0; S.lcd_wait = 0; }
+static THUMB void clear_lcd_wake(void) { S.woke_lcd = 0; S.wake_request = 0; }
 
 static THUMB_NI void sleep_lcd_if_woke(void) {
     if (!S.woke_lcd) return;
@@ -925,11 +929,9 @@ static THUMB_NI int sl_r78_30d_step(void) {
         return 0;
     }
     S.wake_request = 0;
-    S.lcd_wait = 0;
 
     if (q7_load_module() && open_panel(pending)) {
         ctrl_stack_op(1);
-        S.ui.menu_dirty = 0;
         if (pending != S.ui.request || pending == S.blocked_draw ||
             !stock_allows_panel() || !capture_idle() || !lcd_is_on())
             S.dismissed = pending;

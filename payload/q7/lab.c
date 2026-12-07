@@ -192,10 +192,13 @@ static void render_pixels(q8_preview *p) {
     }
 }
 
-int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend) {
+int q8_preview_render_cube(q8_preview *p, const uint8_t o[9], unsigned bend, const sl_lut3d_rows *cube) {
     if (q8_build_film(&g_prof, &g_film, o) != 0) return -1;
     q8_encode_mode(Q8_ENC_JOB);
-    if ((g_prof.halation_intensity <= 0 && g_prof.bloom <= 0) || render_spatial(p) != 0)
+    if (cube) {
+        for (unsigned i = 0; i < sizeof p->rgb; ++i) p->rgb[i] = q8_job_encode(p->base[i]);
+        sl_lut3d_apply_row(cube, p->rgb, Q8_PV_W * Q8_PV_H);
+    } else if ((g_prof.halation_intensity <= 0 && g_prof.bloom <= 0) || render_spatial(p) != 0)
         render_pixels(p);
     if (bend) {
         for (unsigned y = 0; y < Q8_PV_H; ++y) {
@@ -207,6 +210,10 @@ int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend) {
     return 0;
 }
 
+int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend) {
+    return q8_preview_render_cube(p, o, bend, NULL);
+}
+
 /* ---- 14-colour median cut over the 5:5:5 histogram, two k-means passes, diffused map ---- */
 
 typedef struct { uint8_t lo[3], hi[3]; uint32_t n; } box_t;
@@ -214,7 +221,7 @@ typedef struct { uint8_t lo[3], hi[3]; uint32_t n; } box_t;
 #define Q8_HOT static inline __attribute__((always_inline)) /* per-pixel helpers: no calls */
 Q8_HOT unsigned key555(const uint8_t *c) { return (unsigned)(c[0] >> 3) << 10 | (unsigned)(c[1] >> 3) << 5 | (c[2] >> 3); }
 
-static void box_shrink(const q8_preview *p, box_t *b) {
+static void box_shrink(const q8_quant_work *p, box_t *b) {
     uint8_t lo[3] = {31, 31, 31}, hi[3] = {0, 0, 0};
     uint32_t n = 0;
     for (unsigned r = b->lo[0]; r <= b->hi[0]; ++r)
@@ -234,7 +241,7 @@ static void box_shrink(const q8_preview *p, box_t *b) {
     if (n) { memcpy(b->lo, lo, 3); memcpy(b->hi, hi, 3); }
 }
 
-static int box_split(const q8_preview *p, box_t *b, box_t *out) {
+static int box_split(const q8_quant_work *p, box_t *b, box_t *out) {
     unsigned ax = 0, span = 0;
     for (unsigned k = 0; k < 3u; ++k) {
         unsigned s = (unsigned)(b->hi[k] - b->lo[k]) * (k == 1 ? 3u : 2u); /* weight green */
@@ -264,7 +271,7 @@ Q8_HOT unsigned dist3(const uint8_t *a, int r, int g, int b) {
     return (unsigned)(2 * dr * dr + 4 * dg * dg + 3 * db * db);
 }
 
-static unsigned nearest(const q8_preview *p, int r, int g, int b) {
+static unsigned nearest(const q8_quant_work *p, int r, int g, int b) {
     unsigned best = 0, bd = ~0u;
     for (unsigned i = 0; i < 16u; ++i) {
         unsigned d = dist3(p->pal[i], r, g, b);
@@ -285,7 +292,6 @@ enum { ED_CLAMP = 16, ED_GUARD = 9 * 20 * 20 };
 #else /* negative control: plain diffusion, no carry clamp and a guard beyond any dist3 */
 enum { ED_CLAMP = 2048, ED_GUARD = 9 * 255 * 255 };
 #endif
-_Static_assert(sizeof(((q8_preview *)0)->err) <= sizeof(((q8_preview *)0)->spatial), "err fits");
 
 #ifndef Q8_MUTANT_BAYER_DITHER
 /* Error entering a nibble (1/16 units: the row above plus 7/16 from the left), clamped. */
@@ -296,14 +302,14 @@ Q8_HOT int ed_in(int acc) {
 
 Q8_HOT uint8_t ed_code(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
-static void dither_rows(q8_preview *p, uint8_t *packed) {
+static void dither_rows(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed) {
     memset(p->err[0], 0, sizeof p->err[0]);
     for (unsigned y = 0; y < Q8_PV_H; ++y) {
         /* cur: what the row above left for this row; nxt: written once per cell for the row
          * below. The 7/16 carry and the two still-open cells below stay in registers. */
         const int16_t (*cur)[3] = (const int16_t (*)[3])p->err[y & 1u] + 1;
         int16_t (*nxt)[3] = p->err[(y & 1u) ^ 1u] + 1;
-        const uint8_t *src = p->rgb + y * Q8_PV_W * 3u;
+        const uint8_t *src = rgb + y * Q8_PV_W * 3u;
         uint8_t *out = packed + y * Q8_PV_W; /* each byte is stored once, final */
         int dir = (y & 1u) ? -1 : 1, x = dir > 0 ? 0 : (int)ED_W - 1;
         int cr = 0, cg = 0, cb = 0, ar = 0, ag = 0, ab = 0, br = 0, bg = 0, bb = 0;
@@ -334,11 +340,11 @@ static void dither_rows(q8_preview *p, uint8_t *packed) {
 }
 
 #else /* negative control (tools/q8_preview_quality.py): the Q8.3b 4x4 ordered dither */
-static void dither_rows(q8_preview *p, uint8_t *packed) {
+static void dither_rows(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed) {
     static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     for (unsigned y = 0; y < Q8_PV_H; ++y)
         for (unsigned x = 0; x < Q8_PV_W; ++x) {
-            const uint8_t *c = p->rgb + (y * Q8_PV_W + x) * 3u;
+            const uint8_t *c = rgb + (y * Q8_PV_W + x) * 3u;
             unsigned nib[2];
             for (unsigned h = 0; h < 2u; ++h) {
                 int t = (int)BAYER[y & 3u][(2u * x + h) & 3u] * 2 - 15;
@@ -354,11 +360,11 @@ static void dither_rows(q8_preview *p, uint8_t *packed) {
 }
 #endif
 
-void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_t flag) {
+void q8_quantize(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed, uint8_t yuv[64], uint8_t flag) {
     const unsigned npx = Q8_PV_W * Q8_PV_H;
     memset(p->hist, 0, sizeof p->hist);
     for (unsigned i = 0; i < npx; ++i) {
-        uint16_t *h = &p->hist[key555(p->rgb + i * 3u)];
+        uint16_t *h = &p->hist[key555(rgb + i * 3u)];
         if (*h != 0xFFFFu) ++*h;
     }
     box_t boxes[14];
@@ -411,7 +417,7 @@ void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_
     for (unsigned k = 0; k < 32768u; ++k)
         p->lut[k] = (uint8_t)nearest(p, (int)((k >> 10) * 8u + 4u), (int)(((k >> 5) & 31u) * 8u + 4u),
                                      (int)((k & 31u) * 8u + 4u));
-    dither_rows(p, packed);
+    dither_rows(p, rgb, packed);
     for (unsigned i = 0; i < 16u; ++i) {
         int r = p->pal[i][0], g = p->pal[i][1], b = p->pal[i][2];
         int Y = (299 * r + 587 * g + 114 * b + 500) / 1000;
@@ -422,4 +428,8 @@ void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_
         yuv[i * 4u + 2] = (uint8_t)(U < 0 ? 0 : U > 255 ? 255 : U);
         yuv[i * 4u + 3] = (uint8_t)(V < 0 ? 0 : V > 255 ? 255 : V);
     }
+}
+
+void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_t flag) {
+    q8_quantize(&p->quant, p->rgb, packed, yuv, flag);
 }

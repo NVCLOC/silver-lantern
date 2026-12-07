@@ -1,5 +1,6 @@
 /* lut3d.c — see lut3d.h. GPLv2. Part of Silver Lantern. */
 #include "lut3d.h"
+#ifndef SL_ENGINE_NO_HOST_IO
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,93 +72,66 @@ int sl_lut3d_load_file(sl_lut3d_t **out, const char *path) {
     return 0;
 }
 
-/* Tetrahedral interpolation (M-Film style). */
 void sl_lut3d_apply_image(const sl_lut3d_t *l, sl_image *img) {
-    int x, y, i, n;
-    if (!l || !img) return;
-    n = l->n;
-    for (y = 0; y < img->h; y++) {
-        for (x = 0; x < img->w; x++) {
-            int idx = (y * img->w + x) * 3;
-            /* normalize 0..255 -> 0..(n-1) in Q16 */
-            int r = img->data[idx+0], g = img->data[idx+1], b = img->data[idx+2];
-            /* We work in units of 1/(n-1) of channel range: idx0 = r*(n-1)/255 */
-            int r0 = r * (n - 1) / 255;
-            int g0 = g * (n - 1) / 255;
-            int b0 = b * (n - 1) / 255;
-            int r1 = r0 + 1; if (r1 >= n) r1 = n - 1;
-            int g1 = g0 + 1; if (g1 >= n) g1 = n - 1;
-            int b1 = b0 + 1; if (b1 >= n) b1 = n - 1;
-            /* remainders */
-            int dr = (r * (n - 1)) - (r0 * 255);
-            int dg = (g * (n - 1)) - (g0 * 255);
-            int db = (b * (n - 1)) - (b0 * 255);
-            /* clamp remainders 0..255 */
-            if (dr < 0) dr = 0; if (dr > 255) dr = 255;
-            if (dg < 0) dg = 0; if (dg > 255) dg = 255;
-            if (db < 0) db = 0; if (db > 255) db = 255;
-            /* tetrahedral: choose diagonal order by remainders */
-            int c0, c1, c2, c3;
-            /* vertex 0: (r0,g0,b0) */
-            /* vertex 1,2,3 depend on ordering */
-            int i0 = (r0 * n * n + g0 * n + b0) * 3;
-            int i1, i2, i3;
-            /* sort remainders */
-            if (dr >= dg && dg >= db) {
-                i1 = (r1 * n * n + g0 * n + b0) * 3;
-                i2 = (r1 * n * n + g1 * n + b0) * 3;
-                i3 = (r1 * n * n + g1 * n + b1) * 3;
-                /* weights */
-                c0 = 255 - dr;
-                c1 = dr - dg;
-                c2 = dg - db;
-                c3 = db;
-            } else if (dr >= db && db >= dg) {
-                i1 = (r1 * n * n + g0 * n + b0) * 3;
-                i2 = (r1 * n * n + g0 * n + b1) * 3;
-                i3 = (r1 * n * n + g1 * n + b1) * 3;
-                c0 = 255 - dr;
-                c1 = dr - db;
-                c2 = db - dg;
-                c3 = dg;
-            } else if (dg >= dr && dr >= db) {
-                i1 = (r0 * n * n + g1 * n + b0) * 3;
-                i2 = (r1 * n * n + g1 * n + b0) * 3;
-                i3 = (r1 * n * n + g1 * n + b1) * 3;
-                c0 = 255 - dg;
-                c1 = dg - dr;
-                c2 = dr - db;
-                c3 = db;
-            } else if (dg >= db && db >= dr) {
-                i1 = (r0 * n * n + g1 * n + b0) * 3;
-                i2 = (r0 * n * n + g1 * n + b1) * 3;
-                i3 = (r1 * n * n + g1 * n + b1) * 3;
-                c0 = 255 - dg;
-                c1 = dg - db;
-                c2 = db - dr;
-                c3 = dr;
-            } else if (db >= dr && dr >= dg) {
-                i1 = (r0 * n * n + g0 * n + b1) * 3;
-                i2 = (r1 * n * n + g0 * n + b1) * 3;
-                i3 = (r1 * n * n + g1 * n + b1) * 3;
-                c0 = 255 - db;
-                c1 = db - dr;
-                c2 = dr - dg;
-                c3 = dg;
+    sl_lut3d_rows rows;
+    if (!l || !img || sl_lut3d_prepare_rows(&rows, l->data, (unsigned)l->n) != 0) return;
+    for (int y = 0; y < img->h; ++y)
+        sl_lut3d_apply_row(&rows, img->data + (size_t)y * img->w * 3u, (size_t)img->w);
+}
+#endif
+
+int sl_lut3d_prepare_rows(sl_lut3d_rows *rows, const uint8_t *data, unsigned n) {
+    if (!rows || !data || n < 2 || n > 65) return -1;
+    rows->data = data;
+    rows->step[0] = n * n * 3u;
+    rows->step[1] = n * 3u;
+    rows->step[2] = 3u;
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned pos = i * (n - 1u), cell = pos / 255u;
+        if (cell == n - 1u) --cell;
+        rows->weight[i] = (uint8_t)(pos - cell * 255u);
+        for (unsigned c = 0; c < 3; ++c)
+            rows->offset[c][i] = cell * rows->step[c];
+    }
+    return 0;
+}
+
+void sl_lut3d_apply_row(const sl_lut3d_rows *rows, uint8_t *rgb, size_t pixels) {
+    unsigned rs = rows->step[0], gs = rows->step[1], bs = rows->step[2];
+    while (pixels--) {
+        unsigned r = rgb[0], g = rgb[1], b = rgb[2];
+        unsigned dr = rows->weight[r], dg = rows->weight[g], db = rows->weight[b];
+        const uint8_t *v0 = rows->data + rows->offset[0][r] + rows->offset[1][g] + rows->offset[2][b];
+        const uint8_t *v1, *v2, *v3 = v0 + rs + gs + bs;
+        unsigned first, second, third;
+        if (dr >= dg) {
+            if (dg >= db) {
+                v1 = v0 + rs; v2 = v1 + gs;
+                first = dr; second = dg; third = db;
+            } else if (dr >= db) {
+                v1 = v0 + rs; v2 = v1 + bs;
+                first = dr; second = db; third = dg;
             } else {
-                i1 = (r0 * n * n + g0 * n + b1) * 3;
-                i2 = (r0 * n * n + g1 * n + b1) * 3;
-                i3 = (r1 * n * n + g1 * n + b1) * 3;
-                c0 = 255 - db;
-                c1 = db - dg;
-                c2 = dg - dr;
-                c3 = dr;
+                v1 = v0 + bs; v2 = v1 + rs;
+                first = db; second = dr; third = dg;
             }
-            for (i = 0; i < 3; i++) {
-                int v = (l->data[i0+i]*c0 + l->data[i1+i]*c1 + l->data[i2+i]*c2 + l->data[i3+i]*c3) / 255;
-                if (v < 0) v = 0; if (v > 255) v = 255;
-                img->data[idx+i] = (uint8_t)v;
-            }
+        } else if (dr >= db) {
+            v1 = v0 + gs; v2 = v1 + rs;
+            first = dg; second = dr; third = db;
+        } else if (dg >= db) {
+            v1 = v0 + gs; v2 = v1 + bs;
+            first = dg; second = db; third = dr;
+        } else {
+            v1 = v0 + bs; v2 = v1 + gs;
+            first = db; second = dg; third = dr;
         }
+        unsigned a = 255u - first, c = second - third;
+        unsigned d = first - second;
+        for (unsigned ch = 0; ch < 3; ++ch) {
+            unsigned v = a * v0[ch] + d * v1[ch] + c * v2[ch] + third * v3[ch];
+            /* Exact floor(v / 255) for the weighted byte range 0..65025. */
+            rgb[ch] = (uint8_t)((v + 1u + (v >> 8)) >> 8);
+        }
+        rgb += 3;
     }
 }

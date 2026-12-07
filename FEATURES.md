@@ -1,6 +1,6 @@
 # Silver Lantern: feature specification
 
-Status snapshot: 2026-12-03. Target: Canon EOS 30D, Canon firmware 1.0.6, plus the Windows/Linux Digital Darkroom and the T3 Code Film Lab skill.
+Status snapshot: 2026-12-07. Target: Canon EOS 30D, Canon firmware 1.0.6, plus the Windows/Linux Digital Darkroom and the T3 Code Film Lab skill.
 
 This is the product-level description of what each feature is intended to do, how it should work, and what evidence exists today. It complements [ROADMAP.md](ROADMAP.md), [PROJECT_STATE.md](PROJECT_STATE.md), [VERIFICATION.md](VERIFICATION.md) and [RISK_REGISTER.md](RISK_REGISTER.md); it does not replace them or authorize installation. The latest work is on separate branches, so pinned evidence links below deliberately refer to those revisions rather than implying all functionality is on master.
 
@@ -35,7 +35,7 @@ Evidence labels retain the definitions in PROJECT_STATE: [SRC], [HOST], [EMU], [
 
 ### December 3 hardware and integration update
 
-- [Hardware verification Q1-Q6b](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md): Q2 configuration change, native startup, stock shooting, JUMP panel and interactive four-tab menu demonstrated. Q6b reports 2,160,404 B free application heap. Q7 photography is not yet demonstrated.
+- [Hardware verification Q1-Q6b](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md): Q2 configuration change, native startup, stock shooting, JUMP panel and interactive four-tab menu demonstrated. Q6b reports 2,160,404 B free application heap. Q7c later demonstrated staged develop and VIEW LAST.
 - [Functional alpha branch](https://github.com/NVCLOC/silver-lantern/commit/a57eda5): host headless runtime/GUI develops actual fixture images. Its R-78 differs from the hardware-tested Q6b; reconcile rather than replace the tested binary.
 - [Photographic architecture and CF bridge](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md), [portable RAW proposal](https://github.com/NVCLOC/silver-lantern/blob/3f7c210/docs/CR2_30D_PORTABLE_PROPOSAL.md), [CF policy follow-up](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md), [six-tile simulator](https://github.com/NVCLOC/silver-lantern/blob/4fcb0f9/HANDOFF.md).
 - [HDR and film](https://github.com/NVCLOC/silver-lantern/blob/31145c2/HANDOFF.md), [Vulkan](https://github.com/NVCLOC/silver-lantern/blob/81a0d17/HANDOFF.md), [library/batch](https://github.com/NVCLOC/silver-lantern/blob/8da2207/HANDOFF.md). These features are also consolidated in the functional-alpha branch's desktop sources; see its [pipeline contract](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md). No jointly verified release is claimed.
@@ -86,8 +86,8 @@ The portable proposal at 3f7c210 reconstructs all 8,486,560 sensor samples on ea
 | Grain | Add deterministic, position-dependent texture. The advanced model supports stronger grain in shadows and highlight falloff; grain is separate from color grading. | Advanced 8/16-bit streaming renderer integrated on 31145c2; no camera evidence. |
 | Halation | Add controlled colored glow around bright regions using spatial neighborhoods, with radius and intensity controls. | Advanced 8/16-bit streaming renderer integrated on 31145c2; no camera evidence. |
 | Bloom | Add highlight glow without changing the original RAW. The advanced module separates tight glow and wider veiling response. | Advanced 8/16-bit streaming renderer integrated on 31145c2; no camera evidence. |
-| Custom LUTs | Import sRGB-to-sRGB `.cube` or `.sl3d` LUTs. Apply tetrahedral interpolation to the developed display-color values before the film stage. Retain floating-point LUT data on the high-precision desktop path. | Host-integrated. Camera LUT selection, memory budget and rendering still unverified. |
-| Compact camera LUTs | Target compact 17^3 binary tables where measured RAM allows. A 17^3 8-bit RGB table occupies 14,739 bytes plus its 8-byte SL3D header. Higher-resolution LUTs remain desktop-oriented until evidence supports them on camera. | Format implemented; proposed camera policy, not hardware verified. |
+| Custom LUTs | Import sRGB-to-sRGB `.cube` or `.sl3d` LUTs on the desktop. Retain floating-point LUT data on the high-precision desktop path. | Host-integrated. Q8.4 opens prepared SL3D grids up to 65³ and interpolates every cube at full grid size in the staged developer [EMU][HOST]. |
+| Fast camera development | Bin a single 30D RAW into a 1752 × 1167 JPEG. Keep a full 3504 × 2334 option. | Offline ARM tests on real CR2s. [Q8.4 guide](docs/Q84_DEVELOP_LAB_30D.md). |
 
 The look contract is explicit: develop/fuse -> custom LUT -> film/spatial processing -> encode. A Film Lab spatial-only recipe adds grain, halation and bloom without applying the film's color look a second time. A standalone film recipe is intended to be used without the matching LUT. The HDR/film branch supports float LUTs and advanced spatial film at 16-bit precision. Linear DNG is intentionally ungraded and refuses creative LUTs.
 

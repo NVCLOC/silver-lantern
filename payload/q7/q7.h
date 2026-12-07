@@ -15,6 +15,7 @@
 #define Q7_ABI 0x51370005u
 #define Q7_HEADER 16u                   /* "SLQ7", image bytes, memory bytes, fixup count */
 #define Q7_STOCKS 14u                   /* STD + all 13 shipped .film stocks */
+#define Q8_STOCK_CUBE Q7_STOCKS         /* A:/SL/LOOK.SL3, when present in Develop Lab */
 #define Q7_CANON_RESERVE (512u * 1024u) /* free Canon app-heap floor kept untouched */
 
 /* Q7b preview: 8-bit luma thumbnail of the developed rows, written as A:/SL/Snnnn_kk.THM.
@@ -28,7 +29,8 @@ enum {
     Q7_OP_CMD = 1u,
     Q7_OP_PREP = 2u,
     Q7_OP_PAINT = 3u,
-    Q7_OP_DEVELOP = 4u
+    Q7_OP_DEVELOP = 4u,
+    Q7_OP_THEME_OFF = 5u
 };
 
 /* Tabs and develop states. */
@@ -84,7 +86,10 @@ enum {
     Q7D_BLOCKED = 1u << 27        /* dev_req == S.blocked_draw */
 };
 /* ui->diag_flags */
-enum { Q7D_UNSAVED = 1u, Q8_OPTS_SET = 0x80u /* module set the default preset */ };
+enum {
+    Q7D_UNSAVED = 1u, Q8_OPTS_SET = 0x80u,
+    Q8_SIZE_AUTO = 0u, Q8_SIZE_FAST = 0x10u, Q8_SIZE_FULL = 0x20u, Q8_SIZE_MASK = 0x30u
+};
 
 /* Read-only view of the resident state that precedes q7_ui_state in S (runtime/sl_r78_30d.c
  * asserts this layout at compile time). Used only to record diagnostics. */
@@ -115,7 +120,8 @@ enum {
     Q8_E_DCF = 0x110,     /* LAB export: no free DCF number below the folder's highest */
     Q8_E_EXPORT = 0x111,  /* LAB export: the DCIM copy failed (card full?); removed, A:/SL kept */
     Q8_E_AMBIG = 0x112,   /* LAB: two CR2 files share the photo's number in its folder */
-    Q8_E_DISPLAY = 0x113  /* LAB: preview repaint did not complete on screen */
+    Q8_E_DISPLAY = 0x113, /* LAB: preview repaint did not complete on screen */
+    Q8_E_CUBE = 0x114     /* invalid or unreadable LOOK.SL3 */
 };
 
 /* Q8 Develop Lab state shared by main.c (sl_task job) and ui.c (CtrlSrv commands, GUI
@@ -137,6 +143,7 @@ typedef struct {
     volatile uint32_t renders;  /* previews rendered this session */
     volatile uint32_t render_gen;  /* generation of q7_thumb awaiting paint */
     volatile uint32_t painted_gen; /* generation fully painted by paint_lab */
+    volatile uint8_t cube_ready;
 } q8_lab_state;
 enum { Q8_PH_PREVIEW = 1u, Q8_PH_DEVELOP = 2u, Q8_PH_EXPORT = 3u, Q8_PH_DONE = 4u };
 extern q8_lab_state q8_lab;
@@ -244,4 +251,9 @@ extern volatile uint32_t q7_thumb_out;  /* BCD of the output q7_thumb shows; 0: 
 extern volatile uint8_t q7_viewing;     /* 1: the panel shows q7_thumb */
 /* ui.c: (light * 0x11) << 8 | dark * 0x11 for two visible neutral live-palette inks, else 0. */
 unsigned q7_visible_inks(void);
+int q8_theme_visible(void);
+int q8_theme_begin(void);
+int q8_view_palette(int on);
+int q8_view_color_visible(void);
+extern uint8_t q8_view_packed[Q7_THUMB_H][Q7_THUMB_W];
 #endif

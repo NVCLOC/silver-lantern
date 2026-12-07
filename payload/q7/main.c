@@ -26,6 +26,7 @@
 #define Q7_BOUNCE_BYTES 4096u
 #define Q7_PATH_MAX 192u
 #define Q7_THM_HEADER 16u
+#define Q8_THM_COLOR 0x31565559u /* YUV1 extension after the original SLT1 luma samples */
 
 /* Canon EOS 30D 1.0.6 ROM entry words verified before any camera call (RESEARCH §4ac, §4ad). */
 static const uint32_t MODULE_ROM_WORDS[][2] = {
@@ -152,7 +153,8 @@ typedef struct {
     uint32_t t0, cmd0, draw0;
     int th_ready;
     unsigned th_band, th_rows;
-    uint32_t th_acc[Q7_THUMB_W];
+    uint32_t th_acc[Q7_THUMB_W][3];
+    uint8_t *th_rgb;
     uint16_t th_bound[Q7_THUMB_W + 1u];
     char folder[9];
     char cr2_name[4][13];
@@ -169,14 +171,84 @@ typedef struct {
 
 /* Confined to module BSS (zeroed by q7_relocate on every load) to keep sl_task stack tiny. */
 static q7_io g_io;
+static sl_lut3d_rows g_cube;
 uint8_t q7_thumb[Q7_THUMB_H][Q7_THUMB_W];
 volatile uint32_t q7_thumb_out;
 volatile uint8_t q7_viewing;
+uint8_t q8_view_packed[Q7_THUMB_H][Q7_THUMB_W];
+static uint8_t view_palette[64], view_saved[64];
+static int view_has_color, view_armed;
 
 static int rom_ok(void) {
     for (unsigned i = 0; i < sizeof MODULE_ROM_WORDS / sizeof MODULE_ROM_WORDS[0]; ++i)
         if (WORD(MODULE_ROM_WORDS[i][0]) != MODULE_ROM_WORDS[i][1]) return 0;
     return 1;
+}
+
+/* GUI_DESIGN_SPEC palette in full-range BT.601. Leave the unused Canon entries alone. */
+static const uint8_t THEME_YUV[][3] = {
+    {30, 130, 127}, {43, 131, 126}, {57, 132, 126}, {76, 133, 125},
+    {216, 130, 127}, {160, 132, 125}, {165, 75, 162}, {102, 95, 149},
+    {111, 114, 170}, {133, 115, 111}, {139, 140, 107}, {58, 113, 138}
+};
+static uint8_t theme_stock[64], theme_live[64];
+static int theme_armed, theme_attempted;
+
+static int palette_matches(const volatile uint8_t *live, const uint8_t *want) {
+    for (unsigned i = 0; i < 64u; ++i)
+        if (live[i] != want[i]) return 0;
+    return 1;
+}
+
+int q8_theme_visible(void) {
+    return theme_armed && palette_matches(CANON_SERVICES.live_palette, theme_live);
+}
+
+int q8_theme_begin(void) {
+    const q7_services *svc = &CANON_SERVICES;
+    if (theme_attempted) return q8_theme_visible();
+    if (!rom_ok() || !q7_visible_inks()) return 0;
+    uint8_t flag = 0;
+    for (unsigned i = 0; i < sizeof theme_stock; ++i) {
+        theme_stock[i] = theme_live[i] = svc->live_palette[i];
+        if (!(i & 3u) && theme_live[i] > flag) flag = theme_live[i];
+    }
+    if (flag < 0xF0u) return 0;
+    theme_attempted = 1;
+    for (unsigned i = 0; i < sizeof THEME_YUV / sizeof THEME_YUV[0]; ++i) {
+        theme_live[i * 4u] = flag;
+        memcpy(theme_live + i * 4u + 1u, THEME_YUV[i], 3u);
+    }
+    theme_armed = 1;
+    svc->palette(theme_live);
+    return q8_theme_visible();
+}
+
+int q8_view_palette(int on) {
+    const q7_services *svc = &CANON_SERVICES;
+    if (!on) {
+        int restore = q8_view_color_visible();
+        if (restore) svc->palette(view_saved);
+        view_armed = 0;
+        return restore;
+    }
+    if (!view_has_color) return 0;
+    if (view_armed) return palette_matches(svc->live_palette, view_palette);
+    if (!rom_ok()) return 0;
+    uint8_t flag = 0;
+    for (unsigned i = 0; i < 64u; ++i) {
+        view_saved[i] = svc->live_palette[i];
+        if (!(i & 3u) && view_saved[i] > flag) flag = view_saved[i];
+    }
+    if (flag < 0xF0u) return 0;
+    for (unsigned i = 0; i < 64u; i += 4u) view_palette[i] = flag;
+    view_armed = 1;
+    svc->palette(view_palette);
+    return palette_matches(svc->live_palette, view_palette);
+}
+
+int q8_view_color_visible(void) {
+    return view_armed && palette_matches(CANON_SERVICES.live_palette, view_palette);
 }
 
 static uint32_t now_ms(const q7_io *io) {
@@ -507,10 +579,16 @@ static int io_cancelled(void *ctx, unsigned row) {
 /* Box-average the final sRGB rows into q7_thumb (BT.601 luma, gamma-encoded). */
 static void thumb_flush(q7_io *io) {
     if (!io->th_rows || io->th_band >= Q7_THUMB_H) return;
+    uint8_t *color = io->th_rgb ? io->th_rgb + io->th_band * Q7_THUMB_W * 3u : NULL;
     for (unsigned tx = 0; tx < Q7_THUMB_W; ++tx) {
-        uint32_t n = (uint32_t)(io->th_bound[tx + 1u] - io->th_bound[tx]) * io->th_rows * 256u;
-        q7_thumb[io->th_band][tx] = n ? (uint8_t)((io->th_acc[tx] + n / 2u) / n) : 0u;
-        io->th_acc[tx] = 0;
+        uint32_t n = (uint32_t)(io->th_bound[tx + 1u] - io->th_bound[tx]) * io->th_rows;
+        uint32_t *a = io->th_acc[tx];
+        uint32_t luma = 77u * a[0] + 150u * a[1] + 29u * a[2];
+        q7_thumb[io->th_band][tx] = (uint8_t)((luma + n * 128u) / (n * 256u));
+        for (unsigned ch = 0; ch < 3u; ++ch) {
+            if (color) *color++ = (uint8_t)((a[ch] + n / 2u) / n);
+            a[ch] = 0;
+        }
     }
     io->th_rows = 0;
 }
@@ -533,10 +611,13 @@ static void thumb_row(void *ctx, int y, const uint8_t *rgb, int width, int heigh
     }
     const uint8_t *p = rgb;
     for (unsigned tx = 0; tx < Q7_THUMB_W; ++tx) {
-        uint32_t sum = 0;
-        for (unsigned x = io->th_bound[tx]; x < io->th_bound[tx + 1u]; ++x, p += 3)
-            sum += 77u * p[0] + 150u * p[1] + 29u * p[2];
-        io->th_acc[tx] += sum;
+        uint32_t r = 0, g = 0, b = 0;
+        for (unsigned x = io->th_bound[tx]; x < io->th_bound[tx + 1u]; ++x, p += 3) {
+            r += p[0]; g += p[1]; b += p[2];
+        }
+        io->th_acc[tx][0] += r;
+        io->th_acc[tx][1] += g;
+        io->th_acc[tx][2] += b;
     }
     io->th_rows++;
     if (y == height - 1) {
@@ -567,6 +648,10 @@ static void *alloc_workspace(const q7_services *svc, size_t total, uint8_t **bou
             svc->free(raw);
             return NULL;
         }
+    }
+    if (!bounce_out) {
+        *arena_out = raw;
+        return raw;
     }
     /* Isolate the 4 KiB bounce buffer to its own 32-byte ARM946E-S cache lines. */
     uintptr_t aligned = ((uintptr_t)raw + 31u) & ~(uintptr_t)31u;
@@ -623,6 +708,52 @@ static void save_diag(q7_io *io) {
     io->cancelled = 0;
 }
 
+static int read_exact(q7_io *io, int fd, uint8_t *dst, size_t n);
+
+static int cube_path_size(q7_io *io, uint32_t *bytes) {
+    if (join_path(io->path, sizeof io->path, io->svc->root, "SL", "LOOK.SL3", NULL) != 0)
+        return Q8_E_CUBE;
+    int st = poll_session(io, 0);
+    if (st != Q7_GO) return status_of(st);
+    if (io->svc->size(io->path, bytes) != 0)
+        return session_alive(io) ? Q8_E_CUBE : Q7_E_LOST;
+    return Q7_DONE;
+}
+
+/* The card session protects the source and the look for the entire preview/commit.
+ * Return the owning allocation separately from the row sampler (which borrows it). */
+static int load_cube(q7_io *io, void **storage) {
+    uint32_t bytes;
+    int rc = cube_path_size(io, &bytes);
+    if (rc != Q7_DONE) return rc;
+    int st = poll_session(io, 0);
+    if (st != Q7_GO) return status_of(st);
+    int fd = io->svc->open(io->path, 0, 0);
+    if (fd < 0) return session_alive(io) ? Q8_E_CUBE : Q7_E_LOST;
+    uint8_t header[8];
+    rc = read_exact(io, fd, header, sizeof header);
+    if (rc == Q7_DONE) {
+        unsigned n = header[4] | (unsigned)header[5] << 8;
+        if (memcmp(header, "SL3D", 4) || header[6] || header[7] ||
+            n < 2u || n > 65u || bytes != sizeof header + n * n * n * 3u) {
+            rc = Q8_E_CUBE;
+        } else {
+            void *data = NULL;
+            *storage = alloc_workspace(io->svc, bytes - sizeof header, NULL, &data);
+            if (!*storage) rc = Q7_E_ARENA;
+            else if ((rc = read_exact(io, fd, data, bytes - sizeof header)) == Q7_DONE)
+                sl_lut3d_prepare_rows(&g_cube, data, n);
+        }
+    }
+    if (!session_alive(io)) rc = Q7_E_LOST;
+    else if (io->svc->close(fd) != 0 && rc == Q7_DONE) rc = Q8_E_CUBE;
+    if (rc != Q7_DONE && *storage) {
+        io->svc->free(*storage);
+        *storage = NULL;
+    }
+    return rc == Q7_E_VIEW ? Q8_E_CUBE : rc;
+}
+
 static int develop_job(q7_ctx *ctx, q7_io *io) {
     const q7_services *svc = io->svc;
     if (!q7_options_valid(ctx->options)) return SL_ERR_UNSUPPORTED;
@@ -642,7 +773,10 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
     rc = pick_exclusive(io, out_name, io->out_path, "THM", &out_slot);
     if (rc != Q7_DONE) return rc;
 
-    size_t arena_bytes = svc->max_arena ? (size_t)svc->max_arena : q7_arena_need(ctx->options);
+    unsigned size = io->ui ? io->ui->diag_flags & Q8_SIZE_MASK : Q8_SIZE_AUTO;
+    int custom = ctx->options[0] == Q8_STOCK_CUBE;
+    int fast = io->frames == 1u && (size == Q8_SIZE_FAST || (size == Q8_SIZE_AUTO && custom));
+    size_t arena_bytes = svc->max_arena ? (size_t)svc->max_arena : q7_arena_need(ctx->options, fast);
     if (!arena_bytes) return SL_ERR_UNSUPPORTED;
     size_t total_alloc = arena_bytes + Q7_BOUNCE_BYTES + 96u;
     void *arena_ptr = NULL;
@@ -650,6 +784,15 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
     if (!raw_ws) return Q7_E_ARENA;
 
     int out_created = 0;
+    void *cube = NULL;
+    void *thumb_data = NULL;
+    void *thumb_storage = NULL;
+    if (custom) {
+        rc = load_cube(io, &cube);
+        if (rc != Q7_DONE) goto cleanup;
+    }
+    thumb_storage = alloc_workspace(svc, Q8_PV_RGB, NULL, &thumb_data);
+    io->th_rgb = thumb_data;
     for (unsigned i = 0; i < io->frames; ++i) {
         if (join_path(io->path, sizeof io->path, svc->root, "DCIM",
                       io->folder, io->cr2_name[i]) != 0) {
@@ -674,12 +817,15 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
     memcpy(req.options, ctx->options, sizeof req.options);
     req.frames = (uint8_t)io->frames;
     req.bend = io->bend;
+    req.fast = (uint8_t)fast;
+    req.cube = cube ? &g_cube : NULL;
     req.ctx = io;
     req.read_at = io_read_at;
     req.write_stage = io_write_stage;
     req.cancelled = io_cancelled;
     req.thumb_row = thumb_row;
     q7_thumb_out = 0;
+    view_has_color = 0;
 
     rc = q7_develop(&req, arena_ptr, arena_bytes);
     ctx->high_water = (uint32_t)req.high_water;
@@ -716,15 +862,33 @@ cleanup:
         /* Preview beside the JPEG. Best effort: the JPEG stands even if this fails. */
         if (io->th_ready && io->th_band >= Q7_THUMB_H && !io->lost) {
             uint32_t hdr[Q7_THM_HEADER / 4u] = {Q7_THUMB_MAGIC, Q7_THUMB_W | Q7_THUMB_H << 16, bcd, 0};
+            uint8_t *payload = &q7_thumb[0][0];
+            size_t length = sizeof q7_thumb;
+            /* Development is complete. Reuse its dead arena first for quantization,
+             * then for the on-disk payload. The RGB thumbnail lives past the arena. */
+            if (io->th_rgb && arena_bytes >= sizeof(q8_quant_work) &&
+                arena_bytes >= sizeof q7_thumb + sizeof view_palette + sizeof q8_view_packed) {
+                q8_quantize(arena_ptr, io->th_rgb, &q8_view_packed[0][0], view_palette, 0xFFu);
+                payload = arena_ptr;
+                memcpy(payload, q7_thumb, sizeof q7_thumb);
+                memcpy(payload + length, view_palette, sizeof view_palette);
+                length += sizeof view_palette;
+                memcpy(payload + length, q8_view_packed, sizeof q8_view_packed);
+                length += sizeof q8_view_packed;
+                hdr[3] = Q8_THM_COLOR;
+            }
             char thm_name[13];
             bcd_name(thm_name, bcd, "THM");
             if (join_path(io->path, sizeof io->path, svc->root, "SL", thm_name, NULL) == 0 &&
-                write_small_file(io, io->path, (const uint8_t *)hdr, sizeof hdr,
-                                 &q7_thumb[0][0], sizeof q7_thumb) == Q7_DONE)
+                write_small_file(io, io->path, (const uint8_t *)hdr, sizeof hdr, payload, length) == Q7_DONE) {
                 q7_thumb_out = bcd;
+                view_has_color = hdr[3] == Q8_THM_COLOR;
+            }
             io->cancelled = 0;
         }
     }
+    if (cube) svc->free(cube);
+    if (thumb_storage) svc->free(thumb_storage);
     svc->free(raw_ws);
     io->bounce = NULL;
     return rc;
@@ -779,7 +943,7 @@ static int read_exact(q7_io *io, int fd, uint8_t *dst, size_t n) {
 /* VIEW: show the preview already in module BSS (developed or loaded during this menu
  * session), else load the newest A:/SL/Snnnn_kk.THM. The resident clears dev_out before
  * every job, so the module BSS (zeroed on each load) is the only in-session memory. */
-static int view_job(q7_ctx *ctx, q7_io *io) {
+static __attribute__((noinline)) int view_job(q7_ctx *ctx, q7_io *io) {
     uint32_t want = q7_thumb_out;
     if (want) {
         ctx->output = want;
@@ -797,6 +961,7 @@ static int view_job(q7_ctx *ctx, q7_io *io) {
     void *raw = alloc_workspace(io->svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
     if (!raw) return Q7_E_ARENA;
     q7_thumb_out = 0;
+    view_has_color = 0;
     int st = poll_session(io, 0);
     int fd = -1;
     if (st != Q7_GO) {
@@ -810,6 +975,13 @@ static int view_job(q7_ctx *ctx, q7_io *io) {
                               hdr[2] != want))
             rc = Q7_E_VIEW;
         if (rc == Q7_DONE) rc = read_exact(io, fd, &q7_thumb[0][0], sizeof q7_thumb);
+        if (rc == Q7_DONE && hdr[3] == Q8_THM_COLOR) {
+            int ext = read_exact(io, fd, view_palette, sizeof view_palette);
+            if (ext == Q7_DONE)
+                ext = read_exact(io, fd, &q8_view_packed[0][0], sizeof q8_view_packed);
+            if (ext == Q7_DONE) view_has_color = 1;
+            else if (ext != Q7_E_VIEW) rc = ext;
+        }
         if (!session_alive(io)) rc = Q7_E_LOST;
         else io->svc->close(fd);
     }
@@ -920,7 +1092,7 @@ static int lab_cancelled(void *ctx, unsigned row) {
 static struct {
     sl_cr2src_t src;
     uint8_t hdr[SL_CR2SRC_HEADER];
-    uint8_t saved[64], yuv[64];
+    uint8_t saved[64], yuv[64], installed[64];
 } g_lab;
 
 static void lab_restore_palette(q7_io *io, int programmed) {
@@ -928,10 +1100,12 @@ static void lab_restore_palette(q7_io *io, int programmed) {
 #ifdef Q8_MUTANT_NO_RESTORE /* negative control for tools/q8_lab_check.py only */
     programmed = 0;
 #endif
-    if (!programmed || !io->svc->palette || !io->svc->live_palette || io->lost) return;
+    if (!programmed || !io->svc->palette || !io->svc->live_palette) return;
+    if (io->svc == &CANON_SERVICES &&
+        ((WORD(MAIN_STATE) & 0x4040u) || WORD(SHOOT_SHUTDOWN))) return;
     /* Only undo our own programming: if Canon reprogrammed the palette since, leave it. */
     for (unsigned i = 0; i < 64u; ++i)
-        if (io->svc->live_palette[i] != g_lab.yuv[i]) return;
+        if (io->svc->live_palette[i] != g_lab.installed[i]) return;
     io->svc->palette(g_lab.saved);
 }
 
@@ -943,6 +1117,7 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     if (!raw) return Q7_E_ARENA;
     q8_preview *pv = (q8_preview *)(((uintptr_t)arena + 7u) & ~(uintptr_t)7u);
     int rc = Q7_DONE, programmed = 0;
+    void *cube = NULL;
     q8_lab_rgb = pv->rgb;
 
     if (join_path(io->path, sizeof io->path, svc->root, "DCIM", io->folder, io->cr2_name[0]) != 0) {
@@ -972,6 +1147,13 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     if (io->cancelled) { rc = Q7_E_CANCEL; goto done; }
     if (ss != SL_OK) { rc = ss == SL_ERR_UNSUPPORTED ? ss : Q8_E_PREVIEW; goto done; }
 
+    uint32_t cube_bytes;
+    rc = cube_path_size(io, &cube_bytes);
+    if (rc == Q7_E_CANCEL || rc == Q7_E_LOST) goto done;
+    q8_lab.cube_ready = rc == Q7_DONE;
+    if (q8_lab.selection == Q8_STOCK_CUBE && !q8_lab.cube_ready) goto done;
+    rc = Q7_DONE;
+
     uint8_t flag = 0xFFu;
     if (svc->live_palette) {
         for (unsigned i = 0; i < 64u; ++i) g_lab.saved[i] = svc->live_palette[i];
@@ -985,15 +1167,29 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     uint32_t t_dial = 0;
     for (;;) {
         unsigned want = q8_lab.selection;
-        if (q8_lab.commit) break;
+        if (q8_lab.commit) {
+            /* Paint generation alone is insufficient: Canon can reprogram the
+             * hardware palette after our repaint and before the user's SET. */
+            if (!programmed || !svc->live_palette ||
+                !palette_matches(svc->live_palette, g_lab.installed)) {
+                q8_lab.commit = 0;
+                rc = Q8_E_DISPLAY;
+            }
+            break;
+        }
         if (want != q8_lab.shown) {
             q8_lab.rendering = 1;
-            if (q8_lab.commit) break;
+            if (q8_lab.commit) continue;
             o[0] = (uint8_t)(want & Q8_LAB_STOCK_MASK);
 #ifdef Q8_MUTANT_IGNORE_STOCK /* negative control: the dial never reaches the renderer */
             o[0] = ctx->options[0];
 #endif
-            if (q8_preview_render(pv, o, want >> Q8_LAB_GLITCH_SHIFT) != 0) { rc = SL_ERR_CORRUPT; break; }
+            if (o[0] == Q8_STOCK_CUBE && !cube) {
+                rc = load_cube(io, &cube);
+                if (rc != Q7_DONE) break;
+            }
+            const sl_lut3d_rows *look = o[0] == Q8_STOCK_CUBE ? &g_cube : NULL;
+            if (q8_preview_render_cube(pv, o, want >> Q8_LAB_GLITCH_SHIFT, look) != 0) { rc = SL_ERR_CORRUPT; break; }
             st = poll_session(io, 1u);
             if (st != Q7_GO) { rc = status_of(st); break; }
             q8_preview_quantize(pv, &q7_thumb[0][0], g_lab.yuv, flag);
@@ -1012,7 +1208,16 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
 #ifndef Q8_MUTANT_ALLOW_UNPAINTED_SET /* negative control only */
             if (q8_lab.painted_gen != gen) { rc = Q8_E_DISPLAY; break; }
 #endif
-            if (svc->palette) { svc->palette(g_lab.yuv); programmed = 1; }
+            if (svc->palette) {
+                if (svc->live_palette &&
+                    !palette_matches(svc->live_palette, programmed ? g_lab.installed : g_lab.saved)) {
+                    rc = Q8_E_DISPLAY;
+                    break;
+                }
+                svc->palette(g_lab.yuv);
+                memcpy(g_lab.installed, g_lab.yuv, sizeof g_lab.installed);
+                programmed = 1;
+            }
             st = poll_session(io, 1u);
             if (st != Q7_GO) { rc = status_of(st); break; }
             q8_lab.rendering = 0;
@@ -1031,6 +1236,7 @@ done:
     q8_lab.painted_gen = 0;
     lab_restore_palette(io, programmed);
     q8_lab_rgb = NULL;
+    if (cube) svc->free(cube);
     svc->free(raw);
     io->bounce = NULL;
     return rc;
@@ -1103,7 +1309,7 @@ free:
     return rc;
 }
 
-static int lab_job(q7_ctx *ctx, q7_io *io) {
+static __attribute__((noinline)) int lab_job(q7_ctx *ctx, q7_io *io) {
     if (!q7_options_valid(ctx->options)) return SL_ERR_UNSUPPORTED;
     memset((void *)&q8_lab, 0, sizeof q8_lab);
     q8_lab.shown = 0xFFu;
@@ -1141,7 +1347,7 @@ static int lab_job(q7_ctx *ctx, q7_io *io) {
 /* DEVELOP LATEST: develop the newest CR2 into A:/SL, then copy it into DCIM exactly as the
  * lab does, so Canon playback shows it beside the original. A failed copy is reported with
  * the lab's codes; the A:/SL JPEG stays either way. */
-static int latest_job(q7_ctx *ctx, q7_io *io) {
+static __attribute__((noinline)) int latest_job(q7_ctx *ctx, q7_io *io) {
     memset((void *)&q8_lab, 0, sizeof q8_lab);
     int rc = develop_job(ctx, io);
     if (rc != Q7_DONE) return rc;
@@ -1164,6 +1370,14 @@ static int latest_job(q7_ctx *ctx, q7_io *io) {
 }
 
 int __attribute__((section(".text.q7_entry"))) q7_entry(unsigned op, void *arg) {
+    if (op == Q7_OP_THEME_OFF) {
+        if (!(WORD(MAIN_STATE) & 0x4040u) && !WORD(SHOOT_SHUTDOWN)) {
+            q8_view_palette(0);
+            if (q8_theme_visible()) CANON_SERVICES.palette(theme_stock);
+        }
+        theme_armed = 0;
+        return 0;
+    }
     if (!arg) return Q7_E_ABI;
     if (op == Q7_OP_CMD) return q7_menu_cmd((q7_cmd_arg *)arg);
     if (op == Q7_OP_PREP) return (int)q7_prep_draw((q7_prep_arg *)arg);
@@ -1179,6 +1393,7 @@ int q7_main(q7_ctx *ctx) {
     const q7_services *svc = ctx->services;
     if (!svc) {
         if (!rom_ok()) return Q7_E_ROM;
+        q8_view_palette(0);
         svc = &CANON_SERVICES;
     } else {
         if (!svc->root || !svc->open || !svc->read || !svc->seek || !svc->close ||

@@ -45,4 +45,6 @@ void q8_demosaic_row(const uint16_t *prev, const uint16_t *curr, const uint16_t 
 
 /* sl_cr2src_row with the Q8 rendering: same decode order, priming and tail check. */
 sl_status_t q8_src_row(sl_cr2src_t *s, uint8_t *rgb, int *produced);
+/* Combine each RGGB quad into one RGB pixel using the same WB, matrix and tone. */
+sl_status_t q8_src_binned_row(sl_cr2src_t *s, uint8_t *rgb, int *produced);
 #endif

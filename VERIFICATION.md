@@ -1,5 +1,86 @@
 # VERIFICATION
 
+## Q8.4 Develop Lab and settings (2026-12-07) [SRC] [HOST] [EMU] [RE]
+
+The camera changes build on Q8.3c (`013af76`). Q7c's physical JPEG and
+Q8.3b's physical preview retain their own evidence. The Q8.4 candidate
+was built with WSL Ubuntu 24.04, arm-none-eabi-gcc 13.2.1, ARMv5TE, and
+tested under qemu-arm 8.2.2 and Unicorn 2.1.4. Device tests used the
+pinned EOS 30D 1.0.6 ROM with emulated device I/O. Private RAW fixtures
+and the ROM stay outside Git.
+
+| Reproducible artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `AUTOEXEC.BIN` | 7,736 | `c1df0871bb936f4005cfbdd57e04c7fb0b0a27d1db452ae2d1abd785e9f4fd22` |
+| `SL/ENGINE.BIN` | 108,144 | `afb93b745c344e6d8379f0927a9f8b2f80b93c68d9426b7dbc5cd1762fdd4285` |
+
+Resident load plus BSS is 8,168 of 8,192 bytes. The exact pair is built
+with `OUT=/absolute/output bash payload/q7/build.sh`. The largest cube
+allocates 823,875 bytes of table data. The additional 146,880-byte color
+thumbnail buffer is optional and leaves a legacy luma preview if the
+allocation would consume Canon's reserve.
+
+### Results
+
+- On a genuine 30D RAW, `tools/q84_cube_check.py` rendered the full
+  17³, 33³ and 65³ grids, decoded both JPEG sizes, matched the DCIM and
+  staged JPEG hashes, and preserved the original. Standard full-size
+  output matched Q8.3c byte-for-byte. Fast RAW binning differed from a
+  box-downsampled full JPEG by 2.01 mean RGB codes on `IMG_8676.CR2`
+  and 3.28 on `_MG_2762.CR2`. A `Q8_MUTANT=SWAP_BAYER` red/blue phase
+  control built from the same tree differed by 26.41 and 7.06, and the
+  check rejected it on both RAWs (rerun 2026-12-07 against the
+  byte-identical rebuilt pair).
+- The cube checks rejected malformed size, magic, reserved bits, short
+  and trailing data. Simulated card-session loss while opening the cube
+  stopped all further card calls. A refused second preview restored the
+  originally saved palette. SET after Canon replaced the palette wrote
+  neither an output nor a restore over Canon's replacement.
+- The ARM Lab and RAW suites exercised split CR2 decoding, all built-in
+  stocks, RAW+JPEG selection, Exif orientation, protected originals,
+  exposure modes, DCIM collision rules, card loss and cancellation.
+  The themed resident fixture checked settings text and focus color in
+  the actual packed overlay, color VIEW, legacy VIEW, menu navigation,
+  palette replacement and a capture during the initial draw.
+- The native JPEG/film tests passed 1,470 assertions with a genuine
+  30D fixture, including exact tetrahedral values at off-grid points and
+  the endpoints. The independent 14-bit fixture was omitted.
+- The photography manifest was refreshed for the inherited Q8.2 4:2:2
+  changes in `engine/src/jpeg.c` and `engine/src/jpeg.h` only. The
+  separate ARM alpha compiles JPEG with `-Os` to retain its 196,608-byte
+  text ceiling. Its final text is 194,028 B, with 83 checks passing on
+  both ARM and host, byte-identical output artifacts, and two identical
+  ELF builds. Historical release artifacts remain withheld.
+
+### Timing on the reference RAW
+
+| Job | QEMU ARM926 wall time |
+| --- | ---: |
+| Q8.3c standard full JPEG | 5.26 s |
+| Q8.4 standard full JPEG | 3.26 s |
+| Q8.4 65³ cube, Fast JPEG | 1.63 s |
+| Q8.4 65³ cube, Full JPEG | 2.22 s |
+| Prepared 65³ Gold creative LUT, Fast JPEG | 1.52 s |
+
+The historical Q7c JPEG took 274 s on the camera. Its byte-identical
+rebuild on the same RAW used 8.29 s of ARM926 emulator CPU time. That
+ratio gives a rough estimate of about 50–75 s for the two measured 65³
+modes. CF throughput, scene content, heap fragmentation and Canon
+task timing can change the result. A physical run must confirm the
+under-two-minute target.
+
+### Self-review
+
+| Item | Result |
+| --- | --- |
+| 30D evidence | The 4bpp compositor and early physical builds are 30D-specific. Q8.4 LCD color and direct RGB remain open under R-97. |
+| ROM identities | Palette service and live table traced in `RESEARCH.md`. The existing ROM fingerprint and draw guards still apply. |
+| Related models | No other body supplies a Q8.4 compatibility claim. |
+| Performance | ARM emulator measurements and a separate 30D estimate. Physical speed and memory remain R-98. |
+| Reversibility | Offline builds and test card fixtures. No persistent camera change or card deployment took place. |
+| Real behavior | Actual staged ARM binary, genuine CR2s, and native 1.0.6 code in emulation. Palette hardware I/O is modeled. Mutants cover the new regressions. |
+| Scope | [SRC], [HOST], [EMU], and [RE] for Q8.4. Physical timing, native playback and formal release qualification remain open. |
+
 ## Current evidence index (2026-12-03, documentation reconciliation)
 
 This index summarizes recorded results on pinned development branches. It is not a new test run, hardware observation, or promotion of the older master source. The source branches retain detailed artifacts, self-reviews, commands and evidence tags; private camera photos and card backups remain local.

@@ -10,21 +10,25 @@
 
 </div>
 
-## Current status: December 3, 2026
+## Current status: December 7, 2026
 
 **Silver Lantern now runs alongside Canon's normal firmware on a physical EOS 30D (firmware 1.0.6).** The bootflag was enabled successfully on the development body. Native CompactFlash startup, stock photography, a JUMP-opened status panel and an interactive four-tab menu have been demonstrated. A live heap readout reported 2,160,404 bytes (2.06 MiB) free.
 
-The hardware-tested menu is Q6b. The next milestone, Q7, is on-camera photographic development of a genuine CR2 into a separate JPEG. Film rendering, Fusion, SLN export and Live View are not yet demonstrated camera features.
+Q7c developed a CR2 into a separate JPEG on the development body. Q8.3b
+displayed the Lab preview. Q8.4 brings the charcoal-and-amber settings, color
+viewer, full 3D LUT interpolation, and fast RAW develop to the staged native
+menu. Its results are from host and emulator tests. [Develop Lab guide](docs/Q84_DEVELOP_LAB_30D.md).
 
 > Engineering alpha, not an installation release. Both formal release gates remain WITHHELD. A successful configuration write on one body does not prove interrupted-write recovery or compatibility with other bodies. The historical [FIR manifest](FIR_MANIFEST.md) is not a current installer inventory.
 
 ### Development branches
 
-This overview tracks the latest **published branch evidence**, not just code on the default branch. The documentation update does not merge firmware or desktop implementations.
+The staged camera line and the independently developed desktop branches have separate evidence.
 
 | Development line | Pinned evidence | Status |
 | --- | --- | --- |
 | Physical camera platform | [1758512](https://github.com/NVCLOC/silver-lantern/commit/17585124cd2e1e87412bc8ca71c4da56772208c3) | Q1-Q6b physical observations |
+| Staged camera Develop Lab | [Q8.4 guide](docs/Q84_DEVELOP_LAB_30D.md) | Q7c physical develop, Q8.3b physical preview, Q8.4 offline preview and export |
 | Functional alpha integration | [a57eda5](https://github.com/NVCLOC/silver-lantern/commit/a57eda551f5aad4a153a699a7522d68be6631613) | Host GUI connected to real development jobs; desktop consolidation and decoder re-freeze; independent R-78 variant |
 | Photographic architecture | [d9c735d](https://github.com/NVCLOC/silver-lantern/commit/d9c735d) | CF policy bridge, resource requirements and RAW re-freeze recommendation |
 | Portable 30D RAW correction | [3f7c210](https://github.com/NVCLOC/silver-lantern/commit/3f7c210) | Host/ARM-emulator verified proposal |
@@ -48,7 +52,9 @@ The functional-alpha branch is not a substitute for the hardware-tested Q6b base
 | Q4 | Resident SilverLantern task; six full-resolution stock JPEGs directly readable on Windows |
 | Q5c | JUMP wakes the LCD and opens a native status panel |
 | Q6 / Q6b | Interactive FILM, EXP, SYS and PAL tabs; native menu navigation and live heap readout |
-| Q7 | Pending: actual camera RAW development |
+| Q7c | Operator reported completed development and VIEW LAST. A separate 3504 × 2334 JPEG decoded independently and CR2 hashes matched |
+| Q8.3b | Operator confirmed that the Lab photo preview displayed |
+| Q8.4 | Offline settings, painted previews, color viewer, cube loading and native JPEG export |
 
 Q6b provides interactive dial/SET controls when entered through Canon's MENU context (MENU then DELETE); JUMP from idle opens the panel but dial/SET editing remains unavailable there. INFO switches tabs. The tested interface has neutral charcoal/white colors. The FILM and EXP settings are UI values, not proof that those photographic algorithms run on the camera. The four-tab native menu is distinct from the six-tile simulator.
 
@@ -71,7 +77,12 @@ Free heap is a snapshot, not a guaranteed contiguous allocation or a measurement
 
 ## Photography and Digital Darkroom
 
-The portable C engine supports streaming RAW development, white balance, demosaicing, color processing, JPEG encoding, film recipes and computational imaging foundations. The corrected desktop path reconstructs the EOS 30D's two vertical CR2 slices at the correct sensor coordinates. Four genuine fixtures match independent decoding exactly. The camera-side two-cursor correction was verified offline and adopted with a three-file re-freeze on the functional-alpha branch. It is not a physical-camera result or merged into master.
+The portable C engine supports streaming RAW development, white balance, demosaicing,
+color processing, JPEG encoding, film recipes and computational imaging. The
+corrected desktop path reconstructs the EOS 30D's two vertical CR2 slices.
+Four genuine fixtures match independent decoding exactly. The staged camera
+module builds against the pinned two-cursor decoder. The separate functional-alpha
+branch records its own three-file re-freeze.
 
 The Windows/Linux Digital Darkroom supports read-only CR2 and SLN inputs, registered previews, multiple-exposure blends, denoising, super-resolution, custom LUTs, film recipes, JPEG/TIFF exports and experimental linear DNG. Separate branches added registered HDR, genuine 16-bit advanced-film processing, Vulkan acceleration and persistent recipe/batch workflows; the functional-alpha branch consolidates these sources. See [FEATURES.md](FEATURES.md) for the capability matrix and exact limits.
 
@@ -98,16 +109,17 @@ flowchart LR
     D --> E[Separate developed output]
     F[Preserved CR2 and SLN] --> G[Digital Darkroom]
     H[Film Lab recipes and LUTs] --> G
-    H -. future camera integration .-> D
+    H --> D
 ```
 
-The camera startup and native menu are demonstrated. The camera development engine and output arrows are the next integration target. The desktop is an independent host workflow. Original photographs must be preserved.
+Camera startup, native menus, Q7c output and the Q8.3b preview have separate hardware records.
+Q8.4 has host and emulator coverage. The desktop is an independent workflow.
 
 ## Next milestones
 
-1. Reconcile the hardware-tested Q6b platform with offline photographic work, keeping physical evidence tied to the exact tested binary.
-2. Preserve and verify the orchestrator's recorded three-file RAW re-freeze during camera-branch reconciliation. Address fixed-point UB and executable-size constraints.
-3. Qualify engine placement, heap/stack lifetime and safe CF interlocks. Establish Q7 using genuine camera CR2 input and separate JPEG output.
+1. Confirm the Q8.4 settings and viewer on the EOS 30D LCD, including palette restoration when the menu closes.
+2. Measure full-cube develop times, heap use and Canon playback at both JPEG sizes on the camera.
+3. Qualify capture and shutdown under load and test full-size CF startup and recovery.
 4. Connect film recipes, settings, sequence operations and progressively qualified computational features.
 5. Verify the already consolidated desktop HDR/film, Vulkan and library/batch changes together on Windows/Linux, including cross-feature interactions. Genuine matched bursts and bracketed captures remain needed.
 6. Research Live View only as a separate evidence-gated feature.

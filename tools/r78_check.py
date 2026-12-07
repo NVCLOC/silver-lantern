@@ -100,22 +100,19 @@ def read_su(path):
 
 
 def build_module(out, mutant=None):
-    """Build SL/ENGINE.BIN. mutant = (unit, before, after) edits payload/q7/<unit>.c for
-    the build only; the source is restored even if the build fails."""
+    """Compile module mutants from a temporary source, leaving the checkout intact."""
     env = dict(os.environ, OUT=str(out))
-    orig_ui = None
-    try:
-        if mutant:
-            unit, before, after = mutant
-            ui_path = ROOT / f"payload/q7/{unit}.c"
-            orig_ui = ui_path.read_text(encoding="utf-8")
-            assert orig_ui.count(before) == 1, before
-            ui_path.write_text(orig_ui.replace(before, after), encoding="utf-8")
-        subprocess.run(["bash", "payload/q7/build.sh", "--module-only"],
-                       cwd=ROOT, env=env, check=True, timeout=60)
-    finally:
-        if orig_ui is not None:
-            ui_path.write_text(orig_ui, encoding="utf-8")
+    env.pop("Q7_TEST_UNIT", None)
+    env.pop("Q7_TEST_SOURCE", None)
+    if mutant:
+        unit, before, after = mutant
+        original = (ROOT / f"payload/q7/{unit}.c").read_text(encoding="utf-8")
+        assert original.count(before) == 1, before
+        changed = out / f"{unit}.c"
+        changed.write_text(original.replace(before, after), encoding="utf-8")
+        env.update(Q7_TEST_UNIT=unit, Q7_TEST_SOURCE=str(changed))
+    subprocess.run(["bash", "payload/q7/build.sh", "--module-only"],
+                   cwd=ROOT, env=env, check=True, timeout=60)
     return (out / "SL/ENGINE.BIN").read_bytes()
 
 
@@ -236,6 +233,8 @@ class Fixture:
         self.pub_violation = None
         for i, (flag, luma) in enumerate(PALETTE):
             m.u.mem_write(gui.YUV_TABLE + i * 4, bytes((flag, luma, 128, 128)))
+        # Default to Canon retaining its own palette. Dedicated cases exercise palette writes.
+        m.stubs[0xFFA1173C] = lambda _: 0
         self.next_alloc = WINDOW
         self.mod_alloc = MOD_HEAP
         self.freed = []
@@ -899,13 +898,20 @@ def interactive_menu(rom, built):
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 150, 9, paper=INK, ink=PAPER) == "LOCKED ON", \
         "KEEP CR2 setting was mutated"
 
-    # Wrap CW -> row 0, CCW -> row 4.
+    # OUTPUT SIZE follows KEEP CR2. SET cycles the single-frame output size.
+    f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
+    f.step()
+    assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FAST"
+    f.send(CMD_SET)
+    f.send(CMD_SET)
+    # Wrap CW -> row 0, CCW -> row 5.
     f.send(CMD_DIAL_CW)
     f.step()
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
     f.send(CMD_DIAL_CCW)
     f.step()
-    assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
+    assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
 
     # INFO switches to EXP tab without reaching Canon IDLEHandler; SET edits HDR -> 3F 1EV.
     m.executed.clear()
@@ -1191,6 +1197,91 @@ def view_session(rom, built):
     assert f.card == originals and not f.fio_open, "VIEW changed the card"
 
 
+def themed_view_session(rom, built, capture=None):
+    """Exercise the staged menu theme, color VIEW, and Canon palette replacement."""
+    f = Fixture(rom, built)
+    m = f.m
+    del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+    for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+        m.stubs[addr] = lambda _: 0
+    m.wr(0xDFA8, 5)
+    assert m.call(0xFFB17E84, (APP_PARTITION, APP_PARTITION + 0x180000)) == 0
+    f.install()
+    stock = bytes(m.u.mem_read(gui.YUV_TABLE, 64))
+    palette_writes = []
+
+    def display_palette(_):
+        palette = bytes(m.u.mem_read(f.reg(UC_ARM_REG_R0), 64))
+        palette_writes.append(palette)
+        m.u.mem_write(gui.YUV_TABLE, palette)
+        return 0
+
+    m.stubs[0xFFA1173C] = display_palette
+    f.open()
+    f.step()  # repaint through the palette installed after the first complete draw
+    assert len(palette_writes) == 1 and palette_writes[-1] != stock, "settings palette was not installed"
+    theme = palette_writes[-1]
+    assert tuple(theme[24:28]) == (0xFF, 165, 75, 162), "amber theme ink missing"
+    panel = f.frame()
+    assert decode(panel, PANEL_ROW + 7, PANEL_X // 2 + 10, 14,
+                  paper=0x11, ink=0x66) == "SILVER LANTERN"
+    assert decode(panel, PANEL_ROW + 51, PANEL_X // 2 + 13, 10,
+                  paper=0x22, ink=0x66) == "FILM STOCK"
+    assert decode(panel, PANEL_ROW + 59, PANEL_X // 2 + 13, 26,
+                  paper=0x22, ink=0x55) == "COLOR AND TONE OF THE JPEG"
+    if capture:
+        capture("Settings", panel, theme)
+
+    palette = bytearray(bytes((255, 0, 128, 128, 255, 255, 128, 128)) + theme[8:])
+    palette[::4] = b"\xff" * 16
+    palette = bytes(palette)
+    n = THUMB_W * THUMB_H
+    packed = bytes((0x6A,)) * n
+    f.card["A:/SL/S0003_01.THM"] = struct.pack("<4I", THUMB_MAGIC, THUMB_W | THUMB_H << 16,
+                                              0x000301, 0x31565559) + b"\x80" * n + palette + packed
+    for _ in range(3):
+        f.send(CMD_INFO)
+    f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
+    f.step()
+    f.step()  # repaint with color indices after the luma frame established ownership
+    s = f.symbols["S"]
+    assert m.rd(s + S_DEV_CODE) == 0
+    assert palette_writes[-1] == palette, "saved color palette was not programmed"
+    assert panel_row(f.frame(), 65)[4:4 + THUMB_W] == packed[:THUMB_W], "VIEW lost packed color"
+    f.send(CMD_MENU)
+    f.step()
+    assert m.rd(WINDOW_HEAD) != f.bg_window and palette_writes[-1] == theme, "VIEW did not go back"
+    f.send(CMD_MENU)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window and palette_writes[-1] == stock, "theme survived exit"
+
+    f.open()
+    replacement = bytes((0xFF, 35, 125, 125)) + stock[4:]
+    m.u.mem_write(gui.YUV_TABLE, replacement)
+    f.send(CMD_MENU)
+    f.step()
+    assert bytes(m.u.mem_read(gui.YUV_TABLE, 64)) == replacement, "overwrote Canon replacement"
+
+    # Begin a new activation and interrupt before all settings rows have been drawn.
+    palette_writes.clear()
+    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
+
+    def interrupt(_uc, _access, _addr, _size, _value, _data):
+        if m.rd(WINDOW_HEAD) != f.bg_window:
+            f.wr(CAPTURE + 8, 0x10D)
+
+    hook = m.u.hook_add(UC_HOOK_MEM_WRITE, interrupt, begin=row_end, end=row_end)
+    f.open()
+    m.u.hook_del(hook)
+    assert not palette_writes and bytes(m.u.mem_read(gui.YUV_TABLE, 64)) == replacement, \
+        "capture interrupted the first draw after its palette had already changed"
+    assert m.rd(CAPTURE + 8) == 0x10D
+    m.call(0xFF816B98)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window
+
+
 def lab_session(rom, built):
     """Q8 DEVELOP LAB through the real resident: DEV dial to the third action, SET runs the
     lab job on sl_task inside the card session. Canon's playback photo is read through the
@@ -1361,7 +1452,6 @@ def lab_preview_session(rom, built):
             m.u.mem_write(gui.YUV_TABLE, data)
             pal_calls.append(data)
             return 0
-        m.stubs[0xFFA1173C] = stub_pal
         m.wr(0xD198, 0x2A0000)
         m.wr(0x4198, 0x00650ACA)
         for num in (2761, 2762, 2763):
@@ -1382,6 +1472,7 @@ def lab_preview_session(rom, built):
         f.step()
         assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13, paper=INK, ink=PAPER) \
             == "> DEVELOP LAB"
+        m.stubs[0xFFA1173C] = stub_pal
         return f, m, heap, baseline, pal_calls, originals, palette
 
     def run_to_yield(f):
@@ -2359,6 +2450,8 @@ def main():
         raise SystemExit("run without Python optimization so assertions are active")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("main_firmware", type=Path)
+    parser.add_argument("--only", action="append", default=[],
+                        help="Run a named scenario or behavioral control (repeatable).")
     args = parser.parse_args()
     rom = args.main_firmware.read_bytes()
     assert hashlib.sha256(rom).hexdigest() == ROM_HASH, "requires the pinned Canon 30D 1.0.6 image"
@@ -2366,7 +2459,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
         directory = Path(tmp)
         cases = (canon_gui_geometry, neutral_chroma_palette, interactive_menu, develop_session,
-                 view_session, lab_session, lab_preview_session, clock_tick_coexistence,
+                 view_session, themed_view_session, lab_session, lab_preview_session, clock_tick_coexistence,
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
@@ -2439,8 +2532,8 @@ def main():
               "WORD(ctx + 4) != 320 || WORD(ctx + 8) != 320 ||\n"
               "        WORD(ctx + 0xC) != 240")),
             ("full_height_rows", jump_and_restore,
-             ("last = (unsigned)(y + h - 1) >> hh;\n        q7_paint_arg pa = {0, 0, ink, &S.ui};\n        for (row = (unsigned)y >> hh;",
-              "last = (unsigned)(y + h - 1);\n        q7_paint_arg pa = {0, 0, ink, &S.ui};\n        for (row = (unsigned)y;")),
+             ("last = (unsigned)(y + h - 1) >> hh;",
+              "last = (unsigned)(y + h - 1);")),
             ("q5b_palette_rule", jump_and_restore,
              ("ui", "if (e[0] <= fl) return 0;",
               "if (((void)fl, e[0] != 0 && e[0] != 0xFF)) return 0;")),
@@ -2487,6 +2580,10 @@ def main():
              ("main", "    if (u && (u->diag_flags & Q7D_UNSAVED)) save_diag(&g_io);", "    (void)u;")),
             ("q7b_view_not_painted", view_session,
              ("ui", "    if (q7_viewing) {\n        paint_view(dst, r, ink);", "    if (0) {\n        paint_view(dst, r, ink);")),
+            ("q84_no_settings_palette", themed_view_session,
+             ("main", "    svc->palette(theme_live);", "    (void)svc;")),
+            ("q84_no_color_view", themed_view_session,
+             ("ui", "        if (q8_view_color_visible()) return VIEW_COLOR;", "        if (0) return VIEW_COLOR;")),
             ("q7b_view_not_dithered", view_session,
              ("ui", "unsigned p0 = f > ((b >> x) & 15u) ? hi : lo;", "unsigned p0 = lo;")),
             ("q7b_view_takes_oldest", view_session,
@@ -2527,6 +2624,21 @@ def main():
         eng_b = build_module(mod_b)
         assert eng_a == eng_b, "SL/ENGINE.BIN did not reproduce byte-for-byte"
         built = build(dirs[0], pair_dir=mod_a)
+        if args.only:
+            selected = set(args.only)
+            named_cases = {case.__name__: case for case in cases}
+            named_controls = {name: (case, mutation) for name, case, mutation in controls}
+            assert selected <= set(named_cases) | set(named_controls), f"unknown checks {selected}"
+            for name in args.only:
+                if name in named_cases:
+                    named_cases[name](rom, built)
+                    print(f"PASS {name}")
+                else:
+                    case, mutation = named_controls[name]
+                    out = directory / name
+                    out.mkdir()
+                    require_rejection(case, name, rom, build(out, mutation, pair_dir=mod_a))
+            return 0
         built2 = build(dirs[1], pair_dir=mod_b)
         assert built[0] == built2[0], "r78.bin did not reproduce byte-for-byte"
         assert built[1] == built2[1], "r78.elf did not reproduce byte-for-byte"

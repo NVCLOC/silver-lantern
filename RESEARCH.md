@@ -4,6 +4,20 @@
 
 The historical startup feasibility questions below are superseded in part by [the hardware-tested branch's research](https://github.com/NVCLOC/silver-lantern/blob/1758512/RESEARCH.md) and [physical verification ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md). Q1-Q6b established CF configuration, native startup, task residency and interactive menu operation on one EOS 30D. Q7 engine placement, CF capture interlock, photographic correctness and full physical recovery remain open. Keep the functional-alpha branch's separate R-78 variant and its corrected photography decoder distinct from the tested platform. Live View is still research only. Older experiments below are retained as historical evidence.
 
+### Q8.4 palette and Bayer binning (2026-12-07)
+
+The Canon 1.0.6 palette entry at `0xFFA1173C` calls `0xFFA148E0`,
+then copies 64 bytes with `0xFFB4CA08` at `0xFFA11774` to the table
+address loaded from `0xFFA11950`. Q8.4 uses the 4bpp context already
+qualified for the monochrome menu and Q8.3 Lab. A direct RGB photo plane
+in this menu context still needs 30D evidence.
+
+The pinned two-cursor CR2 source rounds the active crop to even offsets
+and extents. The Q8.4 fast path reads every lossless RAW sample and gathers
+one R, two G and one B from each RGGB quad. It uses the same black level,
+as-shot gains, camera matrix and tone table as the full path. A red/blue
+phase mutant exercises the comparison with a downsampled full render.
+
 ---
 
 

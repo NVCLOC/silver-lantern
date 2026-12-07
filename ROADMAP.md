@@ -1,6 +1,6 @@
 # Silver Lantern development roadmap
 
-## Active roadmap (2026-12-03)
+## Active roadmap (2026-12-07)
 
 The old scored milestone inventory below remains a historical snapshot; its percentages are not a current progress estimate. This table tracks the current hardware and integration milestones without double-counting offline implementations.
 
@@ -10,10 +10,11 @@ The old scored milestone inventory below remains a historical snapshot; its perc
 | Q3-Q4 normal startup and residency | DONE on development body | Stock shooting, playback, shutdown and card-less startup observed |
 | Q5c status panel | DONE on development body | Native IDLE wake/JUMP |
 | Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted |
-| Q7 engine loading and actual CR2 development | OPEN | Preserve Q6b, correct RAW geometry, qualify runtime memory and stock-safe CF access, verify JPEG with preserved source |
+| Q7c staged CR2 development | DONE on development body | The operator completed a full JPEG and VIEW LAST. Broader capture/card qualification remains open |
+| Q8.4 Develop Lab and settings | DONE offline | Native indexed color, 65³ cube, and fast/full JPEG exports. Physical timing, LCD, and playback tests remain open |
 | Q7 support: portable RAW | DONE offline on orchestrator | [Three-file re-freeze](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md); hardware integration not established |
 | Q7 support: offline GUI and CF policy | DONE scoped host | [Orchestrator](https://github.com/NVCLOC/silver-lantern/commit/a57eda5), [CF policy](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md); target backend unavailable |
-| Camera settings and film recipes | OPEN | Connect UI values to real engine and safe settings/profile services |
+| Camera settings and film recipes | OPEN | Q8.4 settings drive the staged developer. Recoverable settings persistence and on-camera validation remain open |
 | Camera multi-exposure, SLN, low light, HDR and Fusion | OPEN | Measured per-mode resource and photographic acceptance; 8-exposure develop cap and SLN export above 8 remain target policy |
 | Desktop consolidated source | DONE scoped source | [Pipeline](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md); verify combined HDR, Vulkan, library/batch, cancellation and high-precision paths |
 | Desktop real burst / bracket validation | OPEN | Matched captures, detail gain, motion and calibration evidence |

@@ -80,11 +80,13 @@ void q8_tone_take(sl_profile_t *p) {
 
 void q8_encode_mode(int mode) { g_mode = mode; }
 
-uint8_t q8_job_encode(fx_t lin) {
+static inline uint8_t job_encode(fx_t lin) {
     if (lin <= 0) return g_job[0];
     if (lin >= FX_ONE) return g_job[4095];
-    return g_job[((int64_t)lin * 4095) >> FX_SHIFT];
+    return g_job[((unsigned)lin * 4095u) >> FX_SHIFT];
 }
+
+uint8_t q8_job_encode(fx_t lin) { return job_encode(lin); }
 
 uint8_t q8_stock_tone8(uint8_t e) { return g_tone8[e]; }
 
@@ -133,11 +135,52 @@ void q8_demosaic_row(const uint16_t *prev_row, const uint16_t *curr_row, const u
             dst[x * 3 + 1] = sl_linear_to_srgb8(g);
             dst[x * 3 + 2] = sl_linear_to_srgb8(b);
         } else {
-            dst[x * 3 + 0] = q8_job_encode(r);
-            dst[x * 3 + 1] = q8_job_encode(g);
-            dst[x * 3 + 2] = q8_job_encode(b);
+            dst[x * 3 + 0] = job_encode(r);
+            dst[x * 3 + 1] = job_encode(g);
+            dst[x * 3 + 2] = job_encode(b);
         }
     }
+}
+
+sl_status_t q8_src_binned_row(sl_cr2src_t *s, uint8_t *rgb, int *produced) {
+    int y = s->y + s->crop_y;
+    *produced = 0;
+    if (s->y + 1 >= s->height) return SL_ERR_INVALID_ARG;
+    if (s->decoded < s->crop_y) {
+        int ready;
+        return sl_cr2src_raw_row(s, NULL, &ready);
+    }
+    while (s->decoded <= y + 1) {
+        int ready;
+        sl_status_t rc = sl_cr2src_raw_row(s, s->ring[s->decoded % 3], &ready);
+        if (rc != SL_OK || !ready) return rc;
+    }
+    const uint16_t *top = s->ring[y % 3] + s->crop_x;
+    const uint16_t *bottom = s->ring[(y + 1) % 3] + s->crop_x;
+    int black = s->black;
+    int range = s->white - black;
+    if (range < 1) range = 1;
+    int32_t inv = (int32_t)(((int64_t)FX_ONE << 12) / range);
+    int32_t gr = (int32_t)(((int64_t)inv * s->opts.wb_r) >> 16);
+    int32_t gg = (int32_t)(((int64_t)inv * s->opts.wb_g) >> 16);
+    int32_t gb = (int32_t)(((int64_t)inv * s->opts.wb_b) >> 16);
+    for (int x = 0; x + 1 < s->width; x += 2, rgb += 3) {
+        fx_t r = scale(top[x], black, gr);
+        fx_t g = scale((top[x + 1] + bottom[x] + 1) / 2, black, gg);
+        fx_t b = scale(bottom[x + 1], black, gb);
+#ifdef Q8_MUTANT_SWAP_BAYER
+        fx_t tmp = r;
+        r = b;
+        b = tmp;
+#endif
+        sl_ccm_apply(&s->opts.ccm, &r, &g, &b);
+        rgb[0] = job_encode(r);
+        rgb[1] = job_encode(g);
+        rgb[2] = job_encode(b);
+    }
+    s->y += 2;
+    *produced = 1;
+    return SL_OK;
 }
 
 sl_status_t q8_src_row(sl_cr2src_t *s, uint8_t *rgb, int *produced) {

@@ -2,7 +2,16 @@
 
 ## Physical observations update (2026-12-03)
 
-See [Q1-Q6b physical verification](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) and the [hardware branch map](https://github.com/NVCLOC/silver-lantern/blob/1758512/HARDWARE_MAP.md). Canon EOS 30D 1.0.6 native CF startup and normal-context menu are now recorded on the development body. Q6b observed 2,160,404 B free application heap, native display geometry and palette behavior, and physical dial/SET editing in Canon MENU context. These observations do not grant application memory during capture or establish CF interlocks. The map below describes the older master baseline; use the pinned newer branch for current reverse-engineering details. No hardware addresses are changed by this documentation update.
+See [Q1-Q6b physical verification](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md).
+Canon EOS 30D 1.0.6 native CF startup and normal-context menu are recorded
+on the development body. Q6b observed 2,160,404 B free application heap,
+native display geometry and palette behavior, and physical dial/SET editing
+in Canon MENU context.
+
+Q8.4 uses the same 720 × 240 packed 4bpp overlay. Its palette service
+`0xFFA1173C` copies 64 bytes to the live YUV table at `0x1B908`
+before programming the display. See [RESEARCH.md](RESEARCH.md) for the
+30D trace and [RISK_REGISTER.md](RISK_REGISTER.md) for physical qualification.
 
 ---
 

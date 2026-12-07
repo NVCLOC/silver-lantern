@@ -1,15 +1,22 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-## Current engineering state (2026-12-03)
+## Current engineering state (2026-12-07)
 
-This is a branch-aware documentation snapshot. Source code on master has not been merged with the newer development branches. The pinned branch records below supersede older status statements in the historical ledger.
+The native platform line includes Q7c and Q8 through the Q8.4 offline
+candidate. The parallel development links below retain the evidence for
+their own revisions.
 
 ### Camera hardware milestone
 
 - [Physical platform 1758512](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md): S0 single-card backup, Q1 diagnostic, Q2 bootflag change, Q3 native passthrough, Q4 task residency, Q5c native status panel and Q6b interactive four-tab menu are recorded as physically successful on one EOS 30D with firmware 1.0.6. Q3 produced nine decodable stock JPEGs recovered from FAT16; Q4 produced six directly readable stock JPEGs.
 - Q6b provides FILM/EXP/SYS/PAL tabs, neutral palette and native dial/SET editing in Canon MENU context. JUMP-from-idle opens a panel but dial/SET remain restricted there. Its exact binary is 7,732 B, with load+BSS 8,136 B of 8,192 B. A live heap sample reports 2,160,404 B (2.06 MiB) free. Neither total free heap nor the static frame sizes prove peak capture headroom.
 - R-82 FAT12/FAT16 mismatch corrected in the card builder; Q4 verified the corrected geometry. R-83 lock-free diagnostic strip removed by Q6. R-80 enabler MPU behavior mitigated on this body by the successful Q2 run; interrupted-write recovery remains unverified. Both formal release gates remain WITHHELD.
-- Q7 actual on-camera CR2 development is next. The menu values are not demonstrated camera photography algorithms.
+- Q7c developed a 3504 × 2334 JPEG and showed VIEW LAST on the development body. Q8.3b later showed the Lab photo preview. Hardware evidence is tied to those builds.
+- Q8.4 renders the documented settings palette, saves indexed-color thumbnails,
+  and applies full sRGB SL3D cubes up to 65³ in Develop Lab and JPEG export.
+  Fast single-frame development bins RAW to 1752 × 1167. Physical color,
+  timing, card capacity and JPEG discovery still need qualification.
+  [Q8.4 guide](docs/Q84_DEVELOP_LAB_30D.md).
 
 ### Parallel development
 
@@ -20,7 +27,7 @@ This is a branch-aware documentation snapshot. Source code on master has not bee
 - [Six-tile GUI 4fcb0f9](https://github.com/NVCLOC/silver-lantern/blob/4fcb0f9/HANDOFF.md): host simulator, 200 incremental/full render comparisons, 13 screenshot baselines and 9/9 controls. Distinct from four-tab Q6b.
 - Desktop baseline [e25c033](https://github.com/NVCLOC/silver-lantern/blob/e25c033/docs/DESKTOP_PIPELINE.md), HDR/film [31145c2](https://github.com/NVCLOC/silver-lantern/blob/31145c2/HANDOFF.md), Vulkan [81a0d17](https://github.com/NVCLOC/silver-lantern/blob/81a0d17/HANDOFF.md), library/batch [8da2207](https://github.com/NVCLOC/silver-lantern/blob/8da2207/HANDOFF.md), and [consolidated pipeline](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md). Host features include registered denoise/SR, HDR, float LUTs, 16-bit advanced film, TIFF/DNG, SLN, recipe assets and persistent queues. Genuine matched bursts/brackets, cross-feature regression, measured film fidelity and camera compatibility remain separate questions.
 
-**Coordinator priority:** preserve Q6b physical baseline; reconcile the orchestrator's corrected decoder and headless runtime; qualify Q7 memory placement and CF interlocks; establish a separate developed JPEG on the real camera before promoting a photographic feature. Then progressively qualify settings, film, sequence and Fusion functions. Live View remains research only. See [FEATURES.md](FEATURES.md) and [ROADMAP.md](ROADMAP.md).
+**Coordinator priority:** qualify Q8.4 display, card coexistence, and JPEG timing on the development body. Qualify desktop and multi-frame work against their own baselines. Live View remains research only. See [FEATURES.md](FEATURES.md) and [ROADMAP.md](ROADMAP.md).
 
 
 ---

@@ -28,6 +28,24 @@ enum {
     CMD_CLOCK_TICK = 0x10000006u,
     CMD_SET_IDLE = 0x10000034u
 };
+enum { THEMED = 0x10000u, VIEW_COLOR = 0x11100u };
+
+/* Indices in main.c's GUI_DESIGN_SPEC palette, doubled into both 4bpp nibbles. */
+enum {
+    CHARCOAL = 0x00, PANEL = 0x11, SELECTED = 0x22, LINE = 0x33,
+    SILVER = 0x44, DIM = 0x55, AMBER = 0x66, AMBER_DIM = 0x77,
+    RED = 0x88, GREEN = 0x99, CYAN = 0xAA, AMBER_BG = 0xBB
+};
+static const char TAB_LABELS[] = "EMULSION\0EXPOSURE\0SYSTEM\0DEVELOP";
+static const char OPTION_LABELS[] =
+    "FILM STOCK\0FILM GRAIN\0HIGHLIGHTS\0CONTRAST\0KEEP CR2\0"
+    "HDR BRACKET\0MULTI-EXPOSURE\0CHROMA NR\0BLEND MODE\0OUTPUT SIZE";
+static const char OPTION_HELP[] =
+    "COLOR AND TONE OF THE JPEG\0TEXTURE ADDED TO THE JPEG\0"
+    "HOW BRIGHT TONES ROLL OFF\0SEPARATION OF LIGHT AND DARK\0"
+    "THE RAW ORIGINAL IS PRESERVED\0MERGE A 3-SHOT AEB BRACKET\0"
+    "BLEND 2 TO 4 CONSECUTIVE RAWS\0REDUCE COLOR NOISE\0"
+    "HOW MULTIPLE RAWS COMBINE\0AUTO: FAST FOR CUBE  FULL FOR STOCKS";
 
 static const char TABS_S[] = "FILM\0EXP\0SYS\0DEV";
 static const char LABELS_S[] =
@@ -53,7 +71,7 @@ static const char DEV_ACTS[] = "DEVELOP LATEST\0VIEW LAST\0DEVELOP LAB";
 static const char Q8_ERRS[] =
     "NO RAW: JPEG ONLY PHOTO\0PHOTO NOT ON CARD\0CR2 HAS NO PREVIEW\0"
     "NO FREE DCF NUMBER\0DCIM COPY FAILED - CARD FULL\0DUPLICATE CR2 NUMBER\0"
-    "PREVIEW DISPLAY FAILED";
+    "PREVIEW DISPLAY FAILED\0CHECK SL/LOOK.SL3";
 static const char PHASES[] = "\0PREVIEW\0DEVELOP\0EXPORT\0DONE";
 static const char SYS_FMT[] =
     "HEAP \10 KB:\4\0"
@@ -75,6 +93,8 @@ static uint32_t g_disp[14];
 /* Lab paint verification: tracks render_gen and photo rows painted within one draw pass. */
 static uint32_t g_paint_gen;
 static uint16_t g_paint_rows;
+static unsigned g_frame_rows, g_frame_view;
+static uint32_t g_frame_request;
 /* VIEW: per-luma palette pair and 1/16 mix (lo | hi << 4 | frac << 8) for the live inks. */
 static uint16_t g_lut[256];
 static const uint16_t BAYER4[4] = {0xA280u, 0x6E4Cu, 0x91B3u, 0x5D7Fu}; /* 4x4, nibble x */
@@ -158,7 +178,7 @@ static void q8_defaults(q7_ui_state *u) {
 static void lab_dial(int clockwise) {
     static const uint8_t shift[Q8_LAB_FIELDS] = {0, Q8_LAB_GLITCH_SHIFT, Q8_LAB_SYNC_SHIFT};
     unsigned field = q8_lab.field;
-    unsigned count = field == Q8_LAB_STOCK ? Q7_STOCKS : 4u;
+    unsigned count = field == Q8_LAB_STOCK ? Q7_STOCKS + q8_lab.cube_ready : 4u;
     unsigned mask = field == Q8_LAB_STOCK ? Q8_LAB_STOCK_MASK : 3u;
     unsigned selected = q8_lab.selection;
     unsigned value = (selected >> shift[field]) & mask;
@@ -172,6 +192,11 @@ int q7_menu_cmd(q7_cmd_arg *a) {
     unsigned cmd = a->cmd;
     uint32_t pending = a->pending;
     if (cmd == CMD_CLOCK_TICK) return 0;
+    if (q7_viewing && cmd == CMD_MENU) {
+        q7_viewing = 0;
+        u->menu_dirty = 1;
+        return 0;
+    }
     if (cmd == CMD_JUMP || cmd == CMD_MENU || cmd == CMD_DELETE) {
         u->request = pending + 1u;
         return 0;
@@ -209,7 +234,7 @@ int q7_menu_cmd(q7_cmd_arg *a) {
     } else if (cmd == CMD_DIAL_CW || cmd == CMD_DIAL_CCW) {
         unsigned cw = cmd == CMD_DIAL_CW;
         if (t < 2u) {
-            unsigned n = t ? 4u : 5u, r = u->cur_row[t];
+            unsigned n = t ? 4u : 6u, r = u->cur_row[t];
             u->cur_row[t] = (uint8_t)(cw ? (r + 1u < n ? r + 1u : 0u)
                                          : (r ? r - 1u : n - 1u));
         } else if (t == TAB_DEV && (cw ? u->dev_act < Q8_ACT_LAB : u->dev_act > 0u)) {
@@ -221,7 +246,11 @@ int q7_menu_cmd(q7_cmd_arg *a) {
     } else if (cmd == CMD_SET || cmd == CMD_SET_IDLE) {
         if (t < 2u) {
             unsigned oi = (t ? 5u : 0u) + u->cur_row[t];
-            if (oi < 9u && OPT_CNT[oi] > 1u) {
+            if (!t && u->cur_row[t] == 5u) {
+                unsigned size = u->diag_flags & Q8_SIZE_MASK;
+                size = size == Q8_SIZE_FULL ? Q8_SIZE_AUTO : size + Q8_SIZE_FAST;
+                u->diag_flags = (uint8_t)((u->diag_flags & ~Q8_SIZE_MASK) | size);
+            } else if (oi < 9u && OPT_CNT[oi] > 1u) {
                 unsigned v = u->opts[oi] + 1u;
                 v = v < OPT_CNT[oi] ? v : 0u;
                 u->opts[oi] = (uint8_t)v;
@@ -294,6 +323,9 @@ static void build_lut(unsigned ink) {
 }
 
 unsigned q7_prep_draw(q7_prep_arg *a) {
+    g_frame_rows = 0;
+    g_frame_view = q7_viewing;
+    g_frame_request = a->ui->request;
     if (q8_lab.show) {
         g_paint_gen = q8_lab.render_gen;
         g_paint_rows = 0u;
@@ -304,6 +336,7 @@ unsigned q7_prep_draw(q7_prep_arg *a) {
     q7_ui_state *u = a->ui;
     q8_defaults(u);
     if (q7_viewing) {
+        if (q8_view_color_visible()) return VIEW_COLOR;
         build_lut(ink);
     } else if (u->cur_tab == TAB_SYS) {
         uintptr_t heap = WORD(APP_HEAP_PTR);
@@ -325,7 +358,20 @@ unsigned q7_prep_draw(q7_prep_arg *a) {
         g_disp[5] = q8_lab.dir;
         g_disp[6] = q8_lab.out_file;
     }
-    return ink;
+    return !q7_viewing && q8_theme_visible() ? THEMED : ink;
+}
+
+static void present_palette(const q7_paint_arg *a) {
+    if (g_frame_rows != PANEL_ROWS || g_frame_view != q7_viewing || q8_lab.show ||
+        g_frame_request != a->ui->request) return;
+    if (q7_viewing) {
+        if (a->ink != VIEW_COLOR && q8_view_palette(1))
+            ((q7_ui_state *)a->ui)->menu_dirty = 1;
+    } else {
+        int changed = q8_view_palette(0);
+        if (a->ink != THEMED && q8_theme_begin()) changed = 1;
+        if (changed) ((q7_ui_state *)a->ui)->menu_dirty = 1;
+    }
 }
 
 /* VIEW: q7_thumb at panel rows 2..171, bytes 4..291, each nibble ordered-dithered. */
@@ -340,6 +386,10 @@ static void paint_view(volatile uint8_t *dst, unsigned r, unsigned ink) {
     dst[PANEL_BYTES - 1u] = fg;
     if (r >= 2u && r < 2u + Q7_THUMB_H) {
         unsigned ty = r - 2u, b = BAYER4[ty & 3u];
+        if (ink == VIEW_COLOR) {
+            for (unsigned tx = 0; tx < Q7_THUMB_W; ++tx) dst[4u + tx] = q8_view_packed[ty][tx];
+            return;
+        }
         const uint8_t *src = q7_thumb[ty];
         for (unsigned tx = 0; tx < Q7_THUMB_W; ++tx) {
             unsigned e = g_lut[src[tx]], f = e >> 8, x = (tx & 1u) * 8u;
@@ -355,7 +405,7 @@ static void paint_view(volatile uint8_t *dst, unsigned r, unsigned ink) {
         p = draw_hex(p, (out >> 8) & 0xFFFFu, 4, gr, ink);
         p = draw_str(p, "-", gr, ink);
         p = draw_hex(p, out & 0xFFu, 2, gr, ink);
-        draw_str(p, "  DIAL/SET/INFO:BACK MENU:EXIT", gr, ink);
+        draw_str(p, "  MENU:BACK", gr, ink);
     }
 }
 
@@ -393,7 +443,8 @@ static void paint_lab(volatile uint8_t *dst, unsigned r, unsigned ink) {
         unsigned gr = r - 175u, shown = q8_lab.shown;
         unsigned field = q8_lab.field;
         unsigned hi = ((ink & 0xFFu) << 8) | (ink >> 8);
-        draw_str(dst + 4, nth_str(VALS_S, shown & Q8_LAB_STOCK_MASK), gr,
+        unsigned stock = shown & Q8_LAB_STOCK_MASK;
+        draw_str(dst + 4, stock == Q8_STOCK_CUBE ? "CUBE" : nth_str(VALS_S, stock), gr,
                  field == Q8_LAB_STOCK ? hi : ink);
         draw_str(dst + 54, nth_str("OFF\0BRIDGE\0CROSS\0STUCK", (shown >> Q8_LAB_GLITCH_SHIFT) & 3u), gr,
                  field == Q8_LAB_GLITCH ? hi : ink);
@@ -408,14 +459,119 @@ static void paint_lab(volatile uint8_t *dst, unsigned r, unsigned ink) {
         p = draw_str(p, "/", gr, ink);
         draw_dec(p, q8_lab.t_switch > 99999u ? 99999u : q8_lab.t_switch, 5, gr, ink);
     } else if (r >= 183u && r < 190u) {
-        draw_str(dst + 4, "INFO:FIELD DIAL:ADJ SET:SAVE MENU:EXIT", r - 183u, ink);
+        draw_str(dst + 4, "INFO:FIELD DIAL:ADJ SET:DEVELOP MENU:EXIT", r - 183u, ink);
         if (q8_lab.latest) draw_str(dst + 250, "NEWEST", r - 183u, ink);
+    }
+}
+
+static unsigned colors(unsigned bg, unsigned fg) { return bg | (fg << 8); }
+
+static void themed_row(volatile uint8_t *dst, unsigned r, const q7_ui_state *u) {
+    fill_bytes(dst, PANEL_BYTES, CHARCOAL);
+    unsigned tab = u->cur_tab;
+    if (r < 23u) {
+        fill_bytes(dst, PANEL_BYTES, PANEL);
+        if (r >= 7u && r < 14u) {
+            draw_str(dst + 10, "SILVER LANTERN", r - 7u, colors(PANEL, AMBER));
+            draw_str(dst + 224, "SETTINGS", r - 7u, colors(PANEL, SILVER));
+        }
+        if (r == 22u) fill_bytes(dst, PANEL_BYTES, AMBER_DIM);
+        return;
+    }
+    if (r >= 27u && r < 47u) {
+        for (unsigned t = 0; t < TAB_COUNT; ++t) {
+            unsigned active = t == tab, bg = active ? AMBER_BG : PANEL;
+            volatile uint8_t *cell = dst + 6u + t * 72u;
+            fill_bytes(cell, 68u, r == 46u && active ? AMBER : bg);
+            if (r >= 33u && r < 40u)
+                draw_str(cell + 8u, nth_str(TAB_LABELS, t), r - 33u,
+                         colors(bg, active ? AMBER : DIM));
+        }
+        return;
+    }
+    if (r >= 173u) {
+        fill_bytes(dst, PANEL_BYTES, r == 173u ? LINE : PANEL);
+        if (r >= 180u && r < 187u)
+            draw_str(dst + 10, "DIAL:MOVE   SET:SELECT   INFO:TAB   MENU:EXIT", r - 180u, colors(PANEL, SILVER));
+        return;
+    }
+    if (r < 49u) return;
+    unsigned idx = (r - 49u) / 20u, off = (r - 49u) % 20u;
+    if (tab < 2u && idx < (tab ? 4u : 6u)) {
+        unsigned opt = tab ? idx + 5u : idx == 5u ? 9u : idx;
+        unsigned selected = idx == u->cur_row[tab];
+        unsigned bg = selected ? SELECTED : PANEL;
+        unsigned fg = selected ? AMBER : SILVER;
+        fill_bytes(dst + 6, PANEL_BYTES - 12u, bg);
+        if (selected) {
+            dst[6] = dst[PANEL_BYTES - 7u] = AMBER;
+            if (off == 0 || off == 18u) fill_bytes(dst + 6, PANEL_BYTES - 12u, AMBER);
+        }
+        if (off >= 2u && off < 9u) {
+            const char *value;
+            if (opt == 9u)
+                value = nth_str("AUTO\0FAST\0FULL", (u->diag_flags & Q8_SIZE_MASK) >> 4);
+            else if (!opt && u->opts[0] == Q8_STOCK_CUBE)
+                value = "CUBE";
+            else
+                value = nth_str(VALS_S, OPT_BASE[opt] + u->opts[opt]);
+            draw_str(dst + 13, nth_str(OPTION_LABELS, opt), off - 2u, colors(bg, fg));
+            draw_str(dst + 220, value, off - 2u, colors(bg, fg));
+        } else if (off >= 10u && off < 17u) {
+            draw_str(dst + 13, nth_str(OPTION_HELP, opt), off - 10u, colors(bg, DIM));
+        }
+    } else if (tab == TAB_DEV && idx < 3u) {
+        static const char HELP[] =
+            "RENDER THE MOST RECENT RAW\0OPEN THE LAST RENDER\0"
+            "PREVIEW AND GRADE A PLAYBACK RAW";
+        unsigned focus = idx == u->dev_act, bg = focus ? SELECTED : PANEL;
+        fill_bytes(dst + 6, PANEL_BYTES - 12u, off == 18u && focus ? AMBER : bg);
+        if (off >= 2u && off < 9u)
+            draw_str(dst + 13, nth_str(DEV_ACTS, idx), off - 2u, colors(bg, focus ? AMBER : SILVER));
+        if (off >= 10u && off < 17u)
+            draw_str(dst + 13, nth_str(HELP, idx), off - 10u, colors(bg, DIM));
+    } else if (off >= 5u && off < 12u) {
+        unsigned gr = off - 5u;
+        unsigned ink = colors(CHARCOAL, SILVER);
+        if (tab == TAB_SYS) {
+            if (idx < 4u) draw_fmt(dst + 12, nth_str(SYS_FMT, idx), g_disp, SYS_VOFF[idx], gr, ink);
+            else if (idx < 6u) draw_fmt(dst + 12, nth_str(DIAG_FMT, idx == 4u ? 4u : 3u),
+                                        u->sys, idx == 4u ? 12u : 9u, gr, ink);
+        } else if (tab == TAB_DEV && idx == 3u) {
+            static const char STATUS[] = "READY\0PROCESSING\0SAVED\0DEVELOP FAILED";
+            unsigned state = u->dev_state & 3u;
+            unsigned color = state == DEV_ERR ? RED : state == DEV_DONE ? GREEN : AMBER;
+            volatile uint8_t *p = draw_str(dst + 12, nth_str(STATUS, state), gr, colors(CHARCOAL, color));
+            if (state == DEV_BUSY && u->dev_prog) {
+                p = draw_str(p, "   ROW ", gr, colors(CHARCOAL, color));
+                draw_dec(p, u->dev_prog, 4, gr, colors(CHARCOAL, color));
+            } else if (state == DEV_BUSY) {
+                draw_str(p, "   READING RAW", gr, colors(CHARCOAL, color));
+            }
+        } else if (tab == TAB_DEV && idx == 4u) {
+            unsigned code = u->dev_code & 0xFFFFu;
+            if (code >= Q8_E_NORAW && code <= Q8_E_CUBE)
+                draw_str(dst + 12, nth_str(Q8_ERRS, code - Q8_E_NORAW), gr, colors(CHARCOAL, RED));
+            else if (code)
+                draw_fmt(dst + 12, "ERROR CODE \4", g_disp, 0, gr, colors(CHARCOAL, RED));
+            else if (g_disp[6]) {
+                volatile uint8_t *p = draw_str(dst + 12, "CANON PLAYBACK  ", gr, ink);
+                p = draw_dec(p, g_disp[5], 3, gr, ink);
+                p = draw_str(p, "-", gr, ink);
+                draw_dec(p, g_disp[6], 4, gr, ink);
+            }
+        }
     }
 }
 
 void q7_paint_row(const q7_paint_arg *a) {
     volatile uint8_t *dst = a->dst;
     unsigned r = a->row, ink = a->ink;
+    if (r == PANEL_ROWS) {
+        present_palette(a);
+        return;
+    }
+    if (r == g_frame_rows) g_frame_rows++;
     const q7_ui_state *u = a->ui;
     unsigned inv = ((ink & 0xFFu) << 8) | (ink >> 8);
     uint8_t bg = (uint8_t)ink, fg = (uint8_t)(ink >> 8);
@@ -425,6 +581,10 @@ void q7_paint_row(const q7_paint_arg *a) {
     }
     if (q7_viewing) {
         paint_view(dst, r, ink);
+        return;
+    }
+    if (ink == THEMED) {
+        themed_row(dst, r, u);
         return;
     }
     if (r == 0 || r == PANEL_ROWS - 1u || r == 19u || r == 35u || r == 168u) {
@@ -457,14 +617,21 @@ void q7_paint_row(const q7_paint_arg *a) {
     unsigned t = u->cur_tab, idx = (r - 38u) >> 4, off = (r - 38u) & 15u;
     if (off < 1u || off >= 14u) return;
     unsigned gr = off - 4u;
-    if (t < 2u && idx < (t ? 4u : 5u)) {
+    if (t < 2u && idx < (t ? 4u : 6u)) {
         unsigned oi = (t ? 5u : 0u) + idx, sel = idx == u->cur_row[t];
         unsigned ri = sel ? inv : ink;
         fill_bytes(dst + 4, PANEL_BYTES - 8u, (uint8_t)ri);
         if (off >= 4u && gr < 7u) {
             glyph_row(dst + 8, sel ? '>' : ' ', gr, ri);
-            draw_str(dst + 18, nth_str(LABELS_S, oi), gr, ri);
-            draw_str(dst + 150, nth_str(VALS_S, OPT_BASE[oi] + u->opts[oi]), gr, ri);
+            if (!t && idx == 5u) {
+                draw_str(dst + 18, "OUTPUT SIZE", gr, ri);
+                draw_str(dst + 150, nth_str("AUTO\0FAST\0FULL", (u->diag_flags & Q8_SIZE_MASK) >> 4), gr, ri);
+            } else {
+                draw_str(dst + 18, nth_str(LABELS_S, oi), gr, ri);
+                unsigned val = u->opts[oi];
+                draw_str(dst + 150, oi == 0 && val == Q8_STOCK_CUBE ?
+                         "CUBE" : nth_str(VALS_S, OPT_BASE[oi] + val), gr, ri);
+            }
         }
     } else if (t == TAB_SYS && idx < 6u && off >= 4u && gr < 7u) {
         if (idx < 4u) draw_fmt(dst + 10, nth_str(SYS_FMT, idx), g_disp, SYS_VOFF[idx], gr, ink);
@@ -485,7 +652,7 @@ void q7_paint_row(const q7_paint_arg *a) {
                 p = draw_str(p, nth_str(DEV_STATES, u->dev_state & 3u), gr, ink);
                 p = draw_fmt(p, " CODE:\4 ROW:\4 ", g_disp, 0, gr, ink);
                 draw_str(p, u->dev_act == Q8_ACT_LAB ? nth_str(PHASES, q8_lab.phase & 7u) : "", gr, ink);
-            } else if (idx == 4u && code >= Q8_E_NORAW && code <= Q8_E_DISPLAY) {
+            } else if (idx == 4u && code >= Q8_E_NORAW && code <= Q8_E_CUBE) {
                 volatile uint8_t *p = draw_str(dst + 10, nth_str(Q8_ERRS, code - Q8_E_NORAW), gr, ink);
                 if ((code <= Q8_E_PHOTO || code == Q8_E_AMBIG) && q8_lab.dir) {
                     p = draw_dec(p + 6, g_disp[5], 3, gr, ink);

@@ -24,6 +24,7 @@ typedef struct {
     sl_denoise_stream_t *nr;
     uint8_t header[SL_CR2SRC_HEADER];
     int exif_done;
+    int width, height;
     uint8_t *look_row; /* the row after the stock's look curves (q8_look_lut) */
 } job;
 
@@ -78,7 +79,7 @@ static int exif_sink(void *user, const unsigned char *data, size_t len) {
 #ifdef Q8_MUTANT_ORIENT1 /* negative control for tools/q8_lab_check.py only */
     orient = 1u;
 #endif
-    q8_exif_app1(app1, orient, (unsigned)j->input[0].width, (unsigned)j->input[0].height);
+    q8_exif_app1(app1, orient, (unsigned)j->width, (unsigned)j->height);
     int rc = r->write_stage(r->ctx, data, 2u);
     if (!rc) rc = r->write_stage(r->ctx, app1, sizeof app1);
     /* DCF files are Exif-only, like Canon's: drop the encoder's JFIF APP0 when it is whole
@@ -95,24 +96,31 @@ static int exif_sink(void *user, const unsigned char *data, size_t len) {
 static int jpeg_row(int y, const uint8_t *row, int width, void *context) {
     job *j = context;
     if (j->req->bend) {
-        q8_bend_row(j->look_row, row, width, j->input[0].height, y, j->req->bend);
+        q8_bend_row(j->look_row, row, width, j->height, y, j->req->bend);
         row = j->look_row;
     }
     if (j->req->thumb_row)
-        j->req->thumb_row(j->req->ctx, y, row, width, j->input[0].height);
+        j->req->thumb_row(j->req->ctx, y, row, width, j->height);
     sl_jpeg_row(j->jpeg, row);
     return sl_jpeg_ok(j->jpeg) ? 0 : -1;
 }
 
 static int film_row(void *ctx, int y, uint8_t *rgb) {
     job *j = ctx;
-    unsigned n = (unsigned)j->input[0].width * 3u;
+    unsigned n = (unsigned)j->width * 3u;
+    if (j->req->cube) {
+        sl_lut3d_apply_row(j->req->cube, rgb, (size_t)j->width);
+        /* CUBE uses the neutral spatial profile. Grain follows the grade just as
+         * it follows the built-in stock colors. NR already ran upstream. */
+        sl_film_grain_row(&j->profile, y, rgb, j->width, SL_RT_GRAIN_SEED);
+        return jpeg_row(y, rgb, j->width, j);
+    }
     for (unsigned k = 0; k < n; k += 3u) {
         j->look_row[k] = q8_look_lut[0][rgb[k]];
         j->look_row[k + 1u] = q8_look_lut[1][rgb[k + 1u]];
         j->look_row[k + 2u] = q8_look_lut[2][rgb[k + 2u]];
     }
-    return sl_film_stream_push(j->film_rows, y, j->look_row, j->input[0].width);
+    return sl_film_stream_push(j->film_rows, y, j->look_row, j->width);
 }
 
 static sl_status_t prepare_input(job *j, unsigned i, SlArena *arena) {
@@ -131,8 +139,8 @@ static sl_status_t prepare_input(job *j, unsigned i, SlArena *arena) {
 static sl_status_t next_row(const q7_request *r, sl_cr2src_t *s, int y, uint8_t *rgb) {
     int ready = 0;
     while (!ready) {
-        if (r->cancelled(r->ctx, (unsigned)y)) return SL_ERR_BUSY;
-        sl_status_t rc = q8_src_row(s, rgb, &ready);
+        if (r->cancelled(r->ctx, (unsigned)y * (r->fast ? 2u : 1u))) return SL_ERR_BUSY;
+        sl_status_t rc = r->fast ? q8_src_binned_row(s, rgb, &ready) : q8_src_row(s, rgb, &ready);
         if (rc != SL_OK) return rc;
     }
     return SL_OK;
@@ -140,7 +148,7 @@ static sl_status_t next_row(const q7_request *r, sl_cr2src_t *s, int y, uint8_t 
 
 int q7_options_valid(const uint8_t o[9]) {
     if (!o) return 0;
-    return o[0] < Q7_STOCKS && o[1] < 4u && o[2] < 3u && o[3] < 5u &&
+    return o[0] <= Q8_STOCK_CUBE && o[1] < 4u && o[2] < 3u && o[3] < 5u &&
            o[4] == 0u && o[5] < 3u && o[6] < 4u && !(o[5] && o[6]) &&
            o[7] < 3u && o[8] < 4u;
 }
@@ -210,8 +218,9 @@ static void q8_look_apply(sl_profile_t *prof, unsigned stock) {
 }
 
 static int build_film(sl_profile_t *prof, sl_film_t *film, const uint8_t o[9]) {
-    if (sl_profile_parse(prof, profiles[o[0]]) != 0) return -1;
-    q8_look_apply(prof, o[0]);
+    unsigned stock = o[0] == Q8_STOCK_CUBE ? 0u : o[0];
+    if (sl_profile_parse(prof, profiles[stock]) != 0) return -1;
+    q8_look_apply(prof, stock);
     prof->grain_intensity = (fx_t)o[1] * (FX_ONE / 4);
     prof->highlight_soft = fx_clamp01(prof->highlight_soft + (1 - (int)o[2]) * (FX_ONE / 4));
     prof->contrast += ((int)o[3] - 2) * (FX_ONE / 8);
@@ -227,10 +236,15 @@ int q8_build_film(void *prof, void *film, const uint8_t o[9]) { return build_fil
 static sl_profile_t g_est_prof;
 static sl_film_t g_est_film;
 
-size_t q7_arena_need(const uint8_t o[9]) {
+size_t q7_arena_need(const uint8_t o[9], int fast) {
     if (!q7_options_valid(o)) return 0;
-    if (build_film(&g_est_prof, &g_est_film, o) != 0) return 0;
-    enum { W = 3504, H = 2334, STORED_W = 3596 };
+    unsigned stock = o[0] == Q8_STOCK_CUBE ? 0u : o[0];
+    if (sl_profile_parse(&g_est_prof, profiles[stock]) != 0) return 0;
+    /* Only halation radius and bloom affect the ring sizes. Compile the tone once,
+     * when the job starts, rather than running soft-float on the sizing path. */
+    g_est_film.p = &g_est_prof;
+    enum { STORED_W = 3596 };
+    int W = fast ? 1752 : 3504, H = fast ? 1167 : 2334;
     unsigned frames = q7_frames(o);
     sl_cr2src_t dummy;
     memset(&dummy, 0, sizeof dummy);
@@ -264,7 +278,8 @@ int q7_develop(q7_request *r, void *workspace, size_t bytes) {
         return SL_ERR_INVALID_ARG;
     const uint8_t *o = r->options;
     if (!q7_options_valid(o)) return SL_ERR_UNSUPPORTED;
-    if (r->frames != q7_frames(o)) return SL_ERR_INVALID_ARG;
+    if (r->frames != q7_frames(o) || (r->fast && r->frames != 1u) ||
+        ((o[0] == Q8_STOCK_CUBE) != (r->cube != NULL))) return SL_ERR_INVALID_ARG;
     if (r->cancelled(r->ctx, 0)) return SL_ERR_BUSY;
     SlArena arena = {.base = workspace, .size = bytes};
     int rc = develop(r, &arena);
@@ -285,6 +300,9 @@ static int develop(q7_request *r, SlArena *a) {
         if (rc != SL_OK) return rc;
     }
     int w = j->input[0].width, h = j->input[0].height;
+    if (r->fast) { w /= 2; h /= 2; }
+    j->width = w;
+    j->height = h;
     if (build_film(&j->profile, &j->film, o) != 0) return SL_ERR_CORRUPT;
     size_t film_bytes = sl_film_stream_footprint(w, h, &j->film);
     void *fm = sl_arena_alloc(a, film_bytes, 8);
@@ -348,7 +366,17 @@ static int develop(q7_request *r, SlArena *a) {
         int rc = j->nr ? sl_denoise_stream_push(j->nr, y, rgb) : film_row(j, y, rgb);
         if (rc != 0) return SL_ERR_IO;
     }
-    if ((j->nr && sl_denoise_stream_finish(j->nr)) || sl_film_stream_finish(j->film_rows) ||
+    for (unsigned i = 0; i < r->frames; ++i) {
+        sl_cr2src_t *s = &j->input[i];
+        while (s->decoded < s->meta.height) {
+            int ready;
+            if (r->cancelled(r->ctx, (unsigned)(s->decoded - s->crop_y))) return SL_ERR_BUSY;
+            sl_status_t rc = sl_cr2src_raw_row(s, NULL, &ready);
+            if (rc != SL_OK) return rc;
+        }
+    }
+    if ((j->nr && sl_denoise_stream_finish(j->nr)) ||
+        (!r->cube && sl_film_stream_finish(j->film_rows)) ||
         !sl_jpeg_end(j->jpeg)) return SL_ERR_IO;
     return SL_OK;
 }

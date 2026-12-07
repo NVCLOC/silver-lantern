@@ -15,25 +15,31 @@
 #include <stdint.h>
 #include "sl_contract.h"
 #include "sl_cr2src.h"
+#include "lut3d.h"
 
 #define Q8_PV_W 288u
 #define Q8_PV_H 170u
+#define Q8_PV_RGB (Q8_PV_W * Q8_PV_H * 3u)
 #define Q8_IFD2_W 384u
 #define Q8_IFD2_H 256u
 #define Q8_IFD2_BYTES (Q8_IFD2_W * Q8_IFD2_H * 3u)
 
 typedef struct {
-    uint16_t base[Q8_PV_H * Q8_PV_W * 3u]; /* linear sRGB after WB + matrix, 65535 = 1.0 */
-    uint8_t rgb[Q8_PV_H * Q8_PV_W * 3u];   /* the last stock render, sRGB */
     uint16_t hist[32768];                  /* 5:5:5 histogram of rgb */
     uint8_t lut[32768];                    /* 5:5:5 -> nearest palette index */
     uint8_t pal[16][3];                    /* palette RGB: 0 black, 1 white, 2..15 image */
+    int16_t err[2][Q8_PV_W * 2u + 2u][3];  /* diffusion rows, 1/16 units, 1 pad each side */
+} q8_quant_work;
+
+typedef struct {
+    uint16_t base[Q8_PV_RGB];              /* linear sRGB after WB + matrix, 65535 = 1.0 */
+    uint8_t rgb[Q8_PV_RGB];                /* the last stock render, sRGB */
     uint8_t row[Q8_IFD2_W * 3u];
     uint32_t acc[Q8_PV_W * 3u];
     uint8_t enc[Q8_PV_W * 3u];             /* one toned row entering the film stream */
     union {                                /* render, then quantise: never live together */
         uint8_t spatial[32768];            /* film stream for halation/bloom stocks */
-        int16_t err[2][Q8_PV_W * 2u + 2u][3]; /* diffusion rows, 1/16 units, 1 pad each side */
+        q8_quant_work quant;
     };
 } q8_preview;
 
@@ -46,13 +52,16 @@ sl_status_t q8_preview_load(q8_preview *p, const sl_platform_t *pf, sl_file_t fd
 /* Render p->base for menu options o (stock, hilight, contrast; grain/NR/EXP ignored)
  * into p->rgb. Returns 0, or -1 for an unparsable stock. */
 int q8_preview_render(q8_preview *p, const uint8_t o[9], unsigned bend);
+int q8_preview_render_cube(q8_preview *p, const uint8_t o[9], unsigned bend, const sl_lut3d_rows *cube);
 
 /* Quantise p->rgb into packed (Q8_PV_H rows of Q8_PV_W bytes, two 4-bit screen pixels per
  * byte, high nibble first) and the 16-entry YUV palette yuv[64] {flag,Y,U,V} (BT.601 full
  * range, U/V + 128, as SetYUVPaletteToDisplayDevice takes it). Each screen pixel is chosen
  * by serpentine Floyd-Steinberg error diffusion over the 576x170 nibble grid (carry clamped,
- * far palette entries refused); p->err reuses p->spatial, so call it after the render. */
+ * far palette entries refused); the quantizer reuses spatial scratch after rendering. */
 void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_t flag);
+void q8_quantize(q8_quant_work *work, const uint8_t *rgb, uint8_t *packed,
+                 uint8_t yuv[64], uint8_t flag);
 
 /* IFD2 code -> camera-linear (Q16, 1.0 = raw white above black), for tools and tests. */
 uint16_t q8_ifd2_linear(uint8_t code);

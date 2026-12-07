@@ -191,3 +191,7 @@ python3 tools/q7_card.py build $HOME/sl-q7 Q7.img && python3 tools/q7_card.py ve
 
 Host and emulator success is not evidence of camera compatibility (`AGENTS.md`). The CR2
 fixtures are private photographs and never enter Git.
+# Q8.4 controls and cube development
+
+See [EOS 30D Develop Lab and settings](../../docs/Q84_DEVELOP_LAB_30D.md) for
+the current settings, color viewer, `LOOK.SL3`, and fast or full output.

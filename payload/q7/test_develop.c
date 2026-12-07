@@ -26,10 +26,14 @@
 
 static int g_cancel_row = -1;
 static int g_lost_row = -1;
+static int g_lost_cube = 0;
 static int g_is_lost = 0;
 static unsigned g_calls_after_loss = 0;
 static unsigned g_open_fds = 0;
 static unsigned g_open_dirs = 0;
+static int g_luma_only = 0;
+static int g_block_second_paint = 0;
+static int g_replace_palette_before_set = 0;
 
 static void note_card_call(void) {
     if (g_is_lost) g_calls_after_loss++;
@@ -37,6 +41,7 @@ static void note_card_call(void) {
 
 static int s_open(const char *path, int flags, int mode) {
     note_card_call();
+    if (g_lost_cube && strstr(path, "/SL/LOOK.SL3")) { g_is_lost = 1; return -1; }
     int fd = open(path, flags == 0 ? O_RDONLY : flags, mode);
     if (fd >= 0) g_open_fds++;
     return fd;
@@ -96,7 +101,10 @@ static int s_closedir(void *dir) {
     if (rc == 0 && g_open_dirs) g_open_dirs--;
     return rc;
 }
-static void *s_alloc(unsigned bytes) { return malloc(bytes ? bytes : 1u); }
+static void *s_alloc(unsigned bytes) {
+    if (g_luma_only && bytes == Q7_THUMB_W * Q7_THUMB_H * 3u) return NULL;
+    return malloc(bytes ? bytes : 1u);
+}
 static void s_free(void *p) { free(p); }
 
 /* Q7b: an emulated resident head + q7_ui_state laid out exactly as in sl_r78_30d.c's S. */
@@ -180,7 +188,7 @@ static void lab_select(unsigned target) {
     static const unsigned mask[] = {0x0Fu, 0x30u, 0xC0u};
     for (unsigned count = 0; count < Q8_LAB_FIELDS; ++count) {
         unsigned field = g_lab->field;
-        for (unsigned k = 0; k < 14u && ((g_lab->selection ^ target) & mask[field]); ++k)
+        for (unsigned k = 0; k < Q7_STOCKS + 1u && ((g_lab->selection ^ target) & mask[field]); ++k)
             send_cmd(field == Q8_LAB_SYNC ? 0x82Cu : 0x82Bu);
         send_cmd(0x829u);
     }
@@ -203,6 +211,7 @@ static void lab_drive(void) {
     if (!c) return;
     if (c == 'S' || c == 'M') {
         if (!g_lab->show || g_lab->selection != g_lab->shown || g_lab->rendering) return;
+        if (c == 'S' && g_replace_palette_before_set) g_live[1] ^= 128u;
         send_cmd(c == 'S' ? 0x812u : 0x80Fu);
         g_step++;
         return;
@@ -227,7 +236,7 @@ static void lab_drive(void) {
 static void emulate_repaint(void) {
     if (!g_ui->menu_dirty) return;
     g_ui->menu_dirty = 0;
-    if (g_block_paint) {
+    if (g_block_paint || (g_block_second_paint && g_lab && g_lab->render_gen == 2u)) {
         /* Negative test: simulate repaint failing while preview is requested, and inject SET
          * to prove ui.c never commits an unpainted preview. */
         if (g_lab && g_lab->show) send_cmd(0x812u);
@@ -251,6 +260,7 @@ static void emulate_repaint(void) {
 }
 
 static int check_cb(unsigned row) {
+    if (g_is_lost) return Q7_LOST;
     g_ms += 3u;                  /* deterministic clock: 3 ms per check */
     if (g_lab) {
         static unsigned long watchdog;
@@ -348,14 +358,19 @@ int main(int argc, char **argv) {
      * (0 done, 1 failed). */
     if (argc < 4 || strlen(argv[3]) != 9) return 2;
     uint32_t max_arena = 0;
+    unsigned output_size = Q8_SIZE_AUTO;
     int with_ui = 0;
     const char *jobs = "D", *syms = NULL;
     for (int i = 4; i < argc; ++i) {
         if (!strcmp(argv[i], "--max-arena") && i + 1 < argc) max_arena = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--cancel-at") && i + 1 < argc) g_cancel_row = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--lost-at") && i + 1 < argc) g_lost_row = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--lose-cube-open")) g_lost_cube = 1;
         else if (!strcmp(argv[i], "--why") && i + 1 < argc) g_why = (unsigned)strtoul(argv[++i], NULL, 16) & 0xF0u;
         else if (!strcmp(argv[i], "--ui")) with_ui = 1;
+        else if (!strcmp(argv[i], "--full")) output_size = Q8_SIZE_FULL;
+        else if (!strcmp(argv[i], "--fast")) output_size = Q8_SIZE_FAST;
+        else if (!strcmp(argv[i], "--luma-only")) g_luma_only = 1;
         else if (!strcmp(argv[i], "--jobs") && i + 1 < argc) jobs = argv[++i];
         else if (!strcmp(argv[i], "--syms") && i + 1 < argc) syms = argv[++i];
         else if (!strcmp(argv[i], "--lab") && i + 1 < argc) g_script = argv[++i];
@@ -367,6 +382,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--export-cancel") && i + 1 < argc) g_export_cancel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--export-lost") && i + 1 < argc) g_export_lost = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--block-paint")) g_block_paint = 1;
+        else if (!strcmp(argv[i], "--block-second-paint")) g_block_second_paint = 1;
+        else if (!strcmp(argv[i], "--replace-palette-before-set")) g_replace_palette_before_set = 1;
         else return 2;
     }
     long off_thumb = -1, off_out = -1, off_view = -1, off_lab = -1, off_rgb = -1;
@@ -435,7 +452,11 @@ int main(int argc, char **argv) {
         g_step = 0; g_first = -1; g_sw_sum = g_sw_max = 0; g_switches = 0; g_export_checks = 0;
         g_pal_calls = 0; g_dcim_creates = 0;
         memset(g_fb, 0, sizeof g_fb);
-        if (with_ui) { g_ui->dev_prog = 0; g_ui->menu_dirty = 0; }
+        if (with_ui) {
+            g_ui->dev_prog = 0;
+            g_ui->menu_dirty = 0;
+            g_ui->diag_flags = (uint8_t)((g_ui->diag_flags & ~Q8_SIZE_MASK) | output_size);
+        }
         memcpy(g_live, live0, sizeof live0);
         g_t0 = wall_ms();
         g_is_lost = 0;                   /* each job runs in a fresh resident card session */

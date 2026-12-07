@@ -22,6 +22,13 @@ This summary references source-branch risk IDs in context; IDs overlap across un
 
 The earlier risk rows below are retained as historical records. Their prior dispositions must not be read as the latest branch status.
 
+### Q8.4 follow-up (2026-12-07)
+
+| Risk | Remaining qualification |
+| --- | --- |
+| R-97 Settings and color viewer | The menu installs a 16-entry overlay palette after a complete draw in the guarded Canon context. The fixture checks indexed color, returning from VIEW, interruption, and palette restoration. Native LCD blending and concurrent Canon activity require on-camera checks. |
+| R-98 Full cube timing and memory | A 65³ SL3D table requires 823,875 bytes of cube storage in addition to the preview or develop workspace. The allocator keeps the Canon heap floor and rejects an exhausted or fragmented heap. Timing estimates scale an emulator run against the historical Q7c result. Timed card I/O, full-size CF startup, the current heap margin, and playback of both JPEG sizes remain open on the camera. |
+
 
 ---
 

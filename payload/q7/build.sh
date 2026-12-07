@@ -46,10 +46,17 @@ cflags=(-march=armv5te -marm -mfloat-abi=soft -Os -fno-common -ffreestanding -fn
 if [[ -n "${Q8_MUTANT:-}" ]]; then cflags+=("-DQ8_MUTANT_${Q8_MUTANT}"); fi
 objects=()
 for src in payload/q7/{main,ui,develop,bracket,render,lab,bend}.c "$hdr/sl_hdr.c" "$out"/frozen/{sl_cr2src,cr2_meta}.c \
-    runtime/{sl_runtime,sl_denoise_stream}.c engine/src/{lj92,raw_dev,film,expo,color,grain,jpeg,profile_io}.c \
+    runtime/{sl_runtime,sl_denoise_stream}.c engine/src/{lj92,raw_dev,film,expo,color,grain,jpeg,profile_io,lut3d}.c \
     arm_alpha/freestanding/{ft_libc,ft_math}.c; do
     obj="$out/objects/$(basename "${src%.c}").o"
-    "${cross}gcc" "${cflags[@]}" -c "$src" -o "$obj"
+    opt=()
+    case "${src##*/}" in
+        sl_cr2src.c|lj92.c|render.c|color.c|film.c|jpeg.c|lut3d.c) opt=(-O3) ;;
+    esac
+    if [[ "$src" == "payload/q7/${Q7_TEST_UNIT:-}.c" ]]; then
+        src="${Q7_TEST_SOURCE:?missing mutant source}"
+    fi
+    "${cross}gcc" "${cflags[@]}" "${opt[@]}" -c "$src" -o "$obj"
     objects+=("$obj")
 done
 "${cross}gcc" -march=armv5te -nostdlib -T payload/q7/module.ld -Wl,--gc-sections,--emit-relocs,--build-id=none \

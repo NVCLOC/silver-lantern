@@ -114,18 +114,25 @@ def check_thm(jpg, thm, output):
     """The preview beside a JPEG: header, size, and luma equal to the JPEG box-downscaled.
     Returns (payload, mean abs difference, mean abs difference vs the flipped JPEG)."""
     raw = thm.read_bytes()
-    assert len(raw) == 16 + THUMB_W * THUMB_H, (thm.name, len(raw))
-    magic, dims, bcd, zero = struct.unpack_from("<4I", raw)
-    assert (magic, dims, bcd, zero) == (THUMB_MAGIC, THUMB_W | THUMB_H << 16, int(output, 16), 0), \
-        (thm.name, hex(magic), hex(dims), hex(bcd), zero)
-    thumb = Image.frombytes("L", (THUMB_W, THUMB_H), raw[16:])
+    ns = THUMB_W * THUMB_H
+    magic, dims, bcd, extension = struct.unpack_from("<4I", raw)
+    assert (magic, dims, bcd) == (THUMB_MAGIC, THUMB_W | THUMB_H << 16, int(output, 16))
+    if extension == 0x31565559:
+        assert len(raw) == 16 + ns * 2 + 64, (thm.name, len(raw))
+        palette = raw[16 + ns:16 + ns + 64]
+        assert palette[:8] == bytes((255, 0, 128, 128, 255, 255, 128, 128))
+        assert len(set(raw[16 + ns + 64:])) > 2, "packed preview is empty"
+    else:
+        assert extension == 0 and len(raw) == 16 + ns, (thm.name, len(raw))
+    luma = raw[16:16 + ns]
+    thumb = Image.frombytes("L", (THUMB_W, THUMB_H), luma)
     with Image.open(jpg) as im:
         ref = im.convert("L").resize((THUMB_W, THUMB_H), Image.BOX)
     diff = ImageStat.Stat(ImageChops.difference(thumb, ref)).mean[0]
     flipped = ImageStat.Stat(ImageChops.difference(
         thumb, ref.transpose(Image.Transpose.FLIP_TOP_BOTTOM))).mean[0]
     assert diff <= 1.5, f"{thm.name}: preview differs from {jpg.name} by {diff:.2f}"
-    return raw[16:], diff, flipped
+    return luma, diff, flipped
 
 
 def make_card(root, files_by_folder):

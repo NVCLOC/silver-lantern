@@ -83,6 +83,9 @@ $(BUILD) $(HOSTBUILD):
 $(BUILD)/%.o: %.c $(DEP) | $(BUILD)
 	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
 
+# JPEG 4:2:2 added code to the shared implementation. Keep the alpha text ceiling.
+$(BUILD)/jpeg.o: ARM_CFLAGS += -Os
+
 $(HOSTBUILD)/%.o: %.c $(DEP) | $(HOSTBUILD)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
 

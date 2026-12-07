@@ -530,6 +530,26 @@ static void test_lut3d(void) {
     }
     sl_lut3d_free(l);
     sl_image_free(img);
+
+    /* A nonlinear 2³ cube, with weights 55/60/90/50 for each tetrahedron. */
+    const uint8_t cube[8][3] = {
+        {3,5,7}, {29,11,101}, {139,63,17}, {59,121,207},
+        {203,31,71}, {113,181,97}, {241,73,43}, {233,199,157}
+    };
+    uint8_t samples[][3] = {
+        {200,140,50}, {200,50,140}, {140,200,50},
+        {50,200,140}, {140,50,200}, {50,140,200},
+        {0,0,0}, {255,255,255}, {255,0,255}
+    };
+    const uint8_t expect[][3] = {
+        {179,73,64}, {133,111,83}, {164,80,51},
+        {99,97,109}, {93,106,90}, {73,85,129},
+        {3,5,7}, {233,199,157}, {113,181,97}
+    };
+    sl_lut3d_rows rows;
+    CHECK(sl_lut3d_prepare_rows(&rows, &cube[0][0], 2) == 0, "nonlinear cube prepares");
+    sl_lut3d_apply_row(&rows, &samples[0][0], sizeof samples / sizeof samples[0]);
+    CHECK(memcmp(samples, expect, sizeof expect) == 0, "six tetrahedra and three exact endpoints");
 }
 
 /* ---- alignment ---- */
