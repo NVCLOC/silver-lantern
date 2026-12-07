@@ -75,8 +75,36 @@ def jobs_dir() -> Path:
     return data_dir() / "jobs"
 
 
+def library_dir() -> Path:
+    """User recipe and managed LUT library."""
+    return data_dir() / "library"
+
+
+def recipes_dir() -> Path:
+    return library_dir() / "recipes"
+
+
+def luts_dir() -> Path:
+    return library_dir() / "luts"
+
+
+def batch_dir() -> Path:
+    """Persistent development-queue state (one JSON document)."""
+    return data_dir() / "batch"
+
+
+def batch_queue_path() -> Path:
+    return batch_dir() / "queue.json"
+
+
+def exports_dir() -> Path:
+    """Default batch output folder; originals are never written beside."""
+    return data_dir() / "exports"
+
+
 def ensure_dirs() -> None:
-    for d in (build_dir(), data_dir(), cache_dir(), sessions_dir(), jobs_dir()):
+    for d in (build_dir(), data_dir(), cache_dir(), sessions_dir(), jobs_dir(),
+              library_dir(), recipes_dir(), luts_dir(), batch_dir(), exports_dir()):
         d.mkdir(parents=True, exist_ok=True)
 
 

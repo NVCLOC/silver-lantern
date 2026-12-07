@@ -345,6 +345,17 @@ Previous:
   engine (R-73) and 16-bit film/fusion (R-68). Duplicate risk IDs reconciled (R-69–R-75; the
   platform keeps R-62/R-63).
 
+**2026-12-02, desktop recipe/LUT library and persistent batch queue `[SRC]` `[HOST]`, offline; no camera claim.**
+- `photo/desktop-library-batch` (isolated from `e25c033`) adds an organised recipe and managed
+  LUT library with portable JSON import/export, per-job batch development snapshots, a
+  persistent queue with progress/cancel/retry, deterministic output naming, and classified
+  bridge errors. The native bridge, frozen engine, `.film` profiles and SLN format are
+  unchanged.
+- The desktop path accepts 1..64 exposures per job; the camera's 8-exposure policy is still
+  separate. Real cancellation at denoise band 9/37 left no output, then retry resumed 9 bands;
+  CR2 and SLN SHA-256 hashes were unchanged. 104 desktop tests passed (9 skipped) with genuine
+  fixtures. Details: `docs/DESKTOP_LIBRARY_BATCH.md`; evidence: `VERIFICATION.md`.
+
 **2026-12-02, experimental HDR reconstruction `[SRC]` `[HOST]`, offline; no camera claim.**
 - `photo/hdr-reconstruction-7c3a` (isolated worktree from `5c81b25`) adds
   `engine/experimental/hdr/`, a tiled linear-light reconstruction from 2–64 bracketed

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from .engine import Bridge, EngineError
+from .errors import explain
 
 
 @dataclass
@@ -34,6 +35,8 @@ class Job:
     stage: str = ""
     result: dict | None = None
     error: str = ""
+    error_hint: str = ""
+    log: list[str] = field(default_factory=list)
     process: object | None = None
     cancelled: bool = False
     counted: bool = False            # removed from the outstanding count once
@@ -50,6 +53,8 @@ class Job:
             "stage": self.stage,
             "result": self.result,
             "error": self.error,
+            "error_hint": self.error_hint,
+            "log": self.log[-40:],
         }
 
 
@@ -195,27 +200,36 @@ class JobManager:
             proc = self.bridge.start(job.args)
             job.process = proc
             assert proc.stdout is not None
-            for raw in proc.stdout:
-                line = raw.rstrip("\r\n")
-                if line.startswith("PROGRESS "):
-                    parts = line.split(" ", 2)
-                    try:
-                        job.progress = max(0.0, min(1.0, float(parts[1])))
-                    except (IndexError, ValueError):
-                        pass
-                    job.stage = parts[2] if len(parts) > 2 else ""
-                    self._emit(job)
-                elif line.startswith("OK "):
-                    try:
-                        result = json.loads(line[3:])
-                    except json.JSONDecodeError:
-                        error = "bridge returned malformed JSON"
-                elif line.startswith("ERR "):
-                    error = line[4:]
-                elif line:
-                    log.append(line)
-                if job.cancelled:
-                    break
+            if job.cancelled:
+                # Cancel may have raced the Popen startup (the UI can press
+                # Cancel before ``process`` exists). Kill it before entering
+                # the blocking stdout loop so the job cannot run to completion.
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            else:
+                for raw in proc.stdout:
+                    line = raw.rstrip("\r\n")
+                    if line.startswith("PROGRESS "):
+                        parts = line.split(" ", 2)
+                        try:
+                            job.progress = max(0.0, min(1.0, float(parts[1])))
+                        except (IndexError, ValueError):
+                            pass
+                        job.stage = parts[2] if len(parts) > 2 else ""
+                        self._emit(job)
+                    elif line.startswith("OK "):
+                        try:
+                            result = json.loads(line[3:])
+                        except json.JSONDecodeError:
+                            error = "bridge returned malformed JSON"
+                    elif line.startswith("ERR "):
+                        error = line[4:]
+                    elif line:
+                        log.append(line)
+                    if job.cancelled:
+                        break
             rc = proc.wait()
         except (OSError, EngineError) as exc:
             error = str(exc)
@@ -232,6 +246,7 @@ class JobManager:
             except OSError:
                 pass
             job.process = None
+            job.log = log[-40:]
 
         if job.cancelled:
             job.status = "cancelled"
@@ -240,10 +255,14 @@ class JobManager:
         elif error:
             job.status = "failed"
             job.error = error
+            detail = explain(error)
+            job.error_hint = f"{detail.summary} {detail.hint}"
             self._cleanup(job)
         elif rc != 0:
             job.status = "failed"
             job.error = "bridge exited %s%s" % (rc, (": " + "\n".join(log[-6:])) if log else "")
+            detail = explain(job.error)
+            job.error_hint = f"{detail.summary} {detail.hint}"
             self._cleanup(job)
         elif result is None:
             job.status = "failed"

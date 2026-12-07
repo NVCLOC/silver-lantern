@@ -87,3 +87,21 @@ class JobTests(unittest.TestCase):
             m.shutdown()
             self.assertEqual(j.status, "cancelled")
             self.assertFalse(part.exists())
+
+    def test_cancel_during_process_startup_cannot_leave_a_runner_behind(self):
+        class SlowStartBridge:
+            def start(self, args):
+                time.sleep(0.25)
+                return subprocess.Popen(
+                    [sys.executable, "-u", "-c",
+                     "import time\nprint('PROGRESS 0.05 start', flush=True)\ntime.sleep(30)\n"],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                )
+
+        m = JobManager(SlowStartBridge())
+        j = m.submit("test", "startup-race", [])
+        time.sleep(0.08)  # cancel after the job is active but before Popen returns
+        self.assertTrue(m.cancel(j.id))
+        self.assertTrue(m.wait_idle(5.0))
+        m.shutdown()
+        self.assertEqual(j.status, "cancelled")
