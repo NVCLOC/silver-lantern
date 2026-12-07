@@ -87,8 +87,8 @@ present. Rules:
    reads from `copy + 1`. It logs MainCtrl's state word and reads one frame of the readout buffer
    to the card. Before M1, the values of `b1`, `b3` and the Tv byte must be traced from the
    20Da's MPU message or from `0xFF822004`'s deferred path. They are not known yet.
-4. It then sends act `0x84` (stop) the same way. Power-off ends the cleaning mode as Canon
-   designed.
+4. It then sends act `0x84` (stop) through `IFControl`. The stop's data and length must also be
+   traced before M1. Power-off ends the cleaning mode as Canon designed.
 5. Abort on any unexpected state word. One attempt per session. Count shutter cycles.
 
 Evidence ladder: a non-black frame on the card is `[EXEC]` for the readout. A displayed live
