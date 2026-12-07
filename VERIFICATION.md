@@ -107,6 +107,117 @@ The exact tested Q6b is not the functional-alpha R-78. No Q7 camera development 
 
 Evidence ledger. Each row: claim, tag, how it was verified, and the artifact.
 
+## Digital Darkroom integration `[SRC]` `[HOST]`
+
+Branch `integration/photo-darkroom-07`, base `431e33a`. The six topic merges
+end at `3d4a1a8`. The integration composes the experimental host modules and
+the frozen engine through the native bridge.
+
+| Claim | Result |
+|---|---|
+| CR2 and SLN workflow | Verified real EOS 30D JPEG and TIFF development, byte-exact SLN entries with embedded EXIF, late-entry caching, and a nine-exposure SLN round trip. The bridge refused nine loose CR2s for Camera development and recovered nine intact entries from a torn trailer into a new file. A Windows Tk run imported and cached a two-entry SLN, then exported a registered 3596x2360 TIFF with the film recipe and final preview. |
+| Registration | Four known warps on each of two developed CR2 scenes yielded worst-corner source-map errors of 0.13-1.70 px. Dropping the plane scale made the large-shift controls worse by over 2 px. With added noise, the largest centre error across translation-only cases was 0.265 px against a 0.35 px gate on input coordinates. |
+| Denoise | Four warped noisy copies per scene, including one rotated copy, yielded 33.90 and 33.30 dB, gains of 5.72 and 4.34 dB over a single noisy frame. The corresponding unaligned means scored 28.55 and 21.03 dB. |
+| Super-resolution | Native reconstruction scored 38.49 and 35.15 dB against the developed reference, exceeding the 34 dB fidelity floor. Displacing the comparison by one pixel gave 28.25 and 23.41 dB. The lightly noisy single frames scored 38.59 and 39.31 dB. The standalone known-reference suite measured 17.621 dB SR against 16.049 dB bicubic, with detail-band PSNR of 17.031 versus 16.026 dB. |
+| Retry and cancellation | An output-open failure kept 37 verified bands. Retry reused all 37 without re-rendering. A separate worker was killed after fusion began, and a competing worker was refused while the lock was held. The next run reused a verified subset, rendered the remainder, and produced a byte-identical TIFF. |
+| Memory and output | Two genuine CR2 entries produced a 5394x3540 TIFF at 1.5x. The 96 MiB denoise ran at 64.9 MiB peak RSS on Windows and 61.7 MiB on WSL. The 128 MiB SR ran at 62.1 MiB on Windows and 61.7 MiB on WSL. A 16 MiB registered export returned a budget error without an output. |
+| Frozen alpha | All 37 photography hashes matched. The ARM alpha host and emulated runs each passed 83 checks. The build reproduced ELF SHA-256 `dc128f4f993e4832505c22571a16f9067739fa9f2f22a1025b2d6098459350e9` with arm-none-eabi-gcc 13.2.1 and GNU ld 2.42. |
+
+The bridge workflow repeats a genuine CR2 to make decode and export coverage
+deterministic. The numerical suite uses two independent EOS 30D photographs
+with controlled warps and noise. Match quality on an independently captured
+burst remains open, along with calibrated optical detail and device budgets
+(R-69, R-70, R-65, R-66).
+
+### Reproduction
+
+- Desktop on Windows (Python 3.12.10, MSVC 14.44.35207) and Ubuntu WSL
+  (Python 3.12.3, gcc 13.3.0): set `SL_TEST_CR2` and `SL_TEST_CR2_2` to
+  `IMG_8676.CR2` and `IMG_9013.CR2`. Run
+  `python -m unittest discover -s desktop/tests -v`. Each platform passed
+  all 30 tests.
+- WSL sequence adapters: run `make -C desktop/native test` with
+  `SL_TEST_CR2` set to `IMG_8676.CR2`, then to `IMG_9963.CR2`.
+  Both runs passed 36 checks.
+- WSL standalone modules: run `make test` in each of
+  `engine/experimental/{sln,registration,multiframe,superresolution,scratch,sequence}`.
+  Use `SL_TEST_CR2_DIR` for the four SLN fixtures and
+  `SL_TEST_CR2_PAIR=IMG_8676.CR2,IMG_9013.CR2` with full paths for the
+  unrelated-scene registration rejection. Results in that order were 389,
+  108, 85, 61, 427 and 431 passed. `make -C engine/experimental/scratch controls`
+  rejected all three deliberate mutations.
+- Run `python3 desktop/build_bridge.py --force` twice with separate
+  `SL_DARKROOM_BUILD` directories. WSL returned byte-identical executables
+  with SHA-256 `81331c7f42b761dbe1524362d985d961bbc208d042d1c1acca968d00dfd332e1`.
+  The observed Windows executable hash was
+  `835d3a9c5f877a4df374b27921f68ddf5102b21410d233dd166db8cc27cf910a`.
+  The alpha check used `python3 tools/arm_alpha_build.py --no-release-copy`.
+
+### Self-review
+
+| Checklist | Result |
+|---|---|
+| 1-3. Hardware, firmware identities, related models | Host-only change. Camera references are limited to the fixture metadata and the existing alpha test. |
+| 4. Performance and resources | Measured process RSS and numerical fidelity are limited to the exercised jobs. |
+| 5. Persistent camera state | Offline verification only. |
+| 6. Real behavior and negative controls | Real bridge, CR2, SLN and TIFF files plus controlled registration, memory, container, output and journal failure cases. |
+| 7. Evidence tags | `[SRC]` and `[HOST]` for the darkroom integration. |
+
+## Registered recipe preview `[SRC]` `[HOST]` (2026-12-02)
+
+Branch `photo/registered-preview-09`, base `5c81b25` (carrying
+`integration/photo-darkroom-07`). The recipe preview no longer composites the
+unaligned proxies: it registers the cached reduced-resolution proxies, caches
+the transforms by proxy content/reference/working bound, masks local-motion
+tiles, and applies the film recipe non-destructively after the composite. The
+camera alpha and the 37 frozen photography hashes are unchanged.
+
+| Claim | Result |
+|---|---|
+| Registered preview matches the selected fusion | `desktop/native/preview_reg.c` calls `sl_reg_estimate` on the proxy luma planes, maps the result to proxy pixels, and composites translation+rotation in linear light. The reference contributes exactly; each used frame is bilinearly sampled; moving tiles fall back to the reference/remaining frames. |
+| Transform cache | A text cache (`SLPREV 1`) stores per-frame translation, rotation, confidence, local-motion metrics and moving tiles plus a 64-bit proxy content hash. The bridge reloads only when header, dimensions, reference, bound and every proxy hash match. A cache key in `desktop/darkroom/preview.py` additionally includes proxy path/size/mtime. |
+| Known shift, real and synthetic | A synthetic 640x480 proxy shifted by (6,-4) registered to 6.0/-4.0 within 0.5 px; registered mean absolute error against the reference was <2 sRGB codes, while the unaligned blend was more than 5 codes worse. A genuine 30D proxy (800x525) shifted by (5,-3) and cropped to a shared interior registered to 5.0/-3.0 within 0.6 px. |
+| Cache reuse and invalidation | A second preview reported `cached: 1`, identical transforms and a byte-identical BEFORE image; a 480x360 display request also reused the transforms (cached: 1) because registration is fixed at proxy resolution. Changing a film override reused the cache and kept BEFORE byte-identical while AFTER changed. Overwriting the cache with invalid text forced `cached: 0` and a correct recomputation. |
+| Motion mask | A synthetic moving 100x100 patch under a (3,2) global shift was flagged in the registration tiles; the mask had nonzero pixels, and the registered BEFORE image in the masked region matched the reference to <0.5 sRGB codes while the unaligned blend differed by >5. |
+| Preview/final numerical consistency | On genuine `IMG_8676.CR2`, the proxy recipe preview and the final-render preview (film at working resolution, then area downscale) matched at mean 1.917 sRGB codes, p99 23 and p99.5 35, with grain/halation/bloom disabled and push/saturation/contrast applied. The unaligned blend preview also matched its blend export at <2.5 mean codes. |
+| Before/after and inspection | The bridge writes the neutral composite (`--before`) and the film result (`--out`) from one registration/composite pass; `--mask` writes the motion mask. The UI shows a draggable split with BEFORE/AFTER labels, toggles comparison, re-renders on material canvas resize, and has `Inspect frame` for the selected proxy. Tk tests exercise the split, toggle and labels. |
+| Superseded preview cancellation | `JobManager.cancel(job_id)` cancels one queued or running job (idempotent outstanding accounting); UI requests that differ from the running preview key cancel only that preview and queue the newest request. Tests cover queued cancellation, running cancellation, and the UI supersede path. |
+| Frozen alpha | The 37-file `docs/PHOTOGRAPHY_FREEZE.sha256` manifest matched; no frozen engine/profile source changed. |
+
+### Reproduction
+
+- WSL Ubuntu 24.04, Python 3.12.3, gcc 13.3.0:
+  `SL_TEST_CR2=.../IMG_8676.CR2 SL_TEST_CR2_2=.../IMG_9013.CR2 python3 -m unittest discover -s desktop/tests -v`
+  -> **41 passed, 0 failed**, including the genuine-CR2 preview/final comparison.
+- `SL_TEST_CR2=.../IMG_8676.CR2 make -C desktop/native clean test`
+  -> **36 passed, 0 failed** (adapter suite; the compiled set now includes
+  `preview_reg.c`).
+- Two clean WSL bridge builds in separate `SL_DARKROOM_BUILD` directories
+  produced byte-identical executables:
+  SHA-256 `e0870e1332a2e2fc714bc075c91011e8c5096ec23509e13eabda7e57f845add1`.
+
+### Self-review
+
+| Checklist | Result |
+|---|---|
+| 1-3. Hardware, firmware identities, related models | Host-only. No camera register, address or family assumption is used; the estimator is the existing 30D host-tested module. |
+| 4. Performance and resources | Registration runs on proxies bounded by `--reg-max-dim 640`; preview memory is the proxy set plus row accumulators. Timings were observed on the host, not the camera. |
+| 5. Persistent camera state | Read-only; no flash, bootflag, NVRAM, card or camera write. |
+| 6. Real behavior and negative controls | Real engine bridge and genuine CR2; synthetic known shift; unaligned-blend control; corrupted-cache control; moving-patch mask control; real preview/final numerical comparison; queued/running cancellation tests. |
+| 7. Evidence tags | `[SRC]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim. |
+
+## Desktop darkroom precursor `[SRC]` `[HOST]` (2026-12-02)
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Drag-and-drop CR2 sequences, exposure inspection/rejection, non-destructive film settings, progress/cancel, output preview and JPEG/TIFF export run as a host desktop app | Real engine bridge built with MSVC 14.44 on Windows and gcc 13.3 in WSL; 18 desktop tests pass with genuine 30D fixtures (15 pass, 3 skip without them); end-to-end UI flow cached two fixtures, rejected one, previewed, and exported JPEG at 3596x2360 | `desktop/`, `desktop/tests/`, `docs/DESKTOP_DARKROOM.md` |
+| The bridge reuses the engine's decoder, streaming developer, linear-light compositor, film renderer and JPEG encoder; no engine source is edited | Bridge links the unmodified `engine/src` sources; the frozen 37-file manifest is hashed on every run and matches; `python3 tools/arm_alpha_build.py --no-release-copy` passes all 83 alpha gates with the photography freeze check | `desktop/native/bridge.c`, `desktop/tests/test_core.py` |
+| SLN importer and alignment/denoise/fusion modules are interfaces only and cannot be used as working stages | Registry reports `available: false`; `UnavailableError` tested; UI renders UNAVAILABLE with the reason; no code path applies them | `desktop/darkroom/importers.py`, `desktop/darkroom/processing.py` |
+| Windows and Linux builds work from the same sources | Windows: `python desktop/build_bridge.py --force` -> bridge; WSL: `python3 desktop/build_bridge.py --force` -> bridge; both test suites pass; MSVC gets a force-included attribute shim only | `desktop/darkroom/engine.py`, `desktop/native/msvc_compat.h` |
+| Cancellation leaves no partial output | Job test terminates a bridge process and removes a `.part` file; integration export checks no `.part` remains | `desktop/darkroom/jobs.py`, `desktop/tests/test_jobs.py`, `desktop/tests/test_bridge.py` |
+
+Host-only. No camera, flash or deployment behaviour is claimed.
+
 ## Reverse-engineering `[RE]`
 
 | Claim | How verified | Artifact |
@@ -5009,3 +5120,599 @@ Staged outside Git (physical CF card and camera firmware untouched, nothing flas
 | 5 | Reversibility and brick safety | **Pass.** RAM-only pair; no flash, bootflag, NVRAM or MPU writes; card writes unchanged; physical CF card and camera untouched. |
 | 6 | Real behaviour and negative controls | **Pass at `[EMU]`/`[HOST]`.** Exact ARM `ENGINE.BIN` on genuine 30D CR2s; 2 new controls rejected plus 8 + 3 + 55 existing ones. |
 | 7 | Evidence tags | **Pass.** Q8.3c carries `[SRC]` `[EMU]` `[HOST]` only. Remaining camera verification: `docs/Q83_DEVELOP_LAB_30D.md` Q1–Q5 (grid, specks, stock distinctness, `MS` timings, interlocks) plus the open Q8.3b steps (R-87–R-96). Release gates remain `WITHHELD`. |
+## `.SLN` lossless multi-exposure container (2026-12-02) `[SRC]` `[HOST]`
+
+Branch `photo/sln-container-01`, worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/sln-container-0f3a`, base `431e33a`. The assignment
+authorized **experimental host photography development only**. Nothing was compiled into the
+camera runtime, flashed or deployed. The photography freeze still matches its manifest (37/37
+frozen files, `tools/arm_alpha_build.py check_freeze`), and `release/host/v0.1.0-alpha` and its
+manifest were not touched.
+
+Format and tools: `engine/experimental/sln/README.md`. Implementation:
+`sln_format.c`, `sha256.c`, `sln_cli.c`; suite: `tests/test_sln.c` (389 checks with the four
+genuine fixtures, 321 without them).
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Complete original CR2 files survive packing and extraction byte-exactly | `./sln pack` of the four genuine EOS 30D fixtures, `./sln extract` each index, `cmp` against the originals, `sha256sum` equality: `69fbd7cb…c205` (8676), `a5ff1495…c57e` (9013), `faf0a01b…9609` (9955), `9bd8da31…20f9` (9963). 9955 agrees with the previously recorded fixture hash `faf0a01b…deda9c9609` | run log below; `tests/test_sln` genuine round-trip block |
+| Capture metadata is preserved without recompression or effect | Metadata block carries original name/size/mtime and the `cr2_meta` fields (model, width, height, orientation, bit depth, compression, WB, crop, RAW slices). Test asserts `model=Canon EOS 30D`, `width=1798`, `height=2360`, `parsed=1`, `original_name=…` for every fixture; the CR2 payload still carries the complete original EXIF | `sln_format.c` `build_metadata`; suite metadata block |
+| Each exposure is checksummed independently (payload and metadata) | SHA-256 over both blocks in the record header, repeated in the index. Negative controls: flipped payload byte, flipped metadata byte, flipped index digest, flipped trailer magic, flipped record magic/CRC, header magic/count, appended trailing byte, empty file, text file, 32-byte header — all `invalid`, never repaired | `tests/test_sln` malformed block |
+| Indexed extraction is direct and independent of other records | With exposure 0's payload corrupted, `validate` is `invalid`, `extract 0` fails, but `extract 3` succeeds and is byte-exact; a bad index digest blocks extraction instead of falling through | `tests/test_sln` indexed block |
+| Incremental streaming writes, bounded RAM | After each `write_add` the header is incomplete (`flags=0`, `count=0`) and the record is already on disk at `64 + 128 + meta + data`; `finalize` writes index, trailer, then the committed header. Peak RSS 2,784 KiB while packing/extracting 32,284,838 bytes of fixtures (asserted <24 MiB); 64 synthetic exposures also pass | suite incremental + RSS blocks |
+| 2–64 exposures, with output removed on rejection | 2 accepted, 64 accepted; 1 rejected at finalize and 65 rejected at add; the output file is removed in both rejection paths | suite bounds block |
+| Incomplete containers are recoverable | Externally truncated to 60 % (19,370,902 / 32,284,838 B): `validate` = incomplete (exit 1), 2 records recoverable; `recover` produced a complete container whose extractions `cmp` byte-exact against 8676 and 9013. Suite also covers: tear after two records, mid-payload (1 record, recovery refused), inside the first record header (0 recoverable), one trailer byte missing (4 recoverable), and a corrupt middle record inside a torn file (skips it, renumbers the rest, second recovered file equals original exposure 2). `recover` refuses to overwrite its source | run log below; suite interrupted block |
+| Malformed inputs do not masquerade as recoverable | A structurally complete container with a missing/inconsistent index, record or payload is `invalid`; only an absent tail (torn write) is `incomplete`. Trailing garbage after the trailer is invalid | suite malformed/interrupted blocks |
+| Memory safety | `make sanitize` (ASan + UBSan) 321 passed, 0 failed without fixtures. `-fno-sanitize=shift` covers only the pre-existing signed shift in `engine/src/cr2_meta.c`; the container code uses unsigned shifts | Makefile `sanitize` |
+| Reproducible build | Two clean `make` + `make tests/test_sln` builds produce identical `sln` `6f4317ebdf529eb8a1ebfb1460d54f30bfdc5b086c231223aacdd7495923fdc0` (53,176 B) and `tests/test_sln` `69683d71a5c326d9872149021c79babdb96efc221294e59ef59c5d85c134ddc4` (82,440 B); gcc 13.3.0, Ubuntu 24.04 under WSL | build log |
+
+External run (host, real files):
+
+```
+pack 4 fixtures 32,284,838 B -> 4 exposures, sha256 per record match the fixtures
+extract 0..3 -> cmp with originals: BYTE_EXACT_ALL_FOUR
+truncate 60 % -> state: incomplete, exposures: 2, validate exit 1
+recover -> state: complete, exposures: 2, extract 0/1 cmp: RECOVERED_TWO_BYTE_EXACT
+```
+
+Suite: `389 passed, 0 failed` (`SL_TEST_CR2_DIR` = the four fixtures); `321 passed, 0 failed`
+without fixtures; `make sanitize` 321/321.
+
+### Self-review: `.SLN` container (M0-adjacent, host scope)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** Host container only; uses genuine 30D CR2 files as data. |
+| 2 | Firmware addresses / registers | **Not applicable.** No firmware or register claim. |
+| 3 | Related-model assumptions | **None.** No camera compatibility claim; format is model-agnostic and tested on 30D files. |
+| 4 | Performance estimates | **Measured, not estimated:** peak RSS 2,784 KiB for 32.3 MB of CR2 data; no timing claim. |
+| 5 | Reversibility / flashing | **Pass.** Host-only read/write of ordinary files; no camera, card, flash or bootflag access. |
+| 6 | Real behaviour, not mocks | **Pass.** Real CLI, real CR2 fixtures, real truncated files and real corrupted bytes; the interrupted-write tests operate on actual file images. Negative controls accompany every positive claim. |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only. No `[EXEC]`, `[FEAT]` or `[PHOTO]` claim. |
+
+**Not claimed:** camera-side `.SLN` packing, authenticated/encrypted containers, compression,
+and full EXIF extraction into the sidecar. The container detects corruption but is not a
+signature; the original CR2 payload remains the record of every capture field.
+
+## Experimental subpixel registration (2026-12-02) `[SRC]` `[HOST]`
+
+Branch `photo/subpixel-registration-02`, worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/subpixel-registration-02`, from `431e33a`.
+New module `engine/experimental/registration/` (`sl_register.[ch]`, `test_register.c`,
+`Makefile`, `README.md`). It does not modify `engine/src/align.c`, any other engine source or
+the frozen photography surface. Design and API: `docs/SUBPIXEL_REGISTRATION.md`; results:
+`engine/experimental/registration/README.md`.
+
+**Pipeline.** Bounded integer power-of-two downsample to `max_dim` (default 640), 2x2 luma
+pyramid, exposure-normalised SAD, exhaustive coarse search then per-level refinement,
+three-point parabolic subpixel, level-0 motion tiles with a centroid-centred robust
+rotation+translation fit, per-tile post-warp residual for local motion, and confidence/frame
+acceptance. No floating point, no malloc, no file or stdio dependency in the estimator.
+
+**Commands (WSL, `engine/experimental/registration/`).**
+
+- `make test`: **87 passed, 0 failed**; with
+  `SL_TEST_CR2_PAIR=IMG_8676.CR2,IMG_9013.CR2`: **92 passed, 0 failed**.
+- `make bench`: 320x240 mean 5.6-6.2 ms, 640x480 mean 15.4-16.0 ms, 3504x2336 (scale 8)
+  mean 14.8-18.9 ms.
+- `make cross`: armv5te soft-float compile OK; worst stack frame 944 B
+  (`sl_reg_estimate`), all others <= 448 B; 1 KiB gate passes.
+- Freeze check: all **37** files in `docs/PHOTOGRAPHY_FREEZE.sha256` match (SHA-256,
+  newline-normalised). New paths are `engine/experimental/` and
+  `docs/SUBPIXEL_REGISTRATION.md`; no frozen file changed.
+
+| Check | Result |
+|---|---|
+| Known translations (6, integer + subpixel) | max error **0.188 px**; rotation stays <= 0.001° |
+| Known rotations 1.0°, -1.5°, 2.0° | max rotation error **0.021°**, centre translation **0.108 px**, all accepted |
+| Exposure 1.4/+18, 0.65/-10, 1.8/0 | max error **0.219 px**, all accepted; strongest case confidence 605 |
+| Noise sigma 4/8/14 | max error **0.137 px**; accepted through sigma 8; confidence falls with noise |
+| Small moving subject (120x90, +24/+15) | global error **0.001 px**, 2/63 tiles moving, accepted |
+| Large moving subject (320x260, +30/-18) | motion **317/1000**, rejected |
+| Flat / clipped / unrelated | confidence **0**, all rejected (negative controls) |
+| 3504x2336, shift (40,-32) | scale 8, error **0.000 px**, arena **332,032 B** |
+| Bounded `max_dim=320` on 640x480 | scale 2, error **0.001 px**, arena **204,288 B** |
+| Undersized arena / NULL plane / short stride | all refused with -1 |
+| Peak working memory 320x240 / 640x480 | **204,288 B** / **818,688 B** (arena only) |
+| Real 30D RAW pair, `IMG_8676` / `IMG_9013` (3522x2348) | decoded through the host path; confidence 0, residual **856/1000**, motion **1000/1000**, decisively rejected |
+
+The four available 30D fixtures are not a handheld sequence (different scenes/orientations;
+`IMG_9955` is a flat white frame), so no positive real-pair alignment is claimed. The real
+decode path and its rejection path were exercised with the pair above. No `[PHOTO]` or
+`[EXEC]` claim is made.
+
+### Self-review: subpixel registration (experimental, M0-adjacent)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No hardware assumption: the input is a caller-provided 8-bit luma plane. The camera-side acquisition is explicitly out of scope. |
+| 2 | Firmware identities/addresses traced | **Pass.** None used; no Canon address, register or service. |
+| 3 | Related-model carry-over labelled | **Pass.** None. |
+| 4 | Performance measured or labelled | **Pass on host; deferred on target.** Host times and arena are measured. DIGIC II wall time, cache behaviour and preview integration are unmeasured (R-69). The ARM result is a compile/stack check only. |
+| 5 | Reversibility/flash safety | **Pass.** Read-only, allocation-free estimator; no flash, bootflag, NVRAM or card access. |
+| 6 | Tests exercise real behaviour | **Pass.** Real estimator on generated images with known ground truth, plus negative controls (flat, clipped, unrelated, large motion, short arena). The real-RAW path is skipped for lack of a fixture and is recorded as such; synthetic generation is test scaffolding, not a mock of the estimator. |
+| 7 | Evidence tag scope | **Pass.** `[SRC]` `[HOST]` only. No camera or deployment claim. |
+
+**Verdict:** experimental host milestone accepted: working code, tests and measurements.
+The module remains outside the alpha; no release gate, frozen file or camera state changes.
+
+## Experimental multi-frame super-resolution (2026-12-02) `[SRC]` `[HOST]`
+
+Branch `photo/superresolution-04`, from `431e33a`. New
+`engine/experimental/superresolution/` (`sr.[ch]`, `sr_eval.[ch]`, `sr_cli.c`, `sr_test.c`,
+`sr_bench.c`, `Makefile`, `README.md`, `RESULTS.md`). It is outside the frozen photography
+manifest and is not linked into the ARM alpha. Details: `docs/SUPERRESOLUTION.md`.
+
+**Scope.** Genuine multi-frame reconstruction from caller-supplied affine transforms and
+confidence masks: linear-light shift-and-add over the union of measured samples, confidence and
+`1/sigma^2` noise weighting, iterative back-projection through a sensor PSF, edge-preserving
+regularisation, and bounded-memory two-axis tiling with a tile callback. Native, 1.5x and 2x are
+supported; 3x is desktop-only, requires `allow_3x`, and is compiled out under
+`SL_ENGINE_NO_HOST_IO`. Bicubic is only the sampling operator, not a final sharpening pass.
+
+**Build and tests.** WSL2 Ubuntu 24.04, gcc 13.3.0, `-O2 -std=c99`, AMD Ryzen 7 7700X.
+`make test` -> **45 passed, 0 failed**; no compiler warnings. A separate
+`-fsanitize=address,undefined` build passes the suite and `sr_bench --quick` with no ASan/UBSan
+diagnostic. Reproducible: two clean builds produce identical hashes:
+
+```
+13c30a95fccfc916a2a6e6168ceeb7ddc8a69979c819e83dcc98d43b1e0123b0  sr_test
+8ab8159f0c03ec388c82e8b1e4c675eec3f85a56f1e1d799b5d2665de5514021  sr_bench
+84336ef5ff6124d3a43abcf836e26e1eb4f4d96a257483a17664715fd20c5fc0  sr_cli
+```
+
+**Benchmark (`sr_bench`, 480x360 known reference, simulated sensor sampling, 8 frames except
+3x's 18; linear-light bicubic of frame 0; metrics exclude an 8 px border).**
+
+| scale | bicubic PSNR | SR PSNR | bicubic detail | SR detail | bicubic SSIM | SR SSIM | SR overshoot | SR time | SR peak working |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1x | 21.75 | **26.94** | 21.26 | **26.52** | 0.899 | **0.974** | 0.00% | 7.9 s | 1,058,256 B |
+| 1.5x | 17.23 | **19.92** | 16.70 | **19.23** | 0.644 | **0.851** | 0.10% | 5.5 s | 752,976 B |
+| 2x | 16.44 | **17.55** | 16.11 | **16.86** | 0.522 | **0.694** | 0.41% | 3.8 s | 558,528 B |
+| 3x* | 16.01 | **16.52** | 15.98 | **16.06** | 0.406 | **0.523** | 0.46% | 7.4 s | 733,288 B |
+
+`*` desktop-only experimental mode. 2x single-frame SR is 16.57 dB / detail 16.15, so the
+multi-frame gain is not back-projection alone. 2x negative controls/ablations: identity claim
+with true frames 15.35 dB vs 17.60 registered; corrupt frame without mask 15.68 dB vs 17.55
+masked; one noisy frame with equal weights 16.94 dB / 2.79% overshoot vs noise-weighted 17.29 dB
+/ 0.23%. In `sr_test`, identity capture with no subpixel diversity (no back-projection) is
+15.645 dB vs bicubic 15.647, i.e. fusion invents no detail without data.
+
+**Bounded memory and tiling.** Fixed 64x48 tiles and three frames: a 240x180 LR input
+(480x360 output) and a 120x90 input (240x180 output) both peak at 332,152 B of internal working
+memory while output bytes differ 4x. A 32x24 tiled run matches a single whole-image tile to
+within 1 sRGB code. The output image, when assembled by `sl_sr_reconstruct_image()`, is excluded
+from the working-set figure and reported separately.
+
+**Reuse and freeze.** Uses `engine/src/image.[ch]`, `color.[ch]` for the linear-light bridge,
+`tile.[ch]` (`sl_tile_height_for_ram`), and `raw_dev.[ch]` in `sr_cli --raw`. No frozen file was
+edited; `tools/arm_alpha_build.py` `check_freeze()` reports **37/37 frozen photography files
+match their recorded hashes**.
+
+**Genuine sequences.** None is present in the repository (no `.CR2` or other multi-frame capture
+sequence), so the measured results use simulated sampling from a synthetic reference. `sr_cli
+recon` was exercised on real PPM frames, a transform file and a PGM confidence mask; those
+inputs are synthetic too. R-70 records the residual.
+
+### Self-review: experimental multi-frame super-resolution
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No chip/register/timing claim; desktop/experimental path, 3x compiled out of embedded builds. |
+| 2 | Firmware identities/addresses | **Not applicable.** None used. |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed. |
+| 4 | Processing performance | **Pass, scoped.** Measured on the recorded host with the recorded toolchain; explicitly not extrapolated to DIGIC II. |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing installed, flashed or written to a camera/card. |
+| 6 | Real behaviour and negative controls | **Pass, scoped.** Real binaries, real PPM/PGM code paths, real tiling and real CLI; the CR2 branch compiles against the existing RAW primitive but no CR2 fixture was available to run. Sensor input is simulated and labelled. Controls: identity capture, wrong transforms, unmasked corrupt frame, equal noise weights. ASan/UBSan clean. |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The experimental host super-resolution path is implemented and host-verified. It
+does not advance any camera, release or photographic claim. R-70 remains open.
+
+## Storage-backed tile cache, experimental (2026-12-02, `photo/storage-backed-tiles-05`): `[SRC]` `[HOST]`, offline
+
+`engine/experimental/scratch/` is a host-only, portable C99 tile cache over abstract storage
+callbacks, with a resumable job layer. It does not run on the camera, does not use OS swap,
+does not touch camera storage or flash, and is not part of the frozen `v0.1.0-alpha` release.
+Scope, invariants and sizing: `engine/experimental/scratch/README.md`. Recorded run:
+`engine/experimental/scratch/RESULTS.md`.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Bounded RAM window, bounded scratch files, forward-ordered writes, dirty-tile writeback and prefetching behave as specified | `make test`: 424 checks, 0 failed, including one write per tile, full content round-trip, RAM within budget, per-file cap, prefetch hit accounting, and the controls "plain load is not a prefetch hit" and "depth 0 issues nothing" | `test_scratch.c`, `RESULTS.md` |
+| A job resumes after cancellation, a torn journal write, a damaged record and a damaged output tile; the tiled output equals the whole-image reference at clipped edges | same suite; resume points 7/20, 0/20, 19/20 and 5/20 respectively; reference PPM comparison | `sl_journal.c`, `RESULTS.md` |
+| Storage exhaustion stops the job with a durable prefix and the job completes after capacity returns; scratch-slot exhaustion is reported as `SL_EBUSY` and recovers after a consumed tile is dropped | same suite; `SL_ENOSPC` after a partial prefix, exact-prefix resume, output matches | `sl_scratch.c`, `sl_store_sim.c` |
+| Temp cleanup is scoped to one instance and preserves unrelated files and other instances | same suite; crash simulation, cleanup, one unrelated file and one other instance kept | `sl_scratch.c` |
+| Original images are never modified | source PPM CRC compared before and after every job, and at the end | `test_scratch.c` |
+| The code is portable C99 and compiles for the ARM target | `make cross`: `armv5te` soft-float compile of cache + journal OK | `RESULTS.md` |
+| The tests have teeth | `make controls`: 3/3 mutations rejected (wrong tile offset, dirty data dropped, output CRC not checked) | `controls.py` |
+| Reproducible build | `test_scratch` sha256 `80da4880...ebf7` and `bench_scratch` sha256 `92afb6b3...799a` from two clean gcc 13.3.0 builds | `RESULTS.md` |
+
+Benchmark: 8.19 MP, 512x512 tiles, RAM 3.5-32 MB, storage modelled at 2-7 MB/s. Counted
+traffic and modelled totals are in `RESULTS.md`; the storage rate is a model and the compute
+time is a host measurement, so no camera throughput claim is implied.
+
+### Self-review: storage-backed tile cache (host milestone)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Pass, scoped.** None claimed; no camera address, peripheral or media is touched |
+| 2 | Address/function provenance | **Not applicable.** No firmware symbols or addresses |
+| 3 | Related-model assumptions | **Not applicable** |
+| 4 | Performance | **Pass as a model.** Compute measured on the host; I/O modelled from counted bytes at 2-7 MB/s and labelled; camera CF behaviour is R-64 |
+| 5 | Reversibility | **Pass.** Host files only under the caller's directory; cleanup removes only `slc<instance>_*`/`slj<instance>_*`; no flash, bootflag or persistent camera state |
+| 6 | Real behaviour and negative controls | **Pass.** Real files, real RAM, real cache code; the simulated device is confined to tests; 3/3 mutations rejected. The device model is recorded as a model |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` claim |
+
+Not an M0-M4 milestone: no loader, firmware, flash or hardware step. Residuals: R-64, R-65.
+
+## Experimental 16-bit TIFF and linear DNG export (2026-12-02, `photo/hidpi-export-16bit`): `[SRC]` `[HOST]`, offline
+
+`desktop/native/hidpi_dev.c` and `desktop/native/hidpi_writer.c` are a desktop output path, outside
+the frozen photography surface. They reconstruct Q16 linear samples directly from the engine's
+streaming CR2 decoder (bilinear RGGB, black/white levels, as-shot WB, identity CCM) and write either
+a 16-bit sRGB TIFF with an embedded ICC profile or a 16-bit linear DNG with DNG colour, white-balance
+and EXIF metadata. No `engine/src` file was edited; `check_freeze()` reports **37/37 frozen
+photography files match their recorded hashes**. Design and limitations:
+`docs/HIGH_PRECISION_EXPORT.md`.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Genuine 16-bit data, not an 8-bit expansion | Interior samples divisible by 257: **0.427%** (uniform 0.389%; an 8-bit expansion would be 100%); 5,640 distinct TIFF values and 2,186 distinct DNG values on the 8.49 MP fixture | `test_hidpi.py` (`test_numerical_accuracy_against_engine_8bit`) |
+| The 16-bit reconstruction matches the frozen engine's developer | Single exposure, 16-bit sRGB TIFF rounded to 8 bits vs the engine's 8-bit TIFF: max **1** level, mean **0.0675**, **93.25%** exact; the residual is the engine's 12-bit sRGB table index | same |
+| The linear DNG and the 16-bit TIFF carry the same data through their metadata | Apply the DNG's `AsShotNeutral` to its linear samples, then sRGB-encode: max **2.965/65535**, mean **0.407**, p99 **1.457**, 0.33% of 25,459,311 unclipped samples differ by more than 2 | `test_dng_and_tiff_agree_through_the_metadata` |
+| Colour-space, white-balance and exposure metadata are present and readable | Embedded ICC parses and builds an sRGB transform (Pillow `ImageCms`); XMP `700`; DNG `ColorMatrix1`, `CalibrationIlluminant1` D65, `AsShotNeutral`, `BaselineExposure`, `WhiteLevel` 65535; EXIF `1/125`, f/8, ISO 200 and capture time in both files (exifread); dcraw 9.28 parses the DNG as Canon EOS 30D, 3596x2360, 3 colours | `test_tiff16_and_dng_structure_and_metadata`, `test_dng_is_parsed_by_dcraw` |
+| Single-exposure export is bounded-memory and streaming | 0.42 s, **2,956 KiB** peak RSS (`/usr/bin/time`) for 3,596x2,360x16-bit; `linear_frame` 0; 129,456 B of row buffers | `test_memory_report_and_streaming` |
+| Multi-exposure blend is bounded by one linear frame | 2 exposures: 0.85 s, **102,276 KiB** peak; `linear_frame` **101,838,720 B** = 3 x 3596 x 2360 x 4 | same |
+| Outputs are deterministic and sources are read-only | Two independent exports are byte-identical for both formats; the CR2 SHA-256 is unchanged | `test_deterministic_and_source_read_only` |
+| Unsafe/unsupported requests are refused | `jpeg` format, output aliasing the source, non-CR2 input and 9 CR2 exposures all raise; no output or `.part` file remains | `test_refuses_unsafe_or_unsupported_requests` |
+| Host arithmetic and writer layout are correct, with negative controls | `test_hidpi`: hand-computed constant RAW value, >256 distinct levels, WB/sRGB order, TIFF/DNG header/strip layout, and the "too many rows", "short file", "zero width" and `NULL` controls | `desktop/native/test_hidpi.c` |
+| Existing desktop behaviour is not regressed | Full desktop suite: **39 tests, 0 failures** (including the frozen-file hash test and the registered export paths) under WSL Ubuntu 24.04 | `desktop/tests/` |
+| Reproducible build | `darkroom_bridge` SHA-256 `bcaffb0fa92392acf6a7acc3d248df07fb549037114baa2d81cad1d05cf860d7` from two clean gcc 13.3.0 builds with `SL_DARKROOM_BUILD=/tmp/slbuild`; byte-identical | build log |
+
+### Self-review: experimental 16-bit export
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No camera hardware, register or timing claim; host export only. |
+| 2 | Firmware identities/addresses | **Not applicable.** None used. |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed; the DNG's colour matrix is explicitly the engine's identity-CCM sRGB assumption, not a 30D calibration. |
+| 4 | Processing performance | **Pass, scoped.** Host wall time and peak RSS measured on the recorded machine and toolchain; not extrapolated to DIGIC II. |
+| 5 | Install/flash reversibility | **Not applicable.** Writes only the requested desktop output under `<out>.part` + rename; original CR2 files are opened read-only; no flash, bootflag or card state. |
+| 6 | Real behaviour and negative controls | **Pass.** Real CR2 fixture, real 16-bit files, independent readers (`tifffile`, `exifread`, Pillow `ImageCms`, `dcraw`) and the frozen engine's own 8-bit output as a reference; negative controls include the 8-bit-expansion signature, too-many-rows, short-file and zero-width writer cases, and all unsafe-request refusals. |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The experimental 16-bit TIFF / linear DNG export is implemented and host-verified.
+It does not advance any camera, release or photographic claim. Residuals: R-67, R-68.
+
+## Experimental film look engine (2026-12-02, `photo/experimental-film-9d31`): `[SRC]` `[HOST]`, offline
+
+`engine/experimental/film/` extends the frozen film pipeline through a separate module:
+log-domain film curve with a C1 shoulder, exposure-dependent grain, adjustable halation,
+two-scale bloom, shadow/highlight colour tints, a deterministic tile-consistent renderer, and
+a host `.cube` 3D LUT importer for the existing `sl_lut3d_t` engine. `engine/src/film.c`,
+`grain.c`, `profile_io.c` and all 13 profiles are unchanged. Design and reproduction:
+`docs/EXPERIMENTAL_FILM.md`, `engine/experimental/film/README.md`.
+
+| Claim | How verified | Artifact |
+|---|---|---|
+| Tones/colour/grain/halation/bloom are adjustable and deterministic | `make test`: 143 checks, 0 failed; same seed identical, different seed differs (control) | `test_fx.c` |
+| Rendering is tile-boundary consistent | one image rendered whole and through 8 grids (incl. 1x1, 61x1, 1x47) is byte-identical; a halo test proves glow crosses a tile boundary; out-of-range rects rejected | `test_fx.c` |
+| Grain is exposure-dependent | shadow/midtone/highlight residual sigma strictly ordered; intensity and shadow-boost monotonicity; coarser size raises neighbour correlation; zero intensity is a byte-identical no-op | `test_fx.c` |
+| Highlight rolloff is film-like | tone LUT monotone; soft shoulder lowers display white without crushing it and compresses the top decade more than a hard shoulder; toe lifts black; contrast steepens midtones and deepens the toe; +1 stop lifts the midtone, not black | `test_fx.c` |
+| Halation/bloom/veil are colour-correct and thresholded | halation red > green >= blue and crosses tiles; larger radius spreads further; bloom near-neutral across channels; veil wider than tight bloom; sub-threshold frames unchanged (control) | `test_fx.c` |
+| Shadow/highlight tints act on their own ranges | tints move the expected channels, neutral tints are byte-identical, shadow tint affects shadows relatively more, highlight tint leaves deep shadows alone; `is_bw` collapses to R=G=B | `test_fx.c` |
+| All 13 frozen profiles still load and render | every `.film` file maps, renders and is tile-consistent; each differs from the neutral render; freeze gate 37/37 | `test_fx.c`, `arm_alpha_build.check_freeze()` |
+| `.cube` importer is compatible with the LUT engine | identity cube matches `sl_lut3d_identity` byte for byte (n=4); channel-swap cube proves red-fastest transposition; identity round-trips through `sl_lut3d_apply_image`; 12 malformed/unsupported inputs rejected; file load incl. truncated file; cross-check against the film-lab tool's 17^3/33^3 Portra 400 `.cube` gives identical SL3D headers/sizes with 1 and 8 bytes differing by 1 LSB | `test_fx.c`, `sl_cube.c` |
+| Whole/tiled equality holds at production sizes | `bench_fx`: 320x240, 640x480 and 1000x1500 whole-image renders are byte-identical to 64x64 tiles | `bench_fx` |
+| Reproducible build and ARM portability | two clean gcc 13.3.0 builds hash-identical (`test_fx d0b2c9de...1bf9`, `slfx 9cf7c671...017e`, `bench_fx 44bb1a1e...e847`); `make cross` compiles the core for armv5te soft-float, max stack frame 472 B; `make asan` (ASan + UBSan) clean | `Makefile`, this file |
+| Comparison sheets use genuine photographs | 3 sheets x 15 panels rendered from real EOS 30D CR2 fixtures (dcraw decode, linear-light downsample); no synthetic or AI imagery | `tools/film_comparison_sheet.py`, `artifacts/validation/output/experimental_film/` (gitignored) |
+
+Benchmark (host, x86-64 WSL, gcc 13.3.0): 320x240 35.3 ms, 640x480 98.0 ms,
+1000x1500 419.9 ms whole-image; 64x64 tiled 101.8/370.2/1691.3 ms. Tiled is slower because
+each tile recomputes a 36-px halo. Times vary with host load. Not a DIGIC II measurement.
+
+**Decode finding (out of scope, frozen).** While validating the sheets, the frozen host
+develop path (`engine/src/raw_dev.c` via `sl_raw_develop_file`) produced a 2x2 tiled image for
+the two-component EOS 30D CR2 fixtures, while the camera preview JPEG and dcraw both show the
+correct single 3596x2360 frame (dcraw active area 3522x2348). The develop sources are frozen,
+so the sheets decode with dcraw; recorded as R-72.
+
+### Self-review: experimental film look engine (host milestone)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No chip/register/timing claim; desktop-only path, ARM build is a compile/stack sanity check |
+| 2 | Firmware identities/addresses | **Not applicable.** None used |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed; CR2 fixtures are identified as EOS 30D by metadata |
+| 4 | Processing performance | **Pass, scoped.** Measured on the recorded host and toolchain; explicitly not extrapolated to DIGIC II |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing installed, flashed or written to a camera or card |
+| 6 | Real behaviour and negative controls | **Pass, scoped.** Real binaries, real PPM/CR2 files, the real frozen LUT engine, 13 real profiles; each positive test has a control (different seed, zero effect, neutral tint, sub-threshold frame, malformed cube, out-of-range rect). Grain statistics are measured on synthetic patches and labelled as such |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]` |
+
+**Verdict.** The experimental film look engine is implemented and host-verified. It does not
+advance any camera, release or photographic claim. R-72 and R-73 remain open.
+
+## Experimental HDR reconstruction (2026-12-02, `photo/hdr-reconstruction-7c3a`): `[SRC]` `[HOST]`, offline
+
+Isolated worktree `C:/Users/Ari/.t3/worktrees/silver-lantern/hdr-reconstruction-7c3a`,
+branch `photo/hdr-reconstruction-7c3a`, from `5c81b25`. New
+`engine/experimental/hdr/` (`sl_hdr.[ch]`, `test_hdr.c`, `bench_hdr.c`, `Makefile`,
+`README.md`, `RESULTS.md`). It is outside the frozen photography manifest, is not
+linked into the ARM alpha, and modifies no frozen file. Design and self-review:
+`docs/HDR_RECONSTRUCTION.md`.
+
+**Scope.** Reconstruction from 2–64 bracketed 16-bit RAW exposures: black/white
+normalisation, division by the frame's linear relative exposure, saturation-aware
+weighting, shadow reliability, read/shot-noise inverse-variance weighting, a
+single-best-exposed reference radiance with radiance-deviation deghosting, and
+registration moving-tile rejection. Transforms and confidence come from
+`sl_reg_result`/`sl_reg_tile_info`; the module does not re-estimate registration.
+Tiling is two-axis and pointwise; high-precision double radiance and optional
+adjustable-tone-mapped 16-bit display callbacks are delivered per tile. Camera policy
+is 8 exposures (desktop 64), asserted against `sl_seq_policy.h`.
+
+**Commands (WSL, `engine/experimental/hdr/`).**
+
+- `make test`: **528 passed, 0 failed**.
+- `make asan`: **528 passed, 0 failed**, no leaks.
+- `make bench`: 640x480 synthetic reference, 64x32 tiles; 2/4/8/16/64-frame log2
+  RMSE 1.5671/0.0088/0.0022/0.0012/0.0006, peak working set 227,744 B for every
+  bracket. Deghost ablation at 8 frames: 0.00541 -> 0.00016 (32.9x). 64x32 vs
+  128x64 tiles bit-identical. `RESULTS.md` is the generated report.
+- Freeze check: all **37** files in `docs/PHOTOGRAPHY_FREEZE.sha256` match
+  (`sha256sum -c`).
+
+| Check | Result |
+|---|---|
+| Known HDR reference | Step wedge 0.002–32; every band mean within 4%; log2 RMSE < 0.05 |
+| Exposure normalisation | Correct relative exposures vs all-1 control: >4x lower error |
+| Saturation weighting | Zero at white and a ramp below it; disabled control restores clipped weight |
+| Shadow/noise weighting | Near-black weight <0.2 of a midtone; exposure-squared noise scaling; both disabled controls |
+| Subpixel alignment | Known shifts: aligned log2 error <0.5x identity control |
+| Registration interface | Real `sl_reg_estimate()` recovers known shifts within 0.5 px, accepts, feeds `sl_hdr_frame_from_registration()` and improves fusion |
+| Deghosting | Moving-patch MAE 0.00541 -> 0.00016 at 8 frames; rejected count non-zero |
+| Registration motion tiles | Moving `sl_reg_tile_info` tiles alone cut ghost MAE >2x |
+| Tiling / bands | 96x72, 13x7 and 1x1 tiles and two 36-row bands are bit-identical |
+| Bounded memory | 2 and 64 frames at 32x24 tiles both peak at 85,984 B; auto plan honours 32 KiB |
+| Output precision | Double radiance and 16-bit display callbacks both exceed 8-bit precision |
+| Frame policy | Camera 8 accepted / 9 refused; desktop 64 accepted; 1 and 65 refused |
+| Error paths | Callback abort, source I/O failure, NULL args, bad region/RAW/gamma/confidence, no usable frames |
+| Camera evidence | **None.** Synthetic 12-bit RAW brackets only. |
+
+### Self-review: experimental HDR reconstruction
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware evidence | **Not applicable.** No chip, register, timing or camera-path claim; host double/libm implementation |
+| 2 | Firmware identities/addresses | **Not applicable.** None used |
+| 3 | Related-model compatibility | **Not applicable.** No camera compatibility claimed |
+| 4 | Processing performance | **Pass, scoped.** Measured on the recorded host/toolchain; not extrapolated to DIGIC II. No fixed-point/ARM path exists |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing installed, flashed, written to a camera/card or deployed |
+| 6 | Real behaviour and negative controls | **Pass, scoped.** Real module, real `sl_reg_estimate`, real tiling and callbacks; synthetic sensor input is labelled. Controls cover exposure, saturation, shadow/noise, alignment, deghosting, motion tiles, tiling/bands, memory, precision and errors; ASan/UBSan clean |
+| 7 | Evidence scope | **Pass.** `[SRC]` `[HOST]` only; no `[EMU]`/`[EXEC]`/`[FEAT]`/`[PHOTO]` or deployment |
+
+**Verdict.** The experimental host HDR reconstruction is implemented and host-verified.
+It does not advance any camera, release or photographic claim. R-74 remains open. The
+eight-exposure camera development policy and the frozen alpha are unchanged.
+
+## Optional Vulkan SR backend (2026-12-02, `photo/sr-vulkan-5c81b25`): `[SRC]` `[HOST]`
+
+Branch `photo/sr-vulkan-5c81b25`, from `5c81b25`, isolated worktree
+`C:/Users/Ari/.t3/worktrees/silver-lantern/sr-vulkan-5c81b25`. New
+`engine/experimental/superresolution/gpu/vulkan/` and a portable tile hook in
+`sr.[ch]`; the Makefile keeps the CPU-only default. The backend is outside the
+frozen photography surface and is not linked into the ARM alpha or any embedded
+build. Measured results and host description: `gpu/vulkan/RESULTS_GPU.md`;
+design/build/refusal notes: `gpu/vulkan/README.md`.
+
+**Scope.** Optional Vulkan compute for the expensive reconstruction stages of
+the experimental desktop SR engine: stage-A non-uniform splat, stage-B residual
+sampling, back-projection/update and the edge-preserving regulariser. Frame
+extraction, noise estimation, sRGB encoding and the streaming-reader/tile
+contract remain in `sr.c`. Device-specific code (instance, buffers, descriptors,
+pipelines, staging) is confined to `gpu/vulkan/`; no Vulkan type appears in the
+embedded engine. CPU is the default and the portable fallback.
+
+**Supported and refused.** Runtime capability checks require a compute queue,
+`maxStorageBufferRange >= 8 MiB` and sufficient compute workgroup limits. No
+loader, no ICD, no compute queue, a missing device index, a failed allocation or
+a failed pipeline refuses with a reason in `sl_sr_stats.backend_reason`; the CPU
+path completes the reconstruction. A failed GPU tile falls back to the CPU for
+that and the remaining tiles. `VK_EXT_*` features are not required.
+
+**Build and tests.** Linux/WSL2 Ubuntu 24.04, gcc 13.3.0; Windows tools cross-
+built with `x86_64-w64-mingw32-gcc` (GCC) 13-win32, `-O2 -std=c99`; shaders
+`glslangValidator` 15.1.0, `--target-env vulkan1.1`; Vulkan-Headers 1.3.275
+vendored (Apache-2.0).
+
+| Check | Result |
+|---|---|
+| CPU regression suite (`make test`) | **61 passed, 0 failed**, no warnings |
+| Vulkan built Linux suite (`make test-vk`, no ICD) | `sr_test_vk` **61/61**; `sr_vk_test` **17/17**, refused with a reason and the CPU image was byte-identical |
+| Vulkan built Linux suite, Mesa lavapipe | `sr_vk_test` **17/17**, max 1 sRGB code, 95.74 dB |
+| ASan/UBSan `sr_vk_test` on lavapipe | **17/17**, no diagnostic |
+| Native RTX 4060 (`sr_vk_test.exe --require-gpu --gpu 0`) | **17/17**, max 1 code, 90.96 dB; stage A max 0; masked max 1 |
+| Native Radeon iGPU (`--require-gpu --gpu 1`) | **17/17**, max 1 code, 89.71 dB; stage A max 1; masked max 1 |
+| Impossible device (`gpu_index = 9999`) | refused, reason recorded, CPU result byte-identical |
+| Frozen photography gate | `python3 tools/arm_alpha_build.py`: **37/37 frozen files match** |
+| Reproducible Linux build | two clean builds byte-identical (hashes below) |
+| Reproducible Windows build | two clean builds byte-identical with `-Wl,--no-insert-timestamp` (hashes below) |
+
+Reproducible artifacts (Linux, final source):
+
+```
+8083f1117cb8775ce787257fcd7200e1100b0505f800277493d949b718900a0f  sr_test
+c1eff0875f28199b405ea3b03733908400a6a374dde9bc0a83c7877d27b1e0b6  sr_test_vk
+bd225d78b779bad0b592c4559336493f32755016140e3dad120bd4d40a41aafd  sr_vk_test
+28e759350dde349af5d80246524467b1fc3e2c29077c060a3df37e30c6096717  gpu/vulkan/spirv/sr_bp_accum_spv.h
+f8d7304ba98a02653872b5022b72997c8ccfaf3113e0ed304ba7b359a0ad03c8  gpu/vulkan/spirv/sr_bp_residual_spv.h
+60394d3b666c5ad6cf92d96f88358751be79da259a865674376a76c465f59830  gpu/vulkan/spirv/sr_regularize_spv.h
+df39a26af9ff7ac54baf8372ecb053e05a727ea6568f82acc41946639b74d57c  gpu/vulkan/spirv/sr_stage_a_spv.h
+```
+
+Windows native tools (mingw 13-win32, final source):
+
+```
+1b98ed8efa12b2b35fd3df1d757164b9960de434a51a9908d9da14242a2cd5d0  sr_gpu_bench.exe
+8938b983786277cfda2c60c9c410ad94306987d387f8a577d064260250c8c470  sr_vk_test.exe
+d88a9a2095c2f4191dee74c1105fd0c139bb9142b4ffaa6ab0b79e3518abc6b1  sr_test_vk.exe
+```
+
+**Measured throughput.** Median of 5 complete `sl_sr_reconstruct()` calls on the
+recorded Windows host, with the CPU baseline compiled by the same mingw
+toolchain so CPU and GPU rows are like-for-like, same inputs and tile plan. No number is
+modelled or extrapolated. 480x360 reference, 8 frames (3x uses 18), 5
+iterations, engine 192x96 tile plan. Full table and VRAM/transfer/memory detail
+in `gpu/vulkan/RESULTS_GPU.md`.
+
+| scale | CPU s | RTX 4060 s | RTX speedup | Radeon iGPU s | Radeon speedup | max diff RTX/Radeon | agreement PSNR RTX/Radeon |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1x | 2.617 | 0.022 | 119.55x | 0.075 | 34.75x | 1 / 1 | 83.18 / 82.70 dB |
+| 1.5x | 1.477 | 0.017 | 87.87x | 0.063 | 23.59x | 2 / 2 | 83.46 / 83.32 dB |
+| 2x | 1.064 | 0.011 | 100.05x | 0.039 | 27.19x | 4 / 5 | 80.67 / 81.35 dB |
+| 3x* | 1.908 | 0.013 | 151.69x | 0.064 | 29.93x | 1 / 1 | 81.46 / 81.37 dB |
+
+For 2x, peak backend Vulkan allocation was 3.4 MiB, transfer 10.6 MiB (10.3% of
+wall on the RTX 4060, 3.0% on the Radeon iGPU), and both GPUs matched the CPU
+quality at the reported precision (PSNR 17.55 dB, detail 16.86 dB, SSIM 0.6937).
+Stage-A-only (`--iterations 0`) measured 5.26x on the RTX 4060 and 2.86x on the
+Radeon iGPU; the full run is 100.05x/27.19x, so the accelerated back-projection
+and regularisation, not the cheap extraction, carry the gain.
+
+**Tile-plan correction.** `sr_choose_tiles()` had applied
+`sl_tile_height_for_ram()` as a second cap although that helper already divides
+by row width, producing 192x5 tiles for the 480x360 2x case. The experimental
+planner now uses its own `sr_estimate_tile_bytes()`. Same CPU 2x run: 4.287 s
+before, 1.064 s after. The shared engine helper and the frozen surface were not
+changed.
+
+### Self-review: optional Vulkan SR backend
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions supported by evidence | **Pass, scoped to GPUs.** The two target GPUs were enumerated and exercised natively (RTX 4060, Radeon iGPU). Capability checks and refusal are runtime facts, not family resemblance. No DIGIC II/chip claim. |
+| 2 | Firmware identities/addresses traced | **Not applicable.** No firmware, register or address work. |
+| 3 | Related-model compatibility labelled | **Not applicable to cameras.** GPU results are from the actual named devices; no other GPU model is assumed. The CPU path is unchanged in its numerical contract. |
+| 4 | Performance backed by measurement | **Pass.** Wall times, VRAM, transfer bytes/time and agreement are measured on the recorded host and toolchains; only `[HOST]` is claimed. No camera extrapolation. |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing is installed on a camera or written to flash/card. The loader and ICDs are the host's existing Vulkan runtime. |
+| 6 | Real behaviour and negative controls | **Pass.** Real Vulkan devices and the real loader; CPU-vs-GPU images compared on identical inputs; confidence-masked case; no-ICD and impossible-device controls both refuse with the CPU result byte-identical; ASan/UBSan clean. Not a mock. |
+| 7 | Evidence tag matches evidence | **Pass.** `[SRC]` `[HOST]` only. No `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The optional Vulkan backend is implemented, host-verified on both
+target GPUs, refuses unsupported configurations without breaking the CPU path,
+and its measured speedups, VRAM, transfer cost and numerical agreement are
+recorded. R-75 records the residual host-only/driver-scope risk. No camera,
+release or deployment claim advances.
+
+## Desktop photography integration (2026-12-02, `integration/desktop-photography-10`)
+
+Branch `integration/desktop-photography-10` from `5c81b25`; merges `b732054`, `90898a8`,
+`614cabc`, `25cfa66`, `c55732b`, `902e45f` and cherry-picks `7a5cce6` (`-x`). Tags:
+`[SRC]` `[HOST]`. Host: WSL2 Ubuntu 24.04 (16 CPUs), gcc 13.3.0, dcraw 9.28, Python 3.12
+venv with tifffile/numpy/exifread. Design and contract: `docs/DESKTOP_PIPELINE.md`.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| CR2 reconstruction (R-72) | `desktop/native/cr2_frame.c`: slice-table placement, SensorInfo active-area crop (CFA-aligned, 3504x2334 at 84,20), optional calibration (exact black re-reference, defect repair). Used by `cache`, `preview` proxies, `develop`, `develop16` and `seq_run`. Cache names `sl-cache-v2`, journals `sl-seq-v2`. |
+| Exposure policy | Desktop CR2 development 1..64 (`policy_check`, `seq_run`, `desktop_outputs()`); camera policy unchanged (`sl_seq_policy`), applied by `--camera-policy 1`. CR2 sequences may use denoise/super-resolution on the desktop. |
+| LUT | `sl_cube_parse_float` (full-precision `.cube`, declared colour spaces must be sRGB), `sl_lutf` (float tetrahedral, engine tetrahedra). `--lut` in `preview`, `develop`, sequences (before film) and `develop16` TIFF16 (refused for DNG). |
+| Calibration | `desktop/darkroom/calibration.py` turns a `tools/sensor_calibration` profile into `--cal-black`/`--cal-defects`; part of the cache name and journal identity. |
+| UI/model | Output "Develop on the desktop (1-64)" or optional SLN export; legacy `"camera"` sidecars load as desktop development; LUT and calibration choosers. |
+| Risk IDs | R-67 ×5 and R-68 ×2 renumbered to R-69–R-75 (table in `RISK_REGISTER.md`); the split register table rebuilt contiguous. |
+
+### Results
+
+| Suite | Result |
+|---|---|
+| `engine/experimental/sequence` (camera policy) | 431 passed, 0 failed |
+| `engine/experimental/film` (`make test`, `make asan`) | 156 passed, 0 failed (13 new: float LUT, cube colour spaces) |
+| `engine/experimental/hdr` | 528 passed, 0 failed |
+| `engine/experimental/superresolution` | 61 passed, 0 failed |
+| `desktop/native` (`test_sequence`, `test_hidpi`, `test_cr2_frame` with `SL_TEST_CR2_DIR`) | 20 passed; hidpi all checks passed; 68 passed, 0 failed |
+| `desktop/tests` (`SL_TEST_CR2` = IMG_8676) | 57 tests OK (198.8 s), including `CalibrationTests` and the genuine-CR2 preview/final, 16-bit and sequence tests |
+| `tools/sensor_calibration/tests` (`SL_CALIB_DATASET` = the four fixtures) | 22 tests OK |
+| Film Lab skill tests (pytest) | 26 passed: 24 in WSL, plus the 2 tests that call WSL from Windows (C-engine cross-verification, end to end) run from Windows Python |
+| Photography freeze (`sha256sum -c docs/PHOTOGRAPHY_FREEZE.sha256`) | 37/37 |
+
+**Reproducible build.** The bridge built twice into fresh `SL_DARKROOM_BUILD` directories gives
+the same binary, SHA-256 `3c14216a65f0e732df2a8dcf39ce009df876be0f0fc286a051647a049d796fcf`
+(gcc 13.3.0, Ubuntu 13.3.0-6ubuntu2~24.04.1, WSL Ubuntu 24.04, Python 3.12.3). `test_cr2_frame`
+rebuilt twice: `7b0aa1e3…c2b6` both times. Film Lab `.cube` headers declare `sRGB`, which the
+bridge accepts; its `Linear sRGB` space is refused by `sl_cube_parse_float`, as the contract
+requires.
+
+**CR2 reconstruction vs dcraw** (`test_cr2_frame`, full stored frame 3596x2360):
+
+| Fixture | Loader vs `dcraw -E -4 -t 0` | Frozen raster stream vs dcraw (negative control) |
+|---|---:|---:|
+| IMG_8676 | 0 samples | 8,452,029 |
+| IMG_9013 | 0 samples | 8,221,181 |
+| IMG_9955 (97.5% clipped) | 0 samples | 301,637 |
+| IMG_9963 | 0 samples | 7,957,572 |
+
+Developed structure (bridge `develop`, log-luma correlation vs dcraw `-w -o 0 -q 0 -4 -t 0`,
+8x8 means): 0.9990 / 0.9869 / 0.9995 (IMG_8676 / 9013 / 9963) against a halves-swapped
+control of 0.5442 / 0.2115 / 0.1106; IMG_9955 is flat and uninformative. 8-bit vs 16-bit
+developers: correlation ≥ 0.99998.
+
+**Numerical checks.** Float LUT vs the engine's 8-bit tetrahedral apply: max 1 code over
+16,384 inputs; 8-bit table equals the quantised float table exactly. 16-bit identity LUT:
+within 1 code with >256 distinct levels kept; inverting LUT within 2 codes of `65535 - x`
+(negative control). Nine identical exposures averaged by `develop16` reproduce the single
+exposure within 2 codes. Calibrated black maps onto the engine black and white stays white;
+defect repair touches only listed samples and skips neighbouring defects.
+
+**Preview vs final** (genuine IMG_8676, `test_preview`): mean 1.355, p99 13, p99.5 17 sRGB
+codes. The earlier 1.917 / p99 23 figure was measured on the tiled decode and is superseded.
+
+**Genuine full-resolution benchmark** (3504x2334 output, wall time / peak RSS, one run each;
+repeated-frame rows reuse one genuine CR2 and are labelled as throughput, not photography):
+
+| Workflow | Wall | Peak RSS |
+|---|---:|---:|
+| cache proxy 1200x900 | 0.48 s | 42.0 MiB |
+| develop JPEG q92, film | 0.99 s | 42.1 MiB |
+| develop JPEG q92, 33³ LUT + film | 1.07 s | 42.5 MiB |
+| develop16 TIFF16 | 0.47 s | 18.7 MiB |
+| develop16 TIFF16 + 33³ float LUT | 0.66 s | 19.2 MiB |
+| develop16 DNG | 0.38 s | 18.8 MiB |
+| blend 4 distinct CR2s, JPEG + film | 2.40 s | 252.6 MiB |
+| blend 4 distinct CR2s, develop16 | 1.61 s | 112.3 MiB |
+| blend 9 × IMG_8676 (above the camera limit), JPEG | 5.08 s | 252.7 MiB |
+| blend 9 × IMG_8676, develop16 | 3.46 s | 112.3 MiB |
+| blend 16 × IMG_8676, develop16 | 6.17 s | 112.3 MiB |
+| denoise 9 × IMG_8676, 512 MiB budget | 10.27 s | 245.1 MiB |
+| super-resolution 2x, 4 × IMG_8676, 512 MiB budget (CPU) | 105.34 s | 118.4 MiB |
+| preview blend, 4 proxies, film | 0.10 s | 38.1 MiB |
+| preview registered (denoise), 4 proxies, LUT + film | 0.20 s | 18.4 MiB |
+
+Refusals measured in the same run: `--camera-policy 1` with 9 exposures ("more than 8
+exposures"), DNG with a LUT, and denoise over four different scenes (registration accepts 1
+of 4). All four CR2 SHA-256 values were unchanged after every run.
+
+### Not integrated (remaining work)
+
+HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film engine (R-73) and 16-bit
+film/fusion (R-68) are tested standalone but have no bridge path; the 2x super-resolution row
+above is CPU. No HDR or GPU desktop benchmark is claimed. The frozen decoder and
+`runtime/sl_cr2src.c` still carry R-72.
+
+### Self-review: desktop photography integration
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions supported by evidence | **Pass, scoped.** The 30D slice layout and active area are read from the four genuine CR2 files and confirmed against dcraw; no camera execution or timing claim. |
+| 2 | Firmware identities/addresses traced | **Not applicable.** No firmware, register or address work. |
+| 3 | Related-model compatibility labelled | **Pass.** Only EOS 30D files are used; the identity CCM and uncalibrated film/LUT looks are labelled (R-67, R-73). |
+| 4 | Performance backed by measurement | **Pass, scoped.** Wall time and peak RSS measured on the recorded host; not extrapolated to DIGIC II. |
+| 5 | Install/flash reversibility | **Not applicable.** Nothing deployed; outputs are written through `<out>.part` + rename; CR2 hashes verified unchanged. |
+| 6 | Real behaviour and negative controls | **Pass.** Real CR2s, real binaries, independent readers (dcraw, tifffile); controls: frozen raster stream vs dcraw, halves-swapped structure, inverting LUT, non-sRGB cube refusal, camera-policy refusal, DNG+LUT refusal. |
+| 7 | Evidence tag matches evidence | **Pass.** `[SRC]` `[HOST]` only. No `[EMU]`, `[EXEC]`, `[FEAT]` or `[PHOTO]`. |
+
+**Verdict.** The desktop workflow develops 30D CR2 files correctly, takes 1..64 exposures,
+grades with LUTs at the output's precision in one documented order, and applies sensor
+calibration. It advances no camera, release or photographic claim; the camera alpha and its
+release gates are unchanged.

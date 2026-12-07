@@ -139,10 +139,10 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 
 | ID | Milestone / acceptance condition | Status | Evidence / dependency |
 |---|---|---|---|
-| X01 | Subpixel alignment and motion-aware rejection benchmarked | PLANNED | R09/N03 |
-| X02 | Native-resolution multi-frame noise reduction validated | PLANNED | X01 |
-| X03 | 12 MP reconstruction with measured detail and artifact tests | PLANNED | X01/X02 |
-| X04 | Experimental 24 MP reconstruction evaluated against reference | PLANNED | X03 |
+| X01 | Subpixel alignment and motion-aware rejection benchmarked | PARTIAL (offline) | `[HOST]` known transforms on two developed 30D fixtures and controlled motion tests. Matched burst and camera measurements remain open. |
+| X02 | Native-resolution multi-frame noise reduction validated | PARTIAL (offline) | `[HOST]` registered denoise gained 5.72 and 4.34 dB on genuine CR2 content with controlled warps and noise. |
+| X03 | 12 MP reconstruction with measured detail and artifact tests | PARTIAL (offline) | `[HOST]` 5394x3540 output from repeated genuine CR2 entries at 1.5x. Known-reference detail tests use simulated sampling. |
+| X04 | Experimental 24 MP reconstruction evaluated against reference | PARTIAL (offline) | `[HOST]` desktop-only 3x precursor on a 480x360 reference (+0.52 dB, sampling-limited); not 24 MP |
 | X05 | On-camera acquisition and resource budget validated | BLOCKED | P10/P12/R10; stock burst first |
 | X06 | On-camera Fusion workflow and output validated | BLOCKED | X03/X05/S06 |
 

@@ -1,0 +1,10 @@
+build/
+build/vk/
+sr_test
+sr_bench
+sr_cli
+sr_test_vk
+sr_vk_test
+build-win/
+*.exe
+gpu/vulkan/build/

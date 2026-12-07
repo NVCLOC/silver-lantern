@@ -320,6 +320,116 @@ Previous:
 - Not recorded: power-switch time during a burst, boot back into 1.0.6. Next: RE of the image
   for B-R1, B2, F4, F7. Gates unchanged. Details: `docs/BOOTLOADER_CAPTURE_30D.md` §10.
 
+**2026-12-02, desktop photography integration `[SRC]` `[HOST]`, offline; no camera claim.**
+- `integration/desktop-photography-10` (from `5c81b25`) consolidates `b732054` (16-bit export),
+  `90898a8` (registered preview), `614cabc` (film engine), `25cfa66` (HDR), `c55732b` (Vulkan
+  SR), `902e45f` (sensor calibration) and `7a5cce6` (Film Lab) into one desktop workflow with a
+  written colour-space contract and look order (`docs/DESKTOP_PIPELINE.md`).
+- **CR2 two-component defect (R-72) root-caused and fixed on the desktop.** A 30D CR2 is
+  sliced (`[1, 1798, 1798]`); the frozen decoder emits the slice-major stream as raster rows.
+  `desktop/native/cr2_frame.c` places samples at sensor positions: all four fixtures equal
+  `dcraw -E -4 -t 0` sample for sample, the frozen raster stream differs on every one. Every
+  desktop CR2 path uses it; caches and journals are re-versioned. The frozen engine and
+  `runtime/sl_cr2src.c` are unchanged and still affected (camera side open).
+- Desktop CR2 development takes **1..64** exposures (blend, denoise, super-resolution,
+  16-bit); the camera's 8-exposure policy is unchanged and still enforced for camera
+  development (`sl_seq_policy` 431/431, bridge `--camera-policy 1`).
+- Custom LUTs (`.cube`/`.sl3d`, declared colour spaces must be sRGB) grade display sRGB before
+  the film stage in preview, 8-bit export, sequences and the 16-bit TIFF (float tetrahedral,
+  within 1 code of the engine's 8-bit apply). Sensor calibration profiles feed black level and
+  defect repair. Preview vs final on a genuine frame: mean 1.355 sRGB codes (p99 13).
+- Genuine full-resolution benchmarks (3504x2334): develop16 TIFF16 0.47 s / 18.7 MiB; 16
+  exposures 6.17 s / 112 MiB; denoise of 9 frames 10.3 s / 245 MiB; 2x super-resolution of 4
+  frames 105 s / 118 MiB (CPU). Photography freeze 37/37.
+- Not yet in the bridge: HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film
+  engine (R-73) and 16-bit film/fusion (R-68). Duplicate risk IDs reconciled (R-69–R-75; the
+  platform keeps R-62/R-63).
+
+**2026-12-02, experimental HDR reconstruction `[SRC]` `[HOST]`, offline; no camera claim.**
+- `photo/hdr-reconstruction-7c3a` (isolated worktree from `5c81b25`) adds
+  `engine/experimental/hdr/`, a tiled linear-light reconstruction from 2–64 bracketed
+  RAW exposures. It reuses `sl_reg_result`/`sl_reg_tile_info` for subpixel transforms,
+  confidence and local motion, normalises every sample by its linear exposure, and
+  fuses radiance with saturation, shadow, read/shot-noise and confidence weights.
+  Deghosting compares each sample with a single best-exposed reference radiance and
+  adds registration moving-tile rejection. Output is high-precision double radiance
+  with an optional adjustable-tone-mapped 16-bit display callback.
+- Host regression: **528 passed, 0 failed** (`make test`), **528 passed** under
+  ASan/UBSan (`make asan`). Known step-wedge radiance 0.002–32 within 4% per band;
+  image log2 RMSE < 0.05. Controls cover wrong exposure normalisation, saturation,
+  shadow/noise weighting, alignment, deghosting, motion tiles, tiling, band output,
+  memory, callbacks and frame policy.
+- Bounded memory: 227,744 B at 64x32 tiles on 640x480 for every bracket from 2 to 64
+  frames; 85,984 B at 32x24 tiles for both 2 and 64 frames. 64x32 vs 128x64 tiles and
+  two output bands are bit-identical. Deghosting cuts moving-patch MAE 32.9x at eight
+  frames. The eight-exposure camera development policy is unchanged and asserted
+  against `sl_seq_policy.h`; the 37-file photography freeze is unchanged. Details:
+  `docs/HDR_RECONSTRUCTION.md`, `engine/experimental/hdr/RESULTS.md`; residual R-74.
+
+**2026-12-02, optional Vulkan SR backend `[SRC]` `[HOST]`, offline; no camera or deployment claim.**
+- `photo/sr-vulkan-5c81b25` (from `5c81b25`, isolated worktree) adds
+  `engine/experimental/superresolution/gpu/vulkan/`: optional Vulkan compute for stage-A splat,
+  stage-B residual/back-projection and regularisation. The portable CPU path stays the default;
+  embedded builds never include a Vulkan type. Unsupported loader/ICD/device/limits are refused
+  with a reason and the CPU reconstruction completes byte-identically.
+- Measured medians on the recorded host (480x360 reference, 8 frames, 5 iterations, engine
+  192x96 tile): complete-call speedups **119.55x/34.75x** at 1x, **87.87x/23.59x** at 1.5x,
+  **100.05x/27.19x** at 2x, **151.69x/29.93x** at 3x (RTX 4060 / Radeon integrated GPU).
+  2x peak backend allocation 3.4 MiB, transfer 10.6 MiB (10.3% of wall RTX, 3.0% Radeon),
+  max CPU/GPU difference 4/5 sRGB codes at 80.67/81.35 dB. Tables:
+  `engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md`.
+- Tests: CPU suite **61/61**; Vulkan agreement/refusal suite **17/17** on the RTX 4060, the
+  Radeon iGPU, Mesa lavapipe, and with no ICD (CPU fallback). ASan/UBSan clean. Linux and
+  Windows builds reproduce byte-identically. Photography freeze **37/37**. Residual risk R-75.
+- The experimental tile planner now uses its own byte estimate instead of double-applying
+  `sl_tile_height_for_ram()`; the same 2x CPU run fell from 4.287 s to 1.064 s. `engine/src`
+  and the frozen surface are unchanged.
+
+**2026-12-02, experimental multi-frame super-resolution `[SRC]` `[HOST]`, offline; no camera claim.**
+- `photo/superresolution-04` (from `431e33a`) adds `engine/experimental/superresolution/`, a tiled
+  linear-light reconstruction that consumes caller-supplied subpixel transforms and confidence
+  masks. It uses shift-and-add over the union of measured samples, confidence/noise weighting,
+  iterative back-projection and edge-preserving regularisation; it does not rely on interpolation
+  or sharpening. Scales: native, 1.5x, 2x, and an explicitly gated desktop-only 3x.
+- Host regression: **45 passed, 0 failed** (`make test`, ASan/UBSan clean). Known-reference
+  simulated 2x improves over bicubic by +1.12 dB PSNR and +0.75 dB in the detail band; 1.5x by
+  +2.69 dB; native fusion by +5.19 dB. Tiled vs whole-image max difference 1 sRGB code. Working
+  memory is independent of output size (332,152 B for two 2x outputs differing 4x in bytes).
+- Negative controls: identity capture with no subpixel diversity is within 0.01 dB of bicubic;
+  wrong transforms lose 2.25 dB; an unmasked corrupt frame loses 1.88 dB; equal weights on a
+  noisy frame raise overshoot from 0.23% to 2.79%. No genuine multi-frame sequence is in the
+  repository; simulated sampling only. The 37-file photography freeze is unchanged. Details:
+  `docs/SUPERRESOLUTION.md`, `engine/experimental/superresolution/RESULTS.md`; residual R-70.
+
+**2026-12-02, experimental storage-backed tile cache `[SRC]` `[HOST]`, offline; host-only,
+not in the alpha. Bootloader M1 verdict unchanged (GO for FIR `85eb1a4e…`, physical run NOT
+yet authorized).**
+- `photo/storage-backed-tiles-05` (from `431e33a`): `engine/experimental/scratch/` is a
+  portable C99 tile cache over abstract storage callbacks with a configurable RAM window,
+  bounded scratch files, sequential forward writes, dirty-tile writeback, prefetching and
+  a resumable job layer (output file + checksummed journal). Cancellation, torn writes,
+  storage exhaustion, damaged tails and crash cleanup are covered. 424 host checks pass,
+  3/3 mutations rejected, cache + journal compile for armv5te. Benchmark: 8.19 MP,
+  3.5–32 MB RAM, modelled 2–7 MB/s storage. No OS swap, camera storage, flash or bootflag
+  access; original images are read-only. Details: `engine/experimental/scratch/README.md`,
+  `RESULTS.md`; risks R-64, R-65.
+
+**Desktop Digital Darkroom integration [SRC] [HOST].**
+- `integration/photo-darkroom-07` combines SLN import, export and recovery
+  with registered denoise, super-resolution and resumable, storage-backed
+  development. Loose CR2 jobs with 9-64 selected exposures routed to SLN export
+  (superseded 2026-12-02: the desktop now develops 1..64 CR2 exposures directly).
+- The bridge reuses the frozen engine and links the experimental fusion
+  modules on the host. See `docs/DESKTOP_DARKROOM.md` and the integration entry
+  in `VERIFICATION.md` for workflow, evidence and remaining limits.
+- `photo/registered-preview-09` (from `5c81b25`) replaces the unaligned recipe
+  preview with a proxy registration pipeline: cached transforms by proxy
+  content, linear-light translation/rotation compositing, local-motion masks,
+  non-destructive film overrides, BEFORE/AFTER split, single-exposure
+  inspection and per-job cancellation of superseded previews. A genuine 30D
+  preview/final comparison measured mean 1.917 sRGB codes; 41 desktop tests
+  pass. The 37-file photography freeze is unchanged (R-71).
+
 **2026-12-02, R-61 review of the bootloader video capture `[RE]` `[SRC]` `[HOST]` `[EMU]`, offline; final M1 verdict GO for FIR `85eb1a4e…a2b2b8`; physical run NOT yet authorized.**
 - Review of `7369929` (same branch; `docs/BOOTLOADER_CAPTURE_30D.md` §9, `RESEARCH.md` §4p).
   No flasher code services a watchdog, so a burst cannot starve one. Canon's flush is
@@ -931,3 +1041,8 @@ exposure, and low-light remain the primary objectives.
   `audit/lj92-fixtures-939efc8` contain audit/fixture notes; `photo/film-row-adapter` and
   `photography/streaming-spatial-film` were selectively integrated for film_jpeg/spatial film,
   with remaining branch-specific doc/test deltas to reconcile during follow-up.
+- `photo/subpixel-registration-02` (from `431e33a`) adds an experimental, freeze-external
+  registration module (`engine/experimental/registration/`): bounded coarse-to-fine subpixel
+  translation + rotation, confidence, local-motion tiles and frame rejection. Host tests are
+  87/87 `[HOST]` and ARM cross-sanity passes; there is no camera evidence. Design and measured
+  results are in `docs/SUBPIXEL_REGISTRATION.md`; residual is R-69.
