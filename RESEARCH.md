@@ -371,6 +371,12 @@ used; the shape is the `FIO_*` set already traced in §4b'.
 
 The adapter and its emulated card are `[SRC]`/`[HOST]`; no camera call has been made.
 
+The [standalone CF policy](docs/CF_STORAGE_POLICY_30D.md) uses this evidence
+to define a separate backend contract. R-78's sample of `CaptureEventFlag`
+at `0x286E0` is display eligibility evidence. It cannot establish an empty
+stock write queue, safe shutdown ordering or exclusion throughout a FIO call.
+The policy has no binding to the ROM wrappers or observer.
+
 ## 4j. Guest-policy paths audited against the main image `[RE]`
 
 Traced 2026-12-01 for `docs/COEXISTENCE_ARCHITECTURE.md`, checked on every run by

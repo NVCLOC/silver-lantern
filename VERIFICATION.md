@@ -6040,3 +6040,42 @@ Base `96176b6`, isolated branch `gui/r78-offline-ui-f427`. Emulsion, Fusion, Exp
 | 7 | Evidence tags & milestone scope | **Pass.** Strictly `[SRC]` `[HOST]`; no camera milestone (`[EXEC]`/`[FEAT]`/`[PHOTO]`/`M4`) is claimed or advanced. |
 
 The [handoff](HANDOFF.md) records exact commands, and the [component guide](gui/offline/README.md) documents the host grant and palette assumptions. No camera milestone was advanced.
+## Standalone CF policy at `96176b6` (2026-12-02)
+
+**Evidence** [SRC] [HOST]. The [policy and physical capability gates](docs/CF_STORAGE_POLICY_30D.md)
+cover an independently compiled storage component. R-29 remains withheld in
+camera code. The real-file tests hold a model grant for each backend call.
+They exercise path restrictions, short transfers, uncertain media, recording and
+shutdown refusal, capacity limits, cancellation, retained handles, no-clobber
+publication, and recovery from interrupted settings writes.
+
+| Verification | Result |
+|---|---|
+| `make -C runtime storage-policy` | 1,584 assertions with a synthetic original. |
+| `CF_POLICY_CR2="$fixture" SL_TEST_CR2="$fixture" make -j4 -C runtime test` | 24,088 standalone assertions with local EOS 30D fixture `IMG_9955.CR2`. All existing runtime suites passed, including 483 runtime, 502 adapter, 567 CF adapter, 1,508 integration, 84 lifecycle and 204 GUI checks, plus the input suite. The fixture hash before and after was `faf0a01ba670f7f8eb987da053d70df543ca0c7d69b9fb2474f908deda9c9609`. |
+| `make -C runtime storage-policy-controls` | Six source mutations rejected covering grant enforcement, staging extension, sync, cancellation, retained closes and alternate-slot selection. |
+| `make -j6 -C <WSL local export>/runtime controls` | Standard control target passed with all 105 legacy and six new mutations rejected. The Windows-mounted attempt timed out before completing. One legacy JUMP mutant terminated and the harness counted it as rejected. The four optional RAW-path mutants were skipped in this control run; they were executed in the follow-up run below. |
+| `python3 -I tools/cf_readonly_check.py <local 1.0.6 firmware directory>` | Existing main firmware and updater evidence checks passed, with 6/6 negative controls rejected. |
+| Strict warning, ASan and UBSan build | 24,088 assertions with the genuine fixture. The first run identified an existing negative-value left shift at `engine/src/fixed.h:19`. The passing rerun disabled UBSan shift-base checking and kept the frozen engine source intact. The retained finding and an unapplied correction proposal are recorded in [docs/proposals/fixed-shift-ub](docs/proposals/fixed-shift-ub/README.md). |
+| Standalone ARM compile | ARM GCC 13.2.1, two matching objects with 5,782 B text and zero data/BSS. Largest individual static frame in the object 368 B (`recover_settings`), excluding callers and backend frames. Object SHA-256 `0556d880d0113f783a49d958e29c2e9fa3032c4e9a82b31593c24b3ca6e07bd1`. |
+| R-78 comparison | `payload/r78/build.sh` built from a clean `git.exe archive 96176b6` and this tree. `cmp` matched both BIN and ELF. SHA-256 stayed `e345096cf0e1457c125d1f5502d3fcb6972856f1954edd235660ea72bb1acec9` and `38f99b1f22d403efda8e8f9aa29209e269139e0d286b07f4db6c5bd94e46bd89` respectively. The symbol table contains none of the standalone policy entry points. |
+| `SL_TEST_CR2="$fixture" make -j4 -C runtime controls` (follow-up) | Full standard target passed in the Windows-mounted worktree. 115/115 mutations rejected: 6 CF policy, 22 runtime (including the four previously skipped RAW-path mutants: `read_at` cap, CR2 input refill, demosaic row below, maker-note WB), 15 adapter, 34 CF adapter, 7 input, 13 integrated, 6 lifecycle and 12 GUI. No harness error, no `FAIL`, no skipped RAW message. A separate retention run showed the four RAW mutants failing on their intended checks: `test_runtime.c:1015` (`SL_ERR_UNSUPPORTED`, no output file) for the `read_at` cap, the CR2 job/step assertions at `:946`–`:1006` for the refill mutant, and the three RAW output byte comparisons at `:966`, `:983`, `:1006` for the demosaic and maker-note mutants. The fixture hash before and after remained `faf0a01ba670f7f8eb987da053d70df543ca0c7d69b9fb2474f908deda9c9609`. |
+| `bash docs/proposals/fixed-shift-ub/check.sh` | Temporary-tree A/B: the unmodified header fails strict UBSan at `fixed.h:19` with `left shift of negative value -4`; the patched copy passes all 24,088 policy assertions with the genuine fixture; baseline and patched equivalence harnesses are byte-identical over 3,173,049 cases (digest `7b33129d`); the patched harness is UBSan-clean; `engine/src/fixed.h` stayed `7b32047d…e785c` and the fixture hash was unchanged. **Proposal only, not applied.** |
+
+Host compiler was GCC 13.3.0. Exact reproduction commands are in
+[HANDOFF.md](HANDOFF.md). The fixed-point UB proposal is deliberately not
+applied: `engine/src/fixed.h` remains frozen, and no storage, photography or
+release gate changes. The two latent 32-bit positive-shift overflow sites in
+`profile_io.c` and `raw_dev.c` are documented there as separate work.
+
+### Self-review
+
+| Check | Result |
+|---|---|
+| 30D hardware assumptions | **Deferred for camera storage.** The policy requires a real grant and stable source selection. R-78's sampled capture flag cannot grant either. R-29/R-30/R-32/R-44 remain open. |
+| Firmware addresses and status meanings | **Pass, scoped.** The reviewed sites are recorded in RESEARCH §4i and the R-78 capture/shutdown section. The policy supplies no ROM addresses or Canon status mapping. |
+| Related models | **Pass.** No compatibility transfer. |
+| Performance and resource bounds | **Pass, scoped.** Transfer/handle/workspace bounds and standalone ARM per-frame stack are recorded. Live backend latency, available memory and complete stack depth are deferred to Q5/R-24/R-28/R-35. |
+| Reversibility | **Pass.** File tests use disposable host directories. No camera or card procedure was performed. |
+| Real behavior and negative controls | **Pass [HOST].** Real file bytes, publication and configuration parsing with a model grant provider. Six policy mutants failed by their expected assertion; the follow-up full target also rejected the four RAW-path mutants against the genuine CR2 (115/115 overall). Actual media behavior and publication durability remain R-46/R-47 gates. |
+| Evidence tags and promotion | **Pass.** Host/source evidence only. The minimal R-78 runtime, photography freeze, startup and recovery paths and release gates retain their existing qualification. |

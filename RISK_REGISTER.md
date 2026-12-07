@@ -138,6 +138,14 @@ Severity: 🟥 high / 🟧 medium / 🟨 low. Status: open / mitigated / accepte
 | R-96 | **The Q8.3c preview-quality gain is measured against a panel model, not on the LCD.** The 30D shows the lab preview as 576×170 nibbles of the 720×240 4-bit overlay through a 16-entry YUV palette (`RESEARCH.md` §4aa, §4ag). On the camera Ari found Q8.3b's 4×4 ordered dither grid distracting (2026-12-04). Q8.3c's error diffusion removes the periodic structure and lowers S-CIELAB error on real 30D CR2s, but the metric assumes a 2.5" 4:3 panel, sRGB-like LCD response and no horizontal scaler filtering; the 230k-dot panel's scaler, gamma and viewing angle are not measured. Diffusion trades the grid for fine irregular grain and can leave a few off-colour specks near edges; the per-switch cost is an emulator measurement scaled by the ×34 estimate. | 🟨 | `tools/q8_preview_quality.py` gates grid, specks, S-CIELAB, block ΔE00, stock distinctness, cost and memory on 7 real 30D scenes × 14 stocks, with the Q8.3b Bayer and unguarded-diffusion mutants as failing controls; renders, palette, repaint/`SET` gating, Canon palette restore and export are unchanged and re-gated by `q8_lab_check`, `q8_bend_check` and `r78_check`. Close with the Q8.3c operator steps Q1–Q4 (`docs/Q83_DEVELOP_LAB_30D.md`): no visible grid at arm's length and 20 cm, no scattered specks, stocks distinct, `MS` switch values comparable to Q8.3b. | open (`[HOST]` `[EMU]`, physical check pending) |
 | R-99 | **Canon's flasher reports success without verifying the main image.** The type-3 handler ignores erase and program status, always returns 0 and reads nothing back. The marker is then cleared. A flash fault during an official update can therefore leave a corrupt main image with the marker clear, which is the unrecoverable FM9 case (`[RE]` R12, `docs/RECOVERY_ARCHITECTURE.md`). | 🟧 | Nothing in SL writes flash. Any future installer must compare a read-back before clearing the marker (§6.3 rule 2). An official update stays a rare, operator-chosen act: AC adapter or full battery. | open |
 
+The [standalone CF policy](docs/CF_STORAGE_POLICY_30D.md) makes R-29's
+interlock an explicit precondition for every backend operation. Its model
+grants and host filesystem runs leave the physical gates for recording and
+shutdown exclusion (R-29/R-32/R-44), namespace and handle status (R-30),
+exclusive create (R-46), durable writes (R-47) and runtime capacity
+(R-24/R-28/R-35) open. A permanent loss of the owning mount can leave a
+bounded set of handles quarantined with no safe camera close path.
+
 ## Risk ID reconciliation (2026-12-01, `integration/alpha-architecture-d41c`)
 
 The six accepted branches each extended the register from the same base and reused IDs

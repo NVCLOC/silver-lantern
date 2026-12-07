@@ -176,6 +176,11 @@ higher one without the stated evidence (see `VERIFICATION.md`).
 
 Previous: `f526457` unified `master` (`9539dd3`), `4c8408f` (D1–D5), and `d652b86` into `payload/r78/` (`ddd68047…2f98`, 12 groups, 14 controls).
 
+**Standalone CF policy** (`platform/cf-storage-offline-0bb2`, `[SRC]` `[HOST]`).
+Host tests exercise guarded CR2 reads, separate staged outputs, settings
+recovery and cancellation against real files. Camera storage remains withheld
+at R-29 and Q5. See the [policy and physical gates](docs/CF_STORAGE_POLICY_30D.md).
+
 ## Previous bootloader evidence
 
 **Bootloader fact probe ran on the EOS 30D and returned to stock shooting** (`[EXEC]` `[FEAT]`).
