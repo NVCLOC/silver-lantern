@@ -4,9 +4,10 @@
  *
  * Lives strictly inside the 8 KiB route-B reserve [0x0017E000, 0x00180000), 100% RAM-only
  * (zero flash, bootflag, NVRAM, or MPU writes). Owns:
- * - 39-word EOS 30D 1.0.6 ROM fingerprint (rom_verified) before installing CtrlSrv observer.
+ * - 38-word EOS 30D 1.0.6 ROM fingerprint (rom_verified) before installing CtrlSrv observer.
  * - Permanent CtrlSrv observer (observe_command), modal controller stack (ctrl_stack_op),
- *   atomic window lifecycle (open_panel / repaint_panel / destroy_panel), LCD wake/sleep,
+ *   atomic window lifecycle (open_panel / repaint_panel / destroy_panel), JUMP entry through
+ *   Canon's own MENU-mode request (0xFF825930, the call Canon's IDLE handler makes for MENU),
  *   neutral-chroma YUV ink selection (R-26), half-shutter/capture/shutdown guards.
  * - Safe CF/capture interlock (R-29/R-32, RESEARCH §4ac): proves Canon's SRec_Cf task is
  *   parked (RecForCfMessageQueue [0x27700] or RecordCfEventFlag [0x280E0] bit-0 waiter),
@@ -53,7 +54,6 @@ enum {
     LCD_ON = 0x8D68,
     LCD_DISABLED = 0x8E78,
     APP_HEAP_PTR = 0xDFA8,
-    DISPLAY_POWER_FLAG = 0x1175C,
     CTRL_PREFILTER = 0x13C4C,
     SCANOUT = 0x1B900,
     LIVE_YUV_PALETTE = 0x1B908,
@@ -78,7 +78,7 @@ enum {
     CMD_DELETE = 0x10000001u,
     CMD_CLOCK_TICK = 0x10000006u, /* Canon 1 s Menu/Info RTC minute-rollover UI refresh */
     CMD_SET_IDLE = 0x10000034u,
-    LCD_WAKE_POLLS = 30,
+    JUMP_POLLS = 20, /* 2 s for MainCtrl's MPU GUI-mode handshake and Canon's Menu */
     VIEW_W = 720,
     VIEW_ROWS = 240,
     VIEW_STRIDE = 721,
@@ -98,8 +98,8 @@ enum {
     R_CTRL_PASS, R_CTRL_SET_PREFILTER, R_DISPATCH_CTRL, R_TAKE_RECURSIVE, R_GIVE_RECURSIVE,
     R_LOCK_IRQ, R_UNLOCK_IRQ, R_SLEEP_MS, R_LOCK_WINDOWS, R_GIVE_SEMAPHORE,
     R_REPAINT_HELPER, R_NOOP_DRAW, R_GET_TASK_SELF, R_ACQUIRE_CONTEXT, R_RELEASE_CONTEXT,
-    R_PEEK_FLAG, R_ALLOC, R_FREE, R_DRAW_BG, R_REQ_LCD_ON,
-    R_REQ_LCD_OFF, R_HALF_HEIGHT_CALL, R_DISP_W_IMM,
+    R_PEEK_FLAG, R_ALLOC, R_FREE, R_DRAW_BG, R_GUI_MODE_REQ,
+    R_HALF_HEIGHT_CALL, R_DISP_W_IMM,
     R_CF_PROTECT_ON, R_CF_PROTECT_OFF, R_FIO_OPEN, R_FIO_READ, R_FIO_CLOSE,
     R_DC_CLEAN_ALL, R_IC_INV_ALL, R_IC_INV_MCR, R_DC_CLEAN_INV_ALL, R_DC_CINV_MCR,
     R_REC_WAIT_GATE, R_REC_GATE_MASK, R_REC_RECV, R_FLAG_WL, R_QUEUE_WL, R_GEN_INC,
@@ -110,14 +110,14 @@ static const uint32_t ROM_ADDR[R_COUNT] = {
     0xFF90FE94u, 0xFF90FB80u, 0xFF90ECA4u, 0xFFB162E0u, 0xFFB16408u,
     0xFFB219E8u, 0xFFB219F4u, 0xFFB21D50u, 0xFF930AE0u, 0xFFB16B44u,
     0xFF92F8CCu, 0xFF92F1BCu, 0xFFB1794Cu, 0xFF92923Cu, 0xFF929288u,
-    0xFFB151B8u, SL_MM_FN_ALLOC, SL_MM_FN_FREE, 0xFF825D18u, 0xFF8497BCu,
-    0xFF8497E4u, 0xFF8250B4u, 0xFFA11CC8u,
+    0xFFB151B8u, SL_MM_FN_ALLOC, SL_MM_FN_FREE, 0xFF825D18u, 0xFF825930u,
+    0xFF8250B4u, 0xFFA11CC8u,
     0xFF81A8C0u, 0xFF81A8A4u, 0xFFAAEBA4u, 0xFFAAEBDCu, 0xFFAAEC00u,
     0xFFB2FE98u, 0xFFB2FEDCu, 0xFFB2FEE0u, 0xFFB2FEF4u, 0xFFB2FF18u,
     0xFF818F78u, 0xFF818F6Cu, 0xFF818EDCu, 0xFFB14F10u, 0xFFB159ECu, 0xFF812590u
 };
-#define ROM_FP_H1 0x32C3F83Du
-#define ROM_FP_H2 0x543336B5u
+#define ROM_FP_H1 0x8411939Du
+#define ROM_FP_H2 0xAA5FA395u
 
 typedef int (*prefilter_t)(unsigned command, unsigned argument);
 typedef int (*ctrl_fn_t)(uintptr_t priv, unsigned command, unsigned a1, unsigned a2);
@@ -152,7 +152,7 @@ static struct {
     volatile uint32_t draw_count;      /* +0x18 */
     uint32_t window_magic;             /* +0x1C */
     uint32_t window_lock;              /* +0x20 */
-    uint32_t wake_request;             /* +0x24 */
+    uint32_t jump_request;             /* +0x24 JUMP session that asked Canon for MENU mode */
     uintptr_t under_win;               /* +0x28 */
     void *mod_raw;                     /* +0x2C */
     ctrl_node ctrl;                    /* +0x30 */
@@ -161,8 +161,7 @@ static struct {
     volatile uint8_t cf_locked;
     uint8_t cf_gen;
     volatile uint8_t retired;
-    uint8_t woke_lcd;
-    uint8_t lcd_wait;
+    uint8_t jump_wait;
     volatile uint8_t ctrl_linked;
     uint8_t open_mode;
     uint32_t yield_row;
@@ -197,7 +196,6 @@ static THUMB_NI uint32_t rc0(unsigned idx) { return rom_fn(idx, 0, 0, 0); }
 static THUMB_NI uint32_t rc1(unsigned idx, uint32_t a0) { return rom_fn(idx, a0, 0, 0); }
 static THUMB void unlock_irq(unsigned irq) { rc1(R_UNLOCK_IRQ, irq); }
 static THUMB void free_win(void *p) { rc1(R_FREE, (uintptr_t)p); }
-static THUMB void req_lcd(int on) { rc0(on ? R_REQ_LCD_ON : R_REQ_LCD_OFF); }
 
 static THUMB int app_heap_object(uintptr_t addr, unsigned bytes) {
     return bytes && !(addr & 3u) && bytes <= SL_MM_APP_HEAP_END &&
@@ -392,6 +390,7 @@ static THUMB_NI int observe_body(unsigned command) {
     if (command == CMD_CLOCK_TICK) return 1;
     if (panel_active(pending)) {
         if (S.ctrl_linked && is_menu_cmd(command)) return 1;
+        S.jump_request = 0;   /* Canon's own command (PLAY...) ends it: Canon picks the mode */
         S.ui.request = pending + 1u;
         return 1;
     }
@@ -399,9 +398,20 @@ static THUMB_NI int observe_body(unsigned command) {
     int trigger = (command == CMD_JUMP && mode == 0) || (command == CMD_DELETE && mode == 2u);
     if (trigger && stock_allows_panel() && capture_idle()) {
         int closed = pending == S.dismissed || pending == S.blocked_draw;
-        S.ui.request = pending + (closed && (pending & 1u) ? 2u : 1u);
+        uint32_t next = pending + (closed && (pending & 1u) ? 2u : 1u);
+        S.ui.request = next;
+        if (!mode && (next & 1u)) {
+            /* Same request, same task context as Canon's IDLE handler on MENU: MainCtrl runs
+             * the MPU GUI-mode handshake, so the MPU hands dials/SET to the GUI (R-78). */
+            S.jump_request = next;
+            S.jump_wait = JUMP_POLLS;
+            rc1(R_GUI_MODE_REQ, 2u);
+        }
         return 1;
     }
+    /* Canon's own commands while it enters MENU for a JUMP session do not cancel it. */
+    if ((pending & 1u) && pending == S.jump_request && !S.window && !is_menu_cmd(command))
+        return 1;
     if (pending & 1u) S.ui.request = pending + 1u;
     return 1;
 }
@@ -828,19 +838,18 @@ static THUMB_NI void q7_run_develop(uint32_t pending) {
     if (panel_active(pending)) repaint_panel(pending);
 }
 
-static THUMB void clear_lcd_wake(void) { S.woke_lcd = 0; S.wake_request = 0; }
-
-static THUMB_NI void sleep_lcd_if_woke(void) {
-    if (!S.woke_lcd) return;
-    clear_lcd_wake();
-    if (!S.retired && !powering_off() && stock_allows_panel() && capture_idle() &&
-        ram_object(WORD(DISPLAY_POWER_FLAG), 0x14))
-        req_lcd(0);
+/* A JUMP session closed by SL's own keys (JUMP/MENU/Trash), or one that failed to open,
+ * leaves Canon's Menu the way it entered: Canon's IDLE handler answers MENU in mode 2 with
+ * 0xFF825930(0, 0). Dismissals by Canon state (half-shutter, capture, modal) and Canon's own
+ * commands leave the mode to Canon. Callers run only while not retired or powering off,
+ * after destroy_panel proved capture idle; MainCtrl arbitrates the request like a MENU press. */
+static THUMB_NI void leave_jump_menu(uint32_t session) {
+    if (session == S.jump_request && session != S.dismissed && WORD(GUI_MODE) == 2u)
+        rc1(R_GUI_MODE_REQ, 0);
 }
 
 static THUMB_NI int retire_guest(int restore_filter) {
     S.retired = 1;
-    clear_lcd_wake();
     ctrl_stack_op(0);
     q7_unload_module(0);
     if (restore_filter && !powering_off())
@@ -880,11 +889,15 @@ static THUMB_NI int sl_r78_30d_step(void) {
         retire_guest(1);
 
     pending = S.ui.request;
-    if ((pending & 1u) || S.woke_lcd) {
-        int stock_ok = stock_allows_panel(), cap_ok = capture_idle();
-        if (!stock_ok || !cap_ok) clear_lcd_wake();
-        if ((pending & 1u) && (pending == S.blocked_draw || !stock_ok || !cap_ok ||
-                               (S.window && !lcd_is_on())))
+    if ((pending & 1u) && !S.window && pending == S.jump_request && pending != S.dismissed &&
+        (WORD(GUI_MODE) != 2u || !lcd_is_on() || !stock_allows_panel())) {
+        /* JUMP session: wait for Canon's Menu (mode 2, LCD on, its window up). */
+        if (S.jump_wait && !powering_off()) { --S.jump_wait; return 0; }
+        S.dismissed = pending;
+    }
+    if (pending & 1u) {
+        if (pending == S.blocked_draw || !stock_allows_panel() || !capture_idle() ||
+            (S.window && !lcd_is_on()))
             S.dismissed = pending;
     }
     if (S.window) {
@@ -900,35 +913,20 @@ static THUMB_NI int sl_r78_30d_step(void) {
             if (S.ui.menu_dirty) repaint_panel(pending);
             return 0;
         }
+        uint32_t session = S.window_request;
         ctrl_stack_op(0);
         int rc = destroy_panel();
-        if (rc < 0) { q7_unload_module(0); clear_lcd_wake(); return -1; }
-        if (rc > 0) { q7_unload_module(1); sleep_lcd_if_woke(); }
+        if (rc < 0) { q7_unload_module(0); return -1; }
+        if (rc > 0) { q7_unload_module(1); leave_jump_menu(session); }
         return 0;
     }
     if (S.ctrl_linked) ctrl_stack_op(0);
-    if (S.retired) { q7_unload_module(0); clear_lcd_wake(); return -1; }
-    if (!(pending & 1u) || pending == S.dismissed) {
+    if (S.retired) { q7_unload_module(0); return -1; }
+    if (!(pending & 1u) || pending == S.dismissed || !lcd_is_on()) {
+        if (pending & 1u) S.dismissed = pending;
         q7_unload_module(1);
-        sleep_lcd_if_woke();
         return 0;
     }
-
-    if (!lcd_is_on()) {
-        if (S.wake_request != pending) {
-            if (!ram_object(WORD(DISPLAY_POWER_FLAG), 0x14)) { S.dismissed = pending; return 0; }
-            req_lcd(1);
-            S.wake_request = pending;
-            S.woke_lcd = 1;
-            S.lcd_wait = LCD_WAKE_POLLS;
-            return 0;
-        }
-        if (S.lcd_wait > 0) { --S.lcd_wait; return 0; }
-        S.dismissed = pending;
-        sleep_lcd_if_woke();
-        return 0;
-    }
-    S.wake_request = 0;
 
     if (q7_load_module() && open_panel(pending)) {
         ctrl_stack_op(1);
@@ -938,8 +936,8 @@ static THUMB_NI int sl_r78_30d_step(void) {
         return 0;
     }
     q7_unload_module(1);
+    leave_jump_menu(pending);
     S.dismissed = pending;
-    sleep_lcd_if_woke();
     return 0;
 }
 

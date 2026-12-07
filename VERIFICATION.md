@@ -1,5 +1,50 @@
 # VERIFICATION
 
+## JUMP opens full control through Canon's Menu request (2026-12-07, `platform/jump-full-control`) [SRC] [HOST] [EMU] [RE]
+
+JUMP pressed in shooting IDLE now asks Canon for its own Menu GUI mode with the
+same call Canon's MENU key makes (`0xFF825930(2, 0)`, RESEARCH §4am). The panel
+opens inside that mode, so the Quick Control Dial and SET reach Silver Lantern
+without the earlier "MENU, then DELETE" step. Closing with JUMP, MENU or DELETE
+asks Canon for mode 0 and returns to shooting. Half-shutter, PLAY and capture
+keep Canon's own handling. The resident's private LCD wake code is gone; Canon's
+mode change turns the LCD on and off. The theme palette is now exactly the
+GUI_DESIGN_SPEC §3 colours (AMBER was one step off), and OUTPUT SIZE reads FULL
+when MULTI-EXP is on, because that job always develops at full size.
+
+Also merged: `t3/desktop-export-bug-fixes` (`49868d1`) and
+`t3/offline-gui-simulator-fixes` (`8d9a4cd`). Not merged:
+`t3/fix-engine-host-bugs` (`6eb6056`) edits frozen photography files, so it
+belongs on `photography/engine`.
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | PASS 26 scenario groups, 63 controls rejected. New `jump_menu_entry`: dark IDLE JUMP makes exactly one guest request (mode 2), the panel is parented to Canon's Menu window, dial/SET stay with Silver Lantern, JUMP close requests mode 0 and frees the window, MENU/half-shutter/PLAY/Trash/internal-command paths, and a Canon that ignores the request (21 steps, no allocation). |
+| New controls | `jump_menu_not_requested`, `jump_opens_without_canon_menu`, `jump_close_stays_in_canon_menu`, `jump_close_ignores_dismissal`, `jump_play_requests_idle`, `jump_internal_cmd_cancels`, `q84_theme_drifts_from_spec`, `q84_multi_exp_shows_auto_size`: each rejected with its assertion message. |
+| Build | Two builds byte-identical. `AUTOEXEC.BIN` 7,728 B `00f2ca30ac273ebef4272e72b9b3a87a93b14b92e075e7a3207924a6e8e9804f`; `SL/ENGINE.BIN` 108,176 B `5ddbf433f1dba24da8bb0a056dcec6eceb061110490a42b9d4f50194b886ee57`. Resident load + BSS 8,168 / 8,192 B. arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2). |
+| Stack | Static worst frame 88 B (`draw_panel_body`); dynamic `sl_task` 1,000 / 4,084 B. |
+| Host gates | `q7_rom_check`, `loader_contract_check` (1.0.6 bootloader), `autoload_card self-test`, `q7_card self-test`, `q7_photo_check` (IMG_8676, IMG_9013): rc 0. `q84_cube_check` (IMG_8676): rc 0. `q8_lab_check`: 2 failures, A1 CINE800T 7.29 / 8.36 ΔE00 on `IMG_9013`, which stands in for the private `_MG_2758` the Q8.4 evidence used; a clean `master` build (`afb93b74…`, the recorded Q8.4 engine) fails the same two checks with identical numbers. `q8_color_check` (`IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963`): 8 failures (scenes 3–4 and 4-scene mean), identical to the clean `master` build (`afb93b74…`) on the same four fixtures. |
+| Merged branches | `make -C gui/offline test`: 207 incremental frames match full redraws, 14 simulator frames pixel-matched; `controls`: 12/12 mutants rejected. `pytest simulator/tests`: 63 passed. Desktop: 134 tests, 9 skipped, 1 failure (`test_frozen_surface_hashes`): this Windows checkout of `engine/src/cr2_decode.c` has CRLF endings; the index copy is LF and has no content diff, so the committed frozen file is intact. |
+
+Self-review (M1, before the camera test):
+
+1. The JUMP path uses Canon's own MENU-key request, traced in the 1.0.6 ROM
+   (`0xFF825930` → MainCtrl event 6 → `0xFF81BE7C` → SetGUIMode `0xFF825978`).
+   Whether dial and SET reach the panel on the camera is not shown yet: R-100.
+2. Every address is in RESEARCH §4am with its trace.
+3. No claim is carried over from another model.
+4. No performance claim.
+5. Nothing is flashed and no bootflag is written. The card files are ordinary
+   files; removing `AUTOEXEC.BIN` or pulling the battery returns stock behaviour.
+6. The scenarios run Canon's real ROM code under Unicorn; every new positive check
+   has a control that fails with its own message.
+7. Highest tag is `[EMU]`. No `[EXEC]` claim until the camera test.
+
+Camera test still to do (R-100): in shooting mode with the LCD off, press JUMP.
+Canon's Menu should appear for a moment and the panel open over it. Turn the Quick
+Control Dial and press SET to change GRAIN, then press JUMP: the LCD should go off
+and a capture should work normally.
+
 ## Branch integration into master (2026-12-07) [SRC] [HOST] [EMU]
 
 Merged on `integration/master-sync-1207` from Q8.4 `7dfd05c`: the film

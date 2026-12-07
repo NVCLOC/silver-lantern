@@ -4,9 +4,25 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from desktop.darkroom import batch, paths
+from desktop.darkroom.engine import Bridge
 from desktop.darkroom.model import Exposure, FilmSettings, MODE_SEQUENCE
+
+
+def _job_args(args):
+    """Bridge arguments without the per-job paths: the queue has no preview and its own work folder."""
+    drop = {"--out", "--work-root", "--preview", "--preview-max-w", "--preview-max-h"}
+    kept, skip = [], False
+    for token in args:
+        if skip:
+            skip = False
+        elif token in drop:
+            skip = True
+        else:
+            kept.append(token)
+    return kept
 
 
 class FakeBridge:
@@ -145,6 +161,125 @@ class WorkflowUiTests(unittest.TestCase):
         rows = self.app.batch_panel.tree.get_children("")
         self.assertEqual(len(rows), 1)
         self.assertIn("Queued", self.app.batch_panel.tree.item(rows[0], "values")[2])
+
+    def _export(self, saved_path):
+        """Press Export with the save dialog answering ``saved_path``.
+
+        Returns the submitted bridge commands and the dialog mocks.
+        """
+        from desktop.darkroom import ui as ui_module
+
+        # The fake bridge above drops options; Export must produce real bridge commands.
+        self.app.bridge = Bridge(self.media / "unused-bridge")
+        submitted = []
+
+        class Job:
+            id = "test-export"
+
+        def submit(kind, label, args, cleanup=()):
+            submitted.append(list(args))
+            return Job()
+
+        with mock.patch.object(self.app.manager, "submit", side_effect=submit), \
+                mock.patch.object(ui_module.filedialog, "asksaveasfilename",
+                                  return_value=str(saved_path)) as ask, \
+                mock.patch.object(ui_module.messagebox, "showerror") as showerror:
+            self.app.export()
+        return submitted, ask, showerror
+
+    def test_export_suffix_matches_the_chosen_format(self):
+        self._exposures(2)
+        s = self.app.project.settings
+        s.mode = MODE_SEQUENCE
+        s.fusion = "blend"
+        cases = (("jpeg", "shot.tif", ".jpg"), ("tiff", "shot.jpg", ".tif"),
+                 ("tiff16", "shot.jpg", ".tif"), ("dng", "shot.tif", ".dng"),
+                 ("jpeg", "shot.jpeg", ".jpeg"))
+        for fmt, typed, expected in cases:
+            with self.subTest(format=fmt, typed=typed):
+                s.format = fmt
+                submitted, _, showerror = self._export(self.media / typed)
+                showerror.assert_not_called()
+                self.assertEqual(len(submitted), 1)
+                out = Path(submitted[0][submitted[0].index("--out") + 1])
+                self.assertEqual(out.suffix.lower(), expected)
+
+    def test_export_refuses_a_calibration_that_cannot_load(self):
+        self._exposures(2)
+        self.app.project.settings.calibration = str(self.media / "missing-profile.json")
+        submitted, ask, showerror = self._export(self.media / "out.jpg")
+        showerror.assert_called_once()
+        ask.assert_not_called()
+        self.assertEqual(submitted, [])
+
+    def test_hdr_exposure_override_is_checked_before_the_save_dialog(self):
+        self._exposures(3)
+        s = self.app.project.settings
+        s.mode = MODE_SEQUENCE
+        s.fusion = "hdr"
+        s.format = "jpeg"
+        for bad in ("1,2", "1,x,3", "1,2,3,4", "1,0,3"):
+            with self.subTest(override=bad):
+                s.exposures = bad
+                submitted, ask, showerror = self._export(self.media / "hdr.jpg")
+                showerror.assert_called_once()
+                ask.assert_not_called()
+                self.assertEqual(submitted, [])
+        s.exposures = "1, 2.5 ,0.75"
+        submitted, ask, showerror = self._export(self.media / "hdr.jpg")
+        showerror.assert_not_called()
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0][submitted[0].index("--exposures") + 1], "1, 2.5 ,0.75")
+
+    def test_hdr_preview_refuses_a_bad_override_without_a_job(self):
+        exposures = self._exposures(3)
+        s = self.app.project.settings
+        s.fusion = "hdr"
+        s.exposures = "1,2"
+        with mock.patch.object(self.app.manager, "submit") as submit:
+            self.app._submit_preview(exposures, False, "override-key")
+        submit.assert_not_called()
+
+    def test_session_save_failure_is_reported_not_raised(self):
+        from desktop.darkroom import ui as ui_module
+
+        self._exposures(2)
+        with mock.patch.object(self.app.project, "save", side_effect=OSError("disk full")), \
+                mock.patch.object(ui_module.messagebox, "showerror") as showerror:
+            self.app.toggle_reject()
+        showerror.assert_called_once()
+        self.assertIn("disk full", showerror.call_args.args[1])
+
+    def test_queue_arguments_match_export_for_the_same_settings(self):
+        exposures = self._exposures(2)
+        for e in exposures:
+            e.exif.update(exposure_seconds=0.01, fnumber=4.0)
+        cases = {
+            "8-bit": dict(format="jpeg", film_engine="legacy", look="warm",
+                          grain_intensity=0.3, ram_budget_mb=256, hdr_tonemap="filmic",
+                          hdr_exposure=0.5, exposures="1, 2.5"),
+            "16-bit": dict(format="tiff16", film_engine="advanced", look="slide",
+                           grain_intensity=0.2, hdr_tonemap="linear", exposures="1,2"),
+        }
+        for name, values in cases.items():
+            with self.subTest(case=name):
+                s = self.app.project.settings
+                s.mode = MODE_SEQUENCE
+                s.fusion = "hdr"
+                for key, value in values.items():
+                    setattr(s, key, value)
+                export_args, _, showerror = self._export(self.media / f"parity-{name}.tif")
+                showerror.assert_not_called()
+                self.assertEqual(len(export_args), 1)
+                settings = FilmSettings.from_dict(s.to_dict())
+                planned = batch.plan_jobs(
+                    self.app.bridge, [batch.BatchExposure.from_exposure(e) for e in exposures],
+                    settings=settings, recipe_name="Current settings", source_kind="cr2",
+                    container=None, sequence_name=self.app.project.name,
+                    output_dir=self.media / "exports", naming_pattern="{name}",
+                    selected_key=exposures[0].fingerprint,
+                    profile_path=self.app.profile_path_for(settings))
+                self.assertEqual(_job_args(export_args[0]), _job_args(planned[0].args))
 
 
 if __name__ == "__main__":

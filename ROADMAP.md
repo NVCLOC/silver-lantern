@@ -9,7 +9,7 @@ The old scored milestone inventory below remains a historical snapshot; its perc
 | Q1-Q2 CF boot configuration | DONE on development body | [Physical record](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md); interrupted-write recovery unverified |
 | Q3-Q4 normal startup and residency | DONE on development body | Stock shooting, playback, shutdown and card-less startup observed |
 | Q5c status panel | DONE on development body | Native IDLE wake/JUMP |
-| Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted |
+| Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted on that build. JUMP full control through Canon's Menu is `[EMU]` (2026-12-07, R-100) |
 | Q7c staged CR2 development | DONE on development body | The operator completed a full JPEG and VIEW LAST. Broader capture/card qualification remains open |
 | Q8.4 Develop Lab and settings | DONE offline | Native indexed color, 65³ cube, and fast/full JPEG exports. Physical timing, LCD, and playback tests remain open |
 | Q7 support: portable RAW | DONE offline on orchestrator | [Three-file re-freeze](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md); hardware integration not established |

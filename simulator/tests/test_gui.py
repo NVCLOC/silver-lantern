@@ -23,8 +23,16 @@ from simulator import (
     Screen,
     render,
 )
-from simulator.model import CAP_FUSION, CAP_LIVE_VIEW, ItemKind
-from simulator.render import AMBER, CHARCOAL, CHARCOAL_2, RED_DIM, SILVER, SILVER_DIM
+from simulator.model import (
+    CAP_CANON_EXPOSURE,
+    CAP_FUSION,
+    CAP_LIVE_IMAGE,
+    CAP_LIVE_VIEW,
+    CAP_MULTI_FRAME,
+    ItemKind,
+    tone_strip,
+)
+from simulator.render import AMBER, CHARCOAL, CHARCOAL_2, RED_DIM, SILVER, SILVER_DIM, _footer_hint
 
 
 # --- helpers ---
@@ -152,55 +160,75 @@ def test_set_opens_detail_and_back_returns_to_tile():
     assert app.detail_key is None
 
 
-def test_detail_up_down_adjusts_in_both_directions():
+def test_dial_changes_draft_until_set_commits():
     app = GuiApp()
     open_detail(app, 0, 0)  # Profile choice
     item = app.get_setting("emulsion", "profile")
-    assert item.value == "Provia 100F"
+    assert app.draft == "Provia 100F" and item.value == "Provia 100F"
     app.handle_event(DOWN)
-    assert item.value == "Velvia 50"
+    assert app.draft == "Velvia 50" and item.value == "Provia 100F"
     app.handle_event(UP)
-    assert item.value == "Provia 100F"
     app.handle_event(UP)  # wrap around
-    assert item.value == "T-Max 3200"
-
-
-def test_detail_set_cycles_choice():
-    app = GuiApp()
-    open_detail(app, 0, 0)
-    item = app.get_setting("emulsion", "profile")
+    assert app.draft == "T-Max 3200" and item.value == "Provia 100F"
+    assert item.display_value(app) == "T-Max 3200"  # open row shows the draft
     app.handle_event(SET)
-    assert item.value == "Velvia 50"
+    assert item.value == "T-Max 3200"
+    assert app.screen == Screen.TILE and app.draft is None
 
 
-def test_detail_toggle_changes_with_up_down_and_set():
+def test_back_discards_uncommitted_draft():
+    app = GuiApp()
+    open_detail(app, 0, 2)  # Halation toggle
+    item = app.get_setting("emulsion", "halation")
+    app.handle_event(DOWN)
+    assert app.draft is True
+    app.handle_event(BACK)  # MENU
+    assert item.value is False and app.draft is None
+    assert app.screen == Screen.TILE
+    app.handle_event(SET)  # reopening starts from the saved value
+    assert app.draft is False
+
+
+def test_detail_toggle_changes_with_dial_and_commits_on_set():
     app = GuiApp()
     open_detail(app, 0, 2)  # Halation toggle
     item = app.get_setting("emulsion", "halation")
     assert item.value is False
     app.handle_event(DOWN)
-    assert item.value is True
+    assert item.value is False and app.draft is True
     app.handle_event(UP)
-    assert item.value is False
+    assert app.draft is False
+    app.handle_event(DOWN)
     app.handle_event(SET)
     assert item.value is True
+
+
+def test_set_on_info_row_returns_without_editing():
+    app = GuiApp()
+    open_detail(app, 5, 1)  # Display (info)
+    app.handle_event(DOWN)
+    assert app.draft == "320x240 logical"
+    app.handle_event(SET)
+    assert app.screen == Screen.TILE and app.get_setting("system", "display").value == "320x240 logical"
 
 
 # --- settings changes ---
 
 def test_emulsion_profile_wraps():
     app = GuiApp()
+    open_detail(app, 0, 0)
     item = app.get_setting("emulsion", "profile")
     for _ in range(len(item.options)):
-        item.activate(app)
+        app.handle_event(DOWN)
+    assert app.draft == "Provia 100F"
     assert item.value == "Provia 100F"
 
 
 def test_settings_change_persists_after_back():
     app = GuiApp()
     open_detail(app, 0, 0)
-    app.handle_event(DOWN)  # profile -> Velvia 50
-    app.handle_event(BACK)  # detail -> tile
+    app.handle_event(DOWN)  # draft: profile -> Velvia 50
+    app.handle_event(SET)  # commit, detail -> tile
     app.handle_event(BACK)  # tile -> home
     assert app.get_setting("emulsion", "profile").value == "Velvia 50"
     open_tile(app, 0)
@@ -213,22 +241,28 @@ def test_develop_settings_functional():
     wb = app.get_setting("develop", "white_balance")
     assert wb.value == "Daylight"
     app.handle_event(DOWN)
+    app.handle_event(SET)
     assert wb.value == "Cloudy"
     app.handle_event(BACK)
     # contrast
     open_detail(app, 4, 1)
     contrast = app.get_setting("develop", "contrast")
     app.handle_event(DOWN)
+    app.handle_event(SET)
     assert contrast.value == "+1"
 
 
 def test_exposure_settings_functional():
     app = GuiApp()
-    open_detail(app, 2, 0)
-    ev = app.get_setting("exposure", "ev_comp")
-    assert ev.value == "0.0"
+    open_detail(app, 2, 2)  # Highlight Tone: editable, not Canon-owned
+    tone = app.get_setting("exposure", "highlight_tone")
+    assert tone.value is False
     app.handle_event(DOWN)
-    assert ev.value == "+0.5"
+    app.handle_event(SET)
+    assert tone.value is True
+    # EV Comp stays with Canon: the row is listed but cannot be edited.
+    ev = app.get_setting("exposure", "ev_comp")
+    assert ev.value == "0.0" and not ev.is_available(app)
 
 
 # --- terminology preservation ---
@@ -303,15 +337,47 @@ def test_live_view_shortcut_activation_reports_unavailable():
 def test_fusion_controls_are_gated():
     app = GuiApp()
     assert app.capabilities[CAP_FUSION] is False
-    for key in ("fusion_mode", "super_resolution", "alignment", "capture_count"):
+    for index, key in enumerate(("fusion_mode", "super_resolution", "alignment", "capture_count")):
+        app = GuiApp()
+        open_detail(app, 1, index)
         item = app.get_setting("fusion", key)
         assert not item.is_available(app)
         assert item.display_value(app) == "Unavailable"
-        msg = item.activate(app)
-        assert "unavailable" in msg.lower()
         before = item.value
-        item.adjust(app, 1)
-        assert item.value == before
+        assert "unavailable" in app.handle_event(SET).lower()
+        assert "unavailable" in app.handle_event(DOWN).lower()
+        assert item.value == before and app.draft == before
+
+
+GATED_ITEMS = {
+    ("exposure", "ev_comp"): CAP_CANON_EXPOSURE,
+    ("exposure", "metering"): CAP_CANON_EXPOSURE,
+    ("exposure", "zebra"): CAP_LIVE_IMAGE,
+    ("low_light", "multi_frame"): CAP_MULTI_FRAME,
+}
+
+
+def test_exposure_zebra_and_multi_frame_are_gated():
+    app = GuiApp()
+    for (tile_id, key), capability in GATED_ITEMS.items():
+        item = app.get_setting(tile_id, key)
+        assert app.capabilities[capability] is False
+        assert not item.is_available(app), key
+        assert item.display_value(app) == "Unavailable"
+        assert item.unavailable_reason(app), key
+
+
+@pytest.mark.parametrize("tile_id,key", sorted(GATED_ITEMS))
+def test_gated_exposure_rows_cannot_be_edited(tile_id, key):
+    app = GuiApp()
+    tile_index = [t.id for t in app.tiles].index(tile_id)
+    open_detail(app, tile_index, [i.key for i in app._screens[tile_id].items].index(key))
+    item = app.get_setting(tile_id, key)
+    before = item.value
+    status = app.handle_event(DOWN)
+    assert item.unavailable_reason(app) == status
+    app.handle_event(SET)
+    assert item.value == before
 
 
 def test_fusion_gated_detail_prevents_activation():
@@ -598,3 +664,63 @@ def test_capability_reporting_reflects_actual_state():
     assert app.capabilities[CAP_LIVE_VIEW] is False
     assert app.capabilities[CAP_FUSION] is False
     assert app.live_view.supported is False
+
+
+# --- Develop tone strip and dial-only footer wording ---
+
+def test_develop_has_tone_strip_test_row_after_tone_curve():
+    app = GuiApp()
+    items = app._screens["develop"].items
+    row = items[-1]
+    assert row.key == "tone_strip" and row.kind == ItemKind.ACTION
+    assert row.display_value(app) == "Run"
+    open_detail(app, 4, len(items) - 1)
+    assert app.get_detail_item().key == "tone_strip"
+    assert app.handle_event(SET) == "Tone strip at Contrast 0"
+    assert app.screen == Screen.DETAIL  # the strip stays on screen
+    assert render(app).size == (RENDER_WIDTH, RENDER_HEIGHT)
+
+
+def test_tone_strip_follows_saved_contrast_like_gui_offline():
+    # Same arithmetic as gui/offline/ui.c ui_step(): gain 2 + index, over 4.
+    assert tone_strip("0") == [step * 17 for step in range(16)]  # neutral is identity
+    assert tone_strip("+1")[7] == 117 and tone_strip("+1")[8] == 138
+    assert tone_strip("-2")[0] == 64 and tone_strip("-2")[15] == 191
+    assert tone_strip("+2")[0] == 0 and tone_strip("+2")[15] == 255
+
+
+def test_develop_contrast_change_moves_the_strip_on_commit():
+    app = GuiApp()
+    open_detail(app, 4, 1)  # Contrast
+    app.handle_event(UP)
+    assert app.get_setting("develop", "contrast").value == "0"  # not committed yet
+    app.handle_event(SET)
+    assert app.get_setting("develop", "contrast").value == "-1"
+    assert tone_strip("-1") != tone_strip("0")
+
+
+def test_footer_hints_name_only_physical_controls():
+    states = [GuiApp()]
+    tile = GuiApp()
+    open_tile(tile, 0)
+    states.append(tile)
+    editable = GuiApp()
+    open_detail(editable, 0, 0)
+    states.append(editable)
+    unavailable = GuiApp()
+    open_detail(unavailable, 1, 0)
+    states.append(unavailable)
+    info = GuiApp()
+    open_detail(info, 5, 1)
+    states.append(info)
+    for app in states:
+        hint = _footer_hint(app)
+        assert "UP" not in hint and "DN" not in hint and "DOWN" not in hint, hint
+    assert "DIAL:Edit" in _footer_hint(editable) and "SET:Save" in _footer_hint(editable)
+    assert "MENU:Discard" in _footer_hint(editable)
+
+
+def test_gated_capabilities_are_all_registered_and_false():
+    app = GuiApp()
+    for capability in (CAP_CANON_EXPOSURE, CAP_LIVE_IMAGE, CAP_MULTI_FRAME):
+        assert app.capabilities[capability] is False
