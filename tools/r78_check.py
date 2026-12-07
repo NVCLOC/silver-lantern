@@ -79,6 +79,10 @@ S_WINDOW, S_WINDOW_REQUEST, S_BLOCKED_DRAW, S_CTRL = 0x00, 0x04, 0x08, 0x30
 S_DEV_CODE, S_DEV_STATE, S_DEV_BUSY = 0x44 + 0x44, 0x44 + 0x4E, 0x44 + 0x4F
 # Q7b: diagnostic record sys[14] at +0x00, dev_act +0x5D, diag_flags +0x5E (q7.h Q7D_*).
 S_DIAG, S_DEV_ACT, S_DIAG_FLAGS = 0x44, 0x44 + 0x5D, 0x44 + 0x5E
+S_CUR_TAB = 0x44 + 0x51
+# Home tiles (payload/q7/q7.h T_*); Live View is the seventh, footer entry.
+T_EMULSION, T_FUSION, T_EXPOSURE, T_LOW_LIGHT, T_DEVELOP, T_SYSTEM, T_LIVE_VIEW = range(7)
+TILES = 7
 Q7D_LOST, Q7_WHY_REQUEST, Q7_WHY_STOCK = 1 << 23, 0x10, 0x40
 THUMB_W, THUMB_H, THUMB_MAGIC = 288, 170, 0x31544C53
 SL_OUTPUT = r"A:/SL/(S\d{4}_\d{2}\.(JPG|THM)|Q7DIAG\d{2}\.TXT)"
@@ -127,7 +131,7 @@ def build(out, mutant=None, pair_dir=None):
     env = dict(os.environ, OUT=str(out))
     env.pop("R78_TEST_SOURCE", None)
     mod_dir = pair_dir
-    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main"):
+    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main", "lab"):
         mod_dir = out / "q7_mod"
         mod_dir.mkdir(exist_ok=True)
         engine = build_module(mod_dir, mutant)
@@ -816,13 +820,13 @@ class Fixture:
 
 
 def font_table():
-    """The Q7 UI module's own glyph table, parsed from source (data, not behaviour)."""
-    src = (ROOT / "payload/q7/ui.c").read_text(encoding="utf-8")
-    chars = re.search(r'GLYPHS\[\] = "([^"]+)"', src).group(1)
-    body = src[src.index("FONT[sizeof GLYPHS - 1][7] = {"):]
-    rows = re.findall(r"\{((?:0x[0-9A-F]{2},?){7})\}", body[:body.index("};")])
-    assert len(rows) == len(chars) and len(set(rows)) == len(rows)
-    return {tuple(int(v, 16) for v in row.split(",")): ch for row, ch in zip(rows, chars)}
+    """The shared 5x7 alphabet the Q7 UI module draws with (gui/sl_gui_bitmaps.h, parsed as data)."""
+    src = (ROOT / "gui/sl_gui_bitmaps.h").read_text(encoding="utf-8")
+    rows = re.findall(r"/\*\s*(\d+) .*?\*/\s*\{((?:0x[0-9A-F]{2},?){7})\}", src)
+    assert len(rows) == 95, "FONT_5X7 must cover ASCII 32..126"
+    table = {tuple(int(v, 16) for v in row.split(",")): chr(int(code)) for code, row in rows if code != "32"}
+    assert len(table) == 94, "two FONT_5X7 glyphs are identical"
+    return table
 
 
 FONT = font_table()
@@ -858,7 +862,9 @@ def panel_row(frame, row):
     return frame[start:start + PANEL_BYTES]
 
 
-def assert_panel(frame, paper=PAPER, ink=INK, tab=0):
+def assert_panel(frame, paper=PAPER, ink=INK, tab=0, page=False):
+    """Classic two-ink panel: border, header, the six-tile strip with `tab` focused, and the
+    Home or page footer."""
     for i, (actual, original) in enumerate(zip(frame, BG)):
         y, x = divmod(i, ROW)
         if not (PANEL_ROW <= y < PANEL_ROW + PANEL_ROWS and
@@ -871,12 +877,26 @@ def assert_panel(frame, paper=PAPER, ink=INK, tab=0):
     assert panel_row(frame, 20) == side, "panel paper is not the darkest neutral visible entry"
     assert decode(frame, PANEL_ROW + 6, PANEL_X // 2 + 93, 17, paper=ink, ink=paper) == \
         "SILVER LANTERN Q7", "panel header title"
-    for ti, name in enumerate(("FILM", "EXP", "SYS", "DEV")):
+    for ti, name in enumerate(("FILM", "FUSE", "EXPO", "LOW", "DEV", "SYS")):
         tp, ti_ink = (ink, paper) if ti == tab else (paper, ink)
-        assert decode(frame, PANEL_ROW + 24, PANEL_X // 2 + 16 + ti * 68 + 8,
-                      len(name), paper=tp, ink=ti_ink) == name, f"tab {name}"
-    assert decode(frame, PANEL_ROW + 175, PANEL_X // 2 + 8, 39, paper=paper, ink=ink) == \
-        "DIAL:NAV SET:EDIT INFO:TAB MENU:EXIT K:", "panel footer"
+        assert decode(frame, PANEL_ROW + 24, PANEL_X // 2 + 16 + ti * 44 + 4,
+                      len(name), paper=tp, ink=ti_ink) == name, f"tile strip {name}"
+    footer = "DIAL:NAV SET:EDIT INFO:HOME MENU:EXIT K:" if page else "DIAL:MOVE SET:OPEN MENU:EXIT K:"
+    assert decode(frame, PANEL_ROW + 175, PANEL_X // 2 + 8, len(footer), paper=paper, ink=ink) ==         footer, "panel footer"
+
+
+def focused_row(frame, row, label):
+    """A classic list row (Home tile or page option) drawn inverted with its '>' marker."""
+    return (decode(frame, row, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">" and
+            decode(frame, row, PANEL_X // 2 + 18, len(label), paper=INK, ink=PAPER) == label)
+
+
+def open_tile(f, tile):
+    """On Home, turn the Quick Control Dial to `tile` (T_*) and press SET to open its page."""
+    focus = f.m.u.mem_read(f.symbols["S"] + S_CUR_TAB, 1)[0]
+    for _ in range((tile - focus) % TILES):
+        f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
 
 
 def canon_gui_geometry(rom, built):
@@ -962,8 +982,40 @@ def interactive_menu(rom, built):
     assert guest != f.bg_window
     assert m.rd(0x5958) == s_ctrl and m.rd(s_ctrl + 8) == SCRATCH + 0x30, \
         "menu controller not linked ahead of Canon IDLEHandler"
-    assert_panel(f.frame(), tab=0)
-    # Row 0 (STOCK / STD) highlighted (inverted), Row 1 (GRAIN / OFF) normal.
+    # Every open starts on Home: the six tiles and Live View, Emulsion focused.
+    assert_panel(f.frame(), tab=T_EMULSION)
+    home = [(PANEL_ROW + 42 + 16 * i, name) for i, name in enumerate(
+        ("EMULSION", "FUSION", "EXPOSURE", "LOW LIGHT", "DEVELOP", "SYSTEM", "LIVE VIEW"))]
+    assert focused_row(f.frame(), home[0][0], "EMULSION")
+    for row, name in home[1:]:
+        assert decode(f.frame(), row, PANEL_X // 2 + 18, len(name)) == name, f"Home lacks {name}"
+    for row, name in (home[2], home[6]):
+        assert decode(f.frame(), row, PANEL_X // 2 + 150, 11) == "UNAVAILABLE", f"{name} not marked"
+    # The dial walks the tiles and wraps (CCW from Emulsion reaches Live View) without
+    # reaching Canon IDLEHandler; SET on Live View only explains why it is unavailable.
+    m.executed.clear()
+    f.send(CMD_DIAL_CCW)
+    assert 0xFF8249E8 not in m.executed, "DIAL CCW leaked to Canon IDLEHandler"
+    f.step()
+    assert_panel(f.frame(), tab=None)
+    assert focused_row(f.frame(), home[6][0], "LIVE VIEW")
+    opts = m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9)
+    f.send(CMD_SET)
+    f.send(CMD_SET)
+    f.step()
+    assert_panel(f.frame(), tab=None, page=True)
+    assert focused_row(f.frame(), PANEL_ROW + 42, "LIVE VIEW")
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 11, paper=INK, ink=PAPER) == "UNAVAILABLE"
+    f.send(CMD_INFO)
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert_panel(f.frame(), tab=T_EMULSION)
+    assert m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9) == opts, "Live View SET changed a setting"
+
+    # SET opens Emulsion. Row 0 (STOCK / STD) highlighted (inverted), Row 1 (GRAIN / OFF) normal.
+    f.send(CMD_SET)
+    f.step()
+    assert_panel(f.frame(), tab=T_EMULSION, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 18, 5, paper=INK, ink=PAPER) == "STOCK"
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER) == "STD"
@@ -1013,14 +1065,21 @@ def interactive_menu(rom, built):
     f.step()
     assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
 
-    # INFO switches to EXP tab without reaching Canon IDLEHandler; SET edits HDR -> 3F 1EV.
+    # INFO returns to the tiles (Emulsion still focused) without reaching Canon IDLEHandler.
     m.executed.clear()
     f.send(CMD_INFO)
     assert 0xFF8249E8 not in m.executed, "INFO leaked to Canon IDLEHandler"
     f.step()
-    assert_panel(f.frame(), tab=1)
+    assert_panel(f.frame(), tab=T_EMULSION)
+    assert focused_row(f.frame(), home[0][0], "EMULSION")
+
+    # Fusion: SET edits HDR -> 3F 1EV.
+    open_tile(f, T_FUSION)
+    f.step()
+    assert_panel(f.frame(), tab=T_FUSION, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 18, 3, paper=INK, ink=PAPER) == "HDR"
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER) == "OFF"
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 18, 5) == "BLEND"
     f.send(CMD_SET)
     f.step()
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 6, paper=INK, ink=PAPER) == "3F 1EV"
@@ -1031,10 +1090,38 @@ def interactive_menu(rom, built):
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3) == "OFF"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 2, paper=INK, ink=PAPER) == "2X"
 
-    # INFO switches to SYS tab; verify live Canon app-heap free RAM [0xDFA8]+0x20 readout (R-28).
+    # Exposure only explains why its controls are unavailable: SET changes nothing.
     f.send(CMD_INFO)
+    open_tile(f, T_EXPOSURE)
+    opts = m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9)
+    for _ in range(3):
+        f.send(CMD_SET)
+        f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=2)
+    assert_panel(f.frame(), tab=T_EXPOSURE, page=True)
+    for i, name in enumerate(("EV COMP", "METERING", "ZEBRAS")):
+        row = PANEL_ROW + 42 + 16 * i
+        ink, paper = (PAPER, INK) if i == 0 else (INK, PAPER)
+        assert decode(f.frame(), row, PANEL_X // 2 + 18, len(name), paper=paper, ink=ink) == name
+        assert decode(f.frame(), row, PANEL_X // 2 + 150, 11, paper=paper, ink=ink) == "UNAVAILABLE"
+    assert m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9) == opts, "an unavailable control changed a setting"
+
+    # Low Light: chroma NR cycles OFF -> LOW -> HIGH -> OFF.
+    f.send(CMD_INFO)
+    open_tile(f, T_LOW_LIGHT)
+    f.step()
+    assert_panel(f.frame(), tab=T_LOW_LIGHT, page=True)
+    for value in ("OFF", "LOW", "HIGH", "OFF"):
+        assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 18, 2, paper=INK, ink=PAPER) == "NR"
+        assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, len(value), paper=INK, ink=PAPER) == value
+        f.send(CMD_SET)
+        f.step()
+
+    # System: live Canon app-heap free RAM [0xDFA8]+0x20 readout (R-28).
+    f.send(CMD_INFO)
+    open_tile(f, T_SYSTEM)
+    f.step()
+    assert_panel(f.frame(), tab=T_SYSTEM, page=True)
     hfree = m.rd(heap + 0x20)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 21) == \
         f"HEAP {hfree:08X} KB:{hfree >> 10:04X}", "SYS free-heap readout mismatch"
@@ -1043,10 +1130,11 @@ def interactive_menu(rom, built):
     # Q7b: the diagnostic record's last two words (no job yet: zero).
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 21) == "H:00000000 W:00000000"
 
-    # INFO switches to DEV tab; verify live develop trigger + state + frames readout.
+    # Develop: live develop trigger + state + frames readout.
     f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11) == "  VIEW LAST"
     assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13) == "  DEVELOP LAB"   # Q8
@@ -1055,30 +1143,37 @@ def interactive_menu(rom, built):
     for i, label in enumerate("DTR EPQ VKN".split()):     # Q8: GCS moved to SYS line 6
         assert decode(f.frame(), PANEL_ROW + 122 + 16 * i, PANEL_X // 2 + 10, 32) == \
             " ".join(f"{c}:00000000" for c in label), f"DEV diagnostic line {i}"
-    # Q7b/Q8: the dial walks DEVELOP -> VIEW -> LAB inside DEV, then leaves for FILM; CCW returns.
+    # The dial walks DEVELOP -> VIEW -> LAB and wraps inside the page; CCW returns.
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16) == "  DEVELOP LATEST"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
     assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 1
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=3)
     assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13, paper=INK, ink=PAPER) == "> DEVELOP LAB"
     assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 2
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=0)
-    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0, "leaving DEV kept VIEW"
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0
+    f.send(CMD_DIAL_CCW)
+    f.send(CMD_DIAL_CCW)
+    f.send(CMD_INFO)
+    f.step()
+    assert_panel(f.frame(), tab=T_DEVELOP)
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0, "leaving Develop kept VIEW"
     # OUTPUT SIZE is AUTO again, but MULTI-EXP 2X always develops at FULL, so it reads FULL.
+    open_tile(f, T_EMULSION)
+    f.send(CMD_DIAL_CCW)
+    f.step()
     assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FULL", \
         "OUTPUT SIZE hides that MULTI-EXP develops at FULL"
-    f.send(CMD_DIAL_CCW)                     # FILM rows wrap; INFO x3 returns to DEV
-    for _ in range(3):
-        f.send(CMD_INFO)
+    f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
 
     # MENU closes Silver Lantern cleanly WITHOUT leaking 0x80F to Canon IDLEHandler.
@@ -1090,10 +1185,15 @@ def interactive_menu(rom, built):
     assert m.rd(0x5958) == SCRATCH + 0x30, "menu controller left linked after MENU close"
     assert m.rd(heap + 0x20) == baseline, "interactive menu leaked heap (window or ENGINE.BIN)"
 
-    # Re-open -> settings persisted across module reload; PLAY dismisses AND reaches Canon IDLEHandler.
+    # Re-open -> Home with the last tile focused; settings persisted across module reload;
+    # PLAY dismisses AND reaches Canon IDLEHandler.
     f.press_jump()
     f.step()
     assert m.rd(0x5958) == s_ctrl
+    assert_panel(f.frame(), tab=T_DEVELOP)
+    assert focused_row(f.frame(), home[4][0], "DEVELOP")
+    f.send(CMD_SET)
+    f.step()
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
     m.executed.clear()
     f.send(CMD_PLAY)
@@ -1137,10 +1237,9 @@ def develop_session(rom, built):
         f.press_jump()
         f.step()
         assert m.rd(WINDOW_HEAD) != f.bg_window
-        for _ in range(3):
-            f.send(CMD_INFO)
+        open_tile(f, T_DEVELOP)
         f.step()
-        assert_panel(f.frame(), tab=3)
+        assert_panel(f.frame(), tab=T_DEVELOP, page=True)
         s = f.symbols["S"]
         created = []
 
@@ -1239,9 +1338,9 @@ def develop_session(rom, built):
 def view_session(rom, built):
     """Q7b VIEW: DEV dial to VIEW LAST, SET loads the newest A:/SL/Snnnn_kk.THM through
     Canon's FIO under the card session, and the resident paints it: rows 2..171, bytes
-    4..291, every nibble an ordered dither between the two live neutral levels around the
-    sample. Black is the darkest top-level ink, white the lightest, and a mid sample mixes
-    two neighbouring levels exactly 8/16. Any navigation key returns to the menu."""
+    4..291, every pixel the nearest live neutral level, never dithered (owner's choice).
+    Black is the darkest top-level ink, white the lightest, and a mid sample is one flat
+    level. Any navigation key returns to the menu."""
     f = Fixture(rom, built)
     m = f.m
     heap = APP_PARTITION
@@ -1262,8 +1361,7 @@ def view_session(rom, built):
     f.install()
     f.press_jump()
     f.step()
-    for _ in range(3):
-        f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.send(CMD_DIAL_CW)                      # DEVELOP -> VIEW LAST
     f.step()
     f.card_log.clear()
@@ -1286,12 +1384,12 @@ def view_session(rom, built):
         row = panel_row(frame, 2 + ty)[4:4 + THUMB_W]
         nibbles += [b >> 4 for b in row] + [b & 15 for b in row]
     levels = {v: nibbles.count(v) for v in set(nibbles)}
-    assert sorted(levels) == [8, 9] and levels[8] == levels[9], f"mid-grey dither {levels}"
+    assert len(levels) == 1 and set(levels) <= {8, 9}, f"mid-grey is dithered, not one flat ink: {levels}"
     assert panel_row(frame, 2 + THUMB_H)[4:4 + THUMB_W] == bytes([PAPER]) * THUMB_W
-    # DIAL returns to the DEV tab with VIEW LAST still selected and the result shown.
+    # DIAL returns to the Develop page with VIEW LAST still selected and the result shown.
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
     assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 20) == "STATE:DONE CODE:0000"
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 12) == "OUT:S0003-01"
@@ -1339,15 +1437,41 @@ def themed_view_session(rom, built, capture=None):
                 round(128 - 0.168736 * r - 0.331264 * g + 0.5 * b),
                 round(128 + 0.5 * r - 0.418688 * g - 0.081312 * b))
         assert tuple(theme[4 * i + 1:4 * i + 4]) == want, f"theme {name} differs from GUI_DESIGN_SPEC"
+    # The theme also reaches a JUMP session: f.open() pressed JUMP, which went through
+    # Canon's own Menu request (GUI mode 2), and the palette was still installed.
+    assert m.rd(GUI_MODE) == 2, "themed session was not a JUMP session in Canon's Menu"
+    # Home (GUI_DESIGN_SPEC): large amber title, 2x3 tiles with icons, Emulsion focused,
+    # Exposure marked unavailable, Live View entry in the footer.
     panel = f.frame()
-    assert decode(panel, PANEL_ROW + 7, PANEL_X // 2 + 10, 14,
+    x = PANEL_X // 2
+    assert decode(panel, PANEL_ROW + 4, x + 8, 14, wide=1, tall=1,
                   paper=0x11, ink=0x66) == "SILVER LANTERN"
-    assert decode(panel, PANEL_ROW + 51, PANEL_X // 2 + 13, 10,
-                  paper=0x22, ink=0x66) == "FILM STOCK"
-    assert decode(panel, PANEL_ROW + 59, PANEL_X // 2 + 13, 26,
-                  paper=0x22, ink=0x55) == "COLOR AND TONE OF THE JPEG"
+    assert decode(panel, PANEL_ROW + 8, x + 296 - 8 - 24, 4, paper=0x11, ink=0x44) == "Home"
+    tiles = ((0x22, 0x66, "Emulsion", "Look & output"), (0x11, 0x44, "Fusion", "HDR & multi-exp"),
+             (0x11, 0x44, "Exposure", "Tone & metering"), (0x11, 0x44, "Low Light", "Noise & detail"),
+             (0x11, 0x44, "Develop", "Render & review"), (0x11, 0x44, "System", "Status & info"))
+    for i, (bg, fg, name, sub) in enumerate(tiles):
+        top, left = PANEL_ROW + 27 + 48 * (i // 2), x + 6 + 146 * (i % 2)
+        assert panel[(top - 0) * ROW + left] == (0x66 if i == 0 else 0x33), f"{name} tile border"
+        assert decode(panel, top + 9, left + 40, len(name), paper=bg, ink=fg) == name, f"tile {name}"
+        assert decode(panel, top + 20, left + 40, len(sub), paper=bg, ink=0x55) == sub, f"{name} subtitle"
+        icon = b"".join(panel[(top + 10 + k) * ROW + left + 8:(top + 10 + k) * ROW + left + 32] for k in range(24))
+        assert set(icon) == {bg, fg}, f"{name} icon not drawn in its tile inks"
+    assert decode(panel, PANEL_ROW + 27 + 48 + 31, x + 6 + 40, 11, paper=0x11, ink=0x88) == "Unavailable"
+    assert decode(panel, PANEL_ROW + 180, x + 8, 14, paper=0x11, ink=0x55) == "LV unavailable"
+    assert decode(panel, PANEL_ROW + 180, x + 176, 19, paper=0x11, ink=0x44) == "Dial move  SET open"
     if capture:
-        capture("Settings", panel, theme)
+        capture("Home", panel, theme)
+    # SET opens Emulsion: page title, its options in the spec's mixed-case labels.
+    f.send(CMD_SET)
+    f.step()
+    panel = f.frame()
+    assert decode(panel, PANEL_ROW + 8, x + 296 - 8 - 48, 8, paper=0x11, ink=0x44) == "Emulsion"
+    assert decode(panel, PANEL_ROW + 51, x + 13, 10, paper=0x22, ink=0x66) == "Film stock"
+    assert decode(panel, PANEL_ROW + 59, x + 13, 26, paper=0x22, ink=0x55) == "Color and tone of the JPEG"
+    if capture:
+        capture("Emulsion", panel, theme)
+    f.send(CMD_INFO)
 
     palette = bytearray(bytes((255, 0, 128, 128, 255, 255, 128, 128)) + theme[8:])
     palette[::4] = b"\xff" * 16
@@ -1356,8 +1480,7 @@ def themed_view_session(rom, built, capture=None):
     packed = bytes((0x6A,)) * n
     f.card["A:/SL/S0003_01.THM"] = struct.pack("<4I", THUMB_MAGIC, THUMB_W | THUMB_H << 16,
                                               0x000301, 0x31565559) + b"\x80" * n + palette + packed
-    for _ in range(3):
-        f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.send(CMD_DIAL_CW)
     f.send(CMD_SET)
     f.step()
@@ -1437,8 +1560,7 @@ def lab_session(rom, built):
         f.press_jump()
         f.step()
         assert m.rd(WINDOW_HEAD) != f.bg_window
-        for _ in range(3):
-            f.send(CMD_INFO)
+        open_tile(f, T_DEVELOP)
         f.send(CMD_DIAL_CW)
         f.send(CMD_DIAL_CW)                  # DEVELOP -> VIEW -> DEVELOP LAB
         f.step()
@@ -1582,8 +1704,7 @@ def lab_preview_session(rom, built):
         f.send(CMD_DELETE)
         f.step()
         assert m.rd(WINDOW_HEAD) != f.bg_window
-        for _ in range(3):
-            f.send(CMD_INFO)
+        open_tile(f, T_DEVELOP)
         f.send(CMD_DIAL_CW)
         f.send(CMD_DIAL_CW)
         f.step()
@@ -1627,6 +1748,9 @@ def lab_preview_session(rom, built):
     assert photo_top[:140] != photo_top[148:] and photo_top != photo_bot, \
         "preview photo quadrants did not paint into VRAM"
     assert any((b >> 4) >= 2 or (b & 15) >= 2 for b in photo_top), "photo area has no image colors"
+    # No dithering: both screen pixels of every preview pixel carry the same palette index.
+    photo = b"".join(panel_row(fr, 2 + y)[4:4 + THUMB_W] for y in range(THUMB_H))
+    assert all(b >> 4 == b & 15 for b in photo), "Develop Lab preview is dithered"
     # Q7c clock tick (0x10000006) during lab preview must not cancel or disturb it.
     req_before = m.rd(s + 0x44 + 0x38)
     f.send(CMD_CLOCK_TICK)
@@ -1683,7 +1807,7 @@ def lab_preview_session(rom, built):
         "blocked paint modified Canon's palette"
     assert "creat" not in f.card_log and f.card == originals
     f.reject_window_lock = False
-    f.send(CMD_DIAL_CCW)                     # repaint DEV tab (stays on TAB_DEV)
+    f.send(CMD_DIAL_CCW)                     # repaint the Develop page (stays on it)
     f.send(CMD_DIAL_CW)
     f.step()
     assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 19) == "STATE:ERR CODE:0113", \
@@ -1801,10 +1925,9 @@ def clock_tick_coexistence(rom, built):
     assert m.rd(WINDOW_HEAD) == guest and m.rd(0x5958) == s + S_CTRL
 
     # 2d) Mid-develop: 0x10000006 fires while sl_task is preempted at creat -> NOT cancelled!
-    for _ in range(3):
-        f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
 
     def start_and_pause(after_pause):
         created = []
@@ -1859,9 +1982,10 @@ def clock_tick_coexistence(rom, built):
         f.step()
         assert m.rd(WINDOW_HEAD) == menu_win and m.rd(0x5958) == SCRATCH + 0x30
         assert m.rd(heap + 0x20) == baseline and card_without_diags() == originals
-        # Re-open in MENU for the next check (cur_tab persists as TAB_DEV).
+        # Re-open in MENU: Home with Develop still focused; SET opens it for the next check.
         f.send(CMD_DELETE)
         f.step()
+        f.send(CMD_SET)
         guest = m.rd(WINDOW_HEAD)
         assert guest != menu_win
 
@@ -1932,6 +2056,7 @@ def menu_mode_and_half_shutter(rom, built):
 
     # Full native DIAL + SET + INFO work over Canon MENU without leaking to Canon.
     m.executed.clear()
+    f.send(CMD_SET)
     f.send(CMD_DIAL_CW)
     f.send(CMD_SET)
     assert 0xFF8249E8 not in m.executed, "DIAL/SET leaked to Canon in MENU mode"
@@ -1939,7 +2064,7 @@ def menu_mode_and_half_shutter(rom, built):
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FINE"
     f.send(CMD_INFO)
     f.step()
-    assert_panel(f.frame(), tab=1)
+    assert_panel(f.frame(), tab=T_EMULSION)
 
     # DELETE closes Silver Lantern and restores Canon's Menu window with LCD still ON.
     m.executed.clear()
@@ -2495,6 +2620,7 @@ def jump_menu_entry(rom, built):
     assert m.rd(0x5958) == s_ctrl, "dial/SET controller not linked over Canon's Menu"
     assert_panel(f.frame(), tab=0)
     m.executed.clear()
+    f.send(CMD_SET)
     f.send(CMD_DIAL_CW)
     f.send(CMD_SET)
     assert 0xFF8249E8 not in m.executed, "DIAL/SET leaked to Canon"
@@ -2502,7 +2628,7 @@ def jump_menu_entry(rom, built):
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FINE", "DIAL/SET did not change the setting"
     f.send(CMD_INFO)
     f.step()
-    assert_panel(f.frame(), tab=1)
+    assert_panel(f.frame(), tab=T_EMULSION)
     m.executed.clear()
     f.press_jump()
     assert 0xFF8249E8 not in m.executed, "closing JUMP leaked to Canon's Menu"
@@ -2767,8 +2893,15 @@ def main():
              ("ui", "multi ? 2u : ", "0u ? 2u : ")),
             ("q84_no_color_view", themed_view_session,
              ("ui", "        if (q8_view_color_visible()) return VIEW_COLOR;", "        if (0) return VIEW_COLOR;")),
-            ("q7b_view_not_dithered", view_session,
-             ("ui", "unsigned p0 = f > ((b >> x) & 15u) ? hi : lo;", "unsigned p0 = lo;")),
+            ("six_tile_home_skipped", interactive_menu,
+             ("ui", "static uint8_t g_open, g_row;", "static uint8_t g_open = 1, g_row;")),
+            ("info_does_not_return_home", interactive_menu,
+             ("ui", "        g_open = 0;              /* INFO: back to the tiles */", "        (void)0;")),
+            ("q7b_view_dithered", view_session,
+             ("ui", "p = (e >> 8) >= 8u ?", "p = (e >> 8) > ((tx ^ ty) & 15u) ?")),
+            ("q8_lab_preview_dithered", lab_preview_session,
+             ("lab", "packed[i] = (uint8_t)(q << 4 | q);",
+              "packed[i] = (uint8_t)(q << 4 | (q ^ 1u));")),
             ("q7b_view_takes_oldest", view_session,
              ("main", "if (key > best_key) { best_key = key;", "if (!best_key || key < best_key) { best_key = key;")),
             # Q7c clock-tick coexistence and non-blanket controls.

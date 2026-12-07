@@ -280,85 +280,14 @@ static unsigned nearest(const q8_quant_work *p, int r, int g, int b) {
     return best;
 }
 
-/* Error diffusion over the panel's 576x170 nibble grid (two nibbles per preview pixel).
- * Serpentine Floyd-Steinberg (7 | 3 5 1)/16 in sRGB code units. The carried error is
- * clamped to +-ED_CLAMP per channel, and a pick more than ED_GUARD (dist3 units: 20 codes
- * on every channel) further from the pixel than the pixel's own nearest entry is replaced
- * by that entry; both stop isolated off-colour dots on flat areas with a 14-colour palette.
- * Measured on EOS 30D CR2s against the 4x4 ordered dither it replaces: RESEARCH.md 4al. */
-enum { ED_W = Q8_PV_W * 2u };
-#ifndef Q8_MUTANT_ED_UNGUARDED
-enum { ED_CLAMP = 16, ED_GUARD = 9 * 20 * 20 };
-#else /* negative control: plain diffusion, no carry clamp and a guard beyond any dist3 */
-enum { ED_CLAMP = 2048, ED_GUARD = 9 * 255 * 255 };
-#endif
-
-#ifndef Q8_MUTANT_BAYER_DITHER
-/* Error entering a nibble (1/16 units: the row above plus 7/16 from the left), clamped. */
-Q8_HOT int ed_in(int acc) {
-    int e = (acc + 8) >> 4;
-    return e < -ED_CLAMP ? -ED_CLAMP : e > ED_CLAMP ? ED_CLAMP : e;
-}
-
-Q8_HOT uint8_t ed_code(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
-
-static void dither_rows(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed) {
-    memset(p->err[0], 0, sizeof p->err[0]);
-    for (unsigned y = 0; y < Q8_PV_H; ++y) {
-        /* cur: what the row above left for this row; nxt: written once per cell for the row
-         * below. The 7/16 carry and the two still-open cells below stay in registers. */
-        const int16_t (*cur)[3] = (const int16_t (*)[3])p->err[y & 1u] + 1;
-        int16_t (*nxt)[3] = p->err[(y & 1u) ^ 1u] + 1;
-        const uint8_t *src = rgb + y * Q8_PV_W * 3u;
-        uint8_t *out = packed + y * Q8_PV_W; /* each byte is stored once, final */
-        int dir = (y & 1u) ? -1 : 1, x = dir > 0 ? 0 : (int)ED_W - 1;
-        int cr = 0, cg = 0, cb = 0, ar = 0, ag = 0, ab = 0, br = 0, bg = 0, bb = 0;
-        for (unsigned px = 0; px < Q8_PV_W; ++px) {     /* one preview pixel = two nibbles */
-            const uint8_t *c = src + (unsigned)(x >> 1) * 3u;
-            unsigned q0 = p->lut[key555(c)], nib[2];
-            unsigned far = dist3(p->pal[q0], c[0], c[1], c[2]) + ED_GUARD; /* guard bound */
-            for (unsigned h = 0; h < 2u; ++h, x += dir) {
-                int wr = c[0] + ed_in(cur[x][0] + cr), wg = c[1] + ed_in(cur[x][1] + cg),
-                    wb = c[2] + ed_in(cur[x][2] + cb);
-                uint8_t d[3] = {ed_code(wr), ed_code(wg), ed_code(wb)};
-                unsigned q = p->lut[key555(d)];
-                if (q != q0 && dist3(p->pal[q], c[0], c[1], c[2]) > far) q = q0;
-                nib[x & 1] = q;
-                int er = wr - p->pal[q][0], eg = wg - p->pal[q][1], eb = wb - p->pal[q][2];
-                cr = 7 * er; cg = 7 * eg; cb = 7 * eb;
-                nxt[x - dir][0] = (int16_t)(ar + 3 * er);   /* cell behind: now complete */
-                nxt[x - dir][1] = (int16_t)(ag + 3 * eg);
-                nxt[x - dir][2] = (int16_t)(ab + 3 * eb);
-                ar = br + 5 * er; ag = bg + 5 * eg; ab = bb + 5 * eb; /* cell below */
-                br = er; bg = eg; bb = eb;                  /* cell ahead */
-            }
-            out[(unsigned)(x - dir) >> 1] = (uint8_t)(nib[0] << 4 | nib[1]);
-        }
-        x -= dir; /* the last nibble: its cell below closes; the one ahead is the pad */
-        nxt[x][0] = (int16_t)ar; nxt[x][1] = (int16_t)ag; nxt[x][2] = (int16_t)ab;
+/* Each preview pixel is its own nearest palette entry, in both of its screen nibbles. No
+ * dithering, by the owner's choice: smooth gradients may band in the 16-colour overlay. */
+static void map_rows(const q8_quant_work *p, const uint8_t *rgb, uint8_t *packed) {
+    for (unsigned i = 0; i < Q8_PV_W * Q8_PV_H; ++i) {
+        unsigned q = p->lut[key555(rgb + i * 3u)];
+        packed[i] = (uint8_t)(q << 4 | q);
     }
 }
-
-#else /* negative control (tools/q8_preview_quality.py): the Q8.3b 4x4 ordered dither */
-static void dither_rows(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed) {
-    static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-    for (unsigned y = 0; y < Q8_PV_H; ++y)
-        for (unsigned x = 0; x < Q8_PV_W; ++x) {
-            const uint8_t *c = rgb + (y * Q8_PV_W + x) * 3u;
-            unsigned nib[2];
-            for (unsigned h = 0; h < 2u; ++h) {
-                int t = (int)BAYER[y & 3u][(2u * x + h) & 3u] * 2 - 15;
-                uint8_t d[3];
-                for (unsigned k = 0; k < 3u; ++k) {
-                    int v = c[k] + t;
-                    d[k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
-                }
-                nib[h] = p->lut[key555(d)];
-            }
-            packed[y * Q8_PV_W + x] = (uint8_t)(nib[0] << 4 | nib[1]);
-        }
-}
-#endif
 
 void q8_quantize(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed, uint8_t yuv[64], uint8_t flag) {
     const unsigned npx = Q8_PV_W * Q8_PV_H;
@@ -417,7 +346,7 @@ void q8_quantize(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed, uint8_t 
     for (unsigned k = 0; k < 32768u; ++k)
         p->lut[k] = (uint8_t)nearest(p, (int)((k >> 10) * 8u + 4u), (int)(((k >> 5) & 31u) * 8u + 4u),
                                      (int)((k & 31u) * 8u + 4u));
-    dither_rows(p, rgb, packed);
+    map_rows(p, rgb, packed);
     for (unsigned i = 0; i < 16u; ++i) {
         int r = p->pal[i][0], g = p->pal[i][1], b = p->pal[i][2];
         int Y = (299 * r + 587 * g + 114 * b + 500) / 1000;

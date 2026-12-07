@@ -33,8 +33,11 @@ enum {
     Q7_OP_THEME_OFF = 5u
 };
 
-/* Tabs and develop states. */
-enum { TAB_FILM = 0, TAB_EXP = 1, TAB_SYS = 2, TAB_DEV = 3, TAB_COUNT = 4 };
+/* Home tiles (q7_ui_state.cur_tab; Live View is the footer entry) and develop states. */
+enum {
+    T_EMULSION = 0, T_FUSION = 1, T_EXPOSURE = 2, T_LOW_LIGHT = 3, T_DEVELOP = 4, T_SYSTEM = 5,
+    T_LIVE_VIEW = 6, T_COUNT = 7
+};
 enum { DEV_IDLE = 0, DEV_BUSY = 1, DEV_DONE = 2, DEV_ERR = 3 };
 
 /* check() results. A cancel carries the failed resident conditions in bits 4..7 (Q7b
@@ -165,8 +168,8 @@ typedef struct {
     volatile uint8_t dev_state;
     volatile uint8_t dev_busy;
     volatile uint8_t menu_dirty;
-    volatile uint8_t cur_tab;
-    volatile uint8_t cur_row[2];
+    volatile uint8_t cur_tab;    /* focused Home tile, T_* */
+    volatile uint8_t cur_row[2]; /* unused: the open page and its row are module BSS */
     volatile uint8_t opts[9];
     volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
     volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
