@@ -47,6 +47,77 @@ camera. Host or emulator success is not evidence of camera behaviour (AGENTS.md)
 | S5 | One-frame camera experiment, using the 20Da limits: Canon's own mirror and shutter sequence, one frame to RAM, measure the readout window, at most 30 s, abort on half-shutter or power. | M1, then `[EXEC]` | Owner present; nothing persistent written |
 | S6 | Sustained preview into the image plane from S3. Measure frame rate, crop and heat. Claim composition Live View only if a full-field readout exists. | `[FEAT]` | R-07 updated with measured limits |
 
+## S4 trace: from the MPU to the engine (2026-12-07, `[RE]`)
+
+Traced by disassembling the 1.0.6 ROM (function starts; `lv_scan.py` lists the string loads
+inside them). Nothing here has run.
+
+| Step | Address | What the code does |
+|---|---|---|
+| MPU message in | `IFControl 0xFF81DA80(class, data, len)` | MPU class `0x83` is posted to MainCtrl's queue (`*0x2AF20`) as `{4, class, copy}` through `PostMainMessage 0xFF81B5E4` |
+| MainCtrl dispatch | `0xFF823EF0(act, msg)` | Type-4 messages index the table at `0xFF823DF4` by `act - 0x80` (acts `0x80..0x8B`), logged as `"\t act:%04d"` |
+| Live View start (act `0x83`) | `0xFF824044` → `0xFF821E74(data + 1)` | Parses 4 bytes: `data[0] ∈ {1,2}`, a Tv code `(data[2]-0x48)>>3`, `data[1]`. If `[0x27720] != 0` it defers (state `0x200`; `0xFF822004` runs later from `0xFF81ECBC`). Otherwise it allocates 12.16 MB (`0xFF93ECE0(0xC29238, 3)`, handle at `[0xFFAC]`), calls `LiveviewImage 0xFFA06120(&0xFF98)`, then `0xFF81F20C(0)` (`"[MAIN] inhibit release"`, MPU `0x55`), and sets `[0x27160] = 0x400`. On failure: state 8 |
+| Live View stop (act `0x84`) | `0xFF8240A8` → `0xFF822100` | `0xFFA06388(0xFF822484)`, frees the handle (`0xFF93EED4`), state 2 |
+| Engine | `LiveviewImage 0xFFA06120`, task `0xFFA062B8`, init `0xFFA060C8` | Copies 4 words to `0x265A0`, sets `0x1B4B4 = 0xC0220098` and `0x1B4B8 = 0xC0223038`, creates semaphore `"LiveviewImage"`, starts the pass (`0xFFB171C0(0, 0x19, 0, 0xFFA05D20, 0)`). Init registers `SetLvFrameRateTime` and sets `[0x7024] = 0x32` |
+| Key router | `[MC] LView Sw` in `0xFF822188` (acts `0xA3..0xA8`) | Calls `0xFFA06404`, which **on the 30D is an empty stub** (stores its argument and returns) |
+
+**Finding.** The main CPU never commands the mirror or the shutter for Live View. On the 20Da the
+MPU raises the mirror and opens the shutter, then sends class `0x83`. The 30D MPU firmware has
+no such path that we know of, and the 30D's key route ends in an empty stub. Synthesizing act
+`0x83` would start the readout engine with the mirror down and the shutter closed: a black
+frame at best. Live View on the 30D therefore needs a source for the mechanical state.
+
+**Hypothesis (unverified).** The 30D's manual sensor cleaning (`"Sensor cleaning"`, `"Start
+sensor cleaning"`, dialog `MnSensorClean 0xFF8683D8`, GUI mode `0x24` via `0xFF825930`) holds the
+mirror up and the shutter open under MPU control until power-off. That mode could supply the
+mechanical state while Silver Lantern posts act `0x83` itself. Open questions: whether the
+sensor is powered in that mode, whether the TG and readout clocks run, and whether MainCtrl
+accepts act `0x83` in that state (the `[0x27720]` deferral).
+
+### E1 experiment plan (M1-gated, not run)
+
+E1 needs its own M1 self-review in VERIFICATION.md before any camera run. The owner must be
+present. Rules:
+
+1. RAM only. Nothing writes the bootflag or flash (M4 untouched). A battery pull recovers.
+2. The owner starts Canon's own sensor cleaning from Canon's menu. Silver Lantern does not move
+   the mirror.
+3. A module call posts `{4, 0x83, {1, 0, Tv, 0}}` through `PostMainMessage` once, logs the
+   return and MainCtrl's state word, and reads one frame of the readout buffer to the card.
+4. It then posts act `0x84` (stop). Power-off ends the cleaning mode as Canon designed.
+5. Abort on any unexpected state word. One attempt per session. Count shutter cycles.
+
+Evidence ladder: a non-black frame on the card is `[EXEC]` for the readout. A displayed live
+picture is `[FEAT]`. Until then Live View stays **not working** (R-07).
+
+## Film preview on the live picture (`[SRC]` `[HOST]` `[EMU]`)
+
+The Live View page has a **Film preview** row, Off by default (`q7_ui_state.lv_film`, offset
+`0x52`). `Q8_OP_LV_FILM` (`payload/q7/lvfilm.c`) filters a YUV 4:2:2 frame in place with the
+stock chosen in the Develop menu.
+
+- **Model.** A Live View frame is Canon's rendering. Q8's STD render is the model of it. Each
+  display code is taken back to linear through the inverse of STD's encode (code 0 stays
+  black), then rendered by the stock's own per-pixel path (`q8_job_encode`, `q8_look_lut`,
+  `sl_film_pixel`), the same path as the Develop Lab.
+- **Table** (`engine/src/lv_film.c`). The render is reduced once to a 256-entry neutral tone
+  plus, for 16 luma bands, a 33×33 chroma grid with a signed luma offset (about 87 KB).
+  Each pixel pair costs one band lookup, a bilinear blend of packed U/V words, and two tone
+  lookups. Grid points outside the gamut continue with unit slope, so STD is exact identity.
+- **Not reproduced.** Grain, halation and bloom are spatial. CUBE needs its file and shows as
+  STD.
+- **Measured accuracy.** On 4 genuine 30D CR2s, the ARM module's output stays within 3.24
+  codes mean (p99 ≤ 23) of the Develop Lab's render, for every stock except CINE800T. CINE800T's
+  Lab render carries spatial halation (up to 9.0 mean). See `tools/lv_film_check.py` and
+  VERIFICATION.md.
+- **Cost.** The fit takes about 90 ms under qemu-arm (host wall clock, not a camera timing). It
+  runs once per stock change. The aligned YUYV loop compiles to 84 ARM instructions per pixel
+  pair. That is an estimate of about 7–11 M cycles for a 720×240 frame, before cache misses.
+  It is not measured on the camera.
+- **Unknowns.** The real Live View VRAM layout (YUYV or UYVY), its range (full or video), and
+  its pitch are unverified. The call takes both layouts and both ranges, so S1/S4 can supply
+  them without a format change.
+
 ## Safety rules for every Live View step
 
 - Mirror and shutter cycles wear the camera. Count them in every experiment log.

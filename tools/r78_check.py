@@ -1006,6 +1006,25 @@ def interactive_menu(rom, built):
     assert_panel(f.frame(), tab=None, page=True)
     assert focused_row(f.frame(), PANEL_ROW + 42, "LIVE VIEW")
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 11, paper=INK, ink=PAPER) == "UNAVAILABLE"
+    # Row 2 is the Film preview option, OFF at first. SET toggles the resident byte
+    # q7_ui_state.lv_film (S_DIAG + 0x52) and leaves the Emulsion options alone.
+    lv_film = f.symbols["S"] + S_DIAG + 0x52
+    assert m.u.mem_read(lv_film, 1) == b"\x00", "Film preview not off at first open"
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert focused_row(f.frame(), PANEL_ROW + 58, "FILM PREVIEW"), "Film preview row not focused"
+    value = decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER)
+    assert value == "OFF", f"Film preview shows {value!r} at first open"
+    f.send(CMD_SET)
+    f.step()
+    value = decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER)
+    assert value == "ON ", f"SET left Film preview showing {value!r}"
+    assert m.u.mem_read(lv_film, 1) == b"\x01", "SET did not turn Film preview on"
+    f.send(CMD_SET)
+    f.step()
+    value = decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER)
+    assert value == "OFF", f"second SET left Film preview showing {value!r}"
+    assert m.u.mem_read(lv_film, 1) == b"\x00", "SET did not turn Film preview off"
     f.send(CMD_INFO)
     f.send(CMD_DIAL_CW)
     f.step()
@@ -2895,6 +2914,8 @@ def main():
              ("ui", "        if (q8_view_color_visible()) return VIEW_COLOR;", "        if (0) return VIEW_COLOR;")),
             ("six_tile_home_skipped", interactive_menu,
              ("ui", "static uint8_t g_open, g_row;", "static uint8_t g_open = 1, g_row;")),
+            ("lv_film_set_ignored", interactive_menu,
+             ("ui", "            u->lv_film = (uint8_t)!u->lv_film;", "            (void)0;")),
             ("info_does_not_return_home", interactive_menu,
              ("ui", "        g_open = 0;              /* INFO: back to the tiles */", "        (void)0;")),
             ("q7b_view_dithered", view_session,

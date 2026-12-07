@@ -1830,6 +1830,28 @@ The Canon MENU button reaches the same entry: in the emulator, a stock MENU pres
 
 **Open (R-59, R-78).** Confirm on the camera that JUMP in IDLE opens the panel over Canon's Menu, that the rear dial and SET drive it, that JUMP and MENU return to shooting, and that half-shutter still exits at once.
 
+### 4an — Live View control chain: MPU class `0x83` to `LiveviewImage`, and an empty key stub (2026-12-07, `[RE]`)
+
+Traced by disassembling `item1_MAIN_FIRMWARE.bin` (1.0.6). Full table and plan in
+`docs/LIVE_VIEW_PLAN_30D.md` (S4 trace).
+
+- MPU class `0x83` arrives at `IFControl 0xFF81DA80` and is posted to MainCtrl as message type 4
+  (`PostMainMessage 0xFF81B5E4`). MainCtrl's `0xFF823EF0` dispatches acts `0x80..0x8B` through the
+  table at `0xFF823DF4`.
+- Act `0x83` (`0xFF824044` → `0xFF821E74`) is the start. It parses mode, Tv and a third byte,
+  allocates 12.16 MB from the memory suite (`0xFF93ECE0(0xC29238, 3)`), calls `LiveviewImage
+  0xFFA06120`, inhibits release through the MPU (`0xFF81F20C`, `"[MAIN] inhibit release"`) and
+  sets `[0x27160] = 0x400`. Act `0x84` (`0xFF8240A8` → `0xFF822100`) is the stop.
+- None of these functions issues a mirror or shutter command. On the 20Da the MPU does the
+  mechanics before it sends `0x83`.
+- `[MC] LView Sw` (`0xFF822188`, acts `0xA3..0xA8`) calls `0xFFA06404`, which on the 30D is an
+  empty stub: `str r0, [fp, #-0x10]` then return.
+
+Consequence: Live View on the 30D needs a source for the mirror-up, shutter-open state.
+Hypothesis: Canon's own manual sensor cleaning (`MnSensorClean 0xFF8683D8`, GUI mode `0x24`).
+This is unverified. Experiment E1 is M1-gated (R-101). The film preview filter for a live frame
+is `[SRC]` `[HOST]` `[EMU]` (R-102).
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

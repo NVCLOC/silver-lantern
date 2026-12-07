@@ -41,11 +41,11 @@ enum {
 };
 /* Page items: options 0..8 (q7_ui_state.opts), OUTPUT SIZE, then rows that only explain why
  * a control is unavailable on the 30D (SET does nothing on them). */
-enum { I_SIZE = 9, I_EV = 10, I_METER = 11, I_ZEBRA = 12, I_LV = 13 };
+enum { I_SIZE = 9, I_EV = 10, I_METER = 11, I_ZEBRA = 12, I_LV = 13, I_LV_FILM = 14 };
 static const uint8_t PAGE_ITEMS[T_COUNT][6] = {
-    {0, 1, 2, 3, 4, I_SIZE}, {5, 6, 8}, {I_EV, I_METER, I_ZEBRA}, {7}, {0}, {0}, {I_LV}
+    {0, 1, 2, 3, 4, I_SIZE}, {5, 6, 8}, {I_EV, I_METER, I_ZEBRA}, {7}, {0}, {0}, {I_LV, I_LV_FILM}
 };
-static const uint8_t PAGE_ROWS[T_COUNT] = {6, 3, 3, 1, 3, 0, 1}; /* Develop: its 3 actions */
+static const uint8_t PAGE_ROWS[T_COUNT] = {6, 3, 3, 1, 3, 0, 2}; /* Develop: its 3 actions */
 static const char TILE_NAMES[] =
     "Emulsion\0Fusion\0Exposure\0Low Light\0Develop\0System\0Live View";
 static const char TILE_SUBS[] =
@@ -62,7 +62,7 @@ static const uint32_t *const ICONS[6] = {
 static const char OPTION_LABELS[] =
     "Film stock\0Film grain\0Highlights\0Contrast\0Keep CR2\0"
     "HDR bracket\0Multi-exposure\0Chroma NR\0Blend mode\0Output size\0"
-    "EV comp\0Metering\0Zebras\0Live View";
+    "EV comp\0Metering\0Zebras\0Live View\0Film preview";
 static const char OPTION_HELP[] =
     "Color and tone of the JPEG\0Texture added to the JPEG\0"
     "How bright tones roll off\0Separation of light and dark\0"
@@ -70,13 +70,15 @@ static const char OPTION_HELP[] =
     "Blend 2 to 4 consecutive RAWs\0Reduce color noise\0"
     "How multiple RAWs combine\0Auto: fast for a cube, full for stocks\0"
     "Canon controls exposure and metering\0Canon controls exposure and metering\0"
-    "Zebras need a live image source\0No live image source yet (R-07)";
+    "Zebras need a live image source\0No live image source yet (R-07)\0"
+    "Emulsion stock on the live picture";
 
 static const char TABS_S[] = "FILM\0FUSE\0EXPO\0LOW\0DEV\0SYS";
 static const char TILES_S[] = "EMULSION\0FUSION\0EXPOSURE\0LOW LIGHT\0DEVELOP\0SYSTEM\0LIVE VIEW";
 static const char LABELS_S[] =
     "STOCK\0GRAIN\0HILIGHT\0CONTR\0KEEP CR2\0"
-    "HDR\0MULTI-EXP\0NR\0BLEND\0OUTPUT SIZE\0EV COMP\0METERING\0ZEBRAS\0LIVE VIEW";
+    "HDR\0MULTI-EXP\0NR\0BLEND\0OUTPUT SIZE\0EV COMP\0METERING\0ZEBRAS\0LIVE VIEW\0"
+    "FILM PREVIEW";
 static const char VALS_S[] =
     "STD\0PORTRA\0EKTAR\0GOLD\0TRI-X\0VELVIA\0CINE800T\0"
     "PORT160\0PROVIA\0SUPERIA\0UMAX400\0HP5+\0DELTA32\0TMAX32\0"
@@ -259,6 +261,8 @@ int q7_menu_cmd(q7_cmd_arg *a) {
         unsigned oi = PAGE_ITEMS[t][g_row];
         if (t == T_DEVELOP) {
             u->dev_req = pending;
+        } else if (oi == I_LV_FILM) {
+            u->lv_film = (uint8_t)!u->lv_film;
         } else if (oi == I_SIZE) {
             unsigned size = u->diag_flags & Q8_SIZE_MASK;
             size = size == Q8_SIZE_FULL ? Q8_SIZE_AUTO : size + Q8_SIZE_FAST;
@@ -497,6 +501,7 @@ static void draw_icon(volatile uint8_t *dst, uint32_t bits, unsigned fg) {
 
 /* An option or unavailable row's value; `themed` picks the case of "Unavailable". */
 static const char *item_value(const q7_ui_state *u, unsigned oi, unsigned themed) {
+    if (oi == I_LV_FILM) return u->lv_film ? (themed ? "On" : "ON") : (themed ? "Off" : "OFF");
     if (oi >= I_EV) return themed ? "Unavailable" : "UNAVAILABLE";
     if (oi == I_SIZE) return size_label(u);
     if (!oi && u->opts[0] == Q8_STOCK_CUBE) return "CUBE";
@@ -570,7 +575,7 @@ static void themed_row(volatile uint8_t *dst, unsigned r, const q7_ui_state *u) 
         }
         if (off >= 2u && off < 9u) {
             draw_str(dst + 13, nth_str(OPTION_LABELS, opt), off - 2u, colors(bg, fg));
-            draw_str(dst + 220, item_value(u, opt, 1), off - 2u, colors(bg, opt >= I_EV ? RED : fg));
+            draw_str(dst + 220, item_value(u, opt, 1), off - 2u, colors(bg, opt >= I_EV && opt != I_LV_FILM ? RED : fg));
         } else if (off >= 10u && off < 17u) {
             draw_str(dst + 13, nth_str(OPTION_HELP, opt), off - 10u, colors(bg, DIM));
         }

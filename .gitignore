@@ -10,6 +10,7 @@ engine/tests/test_film_jpeg
 engine/tests/test_jpeg_golden
 engine/tests/config_test
 engine/tests/validate_raw
+engine/tests/test_lv_film
 engine/experimental/sln/sln
 engine/experimental/sln/tests/test_sln
 engine/**/*.o

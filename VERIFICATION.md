@@ -1,5 +1,35 @@
 # VERIFICATION
 
+## Live View trace and film preview option (2026-12-07, `platform/live-view-film`) [RE] [SRC] [HOST] [EMU]
+
+**Live View is still not working on the 30D.** This change traces the Live View control chain in
+the 1.0.6 ROM (RESEARCH §4an, `docs/LIVE_VIEW_PLAN_30D.md` S4). It finds that the main CPU never
+drives the mirror or shutter, and that the 30D's Live View key route ends in an empty stub
+(`0xFFA06404`). It plans the M1-gated experiment E1 (R-101). It also adds a **Film preview**
+option, Off by default, to the Live View page. With the option on, `Q8_OP_LV_FILM` filters a YUV
+4:2:2 live frame with the Develop menu's stock (R-102). No code posts Live View messages to
+Canon, and nothing calls the new op on the camera yet.
+
+| Check | Result |
+| --- | --- |
+| `engine/tests/test_lv_film` (new, in `make test`) | **77 passed, 0 failed.** Reference: the real `sl_film_pixel` render of 13 `.film` profiles over 40,000 random 4:2:2 pairs. Fitted mean 0.62–2.41 codes, p99 3–19. Identity table exact (max change ≤ 2). Video range identity ≤ 3. UYVY unaligned path = aligned YUYV. Controls rejected: wrong layout (> 4× error), cross-stock table (Velvia's table on Tri-X 78.30 vs 0.82), NULL arguments refused. Host 0.39 ms per 720×240 frame. |
+| `tools/lv_film_check.py` (new; exact ENGINE.BIN under qemu-arm, 4 genuine 30D CR2s: IMG_8676, IMG_9955, IMG_9963, IMG_9013) | **PASS.** The module's output vs. its own Develop Lab render, per stock, in 4:2:2: STD 0.00–0.81 mean (identity), other stocks 0.00–3.24 mean, p99 ≤ 23. CINE800T is reported, not gated: its Lab render carries spatial halation (up to 9.00 mean, p99 43). The ratio test (≥ 2.5× closer than the unfiltered frame) applies where a stock moves the photo by ≥ 5 codes. Controls: option off leaves the frame byte-identical; a cached second call returns 1 with identical output; a misaligned work buffer returns `0x10B`; VELVIA's output misses the TRI-X render by ≥ 3× (40.23 vs 0.68 on IMG_8676). Fit about 90 ms per stock change, 288×170 frame 0.3 ms (qemu wall clock, not a camera timing). |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | **PASS 26 scenario groups, 66 controls rejected** (full run), and it reproduces the BIN, ELF and ENGINE.BIN hashes below. `interactive_menu` now also checks the Live View page's second row: Film preview is focused by the dial, shows OFF, the resident byte `S_DIAG + 0x52` is 0 at first open, SET shows ON with the byte at 1, and SET again shows OFF with the byte at 0. New control `lv_film_set_ignored` is rejected (`--only` run) with `SET left Film preview showing 'OFF'`. Static stack worst frame 88 B (`draw_panel_body`), `sl_task` 984 / 4,084 B: both unchanged. |
+| `engine` `make test` | All suites pass: 200/0, 715/0, 392/0, 16/0, lv_film 77/0. |
+| Host gates | `q7_rom_check`: PASS, every mutant rejected. `q7_photo_check` (IMG_8676, IMG_9013): PASS, peak arena 685,584 B, ARM stack 2,348 / 4,084 B (unchanged). `q8_lab_check` (IMG_8676, IMG_9013): the same 2 A1 CINE800T failures as recorded for clean `master` (IMG_9013 stands in for the private `_MG_2758`), every other check and control PASS. |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,728 B `6a5bfe93c1f3e4bb2f8806812b2d8d5bec5838194ece93908d04e77141b05600`; `SL/ENGINE.BIN` 117,240 B `3c46fbc013b73749bc3b667688d3169f6816647379051ef21867d1d003a807dc`. Resident load + BSS 8,168 / 8,192 B (unchanged). arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2), WSL Ubuntu 24.04. |
+| Cost estimate | The aligned YUYV loop of `sl_lvf_apply` compiles to 84 ARM instructions per pixel pair (objdump of `engine.elf`): about 7–11 M cycles per 720×240 frame before cache misses. **Estimate, not measured on the camera.** |
+
+Self-review (M0-level; nothing goes to the camera):
+
+1. Hardware assumptions. **Pass.** No hardware behaviour is claimed. The live-frame layout, range and pitch are unknown, and the op takes both layouts and both ranges (R-102).
+2. Addresses traced. **Pass.** Every Live View address in §4an comes from disassembling the pinned 1.0.6 ROM. The empty stub was re-read for this record.
+3. Related-model claims. **Pass.** The 20Da's MPU-driven mechanics are labelled as 20Da behaviour. The sensor-cleaning route is labelled a hypothesis.
+4. Performance. **Pass.** Every timing is labelled qemu or host wall clock. The per-frame cost is labelled an estimate.
+5. Reversibility. **Pass.** Nothing touches flash, the bootflag or the MPU. E1 is a plan that needs its own M1 review (R-101).
+6. Real behaviour. **Pass.** The tests run the real ENGINE.BIN on genuine CR2s, against the real film renderer. Each check has a failing control.
+7. Tags. **Pass.** Live View: `[RE]`, not working. Film preview: `[SRC]` `[HOST]` `[EMU]`.
+
 ## Six-tile Home on the camera, and no dithering (2026-12-07, `platform/camera-six-tile`) [SRC] [HOST] [EMU]
 
 The camera module now opens on the Home screen from `docs/GUI_DESIGN_SPEC.md`: six tiles

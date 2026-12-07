@@ -9,7 +9,10 @@
  * dial to and dump, b/c/k for Glitch modes, n/t for sync or both, then S commit or M exit),
  * a playback selection (--photo DDD-FFFF),
  * an emulated YUV palette device, wall-clock preview timings, and export faults
- * (--dcim-full, --export-cancel K, --export-lost K). GPLv2. */
+ * (--dcim-full, --export-cancel K, --export-lost K).
+ * Live View film preview: job F passes one YUV 4:2:2 frame (--lv-in, Y0 U Y1 V pairs) through
+ * Q8_OP_LV_FILM twice (fit, then cached) and writes the result (--lv-out); --lv-off leaves the
+ * Film preview option off. GPLv2. */
 #define _GNU_SOURCE
 #include "module.h"
 #include "q7.h"
@@ -34,6 +37,8 @@ static unsigned g_open_dirs = 0;
 static int g_luma_only = 0;
 static int g_block_second_paint = 0;
 static int g_replace_palette_before_set = 0;
+static const char *g_lv_in, *g_lv_out;
+static int g_lv_off = 0;
 
 static void note_card_call(void) {
     if (g_is_lost) g_calls_after_loss++;
@@ -384,6 +389,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--block-paint")) g_block_paint = 1;
         else if (!strcmp(argv[i], "--block-second-paint")) g_block_second_paint = 1;
         else if (!strcmp(argv[i], "--replace-palette-before-set")) g_replace_palette_before_set = 1;
+        else if (!strcmp(argv[i], "--lv-in") && i + 1 < argc) g_lv_in = argv[++i];
+        else if (!strcmp(argv[i], "--lv-out") && i + 1 < argc) g_lv_out = argv[++i];
+        else if (!strcmp(argv[i], "--lv-off")) g_lv_off = 1;
         else return 2;
     }
     long off_thumb = -1, off_out = -1, off_view = -1, off_lab = -1, off_rgb = -1;
@@ -442,6 +450,45 @@ int main(int argc, char **argv) {
                 }
             }
             if (d) closedir(d);
+            continue;
+        }
+        if (*j == 'F') {                 /* Live View film preview on one frame */
+            if (!g_lv_in || !g_lv_out) return 2;
+            FILE *fi = fopen(g_lv_in, "rb");
+            if (!fi) return 2;
+            fseek(fi, 0, SEEK_END);
+            long bytes = ftell(fi);
+            fseek(fi, 0, SEEK_SET);
+            uint8_t *frame = malloc((size_t)bytes), *copy = malloc((size_t)bytes);
+            void *work = aligned_alloc(8, Q8_LV_WORK);
+            if (!frame || !copy || !work || bytes % 4 || fread(frame, 1, (size_t)bytes, fi) != (size_t)bytes) return 2;
+            fclose(fi);
+            memcpy(copy, frame, (size_t)bytes);
+            memset(work, 0, Q8_LV_WORK);
+            for (int i = 0; i < 9; ++i) {
+                char c = argv[3][i];
+                g_ui->opts[i] = (uint8_t)(c >= 'A' ? 10 + (c - 'A') : (c - '0'));
+            }
+            g_ui->lv_film = (uint8_t)!g_lv_off;
+            q8_lv_arg la = {g_ui, frame, (uint32_t)(bytes / 4), 0, 0, work};
+            double t0 = wall_ms();
+            int r1 = ((int (*)(unsigned, void *))entry)(Q8_OP_LV_FILM, &la);
+            double t1 = wall_ms();
+            la.frame = copy;
+            int r2 = ((int (*)(unsigned, void *))entry)(Q8_OP_LV_FILM, &la);
+            double t2 = wall_ms();
+            q8_lv_arg bad = la;
+            bad.work = (uint8_t *)work + 4;
+            int r3 = ((int (*)(unsigned, void *))entry)(Q8_OP_LV_FILM, &bad);
+            FILE *fo = fopen(g_lv_out, "wb");
+            if (!fo || fwrite(frame, 1, (size_t)bytes, fo) != (size_t)bytes) return 2;
+            fclose(fo);
+            printf("job=%d act=F status=%d first=%d cached=%d misaligned=%d same=%d fit_ms=%.1f frame_ms=%.1f\n",
+                   g_job, r1 < 0 || r1 >= 0x100 ? r1 : 0, r1, r2, r3,
+                   !memcmp(frame, copy, (size_t)bytes), t1 - t0, t2 - t1);
+            rc = r1 >= 0x100 ? 1 : 0;
+            free(frame); free(copy); free(work);
+            g_job++;
             continue;
         }
         if (*j != 'D' && *j != 'V' && *j != 'L') return 2;

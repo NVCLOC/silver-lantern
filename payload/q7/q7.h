@@ -30,7 +30,8 @@ enum {
     Q7_OP_PREP = 2u,
     Q7_OP_PAINT = 3u,
     Q7_OP_DEVELOP = 4u,
-    Q7_OP_THEME_OFF = 5u
+    Q7_OP_THEME_OFF = 5u,
+    Q8_OP_LV_FILM = 6u      /* q8_lv_arg: film preview on one Live View frame (lvfilm.c) */
 };
 
 /* Home tiles (q7_ui_state.cur_tab; Live View is the footer entry) and develop states. */
@@ -169,7 +170,9 @@ typedef struct {
     volatile uint8_t dev_busy;
     volatile uint8_t menu_dirty;
     volatile uint8_t cur_tab;    /* focused Home tile, T_* */
-    volatile uint8_t cur_row[2]; /* unused: the open page and its row are module BSS */
+    volatile uint8_t lv_film;    /* Live View page: 1 shows the Emulsion stock on the live
+                                  * picture (module-owned; was an unused byte) */
+    volatile uint8_t spare;
     volatile uint8_t opts[9];
     volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
     volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
@@ -241,6 +244,22 @@ struct q7_services {
     void (*palette)(const uint8_t *yuv64);
     const volatile uint8_t *live_palette;
 };
+
+/* Q8_OP_LV_FILM: a Live View session passes every display frame. With ui->lv_film set, the
+ * frame is filtered in place through a table fitted from the Emulsion settings (stock,
+ * highlights, contrast); the table lives in `work` and is refitted only when those change.
+ * Returns 0 (preview off, frame untouched), 1 (filtered), 2 (refitted, then filtered) or
+ * Q7_E_ABI for a bad argument. No Canon call, no card access, no allocation. */
+#define Q8_LV_WORK (96u * 1024u)
+typedef struct {
+    const q7_ui_state *ui;
+    uint8_t *frame;              /* YUV 4:2:2 pixel pairs, 4 bytes each */
+    uint32_t pairs;
+    uint32_t layout;             /* 0 Y0 U Y1 V, 1 U Y0 V Y1 (engine/src/lv_film.h) */
+    uint32_t range;              /* 0 full-range YUV, 1 video range (16..235) */
+    void *work;                  /* Q8_LV_WORK bytes, 8-byte aligned, kept by the session */
+} q8_lv_arg;
+int q8_lv_film(q8_lv_arg *a);
 
 int q7_entry(unsigned op, void *arg);
 int q7_main(q7_ctx *ctx);

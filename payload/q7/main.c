@@ -1383,6 +1383,7 @@ int __attribute__((section(".text.q7_entry"))) q7_entry(unsigned op, void *arg) 
     if (op == Q7_OP_PREP) return (int)q7_prep_draw((q7_prep_arg *)arg);
     if (op == Q7_OP_PAINT) { q7_paint_row((const q7_paint_arg *)arg); return 0; }
     if (op == Q7_OP_DEVELOP) return q7_main((q7_ctx *)arg);
+    if (op == Q8_OP_LV_FILM) return q8_lv_film((q8_lv_arg *)arg);
     return Q7_E_ABI;
 }
 
