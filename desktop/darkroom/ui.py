@@ -1406,6 +1406,10 @@ class DarkroomApp:
         self._sync_hdr_state()
 
     def _save_settings_soon(self) -> None:
+        if getattr(self, "_closing", False):
+            # close() saves synchronously; a timer scheduled now would fire
+            # after the root is destroyed ("invalid command name ...").
+            return
         if self._save_after:
             try:
                 self.root.after_cancel(self._save_after)
@@ -1414,6 +1418,13 @@ class DarkroomApp:
         self._save_after = self.root.after(500, self._save_settings)
 
     def _save_settings(self) -> None:
+        # A direct call supersedes a pending debounced save; cancel the timer
+        # rather than orphan it (an orphan fires after close() destroys root).
+        if self._save_after:
+            try:
+                self.root.after_cancel(self._save_after)
+            except tk.TclError:
+                pass
         self._save_after = None
         try:
             self.project.settings = self.project.settings.validate()
@@ -2295,5 +2306,11 @@ class DarkroomApp:
             self.batch_runner.close()
         except Exception:
             pass
+        if self._save_after:
+            try:
+                self.root.after_cancel(self._save_after)
+            except tk.TclError:
+                pass
+            self._save_after = None
         self.root.destroy()
 

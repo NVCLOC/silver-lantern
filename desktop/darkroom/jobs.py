@@ -68,6 +68,7 @@ class JobManager:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._outstanding = 0
+        self._delivering = 0
         self._thread = threading.Thread(target=self._run, name="darkroom-jobs", daemon=True)
         self._thread.start()
 
@@ -117,8 +118,7 @@ class JobManager:
         job.finished = time.time()
         if queued:
             self._cleanup(job)
-            self._finish(job)
-            self._emit(job)
+            self._finish_and_emit(job)
             return True
         if proc is not None:
             try:
@@ -144,8 +144,7 @@ class JobManager:
             with self._lock:
                 self._pending.pop(job.id, None)
             self._cleanup(job)
-            self._finish(job)
-            self._emit(job)
+            self._finish_and_emit(job)
 
     def shutdown(self, timeout: float = 5.0) -> None:
         self._stop.set()
@@ -157,10 +156,28 @@ class JobManager:
     def wait_idle(self, timeout: float = 30.0) -> bool:
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if not self.busy():
-                return True
+            with self._lock:
+                if self._outstanding == 0 and self._delivering == 0:
+                    return True
             time.sleep(0.02)
         return False
+
+    def _finish_and_emit(self, job: Job) -> None:
+        """Retire a terminal job and deliver its event.
+
+        ``busy()`` turns false before the event is delivered, so a listener
+        that checks it sees the manager idle. ``wait_idle()`` also waits for
+        the delivery, so its caller observes everything the listener did with
+        the terminal event (for example, the batch queue persisting it).
+        """
+        with self._lock:
+            self._delivering += 1
+        try:
+            self._finish(job)
+            self._emit(job)
+        finally:
+            with self._lock:
+                self._delivering -= 1
 
     def _finish(self, job: Job) -> None:
         with self._lock:
@@ -277,8 +294,7 @@ class JobManager:
         with self._lock:
             self._active = None
             self._pending.pop(job.id, None)
-        self._finish(job)
-        self._emit(job)
+        self._finish_and_emit(job)
 
     def _cleanup(self, job: Job) -> None:
         for path in job.cleanup:

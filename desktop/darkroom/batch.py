@@ -467,6 +467,22 @@ def plan_jobs(
     return jobs
 
 
+def _retry_sharing(op, attempts: int = 40, delay: float = 0.025):
+    """Run a file operation, retrying Windows sharing violations.
+
+    Windows refuses to open or replace a file while another handle holds it
+    without delete sharing (``PermissionError``). The UI reads the queue while
+    the runner thread replaces it, so these failures are transient.
+    """
+    for i in range(attempts):
+        try:
+            return op()
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
 class BatchStore:
     """Atomic JSON persistence for the queue, with interruption recovery."""
 
@@ -485,8 +501,18 @@ class BatchStore:
         if not self.path.is_file():
             return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            text = _retry_sharing(lambda: self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            # An I/O failure says nothing about the file's contents; never
+            # quarantine a queue that could not be read.
+            self.read_only = True
+            self.warnings.append(f"the development queue could not be read: {exc}")
+            return
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
             self._quarantine(f"queue file is unreadable: {exc}")
             return
         if not isinstance(data, dict) or data.get("schema") != QUEUE_SCHEMA:
@@ -532,19 +558,19 @@ class BatchStore:
     def save(self) -> None:
         if self.read_only:
             return
-        data = {
-            "schema": QUEUE_SCHEMA,
-            "version": QUEUE_VERSION,
-            "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "jobs": [j.to_dict() for j in self.jobs],
-        }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         with self._lock:
+            data = {
+                "schema": QUEUE_SCHEMA,
+                "version": QUEUE_VERSION,
+                "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "jobs": [j.to_dict() for j in self.jobs],
+            }
             try:
                 tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                                encoding="utf-8")
-                os.replace(tmp, self.path)
+                _retry_sharing(lambda: os.replace(tmp, self.path))
             except OSError as exc:
                 try:
                     tmp.unlink(missing_ok=True)

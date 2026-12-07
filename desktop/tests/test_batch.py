@@ -319,6 +319,47 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(len(list(self.root.glob("queue.corrupt-*.json"))), 1)
 
+    def _store_with_one_job(self):
+        path = self.root / "queue.json"
+        BatchStore(path).add(self._jobs()[:1])
+        return path, path.read_bytes()
+
+    def test_unreadable_queue_is_left_in_place(self):
+        # A read failure (e.g. a sharing violation that outlasts the retries)
+        # is not evidence of corruption: the queue must not be quarantined.
+        path, before = self._store_with_one_job()
+        orig = Path.read_text
+        Path.read_text = lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "in use"))
+        try:
+            store = BatchStore(path)
+        finally:
+            Path.read_text = orig
+        self.assertTrue(store.read_only)
+        self.assertTrue(any("could not be read" in w for w in store.warnings))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(self.root.glob("queue.corrupt-*.json")), [])
+        store.save()  # read-only: must not overwrite the unread queue with nothing
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_transient_sharing_violation_is_retried(self):
+        path, _ = self._store_with_one_job()
+        orig, calls = Path.read_text, []
+
+        def flaky(self, *a, **k):
+            calls.append(1)
+            if len(calls) <= 3:
+                raise PermissionError(13, "in use")
+            return orig(self, *a, **k)
+
+        Path.read_text = flaky
+        try:
+            store = BatchStore(path)
+        finally:
+            Path.read_text = orig
+        self.assertEqual(len(store.jobs), 1)
+        self.assertFalse(store.read_only)
+        self.assertEqual(len(calls), 4)
+
     def test_overall_progress_and_counts(self):
         store = BatchStore(self.root / "q.json")
         jobs = self._jobs(1) + self._jobs(1)

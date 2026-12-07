@@ -74,6 +74,19 @@ class WorkflowUiTests(unittest.TestCase):
         self.app.project.selected = out[0].fingerprint
         return out
 
+    def _pending_after(self):
+        tk = self.root.tk
+        return [str(tk.splitlist(tk.call("after", "info", a))[0])
+                for a in tk.splitlist(tk.call("after", "info"))]
+
+    def test_direct_save_cancels_the_debounced_save(self):
+        # An orphaned debounce timer outlives close() and fires on a destroyed
+        # root ("invalid command name ..._save_settings").
+        self.app._save_settings_soon()
+        self.assertTrue(any("_save_settings" in p for p in self._pending_after()))
+        self.app._save_settings()
+        self.assertFalse(any("_save_settings" in p for p in self._pending_after()))
+
     def test_library_and_queue_panels_are_present(self):
         self.app.show_library()
         self.root.update()
