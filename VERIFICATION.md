@@ -1,5 +1,33 @@
 # VERIFICATION
 
+## Branch integration into master (2026-12-07) [SRC] [HOST] [EMU]
+
+Merged on `integration/master-sync-1207` from Q8.4 `7dfd05c`: the film
+integration plan, Film Lab, the desktop photography line (`e25c033`,
+`8da2207`, `31145c2`, `81a0d17`), `integration/lj92-reconcile`, the offline
+six-page GUI (`4fcb0f9`) and the CF storage policy (`846b1ba`). No camera,
+card or persistent state was touched.
+
+| Check | Result |
+| --- | --- |
+| Camera pair | Rebuilt after the last merge that could affect it: `AUTOEXEC.BIN` `c1df0871…fd22`, `SL/ENGINE.BIN` `afb93b74…4285`, identical to Q8.4. `payload/`, `runtime/sl_r78_30d.c`, `engine/src` and the freeze manifest are unchanged; freeze 37/37 OK. |
+| Q8.4 ARM cube check | 16 checks pass. The Bayer control (`Q8_MUTANT=SWAP_BAYER`) is rejected on two genuine RAWs. |
+| Engine | `make test`: 200 + 715 + 392 + 16 passed, including the new LJ92 restart/FF00 boundary groups (ported to `uint16_t` samples). |
+| Experimental engine | film 489, hdr 785, multiframe 85, registration 103, scratch 427, sequence 431, sln 389, superresolution 61; 0 failures. |
+| Desktop | 123 tests, 9 skipped, OK with two genuine 30D CR2s. |
+| Desktop fixes | Queue persistence race: 0/40 failures (8/20 against the previous `jobs.py`). The orphaned settings timer test fails against the old `ui.py`. |
+| Recovery facts | `tools/recovery_check.py` on 1.0.6: PASS, 23/23 mutants rejected (master R1–R11 plus branch checks as R12–R15). Lifecycle model OK. |
+| GUI | 279 + 674 passed, 16/16 controls; offline GUI 13 frames pixel-matched, 9/9 mutants. |
+| CF policy | 30,856 assertions with a genuine fixture, 6 mutation controls rejected; runtime suite green; fixed-shift proposal OK with its control failing. |
+
+Self-review: items 1–3 are not affected, because no hardware or firmware claim
+changed. Item 4 has no new performance claim. Item 5: nothing was flashed or
+deployed. Item 6: every merged suite ran on real binaries and fixtures, with
+controls. Item 7: tags are limited to the merged branches' own scopes.
+Deferred: functional alpha `a57eda5` and portable correction `3f7c210`
+modify the frozen CR2 decoder and the R-78 resident, so merging them
+requires re-freeze and camera re-qualification.
+
 ## Q8.4 Develop Lab and settings (2026-12-07) [SRC] [HOST] [EMU] [RE]
 
 The camera changes build on Q8.3c (`013af76`). Q7c's physical JPEG and

@@ -32,13 +32,13 @@ The staged camera line and the independently developed desktop branches have sep
 | Functional alpha integration | [a57eda5](https://github.com/NVCLOC/silver-lantern/commit/a57eda551f5aad4a153a699a7522d68be6631613) | Host GUI connected to real development jobs; desktop consolidation and decoder re-freeze; independent R-78 variant |
 | Photographic architecture | [d9c735d](https://github.com/NVCLOC/silver-lantern/commit/d9c735d) | CF policy bridge, resource requirements and RAW re-freeze recommendation |
 | Portable 30D RAW correction | [3f7c210](https://github.com/NVCLOC/silver-lantern/commit/3f7c210) | Host/ARM-emulator verified proposal |
-| Expanded six-tile interface | [4fcb0f9](https://github.com/NVCLOC/silver-lantern/commit/4fcb0f9) | Host simulator, not Q6b firmware |
-| CF storage policy | [846b1ba](https://github.com/NVCLOC/silver-lantern/commit/846b1ba) | Host verification, physical interlocks open |
-| Digital Darkroom baseline | [e25c033](https://github.com/NVCLOC/silver-lantern/commit/e25c033) | Correct RAW geometry, registered fusion and high-precision export |
-| HDR and advanced film | [31145c2](https://github.com/NVCLOC/silver-lantern/commit/31145c2) | Desktop bridge and UI integration |
-| Vulkan super-resolution | [81a0d17](https://github.com/NVCLOC/silver-lantern/commit/81a0d17) | Desktop GPU backend and full-resolution benchmarks |
-| Recipe/LUT library and batch | [8da2207](https://github.com/NVCLOC/silver-lantern/commit/8da2207) | Desktop library, queue and resume workflows |
-| Film Lab | [7a5cce6](https://github.com/NVCLOC/silver-lantern/tree/7a5cce6/.agents/skills/silver-lantern-film-lab) | Agent-assisted LUT and recipe toolkit |
+| Expanded six-tile interface | [4fcb0f9](https://github.com/NVCLOC/silver-lantern/commit/4fcb0f9) | Host simulator, not Q6b firmware; merged in `master` |
+| CF storage policy | [846b1ba](https://github.com/NVCLOC/silver-lantern/commit/846b1ba) | Host verification, physical interlocks open; merged in `master` |
+| Digital Darkroom baseline | [e25c033](https://github.com/NVCLOC/silver-lantern/commit/e25c033) | Correct RAW geometry, registered fusion and high-precision export; merged in `master` |
+| HDR and advanced film | [31145c2](https://github.com/NVCLOC/silver-lantern/commit/31145c2) | Desktop bridge and UI integration; merged in `master` |
+| Vulkan super-resolution | [81a0d17](https://github.com/NVCLOC/silver-lantern/commit/81a0d17) | Desktop GPU backend and full-resolution benchmarks; merged in `master` |
+| Recipe/LUT library and batch | [8da2207](https://github.com/NVCLOC/silver-lantern/commit/8da2207) | Desktop library, queue and resume workflows; merged in `master` |
+| Film Lab | [7a5cce6](https://github.com/NVCLOC/silver-lantern/tree/7a5cce6/.agents/skills/silver-lantern-film-lab) | Agent-assisted LUT and recipe toolkit; merged in `master` |
 
 The functional-alpha branch is not a substitute for the hardware-tested Q6b baseline. At this snapshot it diverges by 13 commits ahead / 10 behind the hardware branch, with merge base `87a235c`. The orchestrator contains the consolidated HDR/film, Vulkan and library/batch source and records a three-file RAW re-freeze. Retain the observed Q6b camera behavior when reconciling; no combined hardware/desktop release is asserted. The cross-feature desktop regression results are not established by the latest commit alone.
 

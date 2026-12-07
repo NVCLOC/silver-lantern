@@ -20,6 +20,16 @@ their own revisions.
 
 ### Parallel development
 
+**Merged into `master` on 2026-12-07:** the desktop photography line (baseline,
+library/batch, HDR and advanced film, Vulkan SR), Film Lab, the offline six-page GUI
+simulator, the standalone CF storage policy, and the LJ92 regression/lifecycle-model/
+recovery-architecture work. The camera pair still rebuilds byte-identically to the Q8.4
+record. Still separate, because each would re-freeze the camera CR2 decoder or replace
+the R-78 resident and so needs camera re-qualification: functional alpha `a57eda5`
+(headless runtime, CF bridge, its own R-78 variant) and the portable correction
+`3f7c210`. Superseded by commits already in `master`: `accepted-baseline-9c41`, the
+normal-operation display, input, lifecycle, autoload, halation and film-row branches.
+
 - [Functional alpha a57eda5](https://github.com/NVCLOC/silver-lantern/commit/a57eda5) contains the headless runtime, host GUI real develop integration, consolidated desktop sources and the reviewed 30D slice correction with a recorded three-file re-freeze ([photography state](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md)). Its native R-78 variant is not Q6b. At this snapshot it is 13 commits ahead / 10 behind the hardware branch from common base 87a235c; reconcile without losing the proven Q6b behavior. The older architecture branch recommended rather than performed the re-freeze.
 - [Portable correction 3f7c210](https://github.com/NVCLOC/silver-lantern/blob/3f7c210/docs/CR2_30D_PORTABLE_PROPOSAL.md): zero RAW sample differences on four real 30D CR2s versus dcraw and LibRaw, 25,800 B ARM decoder arena, 297,784 B default session+job arenas; no on-camera photographic claim.
 - [Architecture d9c735d](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md): storage policy bridge with real-file host evidence; trial corrected alpha text 196,604 / 196,608 B, only 4 B headroom in that trial. This is not the Q6b startup reserve.
