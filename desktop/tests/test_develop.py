@@ -116,6 +116,18 @@ class DevelopTests(unittest.TestCase):
         self.assertEqual(args[args.index("--work-root") + 1], str(self.root / "work"))
         self.assertEqual(args[args.index("--cal-black") + 1], "128")
 
+    def test_hdr_exposure_override_needs_one_positive_number_per_exposure(self):
+        spec = self._spec(2, fusion="hdr")
+        valid = replace(spec, settings=replace(spec.settings, exposures=" 1 , 2.5e-1 "))
+        develop.validate(valid, batch=True)
+        self.assertEqual(develop.exposures_error("", 2), "")
+        for bad in ("1", "1,2,3", "1,nan", "1,inf", "1,-2", "1,1_0", "1,,2"):
+            with self.subTest(override=bad):
+                self.assertNotEqual(develop.exposures_error(bad, 2), "")
+                refused = replace(spec, settings=replace(spec.settings, exposures=bad))
+                with self.assertRaises(develop.DevelopError):
+                    develop.build_args(self.bridge, refused)
+
     def test_output_folder_write_probe(self):
         target = self.root / "new" / "folder"
         develop.prepare_output_dir(target)

@@ -449,7 +449,7 @@ def plan_jobs(
             settings=job_settings,
             output=output,
             project_seed=seed,
-            profile_path=profile if job_settings.format not in ("tiff16", "dng") else None,
+            profile_path=profile if job_settings.format != "dng" else None,
             container=container if source_kind == SOURCE_SLN else None,
             work_root=work_root,
             reference=ref,

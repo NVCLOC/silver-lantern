@@ -8,6 +8,7 @@ classification never hides the engine's own message.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -89,8 +90,9 @@ def explain(text: str) -> ErrorDetail:
     """Classify a bridge/workflow error without discarding its text."""
     raw = str(text or "").strip()
     lowered = raw.casefold()
+    # Whole words only: "lut" must not match "absolute", "raw" not "withdraw".
     for needles, summary, hint in _RULES:
-        if any(needle in lowered for needle in needles):
+        if any(re.search(rf"\b{re.escape(needle)}\b", lowered) for needle in needles):
             return ErrorDetail(summary, hint)
     first = raw.splitlines()[0].strip() if raw else "The job failed."
     if len(first) > 180:
