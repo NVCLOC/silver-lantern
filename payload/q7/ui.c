@@ -3,6 +3,7 @@
  * CtrlSrv controller link, window record, context lock, and capture/shutdown gates.
  * GPLv2. Part of Silver Lantern. */
 #include "q7.h"
+#include "develop.h"
 #include "sl_30d_memmap.h"
 
 #define WORD(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
@@ -127,6 +128,12 @@ static const uint8_t FONT[sizeof GLYPHS - 1][7] = {
 static const char *nth_str(const char *s, unsigned n) {
     while (n--) { while (*s++) {} }
     return s;
+}
+
+/* HDR and multi-exposure always develop at FULL (main.c latest_job), whatever OUTPUT SIZE says. */
+static const char *size_label(const q7_ui_state *u) {
+    unsigned multi = q7_frames((const uint8_t *)u->opts) > 1u;
+    return nth_str("AUTO\0FAST\0FULL", multi ? 2u : (u->diag_flags & Q8_SIZE_MASK) >> 4);
 }
 
 static void fill_bytes(volatile uint8_t *dst, unsigned n, uint8_t b) {
@@ -510,7 +517,7 @@ static void themed_row(volatile uint8_t *dst, unsigned r, const q7_ui_state *u) 
         if (off >= 2u && off < 9u) {
             const char *value;
             if (opt == 9u)
-                value = nth_str("AUTO\0FAST\0FULL", (u->diag_flags & Q8_SIZE_MASK) >> 4);
+                value = size_label(u);
             else if (!opt && u->opts[0] == Q8_STOCK_CUBE)
                 value = "CUBE";
             else
@@ -625,7 +632,7 @@ void q7_paint_row(const q7_paint_arg *a) {
             glyph_row(dst + 8, sel ? '>' : ' ', gr, ri);
             if (!t && idx == 5u) {
                 draw_str(dst + 18, "OUTPUT SIZE", gr, ri);
-                draw_str(dst + 150, nth_str("AUTO\0FAST\0FULL", (u->diag_flags & Q8_SIZE_MASK) >> 4), gr, ri);
+                draw_str(dst + 150, size_label(u), gr, ri);
             } else {
                 draw_str(dst + 18, nth_str(LABELS_S, oi), gr, ri);
                 unsigned val = u->opts[oi];

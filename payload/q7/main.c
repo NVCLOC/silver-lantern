@@ -188,8 +188,8 @@ static int rom_ok(void) {
 /* GUI_DESIGN_SPEC palette in full-range BT.601. Leave the unused Canon entries alone. */
 static const uint8_t THEME_YUV[][3] = {
     {30, 130, 127}, {43, 131, 126}, {57, 132, 126}, {76, 133, 125},
-    {216, 130, 127}, {160, 132, 125}, {165, 75, 162}, {102, 95, 149},
-    {111, 114, 170}, {133, 115, 111}, {139, 140, 107}, {58, 113, 138}
+    {216, 130, 127}, {160, 132, 125}, {166, 75, 161}, {102, 96, 149},
+    {111, 114, 170}, {133, 115, 111}, {139, 140, 107}, {60, 113, 138}
 };
 static uint8_t theme_stock[64], theme_live[64];
 static int theme_armed, theme_attempted;

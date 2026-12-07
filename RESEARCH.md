@@ -1806,6 +1806,28 @@ Blue noise removes the periodicity but keeps Bayer's noise level. Plain FS has t
 
 Remaining: the gain is a panel model until the operator steps Q1–Q4 in `docs/Q83_DEVELOP_LAB_30D.md` run on the camera (R-96). `VIEW LAST`'s luma preview (`ui.c` `paint_view`) still uses its own 4×4 ordered dither over the live neutral inks; it was outside this change.
 
+### 4am — JUMP opens a full-control panel through Canon's own MENU request (2026-12-07, `[RE]` `[EMU]`)
+
+**Problem.** Q5c/Q6b proved the panel on hardware only from MENU → Trash. From the shooting IDLE screen, JUMP opened the panel, but the rear dial and SET did not reach it. Canon's IDLE screen does not report a menu GUI mode to the MPU, so those controls stay with the shooting screen (R-78 row: "IDLE dial/SET remain restricted"). No second CFW is needed: Canon's own MENU button already uses the path that unlocks them.
+
+**Canon's GUI-mode request (30D 1.0.6, `item1_MAIN_FIRMWARE.bin`).**
+
+| Address | Role |
+|---|---|
+| `0xFF825930(mode, arg)` | Public request. Calls the callback in `[0x1E98]`, or does nothing if it is unset. |
+| `[0x1E98] = 0xFF81B7C4` | MainCtrl's callback: `0xFF81B5E4(6, mode, arg)` posts MainCtrl event 6. |
+| `0xFF81CD64` → `0xFF81BD50` | MainCtrl's event-6 dispatch and its mode switch. Mode 2 (`0xFF81BE7C`) checks the busy word `[0x1C94]` and starts the MPU GUI-mode handshake (`0xFF93557C`). |
+| `0xFF82AB34` → `0xFF825978` | The MPU reply. GuiMainTask then runs SetGUIMode, which writes `[0x1E90]` and calls `[0x1E9C]`. |
+| `0xFF81CB20(mode)` | A 12-way table that reports the new GUI mode to the MPU. In MENU mode the MPU forwards the rear dial (`0x82B`/`0x82C`) and SET (`0x812`). |
+
+The Canon MENU button reaches the same entry: in the emulator, a stock MENU press (`0x80F`) in IDLE records `0xFF825930(2, 0)` from Canon code.
+
+**Design (`runtime/sl_r78_30d.c`).** JUMP in IDLE (`[0x1E90] == 0`) passes the stock gates (`stock_allows_panel`, `capture_idle`) and then calls `0xFF825930(2, 0)`, the request Canon's own MENU button makes. It records the session in `jump_request`. The panel waits up to `JUMP_POLLS` (2 s) for `[0x1E90] == 2` with the LCD on, then opens over Canon's Menu window. If MainCtrl refuses (busy, capture, power-off), the session is dismissed with nothing allocated or drawn. The guest never drives the LCD: Canon's Menu turns it on, so the Q5 LCD-wake calls `0xFF8497BC`/`0xFF8497E4` were removed. While Canon is entering its Menu, its own commands do not cancel the session. The guest's close keys (JUMP, MENU) call `0xFF825930(0, 0)`, so the user returns to shooting, not to Canon's Menu. Canon-driven endings (half-shutter, capture, a stock modal, PLAY) leave the mode to Canon and make no request. A MENU → Trash session never asks Canon to leave its Menu. MENU → Trash is unchanged. The ROM fingerprint now pins `0xFF825930`, 38 words in all (`0x8411939D`/`0xAA5FA395`). Resident load+BSS is 8,168 / 8,192 B, unchanged.
+
+**Emulator evidence (`tools/r78_check.py` `jump_menu_entry` and the updated scenarios).** In dark IDLE, JUMP records exactly one guest `(2, 0)` request. Canon's Menu window comes up with the LCD on. The panel's window is parented to the Menu window and its controller heads the CtrlSrv stack. DIAL, SET and INFO reach Silver Lantern and never Canon's IDLE handler `0xFF8249E8`. JUMP and MENU closes free the window, request `(0, 0)` and return to the shooting background with the LCD off. Half-shutter and PLAY endings make no guest request. A Trash session closes back to Canon's Menu. A Canon command during entry does not cancel the session. A refused request (MainCtrl never switches) opens nothing in 21 polls. Six negative controls fail as expected: no request, open without Canon's Menu, close stays in the Menu, close after a Canon dismissal, IDLE requested on PLAY, and an internal command cancelling the session. The fixture models MainCtrl's reply: it hooks the event-6 post and performs the Menu window, mode and LCD changes Canon would make. The MPU handshake is therefore **not** emulated, and the dial unlock is an `[RE]` reading of `0xFF81CB20`, not a measurement.
+
+**Open (R-59, R-78).** Confirm on the camera that JUMP in IDLE opens the panel over Canon's Menu, that the rear dial and SET drive it, that JUMP and MENU return to shooting, and that half-shutter still exits at once.
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

@@ -18,11 +18,15 @@ Q7 is two files on an ordinary FAT16 card:
 
 | File | Size | Lives in | Role |
 |---|---|---|---|
-| `AUTOEXEC.BIN` (`runtime/sl_r78_30d.c` via `payload/r78/build.sh`) | load + BSS ≤ 8 KiB | `[0x17E000, 0x180000)` | Coexistence, CtrlSrv, window, LCD power, card session (R-29), SHA-256 pairing, loading and freeing the module |
+| `AUTOEXEC.BIN` (`runtime/sl_r78_30d.c` via `payload/r78/build.sh`) | load + BSS ≤ 8 KiB | `[0x17E000, 0x180000)` | Coexistence, CtrlSrv, window, Canon GUI-mode request for JUMP, card session (R-29), SHA-256 pairing, loading and freeing the module |
 | `A:/SL/ENGINE.BIN` (`main.c`, `ui.c`, `develop.c`, `bracket.c` + frozen engine) | about 53 KB file, 111,000 B in memory (Q7b) | Canon app heap `0xFFB17F1C`, only while the menu is open | Menu logic, 4bpp rows, DCF discovery, CR2 → JPEG, preview, Q7b record |
 
 - **Loading:** the resident loads `ENGINE.BIN` when the menu opens (`MENU` → Trash, or `JUMP` in
   IDLE) and frees it when the menu closes. Shooting therefore holds 0 B of Canon's heap.
+- **JUMP entry:** JUMP in IDLE first asks Canon for its Menu mode (`0xFF825930(2, 0)`, the
+  request the MENU button makes). The panel then opens over Canon's Menu with the rear dial and
+  SET, exactly as after MENU → Trash. JUMP or MENU closes it and returns to shooting
+  (`0xFF825930(0, 0)`). See `RESEARCH.md` §4am and R-100 (`[EMU]`; not yet run on the camera).
 - **Pairing:** the resident accepts only the `ENGINE.BIN` whose SHA-256 it was built with
   (`pair.inc`), so the pair is always built together.
 - **Interface:** `q7.h` is the ABI. The module's only entry point is
