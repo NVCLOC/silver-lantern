@@ -178,8 +178,8 @@ static void line(Line *l, const Ui *ui)
         const char *hint = "SET  Return";
         switch (ui->screen) {
         case UI_HOME:
+            if (ui->tile == 6) panel(l, 5, 215, 92, 20, true);
             label(l, 9, 222, "LV unavailable", ui->tile == 6 ? UI_AMBER : UI_DIM);
-            if (ui->tile == 6) box(l, 8, 233, 85, 2, UI_AMBER);
             label(l, 152, 222, "Rear dial move   SET open", UI_TEXT);
             return;
         case UI_PAGE: hint = "Rear dial select    SET open    JUMP close"; break;

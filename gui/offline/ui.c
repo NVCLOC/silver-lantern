@@ -96,7 +96,6 @@ UiEntry ui_entry(const Ui *ui, unsigned row)
         e.what = "Camera capture and frame merging are unavailable in this interface.";
     }
     if (!strcmp(d->key, "about")) e.value = "Silver Lantern";
-    if (!strcmp(d->key, "version")) e.value = "R-78 offline UI";
     return e;
 }
 

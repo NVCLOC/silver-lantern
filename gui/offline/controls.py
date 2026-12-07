@@ -29,11 +29,22 @@ FAULTS = [
     ("capture admits guest", "host.c", "s->capture == IDLE && ", "", 's.command("jump") == 0'),
     ("stock loses command", "host.c", "++s->commands;", 'if (strcmp(cmd, "cw")) ++s->commands;',
      "s.lib.sim_commands(s.handle) == n"),
+    ("menu shutter exposes", "host.c",
+     'if (s->stock != SHOOT && (!strcmp(cmd, "half") || !strcmp(cmd, "full"))) {', "if (0) {",
+     "did not return to shooting"),
+    ("live view focus hidden", "draw.c", "if (ui->tile == 6) panel(l, 5, 215, 92, 20, true);",
+     "(void)0;", "live view focus not drawn"),
+    ("version override", "ui.c", 'if (!strcmp(d->key, "about")) e.value = "Silver Lantern";',
+     'if (!strcmp(d->key, "about")) e.value = "Silver Lantern";\n'
+     '    if (!strcmp(d->key, "version")) e.value = "R-78 offline UI";',
+     "INFO_VERSION[0])' failed"),
 ]
+# Pixel-level faults are judged by the host test, which reads the rendered frame.
+PIXEL_FAULTS = ("swapped nibble", "live view focus hidden")
 
 
 def run(directory, fault=None):
-    host = fault and (fault[1] == "host.c" or fault[0] == "swapped nibble")
+    host = fault and (fault[1] == "host.c" or fault[0] in PIXEL_FAULTS)
     files = [ROOT / name for name in CORE + (["host.c"] if host else [])]
     if fault:
         name, source, before, after, expected = fault
@@ -57,6 +68,9 @@ def run(directory, fault=None):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print(f"usage: {sys.argv[0]} LIBRARY_PATH  (e.g. build/libslui.so)", file=sys.stderr)
+        sys.exit(2)
     with tempfile.TemporaryDirectory(prefix="sl-ui-controls-") as tmp:
         directory = Path(tmp)
         run(directory)
