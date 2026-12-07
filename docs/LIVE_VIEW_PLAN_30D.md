@@ -54,9 +54,9 @@ inside them). Nothing here has run.
 
 | Step | Address | What the code does |
 |---|---|---|
-| MPU message in | `IFControl 0xFF81DA80(class, data, len)` | MPU class `0x83` is posted to MainCtrl's queue (`*0x2AF20`) as `{4, class, copy}` through `PostMainMessage 0xFF81B5E4` |
+| MPU message in | `IFControl 0xFF81DA80(class, data, len)` | Allocates `len` bytes (`0xFFB17F1C`), stores `len - 1` in byte 0 and copies `len - 1` bytes of `data` after it. It posts `{4, class, copy}` to MainCtrl's queue (`*0x2AF20`) through `PostMainMessage 0xFF81B5E4`. For class `0x83` with `data[0] ∉ {1,2}` it then tail-calls `0xFF8116E4` |
 | MainCtrl dispatch | `0xFF823EF0(act, msg)` | Type-4 messages index the table at `0xFF823DF4` by `act - 0x80` (acts `0x80..0x8B`), logged as `"\t act:%04d"` |
-| Live View start (act `0x83`) | `0xFF824044` → `0xFF821E74(data + 1)` | Parses 4 bytes: `data[0] ∈ {1,2}`, a Tv code `(data[2]-0x48)>>3`, `data[1]`. If `[0x27720] != 0` it defers (state `0x200`; `0xFF822004` runs later from `0xFF81ECBC`). Otherwise it allocates 12.16 MB (`0xFF93ECE0(0xC29238, 3)`, handle at `[0xFFAC]`), calls `LiveviewImage 0xFFA06120(&0xFF98)`, then `0xFF81F20C(0)` (`"[MAIN] inhibit release"`, MPU `0x55`), and sets `[0x27160] = 0x400`. On failure: state 8 |
+| Live View start (act `0x83`) | `0xFF824044` → `0xFF821E74(copy + 1)` | `p = copy + 1` is the original `data`; the handler reads 4 bytes, so `len ≥ 5`. `p[0] ∈ {1,2}` (else no start) is stored at `[0xFF98+4]`; the Tv code `(p[2]-0x48)>>3` at `[0xFF98]`; `p[1]` and `p[3]` as halfwords at `[0xFF98+0x10]` and `[0xFF98+0x12]`. If `[0x27720] != 0` it defers (state `0x200`; `0xFF822004` runs later from `0xFF81ECBC`). Otherwise it allocates 12.16 MB (`0xFF93ECE0(0xC29238, 3)`, handle at `[0xFFAC]`), calls `LiveviewImage 0xFFA06120(&0xFF98)`, then `0xFF81F20C(0)` (`"[MAIN] inhibit release"`, MPU `0x55`), and sets `[0x27160] = 0x400`. On failure: state 8 |
 | Live View stop (act `0x84`) | `0xFF8240A8` → `0xFF822100` | `0xFFA06388(0xFF822484)`, frees the handle (`0xFF93EED4`), state 2 |
 | Engine | `LiveviewImage 0xFFA06120`, task `0xFFA062B8`, init `0xFFA060C8` | Copies 4 words to `0x265A0`, sets `0x1B4B4 = 0xC0220098` and `0x1B4B8 = 0xC0223038`, creates semaphore `"LiveviewImage"`, starts the pass (`0xFFB171C0(0, 0x19, 0, 0xFFA05D20, 0)`). Init registers `SetLvFrameRateTime` and sets `[0x7024] = 0x32` |
 | Key router | `[MC] LView Sw` in `0xFF822188` (acts `0xA3..0xA8`) | Calls `0xFFA06404`, which **on the 30D is an empty stub** (stores its argument and returns) |
@@ -82,9 +82,13 @@ present. Rules:
 1. RAM only. Nothing writes the bootflag or flash (M4 untouched). A battery pull recovers.
 2. The owner starts Canon's own sensor cleaning from Canon's menu. Silver Lantern does not move
    the mirror.
-3. A module call posts `{4, 0x83, {1, 0, Tv, 0}}` through `PostMainMessage` once, logs the
-   return and MainCtrl's state word, and reads one frame of the readout buffer to the card.
-4. It then posts act `0x84` (stop). Power-off ends the cleaning mode as Canon designed.
+3. A module call runs `IFControl(0x83, {1, b1, Tv, b3}, 5)` once, so Canon builds the
+   length-prefixed copy itself. Do not call `PostMainMessage` with a hand-made copy: the handler
+   reads from `copy + 1`. It logs MainCtrl's state word and reads one frame of the readout buffer
+   to the card. Before M1, the values of `b1`, `b3` and the Tv byte must be traced from the
+   20Da's MPU message or from `0xFF822004`'s deferred path. They are not known yet.
+4. It then sends act `0x84` (stop) the same way. Power-off ends the cleaning mode as Canon
+   designed.
 5. Abort on any unexpected state word. One attempt per session. Count shutter cycles.
 
 Evidence ladder: a non-black frame on the card is `[EXEC]` for the readout. A displayed live

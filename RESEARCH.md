@@ -1838,7 +1838,9 @@ Traced by disassembling `item1_MAIN_FIRMWARE.bin` (1.0.6). Full table and plan i
 - MPU class `0x83` arrives at `IFControl 0xFF81DA80` and is posted to MainCtrl as message type 4
   (`PostMainMessage 0xFF81B5E4`). MainCtrl's `0xFF823EF0` dispatches acts `0x80..0x8B` through the
   table at `0xFF823DF4`.
-- Act `0x83` (`0xFF824044` → `0xFF821E74`) is the start. It parses mode, Tv and a third byte,
+- `IFControl` posts a heap copy `{len - 1, data[0..len-2]}`. Act `0x83` (`0xFF824044` →
+  `0xFF821E74(copy + 1)`) is the start. It parses 4 data bytes (mode `∈ {1,2}`, two halfword
+  fields and a Tv code),
   allocates 12.16 MB from the memory suite (`0xFF93ECE0(0xC29238, 3)`), calls `LiveviewImage
   0xFFA06120`, inhibits release through the MPU (`0xFF81F20C`, `"[MAIN] inhibit release"`) and
   sets `[0x27160] = 0x400`. Act `0x84` (`0xFF8240A8` → `0xFF822100`) is the stop.
