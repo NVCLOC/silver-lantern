@@ -64,6 +64,11 @@ static void stock_input(Sim *s, const char *cmd)
     if (s->shutdown || s->hold) return;
     if (!strcmp(cmd, "jump") && s->stock == PLAY) ++s->playback_jumps;
     if (s->capture == WRITE || s->capture == EXPOSE) return;
+    /* Canon's first shutter press in menu or playback only returns to shooting. */
+    if (s->stock != SHOOT && (!strcmp(cmd, "half") || !strcmp(cmd, "full"))) {
+        s->stock = SHOOT;
+        return;
+    }
     if (!strcmp(cmd, "full")) { s->capture = EXPOSE; s->stock = SHOOT; }
     else if (!strcmp(cmd, "half")) s->capture = HALF;
     else if (!strcmp(cmd, "menu")) s->stock = s->stock == MENU ? SHOOT : MENU;

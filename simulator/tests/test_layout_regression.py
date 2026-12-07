@@ -92,14 +92,12 @@ def test_no_adjustment_hints_on_read_only_detail_screens():
         item = app.get_detail_item()
         hint = _footer_hint(app)
         if not item.is_available(app):
-            assert "Adj" not in hint and "Cycle" not in hint, (tile_id, key, hint)
+            assert "Edit" not in hint, (tile_id, key, hint)
             assert "Unavailable" in hint or "Return" in hint
-        elif item.kind == ItemKind.INFO:
-            assert "Adj" not in hint and "Cycle" not in hint, (tile_id, key, hint)
-        elif item.kind == ItemKind.ACTION:
-            assert "Adj" not in hint and "Cycle" not in hint, (tile_id, key, hint)
+        elif item.kind in (ItemKind.INFO, ItemKind.ACTION):
+            assert "Edit" not in hint, (tile_id, key, hint)
         elif item.kind in (ItemKind.CHOICE, ItemKind.TOGGLE):
-            assert "Adj" in hint or "Cycle" in hint, (tile_id, key, hint)
+            assert "DIAL:Edit" in hint and "SET:Save" in hint, (tile_id, key, hint)
 
 
 # --- diagrams and unavailable explanations ---

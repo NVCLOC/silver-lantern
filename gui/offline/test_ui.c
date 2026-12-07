@@ -1,4 +1,5 @@
 #include "page.h"
+#include "../sl_gui_catalog.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -134,6 +135,21 @@ static void ownership(void)
     assert(check_frame() == UI_HEIGHT);
 }
 
+static void catalog(void)
+{
+    /* System / Version reports the catalog build string. */
+    key(UI_REAR_CCW);
+    key(UI_REAR_CCW);
+    key(UI_SET);
+    assert(ui.screen == UI_PAGE && ui.tile == 5 && ui.row == 0);
+    assert(!strcmp(ui_entry(&ui, 0).value, INFO_VERSION[0]));
+    key(UI_REAR_CCW);  /* Back to tiles */
+    key(UI_SET);
+    key(UI_REAR_CW);
+    key(UI_REAR_CW);
+    assert(ui.tile == 0 && ui.screen == UI_HOME);
+}
+
 static void processing(void)
 {
     static const uint8_t reference[16] = {0,17,34,51,68,85,102,119,136,153,170,187,204,221,238,255};
@@ -175,6 +191,7 @@ int main(void)
     ui_window(&ui, 1);
     assert(check_frame() == UI_HEIGHT);
     navigation();
+    catalog();
     ownership();
     processing();
     for (size_t i = 0; i < sizeof(lcd.before); ++i)
