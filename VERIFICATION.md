@@ -209,6 +209,28 @@ The targeted real-fixture batch tests are
 | 5. Persistent camera state | No camera writes, flashing or bootflag changes. Originals are hashed before/after. |
 | 6. Real behaviour and negative controls | Real bridge, CR2, SLN, cancellation/resume and hash checks; negative tests refuse invalid recipes/LUTs, duplicate output paths, 65 exposures, unknown naming tokens, output/source aliases and missing LUTs. |
 | 7. Evidence tags | `[SRC]` `[HOST]` only. Screenshots are presentation evidence, not behavioural evidence. |
+## HDR + advanced film desktop integration `[SRC]` `[HOST]` (2026-12-02)
+
+Branch `integration/hdr-film-darkroom-75ac`, base `e25c033`. This integrates the
+experimental HDR reconstruction and advanced film modules into the desktop bridge,
+preview and 16-bit export. No camera, ARM, emulator, photographic or deployment claim
+follows; the 37-file photography freeze is unchanged.
+
+| Claim | Result |
+|---|---|
+| HDR core | `make -C engine/experimental/hdr test asan`: **785 passed, 0 failed**, ASan/UBSan clean. |
+| Advanced film core | `make -C engine/experimental/film test asan`: **489 passed, 0 failed**, ASan/UBSan clean; 8-bit and 16-bit streaming are bit-identical to the whole-image renderers across band heights and tiny images. |
+| Registration core | `make -C engine/experimental/registration test`: **103 passed, 0 failed**. |
+| Native HDR bridge | `desktop/native/test_hdr_seq` synthetic: **87 passed, 0 failed**; with `SL_TEST_CR2`/`SL_TEST_CR2_DIR`: **109 passed, 0 failed**. Covers EXIF ratios/APEX/manual-lens refusal, known subpixel shift + rotation, moving-object deghosting on/off, wrong-exposure control, DNG/TIFF16 colour-space contract, 16-bit LUT + `sl_fx16` precision, camera/desktop policy, HDR preview cache, full-resolution 3504x2334 TIFF/DNG >40 MB, mismatched-scene refusal and a <1.5 GiB peak-RSS gate. |
+| Desktop integration | `python -m unittest discover -s desktop/tests`: **70 tests OK, 9 skipped** (the skips need `tifffile`, not a fixture). Includes 16-bit HDR TIFF with LUT + advanced film (>1000 distinct 16-bit codes, >90% interior non-257-divisible), linear DNG scene-linear contract and LUT/film refusal, HDR argument ordering, sidecar roundtrip and the Advanced-tab persistence test. |
+| Preview-to-final | Real EOS 30D pair, HDR preview vs 8-bit HDR export: **mean 1.957 sRGB codes, p99 17**. The preview uses EXIF-derived relative exposures, cached transforms and the same LUT-then-film order. |
+| Genuine vs synthetic | The full-resolution HDR test duplicates one genuine 30D capture; it is a pipeline/numerical test, not a genuine same-scene bracketed capture. The synthetic bracket supplies the known shift/rotation, moving object and analytic radiance controls. No genuine 30D bracket exists in the repository. |
+| Freeze and scope | `sha256sum -c docs/PHOTOGRAPHY_FREEZE.sha256`: **37/37 OK**. No changes to native camera startup, recovery, `arm_alpha/`, `firmware/`, `payload/`, `runtime/`, `host_alpha/` or the Vulkan SR tree. |
+
+Reproduction: run the three `make` commands above in WSL Bash; run
+`SL_TEST_CR2=<IMG_8676.CR2> SL_TEST_CR2_DIR=<fixture dir> make -C desktop/native test`
+and the desktop unittest command on Windows or WSL. The HDR fixture is private and
+read-only; the tests hash it before/after.
 
 ## Registered recipe preview `[SRC]` `[HOST]` (2026-12-02)
 
@@ -5684,6 +5706,10 @@ venv with tifffile/numpy/exifread. Design and contract: `docs/DESKTOP_PIPELINE.m
 | Film Lab skill tests (pytest) | 26 passed: 24 in WSL, plus the 2 tests that call WSL from Windows (C-engine cross-verification, end to end) run from Windows Python |
 | Photography freeze (`sha256sum -c docs/PHOTOGRAPHY_FREEZE.sha256`) | 37/37 |
 
+These are the counts at the desktop-photography checkpoint. The later HDR/film integration
+section at the top records the current counts (785 HDR core, 489 film, 109 native bridge,
+70 desktop tests).
+
 **Reproducible build.** The bridge built twice into fresh `SL_DARKROOM_BUILD` directories gives
 the same binary, SHA-256 `3c14216a65f0e732df2a8dcf39ce009df876be0f0fc286a051647a049d796fcf`
 (gcc 13.3.0, Ubuntu 13.3.0-6ubuntu2~24.04.1, WSL Ubuntu 24.04, Python 3.12.3). `test_cr2_frame`
@@ -5742,10 +5768,11 @@ of 4). All four CR2 SHA-256 values were unchanged after every run.
 
 ### Not integrated (remaining work)
 
-HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film engine (R-73) and 16-bit
-film/fusion (R-68) are tested standalone but have no bridge path; the 2x super-resolution row
-above is CPU. No HDR or GPU desktop benchmark is claimed. The frozen decoder and
-`runtime/sl_cr2src.c` still carry R-72.
+The Vulkan SR backend (R-75) remains standalone; the 2x super-resolution row above is CPU.
+The frozen decoder and `runtime/sl_cr2src.c` still carry R-72. HDR, the advanced film engine
+and the 16-bit film/fusion path were integrated after this earlier benchmark table; see the
+"HDR + advanced film desktop integration" section at the top for their evidence. Denoise and
+super-resolution remain 8-bit by design (R-68).
 
 ### Self-review: desktop photography integration
 

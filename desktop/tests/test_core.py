@@ -381,7 +381,7 @@ class ProcessingTests(unittest.TestCase):
     def test_stages_are_available_and_described(self):
         mods = processing.modules()
         self.assertEqual({m.stage.value for m in mods}, {"align", "denoise", "fuse"})
-        self.assertEqual(len(processing.available_modules()), 3)
+        self.assertEqual(len(processing.available_modules()), 4)
         self.assertTrue(all(d["available"] and d["reason"] for d in processing.describe()))
 
     def test_plan_rules_match_the_bridge(self):
@@ -392,8 +392,12 @@ class ProcessingTests(unittest.TestCase):
         processing.plan_for(self._req(DESKTOP_MAX_EXPOSURES, "cr2", "superres"))
         steps = processing.plan_for(self._req(SLN_MAX_EXPOSURES, "sln", "superres")).steps
         self.assertEqual([s.stage.value for s in steps], ["align", "fuse"])
+        for source in ("cr2", "sln"):
+            steps = processing.plan_for(self._req(2, source, "hdr")).steps
+            self.assertEqual([s.stage.value for s in steps], ["align", "fuse"])
         refused = [
             self._req(1, "cr2", "denoise"),                          # registration needs two
+            self._req(1, "cr2", "hdr"),                              # HDR needs two
             self._req(DESKTOP_MAX_EXPOSURES + 1, "cr2", "denoise"),  # desktop/module limit
             self._req(SLN_MAX_EXPOSURES + 1, "sln", "denoise"),      # container limit
             self._req(3, "sln", "bogus"),

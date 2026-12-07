@@ -320,7 +320,13 @@ Previous:
 - Not recorded: power-switch time during a burst, boot back into 1.0.6. Next: RE of the image
   for B-R1, B2, F4, F7. Gates unchanged. Details: `docs/BOOTLOADER_CAPTURE_30D.md` §10.
 
-**2026-12-02, desktop photography integration `[SRC]` `[HOST]`, offline; no camera claim.**
+**2026-12-02, HDR + advanced film desktop integration `[SRC]` `[HOST]`, offline; no camera claim.**
+- `integration/hdr-film-darkroom-75ac` (from `e25c033`) connects the experimental HDR
+  reconstruction and advanced film modules to the desktop bridge, preview and 16-bit export:
+  read-only CR2/SLN sources, EXIF exposure ratios (`cr2_exif.c`), exposure-normalized
+  registration with local-motion rejection and deghosting, adjustable tone mapping to
+  explicit C2 sRGB or C1 DNG, 8-bit/16-bit streaming advanced film, non-destructive
+  Advanced-tab settings, and LUT-then-film preview/final consistency.
 - `integration/desktop-photography-10` (from `5c81b25`) consolidates `b732054` (16-bit export),
   `90898a8` (registered preview), `614cabc` (film engine), `25cfa66` (HDR), `c55732b` (Vulkan
   SR), `902e45f` (sensor calibration) and `7a5cce6` (Film Lab) into one desktop workflow with a
@@ -341,9 +347,14 @@ Previous:
 - Genuine full-resolution benchmarks (3504x2334): develop16 TIFF16 0.47 s / 18.7 MiB; 16
   exposures 6.17 s / 112 MiB; denoise of 9 frames 10.3 s / 245 MiB; 2x super-resolution of 4
   frames 105 s / 118 MiB (CPU). Photography freeze 37/37.
-- Not yet in the bridge: HDR fusion (R-74), the Vulkan SR backend (R-75), the `sl_fx` film
-  engine (R-73) and 16-bit film/fusion (R-68). Duplicate risk IDs reconciled (R-69–R-75; the
-  platform keeps R-62/R-63).
+- Not yet in the bridge: the Vulkan SR backend (R-75); denoise/SR remain 8-bit (R-68); the
+  advanced film engine is host-only and uncalibrated (R-73); HDR has no genuine same-scene
+  bracket (R-74). Duplicate risk IDs reconciled (R-69–R-75; the platform keeps R-62/R-63).
+- HDR/advanced-film evidence: 785 HDR core tests, 489 film tests, 109 native bridge checks,
+  70 desktop tests, full-resolution 3504x2334 HDR TIFF/DNG >40 MB, HDR preview/final mean
+  1.957 sRGB codes (p99 17), photography freeze 37/37. The full-resolution pair duplicates one
+  capture; synthetic brackets carry the known-shift/moving-object controls. No genuine
+  bracketed EOS 30D capture exists in the repository.
 
 **2026-12-02, desktop recipe/LUT library and persistent batch queue `[SRC]` `[HOST]`, offline; no camera claim.**
 - `photo/desktop-library-batch` (isolated from `e25c033`) adds an organised recipe and managed
@@ -365,8 +376,9 @@ Previous:
   Deghosting compares each sample with a single best-exposed reference radiance and
   adds registration moving-tile rejection. Output is high-precision double radiance
   with an optional adjustable-tone-mapped 16-bit display callback.
-- Host regression: **528 passed, 0 failed** (`make test`), **528 passed** under
-  ASan/UBSan (`make asan`). Known step-wedge radiance 0.002–32 within 4% per band;
+- Host regression: **785 passed, 0 failed** (`make test`), **785 passed** under
+  ASan/UBSan (`make asan`; the standalone branch recorded 528 before the integration
+  additions). Known step-wedge radiance 0.002–32 within 4% per band;
   image log2 RMSE < 0.05. Controls cover wrong exposure normalisation, saturation,
   shadow/noise weighting, alignment, deghosting, motion tiles, tiling, band output,
   memory, callbacks and frame policy.

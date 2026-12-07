@@ -92,8 +92,9 @@ dependent grain, adjustable halation and two-scale bloom, shadow/highlight colou
 deterministic tile-consistent renderer, and a host `.cube` 3D LUT importer for the existing
 `sl_lut3d_t` engine. The 13 profiles are only read (mapped through `sl_fx_from_profile`); no
 frozen file changed and the photography freeze gate still reports 37/37 matches. Host tests
-are 143/143 `[HOST]`; comparison sheets use genuine EOS 30D CR2 fixtures. Design, parameter
-table and measured results: `docs/EXPERIMENTAL_FILM.md`; residuals: R-72, R-73.
+are 489/489 `[HOST]` (including the 16-bit streaming engine); comparison sheets use genuine
+EOS 30D CR2 fixtures. Design, parameter table and measured results:
+`docs/EXPERIMENTAL_FILM.md`; residuals: R-72, R-73.
 
 Branch `photo/hdr-reconstruction-7c3a` adds a separate experimental HDR reconstruction
 module `engine/experimental/hdr/` (2–64 bracketed RAW exposures, linear-light
@@ -102,7 +103,7 @@ plus registration moving tiles, bounded two-axis tiling, double radiance and 16-
 callbacks). It reuses `sl_reg_result`/`sl_reg_tile_info` and preserves the eight-exposure
 camera development policy in its API. It is not part of the alpha, is not linked into any
 build product, and does not change any file in `docs/PHOTOGRAPHY_FREEZE.sha256` (all 37
-hashes still match). Host tests are 528/528 `[HOST]`, ASan/UBSan clean; no camera evidence.
+hashes still match). Host tests are 785/785 `[HOST]`, ASan/UBSan clean; no camera evidence.
 Design and measured results: `docs/HDR_RECONSTRUCTION.md`; residual R-74. The pre-freeze
 backlog above remains frozen.
 
@@ -122,3 +123,19 @@ The experimental branches above are consolidated into one desktop workflow
   freeze gate still reports 37/37.
 - The camera's eight-exposure development policy is unchanged; only the desktop takes 1..64.
 - LUTs and the film recipe apply in one order everywhere (LUT on display sRGB, then film).
+
+## HDR + advanced film desktop integration (2026-12-02, `integration/hdr-film-darkroom-75ac`)
+
+`desktop/native/hdr_seq.c` now connects the experimental HDR module to genuine read-only
+CR2/SLN sources: EXIF exposure ratios (`cr2_exif.c`), exposure-normalized registration,
+local-motion rejection, reference-based deghosting and adjustable tone mapping ending in
+explicit C2 sRGB (8-bit or 16-bit) or C1 scene-linear DNG. The advanced film engine is
+available for 8-bit preview/export (`sl_fx_stream`) and 16-bit TIFF (`sl_fx16_stream`),
+with a non-destructive Advanced tab in the desktop UI. Preview and final share the same
+LUT-then-film order; the HDR proxy preview matched the final export to mean 1.957 sRGB
+codes (p99 17) on the full-resolution EOS 30D pair. Native bridge tests are 109/109 and
+the desktop suite passes with the real fixture; the 37-file photography freeze remains
+37/37. No genuine same-scene bracket exists, so the full-resolution HDR result is a
+duplicated-capture pipeline/numerical test, not a genuine handheld HDR claim. Design:
+`docs/HDR_RECONSTRUCTION.md`, `docs/EXPERIMENTAL_FILM.md`, `docs/HIGH_PRECISION_EXPORT.md`;
+residual R-74.

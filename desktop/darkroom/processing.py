@@ -3,7 +3,8 @@
 The pipelines are::
 
     CR2 (camera development, <= 8)  -> engine RAW development
-        -> linear-light exposure blend, or registration + multi-frame denoise
+        -> linear-light exposure blend, registration + multi-frame denoise,
+           or exposure-normalized HDR reconstruction + tone mapping
         -> engine film render -> JPEG/TIFF
 
     SLN container (2..64)  -> checksum-verified entry extraction
@@ -119,8 +120,14 @@ SUPERRES = SequenceModule(
     "Multi-frame reconstruction at native, 1.5x, 2x or experimental 3x "
     "(engine/experimental/superresolution). Desktop only: CR2 sequences or SLN containers.",
 )
+HDR = SequenceModule(
+    "fusion.hdr", "HDR reconstruction", Stage.FUSE,
+    "Exposure-normalized bracketed fusion (engine/experimental/hdr) with sub-pixel "
+    "registration, motion rejection and adjustable tone mapping; ends in C2 sRGB "
+    "for 8-bit or 16-bit output, or scene-linear C1 for a linear DNG.",
+)
 
-DEFAULT_MODULES: tuple[ProcessingModule, ...] = (ALIGN, DENOISE, SUPERRES)
+DEFAULT_MODULES: tuple[ProcessingModule, ...] = (ALIGN, DENOISE, SUPERRES, HDR)
 
 
 def modules() -> tuple[ProcessingModule, ...]:
@@ -136,9 +143,9 @@ def plan_for(request: ProcessingRequest) -> ProcessingPlan:
     fusion = request.settings.get("fusion", "blend")
     if fusion == "blend":
         return ProcessingPlan(notes=("Linear-light exposure blend; no registration.",))
-    if fusion not in ("denoise", "superres"):
+    if fusion not in ("denoise", "superres", "hdr"):
         raise ValueError(f"unknown fusion {fusion!r}")
-    second = DENOISE if fusion == "denoise" else SUPERRES
+    second = DENOISE if fusion == "denoise" else (SUPERRES if fusion == "superres" else HDR)
     steps = ALIGN.plan(request).steps + second.plan(request).steps
     return ProcessingPlan(steps=steps)
 

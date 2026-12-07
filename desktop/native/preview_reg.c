@@ -31,7 +31,7 @@ static uint64_t hash_bytes(uint64_t h, const void *data, size_t n) {
     return h;
 }
 
-static uint64_t hash_image(const sl_image *img) {
+static uint64_t hash_image_ex(const sl_image *img, const double *exposure) {
     uint64_t h = 1469598103934665603ull;
     int dims[2];
     if (!img || !img->data) return 0;
@@ -39,21 +39,39 @@ static uint64_t hash_image(const sl_image *img) {
     dims[1] = img->h;
     h = hash_bytes(h, dims, sizeof dims);
     h = hash_bytes(h, img->data, (size_t)img->w * (size_t)img->h * 3u);
+    if (exposure) {
+        long long eq = llround(*exposure * 1e6);
+        h = hash_bytes(h, "hdr", 3);
+        h = hash_bytes(h, &eq, sizeof eq);
+    }
     return h;
 }
 
-static uint8_t *luma_plane(const sl_image *img) {
+static uint8_t *luma_plane_ex(const sl_image *img, const double *exposure) {
     uint8_t *p;
     int i, n;
     if (!img || !img->data) return NULL;
     n = img->w * img->h;
     p = (uint8_t *)malloc((size_t)n);
     if (!p) return NULL;
-    for (i = 0; i < n; i++) {
-        int r = img->data[3 * i + 0];
-        int g = img->data[3 * i + 1];
-        int b = img->data[3 * i + 2];
-        p[i] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+    if (!exposure || fabs(*exposure - 1.0) < 1e-9) {
+        for (i = 0; i < n; i++) {
+            int r = img->data[3 * i + 0];
+            int g = img->data[3 * i + 1];
+            int b = img->data[3 * i + 2];
+            p[i] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+        }
+    } else {
+        double inv = (*exposure > 0.0) ? (1.0 / *exposure) : 1.0;
+        for (i = 0; i < n; i++) {
+            double r = (double)sl_srgb8_to_linear(img->data[3 * i + 0]) / 65536.0;
+            double g = (double)sl_srgb8_to_linear(img->data[3 * i + 1]) / 65536.0;
+            double b = (double)sl_srgb8_to_linear(img->data[3 * i + 2]) / 65536.0;
+            double lum = (0.299 * r + 0.587 * g + 0.114 * b) * inv;
+            if (lum < 0.0) lum = 0.0;
+            if (lum > 1.0) lum = 1.0;
+            p[i] = sl_linear_to_srgb8((fx_t)llround(lum * 65536.0));
+        }
     }
     return p;
 }
@@ -98,7 +116,8 @@ static int cache_read_int(FILE *f, const char *tag, int *value) {
 }
 
 static int cache_load(const char *path, sl_image **proxies, int n,
-                      int reference, int max_dim, sl_preview_regs_t *out) {
+                      int reference, int max_dim, const double *exposures,
+                      sl_preview_regs_t *out) {
     FILE *f;
     char line[512];
     int version, hn, hw, hh, href, hmax, hused, i;
@@ -174,7 +193,7 @@ static int cache_load(const char *path, sl_image **proxies, int n,
         }
     }
     for (i = 0; i < n; i++) {
-        if (hash_image(proxies[i]) != hashes[i]) goto bad;
+        if (hash_image_ex(proxies[i], exposures ? &exposures[i] : NULL) != hashes[i]) goto bad;
     }
     free(hashes);
     fclose(f);
@@ -247,9 +266,9 @@ void sl_preview_regs_free(sl_preview_regs_t *regs) {
     memset(regs, 0, sizeof *regs);
 }
 
-int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
-                        const char *cache_path, sl_preview_regs_t *out,
-                        char *err, size_t errcap) {
+int sl_preview_register_ex(sl_image **proxies, int n, int reference, int max_dim,
+                           const double *exposures, const char *cache_path,
+                           sl_preview_regs_t *out, char *err, size_t errcap) {
     sl_reg_params prm;
     sl_reg_result res;
     sl_reg_tile_info tiles[SL_REG_MAX_TILES];
@@ -282,9 +301,10 @@ int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
         sl_preview_regs_free(out);
         return prev_fail(err, errcap, "out of memory for preview registration");
     }
-    for (i = 0; i < n; i++) out->hashes[i] = hash_image(proxies[i]);
+    for (i = 0; i < n; i++)
+        out->hashes[i] = hash_image_ex(proxies[i], exposures ? &exposures[i] : NULL);
 
-    if (cache_load(cache_path, proxies, n, reference, max_dim, out)) {
+    if (cache_load(cache_path, proxies, n, reference, max_dim, exposures, out)) {
         int used = 0;
         for (i = 0; i < n; i++) if (out->frames[i].used) used++;
         out->frames_used = used;
@@ -293,13 +313,17 @@ int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
 
     sl_reg_params_default(&prm);
     prm.max_dim = max_dim;
+    /* Small proxies cannot fit enough default 64 px tiles for the estimator's
+     * 8-tile confidence floor; shrink the tile instead of rejecting frames. */
+    while (prm.tile > 16 && (w / prm.tile) * (h / prm.tile) < 12)
+        prm.tile /= 2;
     arena_bytes = sl_reg_arena_bytes(w, h, &prm, NULL, NULL);
     if (arena_bytes == 0) {
         sl_preview_regs_free(out);
         return prev_fail(err, errcap, "registration parameters are invalid for this proxy size");
     }
     arena = malloc(arena_bytes);
-    ref_luma = luma_plane(proxies[reference]);
+    ref_luma = luma_plane_ex(proxies[reference], exposures ? &exposures[reference] : NULL);
     src_luma = (uint8_t *)malloc((size_t)w * (size_t)h);
     if (!arena || !ref_luma || !src_luma) {
         free(arena);
@@ -323,7 +347,7 @@ int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
             continue;
         }
         {
-            uint8_t *p = luma_plane(proxies[i]);
+            uint8_t *p = luma_plane_ex(proxies[i], exposures ? &exposures[i] : NULL);
             if (!p) {
                 free(arena); free(ref_luma); free(src_luma);
                 sl_preview_regs_free(out);
@@ -346,6 +370,11 @@ int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
         r->motion_milli = res.motion_milli;
         r->textured = res.textured;
         r->inliers = res.inliers;
+        /* HDR proxies carry moving content and clipped highlights that inflate
+         * the whole-plane residual; accept a frame whose robust geometric fit
+         * has enough tile support and let sl_hdr deghost the moving tiles. */
+        if (!res.accepted && exposures && res.textured >= 8 && res.inliers >= 8)
+            res.accepted = 1;
         r->used = res.accepted ? 1 : 0;
         if (r->used) out->frames_used++;
         for (k = 0; k < SL_REG_MAX_TILES && tiles[k].w > 0; k++) {
@@ -360,6 +389,13 @@ int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
 
     if (cache_path) cache_write(cache_path, out);
     return 0;
+}
+
+int sl_preview_register(sl_image **proxies, int n, int reference, int max_dim,
+                        const char *cache_path, sl_preview_regs_t *out,
+                        char *err, size_t errcap) {
+    return sl_preview_register_ex(proxies, n, reference, max_dim, NULL,
+                                  cache_path, out, err, errcap);
 }
 
 static int row_has_motion(const sl_preview_frame_reg_t *r, int y, int w,
@@ -473,4 +509,204 @@ int sl_preview_composite_registered(sl_image *dst, sl_image **proxies,
     free(count);
     free(row_mask);
     return 0;
+}
+
+/* ----------------------------------------------------- HDR proxy composite */
+
+typedef struct {
+    sl_image **proxies;
+    const sl_preview_regs_t *regs;
+    const int *used;
+    const int *warp;
+    sl_image *dst;
+    sl_hdr_config_t hcfg;
+} pv_hdr_ctx_t;
+
+static double pv_rot_extent(const sl_preview_frame_reg_t *r, int w, int h) {
+    double rx = r->cx > (double)w - r->cx ? r->cx : (double)w - r->cx;
+    double ry = r->cy > (double)h - r->cy ? r->cy : (double)h - r->cy;
+    return 2.0 * fabs(sin(r->theta * 0.5)) * sqrt(rx * rx + ry * ry);
+}
+
+static int pv_hdr_read_row(void *vctx, int frame, int y, int x0, int count,
+                           uint16_t *dst) {
+    pv_hdr_ctx_t *c = (pv_hdr_ctx_t *)vctx;
+    int idx = c->used[frame];
+    const sl_image *img = c->proxies[idx];
+    const sl_preview_frame_reg_t *r = &c->regs->frames[idx];
+    int x, ch;
+
+    if (c->warp[frame]) {
+        double co = cos(r->theta), si = sin(r->theta);
+        for (x = 0; x < count; x++) {
+            double dx = (double)(x0 + x) - r->cx;
+            double dy = (double)y - r->cy;
+            double sx = r->cx + r->tx + co * dx - si * dy;
+            double sy = r->cy + r->ty + si * dx + co * dy;
+            double rgb[3];
+            if (sx < 0.0) sx = 0.0;
+            if (sy < 0.0) sy = 0.0;
+            if (sx > (double)(img->w - 1) - 1e-6) sx = (double)(img->w - 1) - 1e-6;
+            if (sy > (double)(img->h - 1) - 1e-6) sy = (double)(img->h - 1) - 1e-6;
+            if (!sample_linear(img, sx, sy, rgb)) {
+                int ix = sx < 0.0 ? 0 : (sx >= img->w ? img->w - 1 : (int)sx);
+                int iy = sy < 0.0 ? 0 : (sy >= img->h ? img->h - 1 : (int)sy);
+                const uint8_t *p = img->data + ((size_t)iy * (size_t)img->w + (size_t)ix) * 3u;
+                for (ch = 0; ch < 3; ch++)
+                    rgb[ch] = (double)sl_srgb8_to_linear(p[ch]) / 65536.0;
+            }
+            for (ch = 0; ch < 3; ch++) {
+                double v = rgb[ch] * 65535.0;
+                dst[(size_t)x * 3u + (size_t)ch] = (uint16_t)(v < 0.0 ? 0 : (v > 65535.0 ? 65535 : floor(v + 0.5)));
+            }
+        }
+        return 0;
+    }
+
+    for (x = 0; x < count; x++) {
+        const uint8_t *p = img->data + ((size_t)y * (size_t)img->w + (size_t)(x0 + x)) * 3u;
+        for (ch = 0; ch < 3; ch++) {
+            int64_t v = ((int64_t)sl_srgb8_to_linear(p[ch]) * 65535 + 32768) >> 16;
+            dst[(size_t)x * 3u + (size_t)ch] = (uint16_t)(v < 0 ? 0 : (v > 65535 ? 65535 : v));
+        }
+    }
+    return 0;
+}
+
+static int pv_hdr_write_rad(void *vctx, int tx, int ty, int tw, int th,
+                            const double *rad) {
+    pv_hdr_ctx_t *c = (pv_hdr_ctx_t *)vctx;
+    int y, x, ch;
+    for (y = 0; y < th; y++) {
+        for (x = 0; x < tw; x++) {
+            const double *p = rad + ((size_t)y * (size_t)tw + (size_t)x) * 3u;
+            uint8_t *out = c->dst->data + ((size_t)(ty + y) * (size_t)c->dst->w + (size_t)(tx + x)) * 3u;
+            for (ch = 0; ch < 3; ch++) {
+                double lin = sl_hdr_tonemap_linear(&c->hcfg, p[ch]);
+                out[ch] = to_srgb8(lin);
+            }
+        }
+    }
+    return 0;
+}
+
+int sl_preview_composite_hdr(sl_image *dst, sl_image **proxies,
+                             const sl_preview_regs_t *regs,
+                             const double *exposures,
+                             sl_hdr_tonemap_t tonemap,
+                             double tonemap_exposure_ev,
+                             double tonemap_white,
+                             int enable_deghost,
+                             sl_image *mask,
+                             sl_hdr_stats_t *stats_out) {
+    pv_hdr_ctx_t ctx;
+    sl_hdr_frame_t *hf = NULL;
+    int *used = NULL, *warp = NULL;
+    sl_hdr_source_t hsrc;
+    sl_hdr_sink_t hsink;
+    int w, h, i, k, nused = 0, rc = -1;
+
+    if (!dst || !proxies || !regs || !regs->frames || !exposures || regs->n < SL_HDR_MIN_FRAMES)
+        return -1;
+    w = dst->w; h = dst->h;
+    if (regs->width != w || regs->height != h) return -1;
+    for (i = 0; i < regs->n; i++) {
+        if (!proxies[i] || proxies[i]->w != w || proxies[i]->h != h) return -1;
+        if (!(exposures[i] > 0.0) || !isfinite(exposures[i])) return -1;
+    }
+    if (mask && (mask->w != w || mask->h != h)) return -1;
+
+    used = (int *)calloc((size_t)regs->n, sizeof(int));
+    warp = (int *)calloc((size_t)regs->n, sizeof(int));
+    if (!used || !warp) goto done;
+
+    used[nused++] = regs->reference;
+    for (i = 0; i < regs->n; i++)
+        if (i != regs->reference && regs->frames[i].used) used[nused++] = i;
+    if (nused < SL_HDR_MIN_FRAMES) goto done;
+
+    hf = (sl_hdr_frame_t *)calloc((size_t)nused, sizeof(sl_hdr_frame_t));
+    if (!hf) goto done;
+    for (k = 0; k < nused; k++) {
+        int idx = used[k];
+        const sl_preview_frame_reg_t *r = &regs->frames[idx];
+        int64_t wq = (int64_t)r->confidence * FX_ONE / 1000;
+        if (wq < FX_ONE / 2) wq = FX_ONE / 2;
+        if (wq > FX_ONE) wq = FX_ONE;
+        sl_hdr_frame_init(&hf[k]);
+        hf[k].exposure = exposures[idx];
+        hf[k].black_level = 0.0;
+        hf[k].white_level = 65535.0;
+        hf[k].weight = (fx_t)wq;
+        hf[k].accepted = 1;
+        hf[k].tiles = r->ntiles > 0 ? r->tiles : NULL;
+        hf[k].tile_count = r->ntiles;
+        if (k > 0 && pv_rot_extent(r, w, h) > 0.02) {
+            warp[k] = 1;
+            hf[k].dx = 0.0;
+            hf[k].dy = 0.0;
+        } else {
+            warp[k] = 0;
+            hf[k].dx = r->tx;
+            hf[k].dy = r->ty;
+        }
+    }
+
+    memset(&ctx, 0, sizeof ctx);
+    ctx.proxies = proxies;
+    ctx.regs = regs;
+    ctx.used = used;
+    ctx.warp = warp;
+    ctx.dst = dst;
+
+    sl_hdr_config_init(&ctx.hcfg, w, h, nused);
+    ctx.hcfg.policy = SL_HDR_POLICY_DESKTOP;
+    ctx.hcfg.ref_frame = 0;
+    ctx.hcfg.enable_alignment = 1;
+    ctx.hcfg.enable_deghost = enable_deghost ? 1 : 0;
+    ctx.hcfg.enable_motion_tiles = 1;
+    ctx.hcfg.tonemap = tonemap;
+    ctx.hcfg.tonemap_exposure = pow(2.0, tonemap_exposure_ev < -6.0 ? -6.0 :
+                                         (tonemap_exposure_ev > 6.0 ? 6.0 : tonemap_exposure_ev));
+    ctx.hcfg.tonemap_white = (tonemap_white > 0.0 && isfinite(tonemap_white)) ? tonemap_white : 4.0;
+    ctx.hcfg.tonemap_gamma = 1.0;
+    ctx.hcfg.output_display = 0;
+
+    hsrc.ctx = &ctx;
+    hsrc.read_raw_row = pv_hdr_read_row;
+    hsink.ctx = &ctx;
+    hsink.write_radiance = pv_hdr_write_rad;
+    hsink.write_display = NULL;
+
+    if (sl_hdr_process(&ctx.hcfg, hf, &hsrc, &hsink, stats_out) != SL_HDR_OK) goto done;
+
+    /* Optional motion mask (same union of moving tiles as registered composite). */
+    if (mask) {
+        uint8_t *row_mask = (uint8_t *)malloc((size_t)w);
+        if (row_mask) {
+            int y, x;
+            memset(mask->data, 0, (size_t)w * (size_t)h * 3u);
+            for (y = 0; y < h; y++) {
+                uint8_t *mout = mask->data + (size_t)y * (size_t)w * 3u;
+                for (k = 1; k < nused; k++) {
+                    if (!row_has_motion(&regs->frames[used[k]], y, w, row_mask)) continue;
+                    for (x = 0; x < w; x++) {
+                        if (row_mask[x]) {
+                            mout[x * 3 + 0] = 255;
+                            mout[x * 3 + 1] = 255;
+                            mout[x * 3 + 2] = 255;
+                        }
+                    }
+                }
+            }
+            free(row_mask);
+        }
+    }
+    rc = 0;
+
+done:
+    free(hf);
+    free(used);
+    free(warp);
+    return rc;
 }

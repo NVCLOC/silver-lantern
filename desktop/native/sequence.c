@@ -561,6 +561,7 @@ static int finish_output(seq_ctx *c) {
     const seq_job_t *job = c->job;
     emit_ctx e;
     sl_film_stream_t *fsx = NULL;
+    sl_fx_stream_t *fxs = NULL;
     uint8_t *band = NULL;
     char *part = NULL;
     size_t band_bytes = sl_job_tile_bytes(c->jnl);
@@ -588,7 +589,10 @@ static int finish_output(seq_ctx *c) {
         e.tiff = sl_tiff_begin(part, c->out_w, c->out_h);
         if (!e.tiff) { seq_fail(c->err, c->errcap, "cannot open TIFF output"); goto done; }
     }
-    if (job->film) {
+    if (job->fx) {
+        fxs = sl_fx_stream_new(c->out_w, c->out_h, job->fx, job->seed, emit_row, &e);
+        if (!fxs) { seq_fail(c->err, c->errcap, "cannot start the advanced film renderer"); goto done; }
+    } else if (job->film) {
         fsx = sl_film_stream_new(c->out_w, c->out_h, job->film, job->seed, emit_row, &e);
         if (!fsx) { seq_fail(c->err, c->errcap, "cannot start the film renderer"); goto done; }
     }
@@ -603,10 +607,15 @@ static int finish_output(seq_ctx *c) {
             uint8_t *rgb = band + (size_t)row * (size_t)c->out_w * 3;
             int st;
             if (job->lut) sl_lutf_apply_u8(job->lut, rgb, c->out_w);   /* C2 grade, then film */
-            st = fsx ? sl_film_stream_push(fsx, y0 + row, rgb, c->out_w)
-                         : emit_row(y0 + row, rgb, c->out_w, &e);
+            st = fxs ? sl_fx_stream_push(fxs, y0 + row, rgb, c->out_w)
+                     : (fsx ? sl_film_stream_push(fsx, y0 + row, rgb, c->out_w)
+                            : emit_row(y0 + row, rgb, c->out_w, &e));
             if (st != 0 || e.failed) { seq_fail(c->err, c->errcap, "encode failed"); goto done; }
         }
+    }
+    if (fxs && (sl_fx_stream_finish(fxs) != 0 || e.failed)) {
+        seq_fail(c->err, c->errcap, "advanced film render failed");
+        goto done;
     }
     if (fsx && (sl_film_stream_finish(fsx) != 0 || e.failed)) {
         seq_fail(c->err, c->errcap, "film render failed");
@@ -628,6 +637,7 @@ static int finish_output(seq_ctx *c) {
     }
     rc = 0;
 done:
+    if (fxs) sl_fx_stream_free(fxs);
     if (fsx) sl_film_stream_free(fsx);
     if (e.jpeg) sl_jpeg_free(e.jpeg);
     if (e.tiff) sl_tiff_abort(e.tiff);
@@ -838,7 +848,8 @@ int seq_run(const seq_job_t *job, seq_report_t *rep, char *err, size_t errcap) {
         int pw = 0, ph = 0;
         if (job->preview_path) bu_fit_dims(c.out_w, c.out_h, job->preview_w, job->preview_h, &pw, &ph);
         emit_mem = (size_t)c.out_w * (size_t)c.band_rows * 3u +
-                   (job->film ? sl_film_stream_footprint(c.out_w, c.out_h, job->film) : 0) +
+                   (job->fx ? sl_fx_stream_footprint(c.out_w, c.out_h, job->fx)
+                            : (job->film ? sl_film_stream_footprint(c.out_w, c.out_h, job->film) : 0)) +
                    (strcmp(job->format, "jpeg") == 0 ? sl_jpeg_footprint(c.out_w) : 0) +
                    (size_t)pw * ph * 3u + (size_t)pw * 16u + 65536u;
     }

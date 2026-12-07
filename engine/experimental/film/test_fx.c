@@ -14,6 +14,7 @@
 #include <math.h>
 
 #include "sl_fx.h"
+#include "sl_fx16.h"
 #include "sl_cube.h"
 #include "sl_lutf.h"
 #include "../../src/color.h"
@@ -1025,6 +1026,251 @@ static void test_float_lut(void) {
     CHECK(sl_lutf_load(&f, "x.png") == -1, "unknown LUT extension rejected");
 }
 
+/* ------------------------------------------- 16-bit and streaming tests */
+
+typedef struct {
+    uint8_t *buf;
+    int w, h;
+    int rows_seen;
+    int fail_at;
+} stream8_cap_t;
+
+static int capture_row8(int y, const uint8_t *rgb, int w, void *user) {
+    stream8_cap_t *c = (stream8_cap_t *)user;
+    if (y != c->rows_seen || w != c->w || y < 0 || y >= c->h) return -1;
+    if (c->fail_at == y) return -1;
+    memcpy(c->buf + (size_t)y * (size_t)w * 3u, rgb, (size_t)w * 3u);
+    c->rows_seen++;
+    return 0;
+}
+
+typedef struct {
+    uint16_t *buf;
+    int w, h;
+    int rows_seen;
+    int fail_at;
+} stream16_cap_t;
+
+static int capture_row16(int y, const uint16_t *rgb, int w, void *user) {
+    stream16_cap_t *c = (stream16_cap_t *)user;
+    if (y != c->rows_seen || w != c->w || y < 0 || y >= c->h) return -1;
+    if (c->fail_at == y) return -1;
+    memcpy(c->buf + (size_t)y * (size_t)w * 3u, rgb, (size_t)w * 3u * sizeof(uint16_t));
+    c->rows_seen++;
+    return 0;
+}
+
+static void test_streaming_and_16bit(void) {
+    sl_fx_params_t p;
+    sl_fx_t f;
+    sl_image *src, *ref8;
+    int bands[] = { 1, 5, 16, 64, 128 };
+    size_t bi;
+
+    printf("16-bit precision and bounded-memory streaming (sl_fx16)\n");
+    params_effects(&p);
+    sl_fx_compile(&f, &p);
+
+    /* 16-bit sRGB EOTF/OETF round-trip */
+    {
+        int i, worst = 0;
+        for (i = 0; i <= FX_ONE; i += 17) {
+            uint16_t enc = sl_fx16_linear_to_srgb16((fx_t)i);
+            fx_t dec = sl_fx16_srgb16_to_linear(enc);
+            int d = abs((int)dec - i);
+            if (d > worst) worst = d;
+        }
+        CHECK(worst <= 2, "16-bit sRGB EOTF/OETF round-trips within 2 Q16 units");
+        CHECK(sl_fx16_linear_to_srgb16(0) == 0 && sl_fx16_linear_to_srgb16(FX_ONE) == 65535,
+              "16-bit sRGB endpoints are exact");
+        CHECK(sl_fx16_srgb16_to_linear(0) == 0 && sl_fx16_srgb16_to_linear(65535) == FX_ONE,
+              "16-bit sRGB decode endpoints are exact");
+    }
+
+    /* 8-bit streaming vs whole-image sl_fx_render_image: bit-identical across band heights */
+    src = img_new(61, 47);
+    fill_gradient(src, 3);
+    ref8 = img_new(61, 47);
+    CHECK(sl_fx_render_image(&f, src, ref8, 0x12345u) == 0, "whole 8-bit reference renders");
+
+    for (bi = 0; bi < sizeof bands / sizeof bands[0]; bi++) {
+        stream8_cap_t cap;
+        sl_fx_stream_t *st;
+        int y;
+        char msg[96];
+        cap.buf = (uint8_t *)calloc((size_t)61 * 47 * 3u, 1);
+        cap.w = 61; cap.h = 47; cap.rows_seen = 0; cap.fail_at = -1;
+        st = sl_fx_stream_new_band(61, 47, bands[bi], &f, 0x12345u, capture_row8, &cap);
+        CHECK(st != NULL, "8-bit stream opens");
+        for (y = 0; y < 47; y++)
+            CHECK(sl_fx_stream_push(st, y, src->data + (size_t)y * 61 * 3u, 61) == 0, "push 8-bit row");
+        CHECK(sl_fx_stream_finish(st) == 0, "finish 8-bit stream");
+        snprintf(msg, sizeof msg, "8-bit stream band_h=%d bit-identical to sl_fx_render_image", bands[bi]);
+        CHECK(cap.rows_seen == 47 && max_abs_diff(cap.buf, ref8->data, (size_t)61 * 47 * 3u) == 0, msg);
+        sl_fx_stream_free(st);
+        free(cap.buf);
+    }
+
+    /* Tiny image (H=3 < halo=27) still bit-identical */
+    {
+        sl_image *tiny = img_new(11, 3), *tref = img_new(11, 3);
+        stream8_cap_t cap;
+        sl_fx_stream_t *st;
+        int y;
+        fill_gradient(tiny, 9);
+        sl_fx_render_image(&f, tiny, tref, 77u);
+        cap.buf = (uint8_t *)calloc(11 * 3 * 3u, 1);
+        cap.w = 11; cap.h = 3; cap.rows_seen = 0; cap.fail_at = -1;
+        st = sl_fx_stream_new(11, 3, &f, 77u, capture_row8, &cap);
+        for (y = 0; y < 3; y++) sl_fx_stream_push(st, y, tiny->data + (size_t)y * 11 * 3u, 11);
+        CHECK(sl_fx_stream_finish(st) == 0 && cap.rows_seen == 3 &&
+              max_abs_diff(cap.buf, tref->data, 11 * 3 * 3u) == 0,
+              "tiny H=3 < halo 8-bit stream bit-identical");
+        sl_fx_stream_free(st);
+        free(cap.buf); sl_image_free(tiny); sl_image_free(tref);
+    }
+
+    /* Memory boundedness: footprint is O(W * (band_h + 2*halo)), independent of H >= 64 */
+    {
+        size_t fp1 = sl_fx_stream_footprint(3504, 2334, &f);
+        size_t fp2 = sl_fx_stream_footprint(3504, 23340, &f);
+        size_t fp16_1 = sl_fx16_stream_footprint(3504, 2334, &f);
+        size_t fp16_2 = sl_fx16_stream_footprint(3504, 23340, &f);
+        CHECK(fp1 == fp2 && fp1 < 8u * 1024u * 1024u, "8-bit stream footprint independent of image height and < 8 MiB");
+        CHECK(fp16_1 == fp16_2 && fp16_1 < 16u * 1024u * 1024u, "16-bit stream footprint independent of image height and < 16 MiB");
+    }
+
+    /* 16-bit whole vs tiled vs streamed bit-identity + genuine >256-level precision */
+    {
+        int W = 61, H = 47, y, x;
+        size_t n = (size_t)W * (size_t)H * 3u;
+        uint16_t *src16 = (uint16_t *)malloc(n * sizeof(uint16_t));
+        uint16_t *whole16 = (uint16_t *)calloc(n, sizeof(uint16_t));
+        uint16_t *tiled16 = (uint16_t *)calloc(n, sizeof(uint16_t));
+        uint16_t *stream16 = (uint16_t *)calloc(n, sizeof(uint16_t));
+        uint8_t *seen = (uint8_t *)calloc(65536, 1);
+        stream16_cap_t cap;
+        sl_fx16_stream_t *st16;
+        int distinct = 0, not_257 = 0, interior = 0;
+
+        for (y = 0; y < H; y++)
+            for (x = 0; x < W; x++) {
+                size_t idx = ((size_t)y * (size_t)W + (size_t)x) * 3u;
+                src16[idx + 0] = (uint16_t)(((x * 1021 + y * 317) % 65535));
+                src16[idx + 1] = (uint16_t)(((x * 433 + y * 1301) % 65535));
+                src16[idx + 2] = (uint16_t)(((x * 827 + y * 571) % 65535));
+            }
+        CHECK(sl_fx16_render_image(&f, src16, whole16, W, H, 0xCAFEu) == 0, "16-bit whole image renders");
+        for (y = 0; y < H; y += 13) {
+            int hh = y + 13 > H ? H - y : 13;
+            for (x = 0; x < W; x += 17) {
+                int ww = x + 17 > W ? W - x : 17;
+                CHECK(sl_fx16_render_rect(&f, src16, tiled16, W, H, 0xCAFEu, x, y, ww, hh) == 0,
+                      "16-bit tile renders");
+            }
+        }
+        CHECK(memcmp(whole16, tiled16, n * sizeof(uint16_t)) == 0, "16-bit tiled identical to whole");
+
+        cap.buf = stream16; cap.w = W; cap.h = H; cap.rows_seen = 0; cap.fail_at = -1;
+        st16 = sl_fx16_stream_new_band(W, H, 7, &f, 0xCAFEu, capture_row16, &cap);
+        CHECK(st16 != NULL, "16-bit stream opens");
+        for (y = 0; y < H; y++)
+            CHECK(sl_fx16_stream_push(st16, y, src16 + (size_t)y * (size_t)W * 3u, W) == 0, "push 16-bit row");
+        CHECK(sl_fx16_stream_finish(st16) == 0 && cap.rows_seen == H, "finish 16-bit stream");
+        CHECK(memcmp(whole16, stream16, n * sizeof(uint16_t)) == 0, "16-bit stream band_h=7 bit-identical to whole");
+
+        for (bi = 0; bi < n; bi++) {
+            seen[whole16[bi]] = 1;
+            if (whole16[bi] > 0 && whole16[bi] < 65535) {
+                interior++;
+                if (whole16[bi] % 257 != 0) not_257++;
+            }
+        }
+        for (y = 0; y < 65536; y++) distinct += seen[y];
+        CHECK(distinct > 2000, "16-bit creative film output carries >2000 distinct 16-bit codes");
+        CHECK(interior > 0 && (double)not_257 / (double)interior > 0.95,
+              "16-bit film output is genuinely 16-bit (not 8-bit expanded *257)");
+
+        /* 8-bit vs 16-bit agreement:
+         *  - Per-pixel stage (tone/colour/tints, no spatial blur/grain): <= 1 code.
+         *  - With spatial halation/bloom/veil (grain off): 6-pass 8-bit box blur
+         *    truncates ~0.5 LSB per pass while 16-bit retains full precision; check
+         *    mean agreement and bounded max difference. */
+        {
+            sl_fx_params_t p_px = p, p_sp = p;
+            sl_fx_t f_px, f_sp;
+            uint16_t *up16 = (uint16_t *)malloc(n * sizeof(uint16_t));
+            uint16_t *out16 = (uint16_t *)malloc(n * sizeof(uint16_t));
+            sl_image *out8 = img_new(W, H);
+            int max_px_diff = 0, max_sp_diff = 0;
+            double sum_sp_diff = 0.0;
+            p_px.grain_intensity = 0;
+            p_px.halation_intensity = 0;
+            p_px.bloom_intensity = 0;
+            p_px.bloom_veil = 0;
+            sl_fx_compile(&f_px, &p_px);
+            for (bi = 0; bi < n; bi++) up16[bi] = (uint16_t)src->data[bi] * 257u;
+            sl_fx_render_image(&f_px, src, out8, 1u);
+            sl_fx16_render_image(&f_px, up16, out16, W, H, 1u);
+            for (bi = 0; bi < n; bi++) {
+                int q8 = (int)((out16[bi] + 128u) / 257u);
+                int d = abs(q8 - (int)out8->data[bi]);
+                if (d > max_px_diff) max_px_diff = d;
+            }
+            printf("  16-bit vs 8-bit per-pixel max diff: %d code(s)\n", max_px_diff);
+            CHECK(max_px_diff <= 1, "16-bit per-pixel film rounded to 8-bit agrees within 1 code");
+
+            p_sp.grain_intensity = 0;
+            sl_fx_compile(&f_sp, &p_sp);
+            sl_fx_render_image(&f_sp, src, out8, 1u);
+            sl_fx16_render_image(&f_sp, up16, out16, W, H, 1u);
+            for (bi = 0; bi < n; bi++) {
+                int q8 = (int)((out16[bi] + 128u) / 257u);
+                int d = abs(q8 - (int)out8->data[bi]);
+                if (d > max_sp_diff) max_sp_diff = d;
+                sum_sp_diff += (double)d;
+            }
+            printf("  16-bit vs 8-bit spatial glow diff: mean %.3f, max %d code(s)\n",
+                   sum_sp_diff / (double)n, max_sp_diff);
+            CHECK(sum_sp_diff / (double)n < 4.0 && max_sp_diff <= 8,
+                  "16-bit spatial glow agrees with 8-bit within 6-pass truncation tolerance");
+            free(up16); free(out16); sl_image_free(out8);
+        }
+
+        /* Negative controls: wrong seed, aliased buffers, out-of-order push, emit error */
+        CHECK(sl_fx16_render_image(&f, src16, src16, W, H, 1u) == -1, "16-bit aliased src==dst rejected");
+        {
+            uint16_t *other = (uint16_t *)calloc(n, sizeof(uint16_t));
+            sl_fx16_render_image(&f, src16, other, W, H, 0xBEEFu);
+            CHECK(memcmp(whole16, other, n * sizeof(uint16_t)) != 0, "control: different seed changes 16-bit output");
+            free(other);
+        }
+        {
+            stream16_cap_t badcap = { stream16, W, H, 0, 10 };
+            sl_fx16_stream_t *bst = sl_fx16_stream_new_band(W, H, 4, &f, 1u, capture_row16, &badcap);
+            int err_seen = 0;
+            CHECK(sl_fx16_stream_push(bst, 1, src16, W) == -1, "control: out-of-order row rejected");
+            sl_fx16_stream_free(bst);
+            bst = sl_fx16_stream_new_band(W, H, 4, &f, 1u, capture_row16, &badcap);
+            for (y = 0; y < H; y++) {
+                if (sl_fx16_stream_push(bst, y, src16 + (size_t)y * (size_t)W * 3u, W) != 0) {
+                    err_seen = 1;
+                    break;
+                }
+            }
+            if (!err_seen && sl_fx16_stream_finish(bst) != 0) err_seen = 1;
+            CHECK(err_seen, "control: emit callback error aborts 16-bit stream");
+            sl_fx16_stream_free(bst);
+        }
+
+        sl_fx16_stream_free(st16);
+        free(src16); free(whole16); free(tiled16); free(stream16); free(seen);
+    }
+
+    sl_image_free(src);
+    sl_image_free(ref8);
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(void) {
@@ -1041,6 +1287,7 @@ int main(void) {
     test_parse_and_looks();
     test_cube_import();
     test_float_lut();
+    test_streaming_and_16bit();
 
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

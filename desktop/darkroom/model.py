@@ -35,7 +35,10 @@ OUTPUT_SLN = "sln"                  # SLN container export
 DESKTOP_MAX_EXPOSURES = SLN_MAX_EXPOSURES
 OUTPUT_DEVELOP = "develop"          # desktop development of CR2 sources
 OUTPUTS = (OUTPUT_DEVELOP, OUTPUT_SLN)
-FUSIONS = ("blend", "denoise", "superres")
+FUSIONS = ("blend", "denoise", "superres", "hdr")
+FILM_ENGINES = ("advanced", "legacy")
+LOOKS = ("neutral", "warm", "tungsten", "slide", "mono")
+HDR_TONEMAPS = ("reinhard", "filmic", "linear")
 SR_SCALES = ("native", "1.5x", "2x", "3x")
 FORMATS = ("jpeg", "tiff", "tiff16", "dng")
 HIGH_PRECISION_FORMATS = ("tiff16", "dng")
@@ -96,8 +99,38 @@ class FilmSettings:
     contrast: float = 1.0
     bloom: float = 0.0
     grain_size: float = 1.0
+    film_engine: str = "advanced"   # advanced (sl_fx) | legacy (frozen engine film)
+    look: str = "neutral"           # advanced film look preset
+    # Advanced film controls. None means "use the .film profile value"; an
+    # explicit number is a non-destructive override stored in the sidecar.
+    toe: float | None = None
+    shoulder: float | None = None
+    pivot: float | None = None
+    hue_shift: float | None = None
+    grain_shadow_boost: float | None = None
+    grain_highlight_falloff: float | None = None
+    halation_threshold: float | None = None
+    halation_red_shift: float | None = None
+    bloom_radius: float | None = None
+    bloom_threshold: float | None = None
+    bloom_veil: float | None = None
+    bloom_veil_radius: float | None = None
+    bloom_veil_threshold: float | None = None
+    shadow_strength: float | None = None
+    highlight_strength: float | None = None
+    shadow_tint_r: float | None = None
+    shadow_tint_g: float | None = None
+    shadow_tint_b: float | None = None
+    highlight_tint_r: float | None = None
+    highlight_tint_g: float | None = None
+    highlight_tint_b: float | None = None
     output: str = OUTPUT_DEVELOP    # CR2 sessions: desktop development or SLN export
-    fusion: str = "blend"           # blend | denoise (registered) | superres (SLN only)
+    fusion: str = "blend"           # blend | denoise | superres | hdr
+    hdr_tonemap: str = "reinhard"
+    hdr_exposure: float = 0.0       # EV gain before tone mapping
+    hdr_white: float = 4.0          # linear white point for Reinhard/filmic
+    hdr_deghost: bool = True
+    exposures: str = ""             # optional comma-separated linear exposure override
     sr_scale: str = "native"
     ram_budget_mb: int = 512
     lut: str = ""                   # .cube/.sl3d graded on display sRGB, before the film stage
@@ -106,6 +139,11 @@ class FilmSettings:
     @classmethod
     def from_profile(cls, profile: FilmProfile) -> "FilmSettings":
         v = profile.values
+
+        def opt(key: str) -> float | None:
+            value = v.get(key)
+            return float(value) if isinstance(value, (int, float)) else None
+
         return cls(
             profile=profile.filename,
             push_pull=float(v.get("push_pull", 0.0)),
@@ -115,6 +153,27 @@ class FilmSettings:
             contrast=float(v.get("contrast", 1.0)),
             bloom=float(v.get("bloom", 0.0)),
             grain_size=float(v.get("grain_size", 1.0)),
+            toe=opt("toe"),
+            shoulder=opt("shoulder"),
+            pivot=opt("pivot"),
+            hue_shift=opt("hue_shift"),
+            grain_shadow_boost=opt("grain_shadow_boost"),
+            grain_highlight_falloff=opt("grain_highlight_falloff"),
+            halation_threshold=opt("halation_threshold"),
+            halation_red_shift=opt("halation_red_shift"),
+            bloom_radius=opt("bloom_radius"),
+            bloom_threshold=opt("bloom_threshold"),
+            bloom_veil=opt("bloom_veil"),
+            bloom_veil_radius=opt("bloom_veil_radius"),
+            bloom_veil_threshold=opt("bloom_veil_threshold"),
+            shadow_strength=opt("shadow_strength"),
+            highlight_strength=opt("highlight_strength"),
+            shadow_tint_r=opt("shadow_tint_r"),
+            shadow_tint_g=opt("shadow_tint_g"),
+            shadow_tint_b=opt("shadow_tint_b"),
+            highlight_tint_r=opt("highlight_tint_r"),
+            highlight_tint_g=opt("highlight_tint_g"),
+            highlight_tint_b=opt("highlight_tint_b"),
         )
 
     def validate(self) -> "FilmSettings":
@@ -124,8 +183,9 @@ class FilmSettings:
         s.format = str(s.format).lower()
         if s.format not in FORMATS:
             s.format = "jpeg"
-        if s.format in HIGH_PRECISION_FORMATS:
-            # The experimental linear path has no registered fusion stages.
+        if s.format in HIGH_PRECISION_FORMATS and s.fusion not in ("blend", "hdr"):
+            # Denoise/super-resolution remain 8-bit; 16-bit output supports the
+            # linear blend and the HDR reconstruction path.
             s.fusion = "blend"
         s.weight = _clamp(s.weight, 0.0, 1.0)
         s.quality = int(_clamp(s.quality, 1, 100))
@@ -136,9 +196,32 @@ class FilmSettings:
         s.contrast = _clamp(s.contrast, 0.4, 1.6)
         s.bloom = _clamp(s.bloom, 0.0, 0.6)
         s.grain_size = _clamp(s.grain_size, 0.5, 2.5)
+        s.film_engine = s.film_engine if s.film_engine in FILM_ENGINES else "advanced"
+        s.look = s.look if s.look in LOOKS else "neutral"
+        for key, lo, hi in (
+            ("toe", 0.0, 1.0), ("shoulder", 0.0, 1.0), ("pivot", 0.02, 0.50),
+            ("hue_shift", -1.0, 1.0),
+            ("grain_shadow_boost", 0.0, 1.0), ("grain_highlight_falloff", 0.0, 1.0),
+            ("halation_threshold", 0.0, 0.999), ("halation_red_shift", 0.0, 1.0),
+            ("bloom_radius", 0.0, 32.0), ("bloom_threshold", 0.0, 0.999),
+            ("bloom_veil", 0.0, 1.0), ("bloom_veil_radius", 0.0, 32.0),
+            ("bloom_veil_threshold", 0.0, 0.999),
+            ("shadow_strength", 0.0, 1.0), ("highlight_strength", 0.0, 1.0),
+            ("shadow_tint_r", 0.5, 1.5), ("shadow_tint_g", 0.5, 1.5),
+            ("shadow_tint_b", 0.5, 1.5),
+            ("highlight_tint_r", 0.5, 1.5), ("highlight_tint_g", 0.5, 1.5),
+            ("highlight_tint_b", 0.5, 1.5),
+        ):
+            value = getattr(s, key)
+            setattr(s, key, None if value is None else _clamp(value, lo, hi))
         # Projects saved before the desktop policy stored "camera" for development.
         s.output = s.output if s.output in OUTPUTS else OUTPUT_DEVELOP
         s.fusion = s.fusion if s.fusion in FUSIONS else "blend"
+        s.hdr_tonemap = s.hdr_tonemap if s.hdr_tonemap in HDR_TONEMAPS else "reinhard"
+        s.hdr_exposure = _clamp(s.hdr_exposure, -6.0, 6.0)
+        s.hdr_white = _clamp(s.hdr_white, 0.25, 64.0)
+        s.hdr_deghost = bool(s.hdr_deghost)
+        s.exposures = s.exposures.strip() if isinstance(s.exposures, str) else ""
         s.sr_scale = s.sr_scale if s.sr_scale in SR_SCALES else "native"
         s.ram_budget_mb = int(_clamp(s.ram_budget_mb, 64, 16384))
         s.lut = s.lut if isinstance(s.lut, str) else ""
@@ -146,7 +229,7 @@ class FilmSettings:
         return s
 
     def overrides(self) -> dict[str, float]:
-        return {
+        out: dict[str, float] = {
             "push_pull": self.push_pull,
             "grain_intensity": self.grain_intensity,
             "grain_size": self.grain_size,
@@ -155,6 +238,20 @@ class FilmSettings:
             "contrast": self.contrast,
             "bloom": self.bloom,
         }
+        for key in (
+            "toe", "shoulder", "pivot", "hue_shift",
+            "grain_shadow_boost", "grain_highlight_falloff",
+            "halation_threshold", "halation_red_shift",
+            "bloom_radius", "bloom_threshold",
+            "bloom_veil", "bloom_veil_radius", "bloom_veil_threshold",
+            "shadow_strength", "highlight_strength",
+            "shadow_tint_r", "shadow_tint_g", "shadow_tint_b",
+            "highlight_tint_r", "highlight_tint_g", "highlight_tint_b",
+        ):
+            value = getattr(self, key)
+            if value is not None:
+                out[key] = float(value)
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -171,8 +268,36 @@ class FilmSettings:
             "contrast": self.contrast,
             "bloom": self.bloom,
             "grain_size": self.grain_size,
+            "film_engine": self.film_engine,
+            "look": self.look,
+            "toe": self.toe,
+            "shoulder": self.shoulder,
+            "pivot": self.pivot,
+            "hue_shift": self.hue_shift,
+            "grain_shadow_boost": self.grain_shadow_boost,
+            "grain_highlight_falloff": self.grain_highlight_falloff,
+            "halation_threshold": self.halation_threshold,
+            "halation_red_shift": self.halation_red_shift,
+            "bloom_radius": self.bloom_radius,
+            "bloom_threshold": self.bloom_threshold,
+            "bloom_veil": self.bloom_veil,
+            "bloom_veil_radius": self.bloom_veil_radius,
+            "bloom_veil_threshold": self.bloom_veil_threshold,
+            "shadow_strength": self.shadow_strength,
+            "highlight_strength": self.highlight_strength,
+            "shadow_tint_r": self.shadow_tint_r,
+            "shadow_tint_g": self.shadow_tint_g,
+            "shadow_tint_b": self.shadow_tint_b,
+            "highlight_tint_r": self.highlight_tint_r,
+            "highlight_tint_g": self.highlight_tint_g,
+            "highlight_tint_b": self.highlight_tint_b,
             "output": self.output,
             "fusion": self.fusion,
+            "hdr_tonemap": self.hdr_tonemap,
+            "hdr_exposure": self.hdr_exposure,
+            "hdr_white": self.hdr_white,
+            "hdr_deghost": self.hdr_deghost,
+            "exposures": self.exposures,
             "sr_scale": self.sr_scale,
             "ram_budget_mb": self.ram_budget_mb,
             "lut": self.lut,

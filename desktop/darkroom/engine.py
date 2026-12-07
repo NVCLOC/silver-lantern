@@ -50,8 +50,11 @@ ENGINE_SOURCES = [
     "experimental/scratch/sl_journal.c",
     "experimental/scratch/sl_store_file.c",
     "experimental/sequence/sl_seq_policy.c",
+    "experimental/film/sl_fx.c",
+    "experimental/film/sl_fx16.c",
     "experimental/film/sl_cube.c",
     "experimental/film/sl_lutf.c",
+    "experimental/hdr/sl_hdr.c",
 ]
 
 ENGINE_INCLUDES = [
@@ -63,6 +66,7 @@ ENGINE_INCLUDES = [
     "experimental/scratch",
     "experimental/sequence",
     "experimental/film",
+    "experimental/hdr",
 ]
 
 NATIVE_SOURCES = [
@@ -70,6 +74,8 @@ NATIVE_SOURCES = [
     "desktop/native/bridge_util.c",
     "desktop/native/preview_reg.c",
     "desktop/native/sequence.c",
+    "desktop/native/hdr_seq.c",
+    "desktop/native/cr2_exif.c",
     "desktop/native/tiff_writer.c",
     "desktop/native/hidpi_dev.c",
     "desktop/native/hidpi_writer.c",
@@ -343,11 +349,19 @@ class Bridge:
         reference: int = 0,
         reg_max_dim: int = 640,
         lut: str | Path | None = None,
+        film_engine: str = "advanced",
+        look: str = "neutral",
+        hdr_tonemap: str = "reinhard",
+        hdr_exposure: float = 0.0,
+        hdr_white: float = 4.0,
+        hdr_deghost: bool = True,
+        exposures: str = "",
     ) -> list[str]:
         """Registered recipe preview over the cached proxies.
 
         ``fusion`` selects the same path as export: ``blend`` composites the
-        proxies without alignment; ``denoise``/``superres`` register them first.
+        proxies without alignment; ``denoise``/``superres``/``hdr`` register
+        them first, and ``hdr`` reconstructs exposure-normalized radiance.
         ``before_out`` receives the same composite before the film render, and
         ``mask_out`` the local-motion mask. ``reg_cache`` is the transform cache.
         """
@@ -357,7 +371,17 @@ class Bridge:
             "--blend", blend, "--weight", f"{weight:.6f}", "--seed", str(seed),
             "--fusion", fusion, "--reference", str(int(reference)),
             "--reg-max-dim", str(int(reg_max_dim)),
+            "--film-engine", film_engine, "--look", look,
         ]
+        if fusion == "hdr":
+            args += [
+                "--hdr-tonemap", hdr_tonemap,
+                "--hdr-exposure", f"{float(hdr_exposure):.6f}",
+                "--hdr-white", f"{float(hdr_white):.6f}",
+                "--hdr-deghost", "1" if hdr_deghost else "0",
+            ]
+            if exposures:
+                args += ["--exposures", str(exposures)]
         if before_out is not None:
             args += ["--before", str(before_out)]
         if mask_out is not None:
@@ -378,6 +402,7 @@ class Bridge:
         blend: str,
         weight: float,
         *,
+        profile: str | Path | None = None,
         push_pull: float = 0.0,
         exposure_seconds: float | None = None,
         fnumber: float | None = None,
@@ -386,18 +411,41 @@ class Bridge:
         source_name: str = "",
         lut: str | Path | None = None,
         calibration: Sequence[str] = (),
+        fusion: str = "blend",
+        sln: str | Path | None = None,
+        reference: int = 0,
+        ram_budget_mb: int = 512,
+        work_root: str | Path | None = None,
+        preview_out: str | Path | None = None,
+        preview_w: int = 0,
+        preview_h: int = 0,
+        seed: int = 1,
+        overrides: dict[str, float] | None = None,
+        film_engine: str = "advanced",
+        look: str = "neutral",
+        hdr_tonemap: str = "reinhard",
+        hdr_exposure: float = 0.0,
+        hdr_white: float = 4.0,
+        hdr_deghost: bool = True,
+        exposures: str = "",
     ) -> list[str]:
-        """Experimental 16-bit TIFF / linear DNG export of 1-64 CR2 exposures.
+        """High-precision 16-bit TIFF / linear DNG export of 1-64 exposures.
 
         The bridge reconstructs 16-bit linear samples directly from the RAW
-        rows; no 8-bit engine output is involved and no film render is applied.
-        A LUT grades the 16-bit sRGB TIFF at full precision (refused for DNG).
+        rows; no 8-bit engine output is involved. ``fusion="hdr"`` runs the
+        exposure-normalized reconstruction and ends in 16-bit C2 sRGB for TIFF
+        (optional LUT + advanced film) or scene-linear C1 for DNG (which
+        strictly refuses LUT and film).
         """
         args = [
             "develop16", "--out", str(out), "--format", fmt,
             "--blend", blend, "--weight", f"{weight:.6f}",
             "--push", f"{float(push_pull):.6f}",
+            "--seed", str(int(seed)),
+            "--film-engine", film_engine, "--look", look,
         ]
+        if profile is not None:
+            args += ["--profile", str(profile)]
         if exposure_seconds:
             args += ["--exposure-time", f"{float(exposure_seconds):.9f}"]
         if fnumber:
@@ -408,9 +456,32 @@ class Bridge:
             args += ["--captured-at", str(captured_at)]
         if source_name:
             args += ["--source-name", str(source_name)]
+        if fusion != "blend":
+            args += ["--fusion", fusion]
+        if fusion == "hdr":
+            args += [
+                "--hdr-tonemap", hdr_tonemap,
+                "--hdr-exposure", f"{float(hdr_exposure):.6f}",
+                "--hdr-white", f"{float(hdr_white):.6f}",
+                "--hdr-deghost", "1" if hdr_deghost else "0",
+                "--reference", str(int(reference)),
+                "--ram-budget-mb", str(int(ram_budget_mb)),
+            ]
+            if exposures:
+                args += ["--exposures", str(exposures)]
+            if work_root is not None:
+                args += ["--work-root", str(work_root)]
+            if preview_out is not None:
+                args += ["--preview", str(preview_out),
+                         "--preview-max-w", str(int(preview_w)),
+                         "--preview-max-h", str(int(preview_h))]
+        if sln is not None:
+            args += ["--sln", str(sln)]
         if lut:
             args += ["--lut", str(lut)]
-        args += [*calibration, "--", *[str(p) for p in raws]]
+        args += list(calibration)
+        args += _override_args(overrides)
+        args += ["--", *[str(p) for p in raws]]
         return args
 
     def develop_args(
@@ -436,6 +507,13 @@ class Bridge:
         work_root: str | Path | None = None,
         lut: str | Path | None = None,
         calibration: Sequence[str] = (),
+        film_engine: str = "advanced",
+        look: str = "neutral",
+        hdr_tonemap: str = "reinhard",
+        hdr_exposure: float = 0.0,
+        hdr_white: float = 4.0,
+        hdr_deghost: bool = True,
+        exposures: str = "",
     ) -> list[str]:
         """``raws`` are CR2 paths, or entry numbers of the ``sln`` container."""
         args = [
@@ -444,10 +522,20 @@ class Bridge:
             "--blend", blend, "--weight", f"{weight:.6f}", "--seed", str(seed),
             "--preview", "none" if preview_out is None else str(preview_out),
             "--preview-max-w", str(preview_w), "--preview-max-h", str(preview_h),
+            "--film-engine", film_engine, "--look", look,
         ]
         if fusion != "blend":
             args += ["--fusion", fusion, "--sr-scale", sr_scale, "--reference", str(int(reference)),
                      "--ram-budget-mb", str(int(ram_budget_mb))]
+        if fusion == "hdr":
+            args += [
+                "--hdr-tonemap", hdr_tonemap,
+                "--hdr-exposure", f"{float(hdr_exposure):.6f}",
+                "--hdr-white", f"{float(hdr_white):.6f}",
+                "--hdr-deghost", "1" if hdr_deghost else "0",
+            ]
+            if exposures:
+                args += ["--exposures", str(exposures)]
         if fusion == "superres" and sr_scale == "3x":
             args += ["--allow-3x", "1"]
         if work_root is not None:
@@ -473,10 +561,30 @@ def _override_args(overrides: dict[str, float] | None) -> list[str]:
         "saturation": "--saturation",
         "contrast": "--contrast",
         "bloom": "--bloom",
+        "toe": "--toe",
+        "shoulder": "--shoulder",
+        "pivot": "--pivot",
+        "hue_shift": "--hue",
+        "grain_shadow_boost": "--grain-shadow-boost",
+        "grain_highlight_falloff": "--grain-highlight-falloff",
+        "halation_threshold": "--halation-threshold",
+        "halation_red_shift": "--halation-red-shift",
+        "bloom_radius": "--bloom-radius",
+        "bloom_threshold": "--bloom-threshold",
+        "bloom_veil": "--bloom-veil",
+        "bloom_veil_radius": "--bloom-veil-radius",
+        "bloom_veil_threshold": "--bloom-veil-threshold",
+        "shadow_strength": "--shadow-strength",
+        "highlight_strength": "--highlight-strength",
     }
     out: list[str] = []
     for key, flag in mapping.items():
         if key in overrides and overrides[key] is not None:
             out += [flag, f"{float(overrides[key]):.6f}"]
+    for prefix, flag in (("shadow_tint", "--shadow-tint"),
+                         ("highlight_tint", "--highlight-tint")):
+        rgb = [overrides.get(f"{prefix}_{channel}") for channel in "rgb"]
+        if all(v is not None for v in rgb):
+            out += [flag, ",".join(f"{float(v):.6f}" for v in rgb)]
     return out
 
