@@ -48,30 +48,53 @@ void sl_denoise_hotpixel(sl_image *img, int thresh) {
     free(prev); free(cur); free(next);
 }
 
+/* R-Y and B-Y span -255..255, so chroma is stored with a 256 bias in 16 bits
+   (an 8-bit +128 clamp clipped saturated colours). */
+#define CHROMA_BIAS 256
+
+/* Same kernel as sl_box_blur_plane (grain.c) but on 16-bit planes. Values are
+   never negative here, so integer division matches that kernel. */
+static void blur_u16_plane(uint16_t *p, uint16_t *tmp, int w, int h, int r) {
+    int x, y, i, sum, win = 2 * r + 1;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            sum = 0;
+            for (i = -r; i <= r; i++) sum += p[y*w + iclamp(x + i, 0, w - 1)];
+            tmp[y*w + x] = (uint16_t)(sum / win);
+        }
+    for (x = 0; x < w; x++)
+        for (y = 0; y < h; y++) {
+            sum = 0;
+            for (i = -r; i <= r; i++) sum += tmp[iclamp(y + i, 0, h - 1)*w + x];
+            p[y*w + x] = (uint16_t)(sum / win);
+        }
+}
+
 /* work in Y / (R-Y) / (B-Y); blur the chroma planes only. */
 void sl_denoise_chroma(sl_image *img, fx_t strength) {
     int i, n = img->w * img->h, radius;
-    uint8_t *cr, *cb, *y;
+    uint16_t *cr, *cb, *tmp;
+    uint8_t *y;
     if (strength <= 0) return;
     radius = 1 + fx_to_int(fx_mul(strength, fx_from_int(3)));  /* 1..4 */
-    y  = (uint8_t *)malloc((size_t)n);
-    cr = (uint8_t *)malloc((size_t)n);
-    cb = (uint8_t *)malloc((size_t)n);
-    if (!y || !cr || !cb) { free(y); free(cr); free(cb); return; }
+    y   = (uint8_t *)malloc((size_t)n);
+    cr  = (uint16_t *)malloc((size_t)n * sizeof(uint16_t));
+    cb  = (uint16_t *)malloc((size_t)n * sizeof(uint16_t));
+    tmp = (uint16_t *)malloc((size_t)n * sizeof(uint16_t));
+    if (!y || !cr || !cb || !tmp) { free(y); free(cr); free(cb); free(tmp); return; }
     for (i = 0; i < n; i++) {
         int R = img->data[3*i], G = img->data[3*i+1], B = img->data[3*i+2];
         int Y = (R*77 + G*150 + B*29) >> 8;
         y[i]  = (uint8_t)Y;
-        cr[i] = (uint8_t)iclamp(R - Y + 128, 0, 255);
-        cb[i] = (uint8_t)iclamp(B - Y + 128, 0, 255);
+        cr[i] = (uint16_t)(R - Y + CHROMA_BIAS);
+        cb[i] = (uint16_t)(B - Y + CHROMA_BIAS);
     }
-    { extern void sl_box_blur_plane(uint8_t*,int,int,int);
-      sl_box_blur_plane(cr, img->w, img->h, radius);
-      sl_box_blur_plane(cb, img->w, img->h, radius); }
+    blur_u16_plane(cr, tmp, img->w, img->h, radius);
+    blur_u16_plane(cb, tmp, img->w, img->h, radius);
     for (i = 0; i < n; i++) {
         int Y = y[i];
-        int R = Y + (cr[i] - 128);
-        int B = Y + (cb[i] - 128);
+        int R = Y + ((int)cr[i] - CHROMA_BIAS);
+        int B = Y + ((int)cb[i] - CHROMA_BIAS);
         int G = (int)((256 * Y - 77 * R - 29 * B) / 150); /* invert luma eq */
         /* blend toward denoised by strength */
         int R0 = img->data[3*i], G0 = img->data[3*i+1], B0 = img->data[3*i+2];
@@ -79,7 +102,7 @@ void sl_denoise_chroma(sl_image *img, fx_t strength) {
         img->data[3*i+1] = (uint8_t)iclamp(G0 + fx_to_int(fx_mul(strength, fx_from_int(iclamp(G,0,255)-G0))), 0, 255);
         img->data[3*i+2] = (uint8_t)iclamp(B0 + fx_to_int(fx_mul(strength, fx_from_int(iclamp(B,0,255)-B0))), 0, 255);
     }
-    free(y); free(cr); free(cb);
+    free(y); free(cr); free(cb); free(tmp);
 }
 
 void sl_denoise_luma(sl_image *img, fx_t strength, int edge) {

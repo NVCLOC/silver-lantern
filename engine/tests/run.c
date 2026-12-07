@@ -28,6 +28,7 @@
 #include "../src/lut3d.h"
 #include "../src/align.h"
 #include "../src/cr2_meta.h"
+#include "../src/cr2_decode.h"
 #include "../src/raw_dev.h"
 #include "../src/lj92.h"
 #include "../src/jpeg.h"
@@ -237,6 +238,24 @@ static void test_denoise(void) {
     sl_image_free(img);
 }
 
+/* ---- chroma NR must not clip saturated colours (R-Y, B-Y span -255..255) ---- */
+static void test_denoise_chroma_saturated(void) {
+    static const uint8_t cols[2][3] = { {255,0,0}, {0,0,255} };
+    int k, i;
+    printf("denoise chroma saturated\n");
+    for (k = 0; k < 2; k++) {
+        sl_image *img = sl_image_new(16, 16);
+        int ok = 1;
+        for (i = 0; i < 16*16; i++) memcpy(img->data + 3*i, cols[k], 3);
+        sl_denoise_chroma(img, FX_HALF);
+        for (i = 0; i < 16*16*3; i++)
+            if (!approx(img->data[i], cols[k][i % 3], 1)) { ok = 0; break; }
+        CHECK(ok, k == 0 ? "flat pure red passes chroma NR within 1"
+                         : "flat pure blue passes chroma NR within 1");
+        sl_image_free(img);
+    }
+}
+
 /* ---- image I/O round trip ---- */
 static void test_image_io(void) {
     sl_image *a = sl_image_new(8, 5), *b; int i, ok = 1;
@@ -248,6 +267,41 @@ static void test_image_io(void) {
     if (b) { for (i=0;i<8*5*3;i++) if (a->data[i]!=b->data[i]) ok=0; CHECK(ok,"PPM bytes round-trip"); }
     remove("tests/_tmp.ppm");
     sl_image_free(a); sl_image_free(b);
+}
+
+/* ---- writers must report short writes (Linux /dev/full fails on flush) ---- */
+static void test_write_errors(void) {
+    sl_image *img = sl_image_new(8, 5);
+    sl_lut3d_t *l = sl_lut3d_new(4);
+    FILE *probe;
+    printf("write error reporting\n");
+    probe = fopen("/dev/full", "wb");
+    if (probe) {
+        fclose(probe);
+        CHECK(sl_image_write_ppm(img, "/dev/full") != 0, "PPM short write reports error");
+        CHECK(sl_lut3d_save_file(l, "/dev/full") != 0, "LUT short write reports error");
+    } else {
+        printf("  (skipped: /dev/full not available)\n");
+    }
+    sl_image_free(img);
+    sl_lut3d_free(l);
+}
+
+/* ---- host CR2 decode must not let a path break out of the shell command ---- */
+static void test_cr2_shell_quoting(void) {
+    const char *marker = "tests/_cr2_inj_marker";
+    const char *evil = "x'; touch tests/_cr2_inj_marker; echo '";
+    sl_image *img = NULL;
+    FILE *f;
+    printf("cr2 shell quoting\n");
+    remove(marker);
+    CHECK(sl_cr2_decode_file(evil, &img) != 0 && img == NULL, "quote in path rejected");
+    f = fopen(marker, "rb");
+    CHECK(f == NULL, "quote in path does not run injected command");
+    if (f) fclose(f);
+    remove(marker);
+    CHECK(sl_cr2_decode_file("a\nb.CR2", &img) != 0 && img == NULL, "newline in path rejected");
+    sl_image_free(img);
 }
 
 /* ---- platform host doubles ---- */
@@ -1590,7 +1644,9 @@ int main(void) {
     test_film();
     test_profile_parse();
     test_denoise();
+    test_denoise_chroma_saturated();
     test_image_io();
+    test_write_errors();
     test_platform_host();
     test_preview();
     test_simulator();
@@ -1605,6 +1661,7 @@ int main(void) {
     test_lj92_incremental_parse();
     test_lj92_restart_and_stuffing_boundaries();
     test_cr2_meta();
+    test_cr2_shell_quoting();
     test_jpeg();
     test_raw_dev();
     test_bounded_raw_input();
