@@ -87,6 +87,8 @@ demonstrated** and is the open risk (R-07). Our plan:
   (`SelectTgTable`), **before** declaring full-field LV infeasible.
 - We will **not** silently substitute a simulated preview for Live View. If full-field proves
   impossible, the limitation will be documented with the specific readout-mode evidence.
+- *2026-12-07:* the staged plan and ROM anchors (image plane, Live View engine, TG tables)
+  are in `docs/LIVE_VIEW_PLAN_30D.md`; `tools/lv_scan.py` regenerates the map.
 
 ## 4. Low-light reality check `[RE]`/`[DOC]`
 
