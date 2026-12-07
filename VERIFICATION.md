@@ -1,5 +1,44 @@
 # VERIFICATION
 
+## Six-tile Home on the camera, and no dithering (2026-12-07, `platform/camera-six-tile`) [SRC] [HOST] [EMU]
+
+The camera module now opens on the Home screen from `docs/GUI_DESIGN_SPEC.md`: six tiles
+(Emulsion, Fusion, Exposure, Low Light, Develop, System) in a 2×3 grid with their icons, plus
+a Live View entry in the footer. The Quick Control Dial moves between tiles, SET opens one, and
+INFO on a page returns to the tiles. Every JUMP opens on Home; the focused tile and all settings
+stay in resident memory. The pages carry the camera's real controls: Emulsion has stock, grain,
+highlights, contrast, KEEP CR2 and OUTPUT SIZE. Fusion has HDR, multi-exposure and blend. Low
+Light has chroma NR. Develop keeps its three actions and status. System keeps its diagnostics.
+Exposure and Live View only list their controls as unavailable, with the reason. Text uses the
+shared 5×7 alphabet (`gui/sl_gui_bitmaps.h`), so labels are mixed case, as in the spec, and
+themed page rows include a 1 px charcoal separator between cards.
+
+By the owner's choice, nothing is dithered any more. The Develop Lab maps each preview pixel to
+its nearest palette colour (Q8.3c error diffusion removed). VIEW maps each pixel to the nearest
+live neutral ink (ordered dither removed). Smooth gradients can now band (R-96).
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | PASS 26 scenario groups, 66 controls rejected. Covers Home six-tile navigation, mixed-case spec rendering + 24×24 icons, INFO back to tiles, unavailable Exposure/Live View pages, and undithered VIEW and Develop Lab previews. New controls rejected with exact messages: `six_tile_home_skipped`, `info_does_not_return_home`, `q7b_view_dithered`, `q8_lab_preview_dithered`. |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,724 B `89139f6e8d26666b41a89e4f9586a260c9b571a431b5ba9bcf3f36c496acb4f1`; `SL/ENGINE.BIN` 109,524 B `02fb12e297e6c3c13450f975aa9346fd4bd3117006a88cd31b5bbce6e3564845`. Resident load + BSS 8,168 / 8,192 B. arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2). |
+| Stack | Static worst frame 88 B (`draw_panel_body`); dynamic `sl_task` 984 / 4,084 B (3,100 B headroom), `ctrl_observer` 104 B, `gui_draw` 224 B. |
+| Host gates | `q7_rom_check`, `loader_contract_check` (1.0.6 bootloader), `autoload_card self-test` (33 checks, 15/15 controls), `q7_card self-test` (35 checks, 5/5 controls), `q7_photo_check` (IMG_8676, IMG_9013; peak arena 685,584 B, stack 2,348 B): rc 0. `q84_cube_check` (IMG_8676): rc 0 (`cube-17-auto` 1.76 s, `cube-33-auto` 1.74 s, `cube-65-auto` 2.02 s, `cube-65-full` 2.45 s, `standard-fast` 1.78 s, `standard-full` 3.42 s ARM926 qemu wall). `q8_lab_check`: all L1–L13, E1, D1–D3 and mutant controls PASS; `IMG_8676` A1 panel ΔE00 without dithering PASS (PORTRA 2.90, VELVIA 4.62, TRI-X 0.78); `IMG_9013` stand-in STD panel ΔE00 5.78 (vs 5.37 dithered), CINE800T 7.29 blurred / 8.84 panel (vs 7.29 / 8.36 dithered, R-96). |
+| Screens & candidate card | `camera_home.png` and `camera_emulsion.png` rendered from Unicorn frames and visually inspected; 64 MiB candidate FAT16 image `sl10_six_tile_fat16.img` verified 35/35 by `tools/q7_card.py` (staged locally under `artifacts/candidates/sl10-six-tile/`, not flashed and not committed). |
+
+Self-review (M1 for the UI and preview-mapping change):
+
+1. No new hardware assumption. The UI draws into the same 4-bit overlay and the same
+   16-entry palette as before.
+2. No new firmware address.
+3. Nothing is carried over from another model.
+4. Timing: 65³ cube development remains 2.02 s auto / 2.45 s full in QEMU ARM926 (within the
+   50–80 s 30D estimate, under 1–2 min); the Lab nearest-colour map is simpler than error diffusion.
+5. Nothing is flashed and no bootflag is written. The card files replace old ones like any update.
+6. The r78 scenarios drive the real resident and module on Canon's ROM code. Every new behaviour
+   has a demonstrated failing control (`six_tile_home_skipped`, `info_does_not_return_home`,
+   `q7b_view_dithered`, `q8_lab_preview_dithered`).
+7. Highest tag is `[EMU]`. Physical LCD appearance and undithered preview banding remain pending (R-96, R-100).
+
 ## JUMP opens full control through Canon's Menu request (2026-12-07, `platform/jump-full-control`) [SRC] [HOST] [EMU] [RE]
 
 JUMP pressed in shooting IDLE now asks Canon for its own Menu GUI mode with the

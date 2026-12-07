@@ -14,8 +14,11 @@ their own revisions.
 - Q7c developed a 3504 × 2334 JPEG and showed VIEW LAST on the development body. Q8.3b later showed the Lab photo preview. Hardware evidence is tied to those builds.
 - Q8.4 renders the documented settings palette, saves indexed-color thumbnails,
   and applies full sRGB SL3D cubes up to 65³ in Develop Lab and JPEG export.
-  Fast single-frame development bins RAW to 1752 × 1167. Physical color,
-  timing, card capacity and JPEG discovery still need qualification.
+  Fast single-frame development bins RAW to 1752 × 1167. *2026-12-07 `[SRC]` `[HOST]` `[EMU]`:*
+  the camera module now opens on the six-tile Home screen from `docs/GUI_DESIGN_SPEC.md`
+  (Emulsion, Fusion, Exposure, Low Light, Develop, System, plus Live View in the footer),
+  and Develop Lab / VIEW previews map directly to nearest palette colours with no dithering
+  (R-96). Physical color, timing, card capacity and JPEG discovery still need qualification.
   [Q8.4 guide](docs/Q84_DEVELOP_LAB_30D.md).
 
 ### Parallel development

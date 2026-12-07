@@ -42,8 +42,10 @@ Exif 4:2:2 file in DCIM under a free number below the source or folder high
 number. Physical playback discovery, return to the selected photo, and capture
 numbering are open, as are direct entry inside PLAY and live-tilt playback.
 See the [30D qualification sequence](docs/Q83_DEVELOP_LAB_30D.md).
-Q8.3c (offline) replaces the preview's 4×4 ordered dither, reported as
-distracting on the camera, with error diffusion; its physical check is open (R-96).
+Q8.3c (offline) replaced the preview's 4×4 ordered dither with error diffusion
+(`013af76`); on 2026-12-07 (`platform/camera-six-tile`, `[SRC]` `[EMU]`) the
+camera module moved to the six-tile Home screen from `docs/GUI_DESIGN_SPEC.md`
+and removed all preview dithering by the owner's choice (R-96; physical check open).
 
 Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and PLANNED count as zero. This measures milestone coverage, not effort, release readiness, time remaining or probability of success. Category totals do not overlap. Evidence: `[DOC]` documentation; `[RE]` firmware analysis; `[SRC]` compilation/source; `[HOST]` host test; `[EMU]` emulator; `[EXEC]` physical execution; `[FEAT]` physical feature; `[PHOTO]` photographic validation. Evidence tags describe the claimed scope, not independent verification by the author of this snapshot.
 
