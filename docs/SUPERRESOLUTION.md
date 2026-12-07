@@ -16,6 +16,19 @@ transfer overhead, numerical agreement and refusal tests are in
 `engine/experimental/superresolution/gpu/vulkan/RESULTS_GPU.md` and `VERIFICATION.md`; the
 residual host-only risk is R-75.
 
+**Desktop integration, 2026-12-02 (`photo/sr-vulkan-native`, from `e25c033`).** The bridge now
+compiles the optional backend and exposes `--sr-backend auto|cpu|vulkan`, `--sr-gpu N` and
+`--vram-budget-mb N`; `gpu-probe` enumerates devices without creating one and reports the
+supported flag and reason. The desktop default is `auto`: a usable GPU is used, anything
+refused completes on the CPU with an actionable reason in the `develop` JSON. Resource
+budgets are checked before every device allocation; progress is reported per tile inside each
+journaled band; Ctrl+C/SIGTERM stops at a band or tile boundary and keeps finished bands.
+Full-resolution (3504x2334 active crop) 1x/1.5x/2x/3x runs differ by at most 1 sRGB code
+between CPU and both GPUs, and refusal/over-budget runs are byte-identical to CPU. The
+benchmark input was a duplicated genuine 30D frame because no genuine burst exists in the
+repository; it measures the desktop path, not a detail gain. Details:
+`engine/experimental/superresolution/gpu/vulkan/RESULTS_DESKTOP.md`.
+
 ## What was built
 
 A tiled, linear-light, multi-frame reconstruction that consumes **caller-supplied subpixel

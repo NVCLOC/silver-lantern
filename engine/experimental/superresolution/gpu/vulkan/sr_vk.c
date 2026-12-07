@@ -47,6 +47,7 @@ typedef struct {
     int inited;
     int device_index;
     char device_name[256];
+    char device_type[24];
     VkInstance instance;
     VkPhysicalDevice phys;
     VkPhysicalDeviceProperties props;
@@ -72,11 +73,21 @@ typedef struct {
     size_t allocated_bytes;
     size_t peak_device_bytes;
     size_t device_heap_bytes;
+    size_t budget_bytes;
+    unsigned driver_version;
+    unsigned api_version;
     unsigned long long transfer_bytes;
     double transfer_seconds;
 } sr_vk_ctx;
 
 static sr_vk_ctx g;
+
+/* The budget survives sr_vk_shutdown() so a caller can set it once. */
+static size_t s_budget_bytes = 256u * 1024u * 1024u;
+static char s_last_error[256];
+
+static int vk_check_limits(const VkPhysicalDeviceProperties *p, int compute_families,
+                           char *why, size_t cap);
 
 typedef struct {
     int32_t px0, py0, pw, ph;
@@ -111,6 +122,42 @@ static int vk_fail(char *why, size_t cap, const char *fmt, ...) {
         va_end(ap);
     }
     return 0;
+}
+
+static void vk_set_last_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_last_error, sizeof(s_last_error), fmt, ap);
+    va_end(ap);
+}
+
+static const char *vk_result_hint(VkResult rc) {
+    switch (rc) {
+    case VK_ERROR_INCOMPATIBLE_DRIVER:
+        return " (no compatible Vulkan ICD/driver is installed or discoverable)";
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+        return " (out of host memory)";
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+        return " (out of device memory)";
+    case VK_ERROR_INITIALIZATION_FAILED:
+        return " (driver initialization failed)";
+    case VK_ERROR_DEVICE_LOST:
+        return " (device lost)";
+    default:
+        return "";
+    }
+}
+
+const char *sr_vk_last_error(void) { return s_last_error; }
+
+const char *sr_vk_device_type_name(int t) {
+    switch (t) {
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "discrete";
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "integrated";
+    case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "virtual";
+    case VK_PHYSICAL_DEVICE_TYPE_CPU: return "cpu";
+    default: return "other";
+    }
 }
 
 static double vk_now(void) {
@@ -177,6 +224,24 @@ static int vk_create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, int hos
     rc = sl_vk.vkCreateBuffer(g.dev, &bi, NULL, &b->buf);
     if (rc != VK_SUCCESS) return vk_fail(why, cap, "vkCreateBuffer failed (%d)", rc);
     sl_vk.vkGetBufferMemoryRequirements(g.dev, b->buf, &req);
+    if (g.allocated_bytes + (size_t)req.size > s_budget_bytes) {
+        vk_destroy_buffer(b);
+        return vk_fail(why, cap,
+                       "GPU memory budget is %zu bytes; this tile needs %zu bytes "
+                       "(projected peak %zu bytes); use a larger --vram-budget-mb "
+                       "or the CPU backend",
+                       s_budget_bytes, (size_t)req.size,
+                       (g.allocated_bytes + (size_t)req.size));
+    }
+    if (g.device_heap_bytes &&
+        g.allocated_bytes + (size_t)req.size > g.device_heap_bytes) {
+        vk_destroy_buffer(b);
+        return vk_fail(why, cap,
+                       "device-local heap is %zu bytes; this tile would reach "
+                       "%zu bytes; use the CPU backend",
+                       g.device_heap_bytes,
+                       (g.allocated_bytes + (size_t)req.size));
+    }
     if (host &&
         vk_memory_type(req.memoryTypeBits,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
@@ -326,7 +391,8 @@ static int vk_init_device(int device_index, char *why, size_t cap) {
     ici.pApplicationInfo = &ai;
     rc = sl_vk.vkCreateInstance(&ici, NULL, &g.instance);
     if (rc != VK_SUCCESS)
-        return vk_fail(why, cap, "vkCreateInstance failed (%d)", rc);
+        return vk_fail(why, cap, "vkCreateInstance failed (%d)%s", rc,
+                       vk_result_hint(rc));
 
     rc = sl_vk.vkEnumeratePhysicalDevices(g.instance, &ndev, NULL);
     if (rc != VK_SUCCESS || ndev == 0)
@@ -373,21 +439,27 @@ static int vk_init_device(int device_index, char *why, size_t cap) {
     g.device_index = (int)chosen;
     sl_vk.vkGetPhysicalDeviceProperties(g.phys, &g.props);
     snprintf(g.device_name, sizeof(g.device_name), "%s", g.props.deviceName);
+    snprintf(g.device_type, sizeof(g.device_type), "%s",
+             sr_vk_device_type_name((int)g.props.deviceType));
+    g.driver_version = g.props.driverVersion;
+    g.api_version = g.props.apiVersion;
+    g.budget_bytes = s_budget_bytes;
 
     {
-        uint32_t need = 8u * 1024u * 1024u;
-        if (g.props.limits.maxStorageBufferRange < need)
-            return vk_fail(why, cap,
-                           "%s: maxStorageBufferRange %u is below the 8 MiB tile requirement",
-                           g.device_name, g.props.limits.maxStorageBufferRange);
-        if (g.props.limits.maxComputeWorkGroupInvocations < 64 ||
-            g.props.limits.maxComputeWorkGroupSize[0] < 8 ||
-            g.props.limits.maxComputeWorkGroupSize[1] < 8 ||
-            g.props.limits.maxComputeWorkGroupCount[0] < 1024 ||
-            g.props.limits.maxComputeWorkGroupCount[1] < 1024 ||
-            g.props.limits.maxComputeWorkGroupCount[2] < 64)
-            return vk_fail(why, cap, "%s: compute workgroup limits are too small",
-                           g.device_name);
+        VkQueueFamilyProperties *qp = NULL;
+        uint32_t nn = 0, q;
+        int compute_families = 0;
+        sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &nn, NULL);
+        if (nn) {
+            qp = (VkQueueFamilyProperties *)malloc((size_t)nn * sizeof(*qp));
+            if (qp) {
+                sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &nn, qp);
+                for (q = 0; q < nn; q++)
+                    if (qp[q].queueFlags & VK_QUEUE_COMPUTE_BIT) compute_families++;
+                free(qp);
+            }
+        }
+        if (!vk_check_limits(&g.props, compute_families, why, cap)) return 0;
     }
 
     sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &nq, NULL);
@@ -545,6 +617,7 @@ int sr_vk_init(int device_index, char *why, size_t why_cap) {
         if (device_index < 0 || device_index == g.device_index) return 1;
         sr_vk_shutdown();
     }
+    s_last_error[0] = '\0';
     if (!vk_init_device(device_index, why, why_cap)) {
         vk_cleanup();
         return 0;
@@ -558,12 +631,140 @@ void sr_vk_get_counters(sr_vk_counters *out) {
     if (!out) return;
     out->peak_device_bytes = g.peak_device_bytes;
     out->device_heap_bytes = g.device_heap_bytes;
+    out->budget_bytes = s_budget_bytes;
     out->device_name = g.inited ? g.device_name : NULL;
+    out->device_type = g.inited ? g.device_type : NULL;
+    out->driver_version = g.driver_version;
+    out->api_version = g.api_version;
     out->transfer_bytes = g.transfer_bytes;
     out->transfer_seconds = g.transfer_seconds;
 }
 
 void sr_vk_shutdown(void) { vk_cleanup(); }
+
+/* The limits this backend needs for a tile.  Kept in one place so runtime
+ * initialization and the capability probe cannot disagree. */
+static int vk_check_limits(const VkPhysicalDeviceProperties *p, int compute_families,
+                           char *why, size_t cap) {
+    if (compute_families <= 0)
+        return vk_fail(why, cap, "%s: no compute queue", p->deviceName);
+    if (p->limits.maxStorageBufferRange < 8u * 1024u * 1024u)
+        return vk_fail(why, cap,
+                       "%s: maxStorageBufferRange %u is below the 8 MiB tile requirement",
+                       p->deviceName, p->limits.maxStorageBufferRange);
+    if (p->limits.maxComputeWorkGroupInvocations < 64 ||
+        p->limits.maxComputeWorkGroupSize[0] < 8 ||
+        p->limits.maxComputeWorkGroupSize[1] < 8 ||
+        p->limits.maxComputeWorkGroupCount[0] < 1024 ||
+        p->limits.maxComputeWorkGroupCount[1] < 1024 ||
+        p->limits.maxComputeWorkGroupCount[2] < 64)
+        return vk_fail(why, cap, "%s: compute workgroup limits are too small",
+                       p->deviceName);
+    return 1;
+}
+
+int sr_vk_enumerate(sr_vk_device *out, int cap, char *why, size_t why_cap) {
+    VkApplicationInfo ai;
+    VkInstanceCreateInfo ici;
+    VkInstance inst = g.instance;
+    VkPhysicalDevice *devs = NULL;
+    uint32_t ndev = 0, i;
+    VkResult rc;
+    int temporary = 0;
+
+    if (why && why_cap) why[0] = '\0';
+    if (out && cap > 0) memset(out, 0, (size_t)cap * sizeof(out[0]));
+    if (sl_vk_load(why, why_cap) != 0) return -1;
+
+    if (!inst) {
+        memset(&ai, 0, sizeof(ai));
+        ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        ai.pApplicationName = "Silver Lantern SR probe";
+        ai.applicationVersion = 1;
+        ai.pEngineName = "silver-lantern";
+        ai.engineVersion = 1;
+        ai.apiVersion = VK_API_VERSION_1_0;
+        memset(&ici, 0, sizeof(ici));
+        ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        ici.pApplicationInfo = &ai;
+        rc = sl_vk.vkCreateInstance(&ici, NULL, &inst);
+        if (rc != VK_SUCCESS) {
+            vk_fail(why, why_cap, "vkCreateInstance failed (%d)%s", rc,
+                    vk_result_hint(rc));
+            return -1;
+        }
+        temporary = 1;
+    }
+
+    rc = sl_vk.vkEnumeratePhysicalDevices(inst, &ndev, NULL);
+    if (rc != VK_SUCCESS || ndev == 0) {
+        if (temporary) sl_vk.vkDestroyInstance(inst, NULL);
+        if (rc != VK_SUCCESS)
+            vk_fail(why, why_cap, "vkEnumeratePhysicalDevices failed (%d)", rc);
+        else
+            vk_fail(why, why_cap, "no Vulkan physical devices");
+        return 0;
+    }
+    devs = (VkPhysicalDevice *)malloc((size_t)ndev * sizeof(*devs));
+    if (!devs) {
+        if (temporary) sl_vk.vkDestroyInstance(inst, NULL);
+        vk_fail(why, why_cap, "out of memory enumerating devices");
+        return -1;
+    }
+    rc = sl_vk.vkEnumeratePhysicalDevices(inst, &ndev, devs);
+    if (rc != VK_SUCCESS) {
+        free(devs);
+        if (temporary) sl_vk.vkDestroyInstance(inst, NULL);
+        vk_fail(why, why_cap, "vkEnumeratePhysicalDevices failed (%d)", rc);
+        return -1;
+    }
+
+    for (i = 0; i < ndev; i++) {
+        VkPhysicalDeviceProperties p;
+        VkPhysicalDeviceMemoryProperties mp;
+        VkQueueFamilyProperties *qprops = NULL;
+        uint32_t nq = 0, q;
+        int compute_families = 0;
+        sr_vk_device *d;
+        if (i >= (uint32_t)cap || !out) continue;
+        d = &out[i];
+        sl_vk.vkGetPhysicalDeviceProperties(devs[i], &p);
+        sl_vk.vkGetPhysicalDeviceMemoryProperties(devs[i], &mp);
+        sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(devs[i], &nq, NULL);
+        if (nq) {
+            qprops = (VkQueueFamilyProperties *)malloc((size_t)nq * sizeof(*qprops));
+            if (qprops) {
+                sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(devs[i], &nq, qprops);
+                for (q = 0; q < nq; q++)
+                    if (qprops[q].queueFlags & VK_QUEUE_COMPUTE_BIT) compute_families++;
+                free(qprops);
+            } else {
+                nq = 0;
+            }
+        }
+        d->index = (int)i;
+        snprintf(d->name, sizeof(d->name), "%s", p.deviceName);
+        d->device_type = sr_vk_device_type_name((int)p.deviceType);
+        d->api_version = p.apiVersion;
+        d->driver_version = p.driverVersion;
+        d->max_storage_buffer_range = p.limits.maxStorageBufferRange;
+        d->compute_queue_families = compute_families;
+        for (q = 0; q < mp.memoryHeapCount; q++)
+            if (mp.memoryHeaps[q].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                d->device_heap_bytes += (size_t)mp.memoryHeaps[q].size;
+        d->supported = vk_check_limits(&p, compute_families, d->reason, sizeof(d->reason));
+        if (!d->supported && !d->reason[0])
+            snprintf(d->reason, sizeof(d->reason), "unsupported device");
+    }
+    free(devs);
+    if (temporary) sl_vk.vkDestroyInstance(inst, NULL);
+    return (int)ndev;
+}
+
+void sr_vk_set_budget(size_t bytes) {
+    s_budget_bytes = bytes ? bytes : 256u * 1024u * 1024u;
+    g.budget_bytes = s_budget_bytes;
+}
 
 static void vk_barrier(VkCommandBuffer cmd) {
     VkMemoryBarrier mb;
@@ -629,10 +830,16 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
     int iter;
     VkResult rc;
 
-    if (!g.inited || !job || !tile_rgb) return -1;
-    if (job->nframes < 1 || job->nframes > SL_SR_MAX_FRAMES) return -1;
-    if (job->pw <= 0 || job->ph <= 0 || job->tw <= 0 || job->th <= 0) return -1;
-    if (job->scale <= 0.0) return -1;
+#define TILE_FAIL(...) do { vk_set_last_error(__VA_ARGS__); return -1; } while (0)
+    s_last_error[0] = '\0';
+    why[0] = '\0';
+    if (!g.inited || !job || !tile_rgb)
+        TILE_FAIL("Vulkan backend is not initialized");
+    if (job->nframes < 1 || job->nframes > SL_SR_MAX_FRAMES)
+        TILE_FAIL("frame count %d is outside 1..%d", job->nframes, SL_SR_MAX_FRAMES);
+    if (job->pw <= 0 || job->ph <= 0 || job->tw <= 0 || job->th <= 0)
+        TILE_FAIL("invalid tile geometry");
+    if (job->scale <= 0.0) TILE_FAIL("invalid reconstruction scale");
 
     memset(desc, 0, sizeof(desc));
     support = 2.5f * job->kernel_sigma;
@@ -696,7 +903,28 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
     if ((VkDeviceSize)g.props.limits.maxStorageBufferRange < lin_bytes ||
         (VkDeviceSize)g.props.limits.maxStorageBufferRange < res_bytes ||
         (VkDeviceSize)g.props.limits.maxStorageBufferRange < x_bytes)
-        return -1;
+        TILE_FAIL("%s: maxStorageBufferRange %u is below this tile's %.1f MiB buffer",
+                  g.device_name, g.props.limits.maxStorageBufferRange,
+                  (double)(lin_bytes > res_bytes
+                               ? (lin_bytes > x_bytes ? lin_bytes : x_bytes)
+                               : (res_bytes > x_bytes ? res_bytes : x_bytes)) /
+                      (1024.0 * 1024.0));
+
+    {
+        size_t projected = g.allocated_bytes;
+        projected += lin_bytes > g.lin.size ? (size_t)lin_bytes - g.lin.size : 0;
+        projected += conf_bytes > g.conf.size ? (size_t)conf_bytes - g.conf.size : 0;
+        projected += res_bytes > g.res.size ? (size_t)res_bytes - g.res.size : 0;
+        projected += rw_bytes > g.rw.size ? (size_t)rw_bytes - g.rw.size : 0;
+        projected += x_bytes > g.xbuf.size ? (size_t)x_bytes - g.xbuf.size : 0;
+        projected += x_bytes > g.tmp.size ? (size_t)x_bytes - g.tmp.size : 0;
+        projected += stage_bytes > g.staging.size ? (size_t)stage_bytes - g.staging.size : 0;
+        if (projected > s_budget_bytes)
+            TILE_FAIL("GPU memory budget is %zu bytes; this tile's projected peak "
+                      "is %zu bytes (output tile %dx%d); use a larger "
+                      "--vram-budget-mb or the CPU backend",
+                      s_budget_bytes, projected, job->tw, job->th);
+    }
 
     if (!vk_ensure_buffer(&g.lin, lin_bytes,
                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -719,16 +947,18 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         !vk_ensure_buffer(&g.staging, stage_bytes,
                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                               VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1, why, sizeof(why))) {
-        return -1;
+        TILE_FAIL("%s", why[0] ? why : "Vulkan buffer allocation failed");
     }
     if (!g.staging_map) {
         rc = sl_vk.vkMapMemory(g.dev, g.staging.mem, 0, VK_WHOLE_SIZE, 0,
                                &g.staging_map);
-        if (rc != VK_SUCCESS) return -1;
+        if (rc != VK_SUCCESS)
+            TILE_FAIL("mapping the staging buffer failed (%d)", rc);
     }
-    if (!g.frames.buf && !g.frames_map) return -1;
+    if (!g.frames.buf || !g.frames_map)
+        TILE_FAIL("the frame descriptor buffer is unavailable");
     if ((VkDeviceSize)job->nframes * SR_VK_FRAME_DESC_BYTES > g.frames.size)
-        return -1;
+        TILE_FAIL("frame descriptor table is too small for %d frames", job->nframes);
 
     /* Descriptor ranges follow this tile's packed data. */
     vk_write_descriptor(0, &g.frames,
@@ -745,7 +975,7 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
     /* Upload this tile's linear supports and confidence masks. */
     t0 = vk_now();
     map = g.staging_map;
-    if (!map) return -1;
+    if (!map) TILE_FAIL("the staging buffer is not mapped");
     for (k = 0; k < job->nframes; k++) {
         const sr_vk_frame_job *f = &job->frames[k];
         if (!f->active) continue;
@@ -761,14 +991,14 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
     g.transfer_bytes += (unsigned long long)(lin_bytes + conf_bytes);
 
     rc = sl_vk.vkResetCommandBuffer(g.cmd, 0);
-    if (rc != VK_SUCCESS) return -1;
+    if (rc != VK_SUCCESS) TILE_FAIL("vkResetCommandBuffer failed (%d)", rc);
     {
         VkCommandBufferBeginInfo bi;
         memset(&bi, 0, sizeof(bi));
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         rc = sl_vk.vkBeginCommandBuffer(g.cmd, &bi);
-        if (rc != VK_SUCCESS) return -1;
+        if (rc != VK_SUCCESS) TILE_FAIL("vkBeginCommandBuffer failed (%d)", rc);
     }
 
     {
@@ -807,7 +1037,7 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
     if (vk_dispatch(g.cmd, g.pipe_stage_a, vk_groups(job->pw),
                     vk_groups(job->ph), 1) != 0) {
         sl_vk.vkEndCommandBuffer(g.cmd);
-        return -1;
+        TILE_FAIL("stage-A dispatch exceeds the device workgroup limits");
     }
 
     for (iter = 0; iter < job->iterations; iter++) {
@@ -817,12 +1047,12 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         if (vk_dispatch(g.cmd, g.pipe_residual, vk_groups(max_bw),
                         vk_groups(max_bh), (uint32_t)job->nframes) != 0) {
             sl_vk.vkEndCommandBuffer(g.cmd);
-            return -1;
+            TILE_FAIL("back-projection residual dispatch exceeds the device workgroup limits");
         }
         if (vk_dispatch(g.cmd, g.pipe_accum, vk_groups(job->pw),
                         vk_groups(job->ph), 1) != 0) {
             sl_vk.vkEndCommandBuffer(g.cmd);
-            return -1;
+            TILE_FAIL("back-projection accumulation dispatch exceeds the device workgroup limits");
         }
         if (job->lambda > 0.0f) {
             VkBufferCopy cp;
@@ -833,7 +1063,7 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
             if (vk_dispatch(g.cmd, g.pipe_reg, vk_groups(job->pw),
                             vk_groups(job->ph), 1) != 0) {
                 sl_vk.vkEndCommandBuffer(g.cmd);
-                return -1;
+                TILE_FAIL("regularisation dispatch exceeds the device workgroup limits");
             }
         }
     }
@@ -846,7 +1076,7 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         vk_barrier(g.cmd);
     }
     rc = sl_vk.vkEndCommandBuffer(g.cmd);
-    if (rc != VK_SUCCESS) return -1;
+    if (rc != VK_SUCCESS) TILE_FAIL("vkEndCommandBuffer failed (%d)", rc);
 
     {
         VkSubmitInfo si;
@@ -856,9 +1086,9 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         si.pCommandBuffers = &g.cmd;
         sl_vk.vkResetFences(g.dev, 1, &g.fence);
         rc = sl_vk.vkQueueSubmit(g.queue, 1, &si, g.fence);
-        if (rc != VK_SUCCESS) return -1;
+        if (rc != VK_SUCCESS) TILE_FAIL("vkQueueSubmit failed (%d)", rc);
         rc = sl_vk.vkWaitForFences(g.dev, 1, &g.fence, VK_TRUE, UINT64_MAX);
-        if (rc != VK_SUCCESS) return -1;
+        if (rc != VK_SUCCESS) TILE_FAIL("waiting for the GPU tile failed (%d)", rc);
     }
 
     /* Download the reconstructed linear tile and encode it exactly as sr.c. */
@@ -902,5 +1132,6 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         }
         result->samples = samples;
     }
+#undef TILE_FAIL
     return 0;
 }

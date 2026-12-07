@@ -244,7 +244,7 @@ class BridgeIntegrationTests(unittest.TestCase):
             report = self.bridge.collect(self.bridge.develop_args(
                 [0, 1], out, "tiff", 90, None, "average", 1, 1, None,
                 fusion="superres", sln=archive, sr_scale="1.5x",
-                work_root=root / "jobs", ram_budget_mb=128))
+                sr_backend="cpu", work_root=root / "jobs", ram_budget_mb=128))
             self.assertEqual(report["frames_used"], 2)
             self.assertEqual(_tiff_size(out), (report["input_width"] * 3 // 2,
                                               report["input_height"] * 3 // 2))

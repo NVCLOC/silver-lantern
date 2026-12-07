@@ -75,7 +75,7 @@ typedef struct {
     unsigned long long samples;
     int io_error;               /* a streaming reader failed */
     int use_vk;                 /* this run is using the Vulkan backend */
-    char vk_reason[192];
+    char vk_reason[320];
     sr_mem mem;
 } sr_ctx;
 
@@ -625,7 +625,8 @@ static int sr_process_tile(sr_ctx *c, int tx, int ty, int tw, int th,
         }
         c->use_vk = 0;
         snprintf(c->vk_reason, sizeof(c->vk_reason),
-                 "Vulkan tile failed; the CPU path completed this run");
+                 "Vulkan tile failed (%s); the CPU path completed this run",
+                 sr_vk_last_error()[0] ? sr_vk_last_error() : "no reason reported");
     }
 #endif
 
@@ -887,6 +888,7 @@ void sl_sr_defaults(sl_sr_opts *opts) {
     opts->backend = SL_SR_BACKEND_CPU;
     opts->gpu_index = -1;
     opts->ram_budget = 16u * 1024u * 1024u;
+    opts->vram_budget = 0;
     opts->out_y0 = 0;
     opts->out_y1 = 0;
 }
@@ -1007,6 +1009,7 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     if (o.backend != SL_SR_BACKEND_CPU) {
         char why[192];
         why[0] = '\0';
+        if (o.vram_budget > 0) sr_vk_set_budget(o.vram_budget);
         if (sr_vk_init(o.gpu_index, why, sizeof(why))) c.use_vk = 1;
         else snprintf(c.vk_reason, sizeof(c.vk_reason), "%s", why);
     }
@@ -1073,10 +1076,19 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
         snprintf(stats->backend_reason, sizeof(stats->backend_reason), "%s",
                  c.vk_reason);
 #if defined(SL_SR_ENABLE_VULKAN)
+        memset(&vk1, 0, sizeof(vk1));
+        sr_vk_get_counters(&vk1);
+        stats->device_budget_bytes = vk1.budget_bytes;
+        if (vk1.device_name)
+            snprintf(stats->device, sizeof(stats->device), "%s", vk1.device_name);
+        if (vk1.device_type)
+            snprintf(stats->device_type, sizeof(stats->device_type), "%s",
+                     vk1.device_type);
+        stats->device_driver_version = vk1.driver_version;
+        stats->device_api_version = vk1.api_version;
+        stats->device_heap_bytes = vk1.device_heap_bytes;
         if (c.use_vk) {
-            sr_vk_get_counters(&vk1);
             stats->device_peak_bytes = vk1.peak_device_bytes;
-            stats->device_heap_bytes = vk1.device_heap_bytes;
             stats->transfer_bytes = vk1.transfer_bytes >= vk0.transfer_bytes
                                         ? vk1.transfer_bytes - vk0.transfer_bytes
                                         : vk1.transfer_bytes;
@@ -1084,9 +1096,6 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
                 vk1.transfer_seconds >= vk0.transfer_seconds
                     ? vk1.transfer_seconds - vk0.transfer_seconds
                     : vk1.transfer_seconds;
-            if (vk1.device_name)
-                snprintf(stats->device, sizeof(stats->device), "%s",
-                         vk1.device_name);
         }
 #endif
     }

@@ -63,10 +63,30 @@ typedef struct {
     unsigned char used[SL_SR_MAX_FRAMES];
 } sr_vk_result;
 
+/* One physical device as reported by sr_vk_enumerate().  No Vulkan type
+ * appears here, so the desktop bridge can render capabilities without
+ * including Vulkan headers. */
+typedef struct {
+    int index;                  /* Vulkan physical-device index */
+    char name[256];
+    const char *device_type;    /* "discrete", "integrated", "virtual", "cpu", "other" */
+    unsigned api_version;       /* VkPhysicalDeviceProperties::apiVersion */
+    unsigned driver_version;    /* VkPhysicalDeviceProperties::driverVersion */
+    size_t device_heap_bytes;   /* sum of device-local heaps, 0 if unknown */
+    unsigned max_storage_buffer_range;
+    int compute_queue_families; /* queue families with compute */
+    int supported;              /* meets this backend's limits */
+    char reason[192];           /* why unsupported, or empty */
+} sr_vk_device;
+
 typedef struct {
     size_t peak_device_bytes;   /* peak backend device allocations */
     size_t device_heap_bytes;   /* device-local heap size, 0 if unknown */
+    size_t budget_bytes;        /* enforced allocation cap for this context */
     const char *device_name;
+    const char *device_type;    /* "discrete", "integrated", ... or NULL */
+    unsigned driver_version;
+    unsigned api_version;
     unsigned long long transfer_bytes;
     double transfer_seconds;    /* measured host-side staging copies */
 } sr_vk_counters;
@@ -74,6 +94,23 @@ typedef struct {
 /* True when this build contains the Vulkan backend.  Runtime support is
  * checked by sr_vk_init. */
 int sr_vk_available(void);
+
+/* Enumerate physical devices without creating one.  This is the capability
+ * probe: it loads the runtime, creates a temporary instance, and reports each
+ * device (including why an unusable one fails the backend limits).  Returns
+ * the number of devices found, or -1 when the loader/ICD/instance is
+ * unavailable (with a reason).  `out` may be NULL to count only. */
+int sr_vk_enumerate(sr_vk_device *out, int cap, char *why, size_t why_cap);
+
+const char *sr_vk_device_type_name(int vk_device_type);
+
+/* Per-context device-allocation budget in bytes; 0 restores the backend
+ * default (256 MiB).  A tile whose allocations would exceed the budget is
+ * refused with a reason and completed by the CPU caller. */
+void sr_vk_set_budget(size_t bytes);
+
+/* Why the last sr_vk_process_tile() failed, or an empty string. */
+const char *sr_vk_last_error(void);
 
 /* Initialize (or reuse) the backend for a physical device.  device_index < 0
  * prefers a discrete GPU, then an integrated one.  On failure returns 0 and

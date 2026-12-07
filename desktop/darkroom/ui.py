@@ -2167,6 +2167,14 @@ class DarkroomApp:
                             text += f", {hdr['tonemap']} tone map"
                         if r.get("format") == "dng" and hdr.get("dng_baseline_ev") is not None:
                             text += f", BaselineExposure {hdr['dng_baseline_ev']:+.2f} EV"
+                sr = r.get("sr_backend") or {}
+                if r.get("fusion") == "superres" and sr:
+                    if sr.get("used") == "vulkan":
+                        text += f", Vulkan ({sr.get('device') or 'GPU'})"
+                    elif sr.get("used") == "cpu":
+                        text += ", CPU"
+                        if sr.get("requested") in ("auto", "vulkan") and sr.get("fallback_reason"):
+                            text += f" (GPU fallback: {sr['fallback_reason']})"
                 if r.get("bits") == 16:
                     rss = int((r.get("memory") or {}).get("peak_rss", 0))
                     text += f", 16-bit {r.get('encoding', '')} data"

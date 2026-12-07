@@ -3,9 +3,12 @@
 Status: `[SRC]` `[HOST]`. Integrated on `integration/hdr-film-darkroom-75ac` from
 `e25c033`, consolidating `b732054` (16-bit export), `90898a8` (registered preview),
 `614cabc` (film engine), `25cfa66` (HDR), `c55732b` (Vulkan SR), `902e45f` (sensor
-calibration), `7a5cce6` (Film Lab) and the HDR/advanced-film bridge integration in this
-branch. Nothing here is camera evidence; the frozen camera alpha
-(`docs/PHOTOGRAPHY_FREEZE.sha256`, 37 files) is unchanged.
+calibration), `7a5cce6` (Film Lab) and the HDR/advanced-film bridge integration;
+`photo/sr-vulkan-native` (`81a0d17`) wires the optional Vulkan SR backend into the bridge
+(see "Super-resolution backend" below), and `photo/desktop-library-batch` (`8da2207`)
+adds the recipe/LUT library and batch queue. All are merged into `master` (2026-12-07).
+Nothing here is camera evidence; the frozen camera alpha
+(`docs/PHOTOGRAPHY_FREEZE.sha256`) is unchanged by the desktop line.
 
 ## End-to-end workflow
 
@@ -136,10 +139,41 @@ measured white level or colour matrix.
   and a cached transform, then `sl_preview_composite_hdr` + `sl_fx`; the final path uses
   `hdr_seq_run` + `sl_fx_stream`/`sl_fx16_stream` with the same LUT-then-film order.
 
+## Super-resolution backend (desktop, optional)
+
+The desktop bridge can run the expensive super-resolution stages (stage-A splat,
+back-projection and regularisation) on an optional Vulkan compute device. Frame
+development, registration, noise estimation, sRGB encoding, the journal and the film
+renderer stay where they were; no Vulkan type is linked into the embedded engine or the
+frozen surface.
+
+- `--sr-backend auto|cpu|vulkan` (default `auto`): `auto` asks for a device and falls
+  back to the CPU with a reason; `cpu` is the reproducible reference; `vulkan` requests
+  the GPU but still completes on the CPU if it is refused.
+- `--sr-gpu N` (default `-1`): automatic choice prefers a discrete GPU, then an
+  integrated one.
+- `--vram-budget-mb N` (default 256): cap checked before every device allocation. An
+  over-budget tile is refused with the projected and allowed sizes, and the run completes
+  on the CPU.
+- `gpu-probe` loads the runtime without creating a device and reports every physical
+  device, its type, API/driver version, compute limits, device-local heap, supported
+  state and the reason an unsupported device was excluded.
+
+The `develop` JSON carries `sr_backend` with the requested and used backend, device
+name/type, peak device allocation, heap, budget, staging traffic and any fallback
+reason. A GPU tile failure records the backend's last error and finishes that run on the
+CPU; the CPU image is byte-identical to a forced CPU run. Sequence journals do not carry
+the backend in their identity, so an interrupted job can be resumed on either path.
+
+Progress is reported per reconstruction tile inside each output band; Ctrl+C/SIGTERM
+stops at a band or tile boundary and leaves finished bands journaled. Measured
+full-resolution results (2 duplicated genuine 30D frames; no genuine burst exists in the
+repository) are in
+`engine/experimental/superresolution/gpu/vulkan/RESULTS_DESKTOP.md`. Residual host-only
+risk: R-75.
+
 ## Remaining limitations
 
-- **Vulkan super-resolution** (`engine/experimental/superresolution/gpu/vulkan`) is measured
-  standalone (RTX 4060 / Radeon iGPU / lavapipe); the bridge links the CPU path only. R-75.
 - **Genuine bracketed capture**: the repository has no same-scene multi-exposure bracket.
   Full-resolution HDR validation uses the same EOS 30D capture duplicated (a pipeline and
   numerical test) plus synthetic brackets with known shifts and a moving object. This is not
