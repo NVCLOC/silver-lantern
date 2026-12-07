@@ -15,22 +15,11 @@
 
 - **Shell**: run Linux commands (`build.sh`, `make`, `tools/*`, any POSIX script) through
   WSL Bash. Do not execute Bash syntax directly in Windows PowerShell.
-- **Branches and worktrees**: every assignment runs in a **fresh, unique worktree** under
-  `C:/Users/Ari/.t3/worktrees/silver-lantern/<task>-<suffix>` on a **unique branch** created
-  from the base SHA the assignment names. No two assignments share a worktree, a branch or a
-  checkout. Record the base SHA, the branch and the paths the assignment owns in the completion
-  report, and commit only those paths (`git commit -- <path>`).
-  - `master` is the coordinator's integration branch in the main checkout
-    `C:/Users/Ari/.t3/projects/silver-lantern`. Workers never edit `master` or the main
-    checkout; only the coordinator integrates verified work there, after it passed on its own
-    branch.
-  - Do not check out, reset, stash or clean files another assignment owns, and do not reuse a
-    worktree whose branch someone else has checked out.
-  - Photography is frozen: a photography change is not a normal assignment. It needs an
-    explicit re-freeze with a recorded rationale (`RISK_REGISTER.md` R-38,
-    `docs/EMBEDDED_ARCHITECTURE.md` §7), which the coordinator authorises.
-  - Integration of a rejected or superseded branch is never automatic: a worker reports the
-    branch, its tests and its residuals, and the coordinator decides what is merged.
+- **Branches and worktrees**:
+  - Platform work belongs on `master`, in the main checkout
+    `C:/Users/Ari/.t3/projects/silver-lantern`.
+  - Photography engine work belongs on `photography/engine`, in its dedicated worktree
+    `C:/Users/Ari/.t3/worktrees/silver-lantern/photography-engine-cc101d2fa3fe95b2`.
 - **Verify before implementing**: run `git branch --show-current`, `git worktree list`, and
   `git status` in the target location first. Confirm the branch and worktree match the
   work being done before editing anything.
@@ -107,18 +96,11 @@ carry the highest tag whose evidence exists.
 
 ## Milestones that require a self-review pass before proceeding
 
-The milestone status itself lives in the authoritative ledger: `VERIFICATION.md` (evidence) and
-`ROADMAP.md` (milestone coverage). This list fixes only when a self-review pass is mandatory.
-
-- M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding) — **done
-  2026-11-30**.
-- M1: Diagnostic payload design, before it is handed to the user for a physical test — waived
-  for the 2026-11-30 text candidate only; every new diagnostic needs its own pass.
-- M2: First `[EXEC]` claim on real hardware — recorded 2026-11-30 (volatile diagnostic only).
-- M3: First `[FEAT]`/`[PHOTO]` claim — `[FEAT]` recorded 2026-11-30 (display, text, input);
-  `[PHOTO]` is not reached.
-- M4: Any step that writes the bootflag or flashes persistent state — **not reached**. It needs
-  explicit user authorisation and the read-only dump evidence first (R-18, R-22).
+- M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding). ← **now**
+- M1: Diagnostic payload design, before it is handed to the user for a physical test.
+- M2: First `[EXEC]` claim on real hardware.
+- M3: First `[FEAT]`/`[PHOTO]` claim.
+- M4: Any step that writes the bootflag or flashes persistent state.
 
 At each milestone the lead runs the self-review checklist, the automated regression tests,
 and the negative controls, rebuilds from the recorded toolchain to confirm the hash, and

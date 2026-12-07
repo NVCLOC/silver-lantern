@@ -1,33 +1,32 @@
 # Silver Lantern development roadmap
 
-**Status snapshot: 2026-12-01 (Central time), embedded alpha architecture at `6728c57`.** The
-six accepted branches (platform `4b97028`, imaging `9fed738`, storage `b2f22cb`, startup
-`1dffbcf`, ARM alpha `e8c015d`, FIR `3f84941`) are integrated on
-`integration/alpha-architecture-d41c`, and `6728c57` records the alpha artifacts from that tree.
-This ledger is reconciled with that base and with `VERIFICATION.md`; it is not a fresh camera
-validation, and a completed offline milestone does not imply a working camera feature.
+## Active roadmap (2026-12-03)
 
-**2026-12-01, embedded alpha (offline):** the portable runtime, 30D adapter, GUI, MPU key
-decoder, emulated service body and simulated storage link and run as one embedded application
-on host and `armv5te`/qemu (`arm_alpha/`, `tools/arm_alpha_build.py`). Gates A0–A7 cover init,
-Canon's menus, SL's menu, photography first, resources, shutdown and the frozen develop path:
-82 checks per architecture, 17/17 negative controls (five of them behavioural mutants of the
-product), two byte-identical builds, and emulated platform memory reported separately from
-portable runtime memory. Photography is frozen, and no camera service body exists.
-An independent acceptance suite (`arm_alpha/accept_minimal.c`) judges the same product with its
-own driver and LCD oracle: 172 checks, identical host/qemu-arm transcripts, 12/12 controls
-(SL-024, SL-025; residuals R-48/R-49).
-`[SRC]` `[HOST]` `[EMU]` only: P08–P12, U04–U07, S05–S08 and F06 remain BLOCKED. Details:
-`docs/EMBEDDED_ARCHITECTURE.md`, `docs/ARM_ALPHA.md`.
+The old scored milestone inventory below remains a historical snapshot; its percentages are not a current progress estimate. This table tracks the current hardware and integration milestones without double-counting offline implementations.
 
-**2026-12-01, freestanding ARM runtime (offline):** `arm_alpha/freestanding/` builds one
-`-nostdlib` armv5te ELF with the canonical GUI and no crt0/libc/libm/rdimon/semihosting;
-storage is not simulated, so unsupported features stay disabled. `tools/freestanding_check.py`
-gates the complete dependency closure (only `libgcc.a`), memory, stack chains and reproducible
-builds, with 11/11 controls. It resolves the offline part of SL-034 and adds no camera claim
-(R-51–R-54); the camera milestones and the FIR release gate are unchanged.
+| Milestone | State | Evidence / acceptance still required |
+| --- | --- | --- |
+| Q1-Q2 CF boot configuration | DONE on development body | [Physical record](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md); interrupted-write recovery unverified |
+| Q3-Q4 normal startup and residency | DONE on development body | Stock shooting, playback, shutdown and card-less startup observed |
+| Q5c status panel | DONE on development body | Native IDLE wake/JUMP |
+| Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted |
+| Q7 engine loading and actual CR2 development | OPEN | Preserve Q6b, correct RAW geometry, qualify runtime memory and stock-safe CF access, verify JPEG with preserved source |
+| Q7 support: portable RAW | DONE offline on orchestrator | [Three-file re-freeze](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md); hardware integration not established |
+| Q7 support: offline GUI and CF policy | DONE scoped host | [Orchestrator](https://github.com/NVCLOC/silver-lantern/commit/a57eda5), [CF policy](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md); target backend unavailable |
+| Camera settings and film recipes | OPEN | Connect UI values to real engine and safe settings/profile services |
+| Camera multi-exposure, SLN, low light, HDR and Fusion | OPEN | Measured per-mode resource and photographic acceptance; 8-exposure develop cap and SLN export above 8 remain target policy |
+| Desktop consolidated source | DONE scoped source | [Pipeline](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md); verify combined HDR, Vulkan, library/batch, cancellation and high-precision paths |
+| Desktop real burst / bracket validation | OPEN | Matched captures, detail gain, motion and calibration evidence |
+| Live View | RESEARCH ONLY | Genuine sensor feed and verified operating conditions |
+| Formal FIR/autoload release | WITHHELD | Review of all release criteria; no routine deployment claim |
 
-**2026-12-02, R-78 offline hardening & recovery/qualification artifacts (offline):** continuing from `f526457` on `platform/r78-offline-qual-7be2`, the integrated native R-78 runtime (`payload/r78/build.sh`) eliminates the `open_panel`/`destroy_panel` concurrency TOCTOU races, validates framebuffer ranges and 16 ROM entry words, cuts `draw_panel`'s stack frame from 248 B to 64 B with build-time `-fstack-usage` (`<= 128 B`) and dynamic `0xEE` stack watermarking (`sl_task` 292 B / 4,084 B = 92.8% headroom), and achieves cross-tree reproducible BIN (6,316 B, word-aligned) + ELF (12,884 B) builds (`tools/r78_check.py`: 15/15 groups, 20/20 controls; `tools/loader_contract_check.py`: LC1–LC8, 17/17 controls). Offline qualification and recovery artifacts are complete and emulated (`docs/RECOVERY_PAYLOADS_30D.md`, `tools/recovery_payloads_check.py`: RP1–RP5, 12/12 controls; `tools/lifecycle_check.py`: 10/10 controls): Q1 D-FLAGS-0 card mode, Q3 passthrough, M4 RAM-exec tear repair (104 B DTCM stack peak), and M4 erase-free bootflag clear (0 erases, 0 `RAM_EXEC`/0 `SECTOR0_TORN`, 56 B DTCM stack peak). **Offline qualification is complete; physical deployment remains WITHHELD** — P08–P12, U05, S05–S08, F06, and all release gates remain unchanged and blocked at the physical Q1–Q5 + B-R2 boundary. See `docs/R78_COEXISTENCE_30D.md`, `docs/RECOVERY_PAYLOADS_30D.md`, and `VERIFICATION.md`.
+Current evidence is indexed in [VERIFICATION.md](VERIFICATION.md) and described in [FEATURES.md](FEATURES.md).
+
+
+---
+
+
+**Status snapshot: 2026-12-01 (Central time), master consolidation integration.** This document is based on reported commits and host test results on `integration/master-consolidation`, not a fresh camera validation. Reconcile with current branches before publishing. A completed offline milestone does not imply a working camera feature. Consolidation integrated platform research, GUI/span backend, config backend, bounded RAW/LJ92 corrections, JPEG reliability, film adapter and streaming spatial film effects; see `PROJECT_STATE.md` and `VERIFICATION.md` for evidence and tracked unresolved work.
 
 ## Status and scoring
 

@@ -1,5 +1,12 @@
 # FIR Manifest — Silver Lantern
 
+## Current artifact status (2026-12-03)
+
+This manifest remains the historical engineering archive inventory. It is not a list of current installers. The [hardware branch verification ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md) records the later Q2 bootflag FIR and native Q3-Q6b AUTOEXEC artifacts, with hashes and physical observations. The intended resident extension uses native CF startup rather than repeated updater launches. Both formal release gates remain WITHHELD. No release files, hashes or deployment authorizations are changed by this documentation update.
+
+---
+
+
 Development pre-release manifest for project-generated Canon EOS 30D firmware-update
 (`30D00107.FIR`) artifacts. Canon firmware and proprietary firmware-update tools are
 **not** redistributed. Only Silver Lantern's own generated FIR containers are included.

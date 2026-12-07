@@ -1,11 +1,32 @@
 # PROJECT_STATE — Silver Lantern (Canon EOS 30D Digital Film Engine)
 
-_Last updated 2026-12-04 for Q8.3b Develop Lab white-preview recovery on
-`platform/q83-develop-lab-recovery` (from deployed Q8.3 commit `9ac4ccb`).
-Q8.3b has source, ROM trace, emulator and host evidence. Q7c has
-operator-reported physical develop and VIEW LAST evidence. Physical Q8.3b
-Develop Lab, photographic and release qualification are still open._
+## Current engineering state (2026-12-03)
 
+This is a branch-aware documentation snapshot. Source code on master has not been merged with the newer development branches. The pinned branch records below supersede older status statements in the historical ledger.
+
+### Camera hardware milestone
+
+- [Physical platform 1758512](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md): S0 single-card backup, Q1 diagnostic, Q2 bootflag change, Q3 native passthrough, Q4 task residency, Q5c native status panel and Q6b interactive four-tab menu are recorded as physically successful on one EOS 30D with firmware 1.0.6. Q3 produced nine decodable stock JPEGs recovered from FAT16; Q4 produced six directly readable stock JPEGs.
+- Q6b provides FILM/EXP/SYS/PAL tabs, neutral palette and native dial/SET editing in Canon MENU context. JUMP-from-idle opens a panel but dial/SET remain restricted there. Its exact binary is 7,732 B, with load+BSS 8,136 B of 8,192 B. A live heap sample reports 2,160,404 B (2.06 MiB) free. Neither total free heap nor the static frame sizes prove peak capture headroom.
+- R-82 FAT12/FAT16 mismatch corrected in the card builder; Q4 verified the corrected geometry. R-83 lock-free diagnostic strip removed by Q6. R-80 enabler MPU behavior mitigated on this body by the successful Q2 run; interrupted-write recovery remains unverified. Both formal release gates remain WITHHELD.
+- Q7 actual on-camera CR2 development is next. The menu values are not demonstrated camera photography algorithms.
+
+### Parallel development
+
+- [Functional alpha a57eda5](https://github.com/NVCLOC/silver-lantern/commit/a57eda5) contains the headless runtime, host GUI real develop integration, consolidated desktop sources and the reviewed 30D slice correction with a recorded three-file re-freeze ([photography state](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md)). Its native R-78 variant is not Q6b. At this snapshot it is 13 commits ahead / 10 behind the hardware branch from common base 87a235c; reconcile without losing the proven Q6b behavior. The older architecture branch recommended rather than performed the re-freeze.
+- [Portable correction 3f7c210](https://github.com/NVCLOC/silver-lantern/blob/3f7c210/docs/CR2_30D_PORTABLE_PROPOSAL.md): zero RAW sample differences on four real 30D CR2s versus dcraw and LibRaw, 25,800 B ARM decoder arena, 297,784 B default session+job arenas; no on-camera photographic claim.
+- [Architecture d9c735d](https://github.com/NVCLOC/silver-lantern/blob/d9c735d/docs/ALPHA_INTEGRATION_30D.md): storage policy bridge with real-file host evidence; trial corrected alpha text 196,604 / 196,608 B, only 4 B headroom in that trial. This is not the Q6b startup reserve.
+- [CF policy 846b1ba](https://github.com/NVCLOC/silver-lantern/blob/846b1ba/HANDOFF.md): 24,088 assertions with a genuine RAW, 115/115 mutation controls rejected; separate unapplied signed-shift correction proposal. Capture/shutdown exclusion, file identity and durable publication remain hardware dependencies.
+- [Six-tile GUI 4fcb0f9](https://github.com/NVCLOC/silver-lantern/blob/4fcb0f9/HANDOFF.md): host simulator, 200 incremental/full render comparisons, 13 screenshot baselines and 9/9 controls. Distinct from four-tab Q6b.
+- Desktop baseline [e25c033](https://github.com/NVCLOC/silver-lantern/blob/e25c033/docs/DESKTOP_PIPELINE.md), HDR/film [31145c2](https://github.com/NVCLOC/silver-lantern/blob/31145c2/HANDOFF.md), Vulkan [81a0d17](https://github.com/NVCLOC/silver-lantern/blob/81a0d17/HANDOFF.md), library/batch [8da2207](https://github.com/NVCLOC/silver-lantern/blob/8da2207/HANDOFF.md), and [consolidated pipeline](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/DESKTOP_PIPELINE.md). Host features include registered denoise/SR, HDR, float LUTs, 16-bit advanced film, TIFF/DNG, SLN, recipe assets and persistent queues. Genuine matched bursts/brackets, cross-feature regression, measured film fidelity and camera compatibility remain separate questions.
+
+**Coordinator priority:** preserve Q6b physical baseline; reconcile the orchestrator's corrected decoder and headless runtime; qualify Q7 memory placement and CF interlocks; establish a separate developed JPEG on the real camera before promoting a photographic feature. Then progressively qualify settings, film, sequence and Fusion functions. Live View remains research only. See [FEATURES.md](FEATURES.md) and [ROADMAP.md](ROADMAP.md).
+
+
+---
+
+
+_Last updated: 2026-12-02 (R-78 normal-operation coexistence)_
 
 Silver Lantern is a focused, lightweight DIGIC II / VxWorks firmware extension for the
 Canon EOS 30D, plus a host-side computational-photography engine shared between the
