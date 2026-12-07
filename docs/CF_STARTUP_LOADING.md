@@ -67,6 +67,7 @@ R-01.
    (`0xFFB220D4`), but only if the erase succeeded.
 
 The block size comes from the run-time block list, so it **cannot be determined offline**.
+*Corrected 2026-12-01:* the list is filled from a static table, and the block is 8 KB (§2.3).
 
 ### 2.3 What else is in the first 64 KB of flash `[RE]`
 
@@ -85,6 +86,13 @@ parameter-block layout, which would put the flag alone in an 8 KB block. That is
 in code (8 × 8 KB, 126 × 64 KB, 8 × 8 KB), so the flag and the marker share sector 0
 (`0xF8000000`–`0xF8001FFF`) and nothing else from this table. Board adjustment is in sector 1,
 and `UserSetting` is at `0xF8004000`–`0xF800FFFF` (`docs/NORMAL_BOOT_FEASIBILITY.md` §2).
+
+*Resolved 2026-12-01 `[RE]` (`docs/RECOVERY_ARCHITECTURE.md` R9–R11):* the block list is
+filled from a static `Install_mbm29dl64df` table: 8 × 8 KB, 126 × 64 KB, 8 × 8 KB, at
+`0xF8000000`. The flasher and the main firmware build it identically. So the flag's block is
+the 8 KB sector `0xF8000000`–`0xF8001FFF`, and board adjustment data is in the next sector.
+`UserSetting` is `0xF8004000`–`0xF800FFFF`; `ProductParameter` is `0xF8630000`–`0xF87EFFFF`.
+This is Canon's code model of the part, not a reading of the chip.
 
 ### 2.4 Canon's FIR rewrites the bootflag block but preserves the flag `[RE]`
 

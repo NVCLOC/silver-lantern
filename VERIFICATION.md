@@ -326,6 +326,16 @@ that Canon permits display or input handover, and U05 stays BLOCKED behind P10/U
 R-14/R-20. Self-review (2026-12-01): all seven checklist items pass within host scope; no
 hardware, firmware, flash or persistent change; tags `[SRC]` `[HOST]` only. Details:
 `docs/GUI_COEXISTENCE.md` §5.2.
+**Lifecycle model (2026-12-01, `[HOST]`, synthetic):** `python3 tools/test_lifecycle_model.py`
+(WSL, Python 3, stdlib only) → 24 passed. It covers normal startup, SL init failure
+(error, flash write, hang, corrupt image), install and uninstall interrupted at every step
+(isolated 8 KB and shared 64 KB flag block), a double fault during journal replay, and
+restoration after an official FIR. Negative controls fail as required: no boot marker
+(hangs), no CRC check (hangs), no journal (255 of 272 / 262 steps end `canon-fault`), and
+the flag page programmed first (255 of 392). Results and the unverified 30D recovery
+assumptions U1–U12 are in `docs/LIFECYCLE_MODEL.md`. Self-review: mock storage only. Items
+1–3 and 5 are recorded as U-assumptions, not claims. Item 6: the tests exercise a model,
+so nothing here supports any tag above `[HOST]`.
 
 ## FIR build / payload `[HOST]`
 
@@ -1040,16 +1050,16 @@ Open: R-23 (blockers B1, B2, B4 and B5 in `docs/CF_READONLY_ACCESS.md` Â§5).
 paths; engine RAW/CR2 cases remained skipped (`SL_TEST_CR2`/env not set). Tracked as unresolved.
 
 **Unresolved / tracked work (not silently discarded):**
-- `test/lj92-restart-stuffing-boundary` contains useful LJ92 restart/FF00 stuffing buffer-boundary
-  regression tests; not merged due run.c base divergence with integrated engine. Needs selective
-  port.
-- `audit/bounded-raw-56f4d91`, `audit/lj92-fixtures-939efc8` contain audit/fixture notes not yet
-  merged into this integration branch.
+- `test/lj92-restart-stuffing-boundary` LJ92 restart/FF00 stuffing buffer-boundary regression
+  tests: **reconciled and merged** in this follow-up integration (see "LJ92/research/lifecycle
+  reconciliation" below).
+- `audit/lj92-fixtures-939efc8` audit/fixture notes: **merged** in this follow-up integration.
+- `audit/bounded-raw-56f4d91` audit notes remain on their branch (not requested by this task).
 - Branch-specific doc/test deltas remain for `photo/film-row-adapter` and
   `photography/streaming-spatial-film` beyond selectively integrated source/tests.
 - RISK_REGISTER duplicate ID reconciliation performed for CF-readonly/recovery collision (R-23
-  assigned to CF-readonly); full cross-branch risk/doc reconciliation still needed before
-  declaring documentation closed.
+  assigned to CF-readonly; recovery-blockers flasher-verification risk renumbered to R-24);
+  full cross-branch risk/doc reconciliation still needed before declaring documentation closed.
 
 ### Self-review: Master consolidation integration (2026-12-01)
 
@@ -5899,3 +5909,105 @@ within 1 sRGB code at every tested scale on real 30D RAW content. The camera
 engine, release gates and frozen photography surface are unchanged. Residual
 risk R-75 remains host-only and driver-scoped; no camera or release claim
 advances.
+## Independent recovery blockers B-R1–B-R6 (2026-12-01): offline
+
+Method and evidence: `docs/RECOVERY_ARCHITECTURE.md`. Checked by `tools/recovery_check.py` on
+the decrypted `30d00106.fir` (sha256 `2f6c14d6633395c1a0366538190bcfc2b72815ce973877f321620cbe68591a5f`)
+and `30d00105.fir` (encrypted `69f58f4ee3924512139090a0054f8b95114a3885a900b502edf355d717087faf`,
+decrypted `ac3067d3e2a98031bc9ca8c214d452c609d1b387c4f57261f5be444ef7a24c73`).
+
+| Claim | How verified | Tag |
+|---|---|---|
+| 1.0.5 carries item types 8/3/4 only, and its flasher is byte-identical to 1.0.6's | R1–R8 on 1.0.5; byte compare of the flasher | `[RE]` |
+| Both FIRs' header checksum (`~bytesum`, whole file without `0x20..0x23`) and data checksum hold | `integrity()`; control: one byte flipped | `[RE]` |
+| The flasher checks the data checksum first; a bad file sends `{0x61,1}` and returns before any write | R12; 2 controls. Hardware: CFW error-path run 2026-11-30 | `[RE]` + earlier `[EXEC]` |
+| Flash geometry is a static table at `0xF8000000`: 8 × 8 KB, 126 × 64 KB, 8 × 8 KB, built identically by the flasher and the main firmware | R9; 2 controls | `[RE]` (code model, part not read) |
+| Stores: `UserSetting` `0xF8004000–0xF800FFFF`; `ProductParameter` `0xF8630000–0xF87EFFFF`; type-4 resources are written into `ProductParameter` | R10–R11; 2 controls | `[RE]` |
+| The main-firmware handler ignores erase/program status and returns 0, so the marker is cleared without verification | R13; control | `[RE]` |
+| The main firmware's direct flash-erase sites are bootflag on/off, board adjustment and the ROM manager only (no marker write) | R14 (direct BLs); control | `[RE]`, scoped |
+| The session starts with `{0x61,1}` and an untimed wait, then the dialog and the ModelID check | R15; control | `[RE]` |
+| Magic Lantern names `0xF8000000` the `MAIN_FIRMWARE` flag on DIGIC IV/V | `src/installer.c` read 2026-12-01 | sibling only, not 30D evidence |
+
+Not proven: anything the bootloader does; the MPU's answer in a session the main firmware did
+not open; the fitted flash part; per-body content of the stores. Verdict: recovery of a cleanly
+written but unbootable main image is **not established**, and it cannot be established from
+available artifacts (R-22, R-99). P08 stays BLOCKED.
+
+### Self-review: recovery blockers (2026-12-01)
+
+Lead self-review against the AGENTS.md checklist. No subagent was used. No camera was accessed,
+nothing was written to a camera, card, flash, NVRAM or MPU, and no safeguard was changed.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Hardware assumptions backed by 30D evidence | **Pass, scoped.** Geometry, stores and checks are read from the 30D flasher and main firmware. The flash part is Canon's code model, labelled as such. The `0xFFFF0000` alias and the bootloader's FIR loader are labelled inference. |
+| 2 | Addresses traced | **Pass.** R9–R15 cite addresses and are re-derived by the checker. Corrections: assessment §4 region pairing, `CF_STARTUP_LOADING.md` §2.2/§2.3, R-18, `RECOVERY.md` Q1/Q8. |
+| 3 | No carry-over from related models | **Pass.** The Magic Lantern flag name (DIGIC IV/V) and the 5D Mark II/70D reports are labelled sibling, and none supports a 30D claim. The 20D FIRs were not decrypted. |
+| 4 | Performance estimates | n/a |
+| 5 | Reversibility | **Pass.** Offline only. Next steps E1/E2 are one read-only dump behind M1. E4/E5 stay behind M4 and are not authorized. |
+| 6 | Real behaviour, not mocks | **Pass, scoped.** Checks run on Canon's real images; static only. The one hardware result cited (CFW error path) predates this work. |
+| 7 | Tags | **Pass.** `[RE]` for new facts; sibling evidence untagged and labelled. |
+
+Regression and controls (WSL, Python 3.12.3, capstone 5.0.7): `tools/recovery_check.py` on
+1.0.6 and 1.0.5 gives `positive: PASS` for both and rejects **18/18** negative controls.
+`tools/cf_startup_check.py` gives `positive: PASS` and rejects 4/4. No payload source changed
+and nothing is built, so there is no build hash.
+
+## LJ92/research/lifecycle reconciliation (2026-12-01, integration/lj92-reconcile)
+
+**Scope.** Worktree from `origin/master` (09d1983) at
+`C:\Users\Ari\.t3\worktrees\silver-lantern\integration-lj92-reconcile`. No camera access, no
+deployment, no subagents.
+
+**Integrated branches:**
+- `test/lj92-restart-stuffing-boundary` (reconciled into current `engine/tests/run.c`; conflict
+  resolved by keeping both `test_lj92_incremental_parse()` and
+  `test_lj92_restart_and_stuffing_boundaries()`).
+- `audit/lj92-fixtures-939efc8` (fixture/retrieval notes).
+- `platform/persistent-cfw` (synthetic lifecycle model; R-18 conflict merged with existing
+  correction and lifecycle mitigation note).
+- `research/firmware-recovery-blockers` (recovery architecture/checker; RISK_REGISTER conflict
+  resolved; duplicate R-23 renumbered to R-99 for flasher-verification risk, preserving CF
+  file-access R-23).
+
+**Doc/risk reconciliation:**
+- RISK_REGISTER IDs are unique R-01..R-99 with no duplicate definitions.
+- R-23 refs in recovery docs updated to R-99 where they meant flasher verification.
+- VERIFICATION conflicts merged preserving both CF-readonly and recovery-blockers records.
+
+**Host verification (`[HOST]`, WSL Linux, 2026-12-01):**
+- Engine clean regressions (`make clean && make -j4 test`, `engine/`): `tests/run` 197 passed, 0
+  failed; `tests/test_jpeg_stream` 654 passed, 0 failed; `tests/test_film_stream` 317 passed, 0
+  failed; `tests/test_film_jpeg` 154 passed, 0 failed. Total 1322 passed, 0 failed.
+- With genuine CR2 (`SL_TEST_CR2=/mnt/c/Users/Ari/AppData/Local/Temp/opencode/darmok_cr2/IMG_0001.CR2`):
+  `tests/run` 230 passed, 0 failed (CR2-dependent cases ran; 14-bit fixture still skipped:
+  `SL_TEST_CR2_14BIT` not set). `[HOST]` (genuine 30D CR2 fixture).
+
+**Tool/check regressions (`[HOST]`/`[RE]`/`[EMU]` as applicable, WSL Python 3.12.3):**
+- `tools/m3_checks.py`: All M3 checks passed (ROM checks skipped: MAIN_FIRMWARE.bin not present).
+- `tools/cf_startup_check.py <fw_dl/30d106>`: positive PASS, 4/4 negative controls rejected.
+- `tools/cf_readonly_check.py <fw_dl/30d106>`: positive PASS, 6/6 negative controls rejected.
+- `tools/recovery_check.py <fw_dl/30d106.dec>`: positive PASS, negative controls rejected.
+- `tools/test_lifecycle_model.py`: 24 tests, OK.
+- `tools/test_sl_text_fir.py` with rebuilt blob `77debf11686ea1e939ec489e97eeebbc4b72a79e97ae7c150fa71b7c02ce73c3`: 7/7 negative controls rejected.
+- `tools/test_sl_input_fir.py` with rebuilt blob `3daa0dbb19ac0928f5c54bc2b23600ea7489e6a30836d742708334cabc8dc321`: 17/17 negative controls rejected.
+- `tools/transition_audit.py` (30d00106.fir, 30d106.dec, item1_MAIN_FIRMWARE.bin, 11 candidate FIRs): RESULT PASS; facts/controls/synthetic controls pass; historical FIR verdicts as expected.
+
+**Genuine CR2 fixtures:** retrieved via native Windows `scp.exe` from
+`ari@darmok:/DATA/CannonRAW/` to `C:\Users\Ari\AppData\Local\Temp\opencode\darmok_cr2\`
+(1347 files). Not committed (private photographs; outside repo).
+
+### Self-review: LJ92/research/lifecycle reconciliation (2026-12-01)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | 30D hardware assumptions backed by evidence | **Pass, scoped.** No new hardware claim. Genuine CR2 is a 30D fixture used only for host decode/regression; no camera behavior claim added. |
+| 2 | Addresses/registers traced | **Pass.** No new firmware address claims introduced; merged research docs retain existing traces. |
+| 3 | Related-model carry-over labeled | **Pass.** No new related-model carry-over introduced. |
+| 4 | Performance estimates backed/labeled | **Pass.** No new performance claim. |
+| 5 | Reversibility/brick safety | **Pass.** No flash/bootflag/NVRAM/MPU writes, no camera deploy. SCP retrieval read-only. |
+| 6 | Tests exercise real behavior; mocks labeled | **Pass.** Engine tests ran on real compiled binaries; CR2-dependent cases ran with genuine 30D CR2. Tool checkers ran on canonical artifacts and rejected negative controls. |
+| 7 | Evidence tags match evidence | **Pass.** Results recorded as `[HOST]`/`[RE]`/`[EMU]`/`[SRC]` as applicable; no new `[EXEC]`/`[FEAT]`/`[PHOTO]`. |
+
+**Build/toolchain:** gcc (WSL) for engine; arm-none-eabi-gcc 13.2.1 (WSL) for payload blobs;
+Python 3.12.3 (WSL) for check scripts; native Windows `scp.exe` for CR2 retrieval.

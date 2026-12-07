@@ -1,11 +1,15 @@
-"""Re-check the [RE] facts behind docs/FIRMWARE_RECOVERY_ASSESSMENT.md on Canon's 30D 1.0.6 FIR.
+"""Re-check the [RE] facts behind docs/FIRMWARE_RECOVERY_ASSESSMENT.md (R1-R8) and
+docs/RECOVERY_ARCHITECTURE.md (R9-R14) on Canon's decrypted 30D FIRs.
 
-Usage: python3 tools/recovery_check.py [decrypted 30d00106.fir, e.g. artifacts/recovery/30d106.dec]
-Exit 0 only if every fact holds on the real image AND every negative control (a mutated image)
-is rejected. Read-only; Canon images are never committed (see .gitignore).
+Usage: python3 tools/recovery_check.py [30d00106 decrypted [30d00105 decrypted ...]]
+       (default: artifacts/recovery/30d106.dec)
+Flasher facts are checked on every input; main-firmware facts (R10 main, R13) only on 1.0.6,
+whose build addresses they use. Exit 0 only if every fact holds on every input AND every
+negative control (a mutant of the first input) is rejected. Read-only; Canon images are never
+committed (see .gitignore).
 """
 import os, struct, sys
-from cf_startup_check import asm, in_order
+from cf_startup_check import ROM_BASE, asm, bl_callers, in_order
 
 FL_BASE = 0x800000  # flasher address = decrypted-FIR file offset (code starts at 0x30)
 BLOCK_RMW = 0x8022A8  # flasher: write one word by copy block -> erase block -> program block
@@ -132,6 +136,43 @@ def check(fir):
     body = pool(fl, 0x8D0968, 0x34)
     need(0x111B0 in body and 0x111AC not in body and
          "bl #0x8cf7e8" in asm(fl, FL_BASE, 0x8D0968, 0x34), "R11 0x8D0968 writes ProductParameter")
+
+    # R12-R15 come from integration/lj92-reconcile (there R9, R12-R14).
+    v106 = fir[0x10:0x20].split(bytes(1))[0] == b"1.0.6"  # main-fw addresses: 1.0.6 build
+
+    # R12: the flasher gates on the FIR data checksum (~byte sum) before anything else; a bad sum
+    # sends {0x61,1}, waits, and returns before the marker or any item is touched.
+    need(in_order(asm(fl, FL_BASE, 0x801624, 90), [
+        "bl #0x801c68", "cmp r2, r3", "beq #0x801734", "mov r0, #1", "mov r0, #0"]),
+        "R12 data checksum compared")
+    need(in_order(asm(fl, FL_BASE, 0x801C68, 40), [
+        "ldrb r2, [r3]", "add r2, r3, r2", "rsb r3, r2, #0xff000000"]), "R12 checksum is ~bytesum")
+    need(in_order(asm(fl, FL_BASE, 0x8012B4, 20), [
+        "bl #0x801624", "and r3, r2, #1", "cmp r3, #0", "beq #0x8013d4"]), "R12 gate at start")
+    need(in_order(asm(fl, FL_BASE, 0x8013AC, 10), [
+        "mov r0, #0x61", "mov r1, #1", "mov r2, #1", "bl #0x8b9b84", "bl #0x8c16ac",
+        "mov r0, #1"]), "R12 bad file -> {0x61,1}, return")
+
+    # R13: the main-firmware handler ignores erase and program status and always returns 0, so
+    # a failed or partial write still reaches the marker clear in R1. There is no read-back.
+    need(asm(fl, FL_BASE, 0x802C50, 2) == ["bl #0x8ccde0", "ldr r3, [fp, #-0x1c]"], "R13 erase")
+    need(asm(fl, FL_BASE, 0x802D24, 2) == ["bl #0x8cccdc", "ldr r3, [fp, #-0x1c]"], "R13 prog")
+    need(asm(fl, FL_BASE, 0x802D84, 3) == ["ldr r0, [fp, #-0x24]", "bl #0x8c2ca0", "mov r0, #0"],
+         "R13 returns 0")
+
+    # R14: in the main firmware, only these call sites erase flash: EnableBootDisk/DisableBootDisk
+    # (word 0xF8000004), board adjustment (0xF8002000) and the ROM manager. None writes the marker.
+    # Direct BLs only; an indirect call through a pointer would not be seen.
+    need(not v106 or bl_callers(rom, ROM_BASE, 0xFFB221D8) == [
+        0xFF937470, 0xFF937554, 0xFFB0CE70, 0xFFB0CFA0, 0xFFB230C8, 0xFFB23130, 0xFFB2433C,
+        0xFFB24F10, 0xFFB24F68], "R14 main fw erase call sites")
+
+    # R15: the session-start case sends {0x61,1} and waits untimed, then shows the dialog and
+    # compares the FIR ModelID with the body's before the R1 write path.
+    need(in_order(asm(fl, FL_BASE, 0x806290, 40), [
+        "mov r0, #0x61", "mov r1, #1", "mov r2, #1", "bl #0x8b9b84", "bl #0x8c16ac",
+        "bl #0x804f4c", "bl #0x802060", "bl #0x8020b8", "cmp r3, r2", "bl #0x805408"]),
+        "R15 {0x61,1} then ModelID check")
     return fails
 
 
@@ -187,6 +228,30 @@ def getter(img, addr):
     return None
 
 
+def main_fw(fir):
+    doff = struct.unpack_from("<I", fir, 0x28)[0]
+    for i in range(struct.unpack_from("<I", fir, doff + 4)[0]):
+        t, o, sz = struct.unpack_from("<3I", fir, doff + 0x18 + i * 0x28)
+        if t == 3:
+            return fir[doff + o:doff + o + sz]
+    return b""
+
+
+def integrity(fir):
+    """The FIR's two checksums: header word 0x20 = ~bytesum of the file without 0x20..0x23;
+    data word = ~bytesum of the data block (checked by the flasher, R12)."""
+    m = 0xFFFFFFFF
+    hdr = struct.unpack_from("<I", fir, 0x20)[0]
+    doff = struct.unpack_from("<I", fir, 0x28)[0]
+    crc, _, _, _, dsz, datasz = struct.unpack_from("<6I", fir, doff)
+    end = doff + 4 + dsz + datasz + 0x14
+    return [what for ok, what in (
+        (hdr == ~(sum(fir) - sum(fir[0x20:0x24])) & m, "header checksum"),
+        (crc == ~sum(fir[doff + 4:end]) & m, "data checksum"),
+        (end == len(fir), "data block ends at end of file"))
+        if not ok]
+
+
 def patch(d, addr, word):
     b = bytearray(d)
     struct.pack_into("<I", b, addr - FL_BASE, word)
@@ -200,16 +265,42 @@ def add_item(fir, t):
     return bytes(b)
 
 
+def bl_to(d, src, dst):
+    return patch(d, src, 0xEB000000 | (((dst - src - 8) >> 2) & 0xFFFFFF))
+
+
+def patch_rom(fir, addr, word):
+    b = bytearray(fir)
+    doff = struct.unpack_from("<I", b, 0x28)[0]
+    struct.pack_into("<I", b, doff + struct.unpack_from("<I", b, doff + 0x18 + 0x28 + 4)[0]
+                     + addr - ROM_BASE, word)  # item 1 is MAIN_FIRMWARE in 1.0.5/1.0.6 (R8)
+    return bytes(b)
+
+
 def main():
+    """Args: one or more decrypted FIRs (default: 1.0.6). Facts must hold on each; the
+    negative controls are mutants of the first. Prints whether the flashers are identical."""
     here = os.path.dirname(os.path.abspath(__file__))
-    src = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "..", "artifacts", "recovery",
-                                                             "30d106.dec")
-    fir = open(src, "rb").read()
-    fails = check(fir)
-    print("positive:", "PASS" if not fails else f"FAIL {fails}")
+    srcs = sys.argv[1:] or [os.path.join(here, "..", "artifacts", "recovery", "30d106.dec")]
+    firs = [open(s, "rb").read() for s in srcs]
+    fails = []
+    for s, f in zip(srcs, firs):
+        r = check(f) + integrity(f)
+        fails += r
+        print(f"positive [{os.path.basename(s)} {f[0x10:0x20].split(bytes(1))[0].decode()}]:",
+              "PASS" if not r else f"FAIL {r}")
+    for s, f in zip(srcs[1:], firs[1:]):
+        same = f[:struct.unpack_from("<I", f, 0x28)[0]][0x30:] == \
+            firs[0][:struct.unpack_from("<I", firs[0], 0x28)[0]][0x30:]
+        print(f"flasher of {os.path.basename(s)} identical to {os.path.basename(srcs[0])}:", same)
+    fir = firs[0]
 
     NOP = 0xE1A00000
     MAIN_OFF = item_span(fir, "MAIN_FIRMWARE")[0]
+    flip = bytearray(fir)
+    flip[-1] ^= 1
+    bad = int(not integrity(bytes(flip)))
+    print("negative [one data byte flipped -> checksums]:", "NOT REJECTED" if bad else "rejected")
     mutants = {  # each must make check() fail
         "marker clear removed": patch(fir, 0x806390, NOP),
         "marker armed after driver": patch(fir, 0x806360, NOP),
@@ -225,8 +316,17 @@ def main():
         "block lookup on another list": patch(fir, 0x8CCFD0, 0x4840),
         "UserSetting starts in sector 0": patch(fir, 0x8D11B8, 0xE2800000),
         "type 4 writes UserSetting": patch(fir, 0x8D0A3C, 0x111AC),
+        "data checksum not compared": patch(fir, 0x801718, NOP),
+        "bad file falls through to the update": patch(fir, 0x8013CC, NOP),
+        "first sector table run is 16 x 8 KB": patch(fir, 0x8D295C, 0xE351000F),
+        "main fw sector table differs": patch_rom(fir, 0xFFB28A90, 0xE351000F),
+        "resources go to UserSetting": patch(fir, 0x8D0A3C, 0x111AC),
+        "stores built from swapped regions": bl_to(fir, 0x8D0140, 0x8D11B4),
+        "main fw write checks program status": patch(fir, 0x802D28, 0xE3500000),
+        "main fw erases flash from a new site":  # retarget an unrelated BL at 0xFF810FBC
+            patch_rom(fir, 0xFF810FBC, 0xEB000000 | ((0xFFB221D8 - 0xFF810FC4) >> 2 & 0xFFFFFF)),
+        "session starts with {0x61,2}": patch(fir, 0x806298, 0xE3A02002),
     }
-    bad = 0
     for name, img in mutants.items():
         caught = bool(check(img))
         bad += not caught
