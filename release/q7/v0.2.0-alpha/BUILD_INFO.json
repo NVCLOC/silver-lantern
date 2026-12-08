@@ -1,7 +1,7 @@
 {
   "schema": "silver-lantern.q7-build-info.v1",
   "version": "0.2.0-alpha",
-  "git_commit": "67d96c862aba3238a31b90700140915af6c59e3d",
+  "git_commit": "c1d85510c93f0f69294c5d281666ef082e2077f3",
   "toolchain": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
   "target": {
     "body": "Canon EOS 30D",
