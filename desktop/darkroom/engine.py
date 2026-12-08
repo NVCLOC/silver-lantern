@@ -77,6 +77,9 @@ ENGINE_INCLUDES = [
 
 NATIVE_SOURCES = [
     "desktop/native/bridge.c",
+    "desktop/native/bridge_common.c",
+    "desktop/native/bridge_preview.c",
+    "desktop/native/bridge_develop.c",
     "desktop/native/bridge_util.c",
     "desktop/native/preview_reg.c",
     "desktop/native/sequence.c",

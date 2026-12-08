@@ -13,7 +13,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import theme
-from .library import LutAsset, Recipe, recipe_summary
+from .library import LibraryError, LutAsset, Recipe, recipe_summary
+from .model import FilmSettings
 
 
 class LibraryPanel(ttk.Frame):
@@ -290,3 +291,173 @@ class LibraryPanel(ttk.Frame):
     def clear_lut(self) -> None:
         self.app.clear_lut()
         self.refresh()
+
+
+class LibraryMixin:
+    """Recipe and managed-LUT library actions mixed into DarkroomApp."""
+
+    def show_library(self) -> tk.Toplevel | None:
+        """Open or focus the recipe/LUT library window."""
+        if self._library_window is not None:
+            try:
+                if self._library_window.winfo_exists():
+                    self._library_window.deiconify()
+                    self._library_window.lift()
+                    return self._library_window
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self.root)
+        win.title("Silver Lantern - Recipe & LUT Library")
+        win.configure(background=theme.BG)
+        win.geometry("440x720+120+80")
+        win.minsize(390, 600)
+        try:
+            if getattr(self, "_window_icon", None) is not None:
+                win.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
+        panel = LibraryPanel(win, self)
+        panel.pack(fill=tk.BOTH, expand=True)
+        self._library_window = win
+        self.library_panel = panel
+        win.protocol("WM_DELETE_WINDOW", self._close_library)
+
+        def _gone(_event=None):
+            # Keep the application-level reference truthful if the window is
+            # closed through the window manager or a child destroy.
+            if self._library_window is win:
+                self._library_window = None
+                self.library_panel = None
+        win.bind("<Destroy>", _gone, add="+")
+        win.after(60, lambda: panel.recipe_tree.focus_set())
+        return win
+
+    def _close_library(self) -> None:
+        if self._library_window is not None:
+            try:
+                self._library_window.destroy()
+            except tk.TclError:
+                pass
+        self._library_window = None
+        self.library_panel = None
+
+    def _refresh_library(self) -> None:
+        panel = self.library_panel
+        if panel is None:
+            return
+        try:
+            if panel.winfo_exists():
+                panel.refresh()
+        except tk.TclError:
+            self.library_panel = None
+
+    def apply_recipe(self, recipe: Recipe) -> None:
+        try:
+            settings, warnings = self.recipe_store.apply(recipe, self.project.settings)
+        except (LibraryError, ValueError) as exc:
+            messagebox.showerror("Recipe library", str(exc))
+            return
+        self.project.settings = settings.validate()
+        self._load_settings_controls()
+        self._sync_look_labels()
+        self._save_settings()
+        self._schedule_preview()
+        self.status_var.set(f"Applied recipe “{recipe.name}”.")
+        if warnings:
+            self.status_var.set(f"Applied recipe “{recipe.name}” — {warnings[0]}")
+        self._refresh_library()
+
+    def settings_for_recipe(self, key: str) -> tuple[FilmSettings, list[str]]:
+        if not key:
+            return FilmSettings.from_dict(self.project.settings.to_dict()), []
+        recipe = self.recipe_store.get(key)
+        if recipe is None:
+            raise LibraryError("that recipe is no longer in the library; refresh the library")
+        return self.recipe_store.apply(recipe, self.project.settings)
+
+    def save_current_recipe(self, name: str, *, description: str = "",
+                            tags: list[str] | None = None) -> Recipe | None:
+        try:
+            recipe = self.recipe_store.save(
+                name, self.project.settings, description=description, tags=tags or ())
+        except (LibraryError, ValueError) as exc:
+            messagebox.showerror("Recipe library", str(exc))
+            return None
+        self.status_var.set(f"Saved recipe “{recipe.name}” in the recipe library.")
+        self._refresh_library()
+        return recipe
+
+    def import_recipe_files(self, files: list[Path]) -> int:
+        added = 0
+        warnings: list[str] = []
+        errors: list[str] = []
+        for path in files:
+            try:
+                recipe, notes = self.recipe_store.import_file(path)
+            except (LibraryError, ValueError) as exc:
+                errors.append(f"{path.name}: {exc}")
+                continue
+            added += 1
+            warnings.extend(notes)
+        self._refresh_library()
+        if errors:
+            self.status_var.set(f"Imported {added} recipe(s); {len(errors)} failed: {errors[0]}")
+            messagebox.showerror("Recipe import", "\n".join(errors[:8]))
+        elif warnings:
+            self.status_var.set(f"Imported {added} recipe(s). {warnings[0]}")
+        else:
+            self.status_var.set(f"Imported {added} recipe(s) into the library.")
+        return added
+
+    def export_recipe(self, recipe: Recipe, path: Path) -> Path | None:
+        try:
+            out = self.recipe_store.export(recipe, path)
+        except LibraryError as exc:
+            messagebox.showerror("Recipe export", str(exc))
+            return None
+        self.status_var.set(f"Exported “{recipe.name}” to {out}.")
+        return out
+
+    def delete_recipe(self, recipe: Recipe) -> bool:
+        try:
+            removed = self.recipe_store.delete(recipe)
+        except LibraryError as exc:
+            messagebox.showerror("Recipe library", str(exc))
+            return False
+        if removed:
+            self.status_var.set(f"Deleted recipe “{recipe.name}”.")
+        return removed
+
+    def import_lut(self, path: Path) -> LutAsset | None:
+        try:
+            asset = self.lut_library.import_file(path)
+        except LibraryError as exc:
+            messagebox.showerror("LUT library", str(exc))
+            return None
+        self.status_var.set(f"Imported LUT “{asset.label}” into the managed library.")
+        self._refresh_library()
+        return asset
+
+    def use_lut(self, asset: LutAsset) -> None:
+        self.project.settings.lut = str(asset.path)
+        self._sync_look_labels()
+        self._save_settings_soon()
+        self._request_preview(False)
+        self.status_var.set(f"Using LUT “{asset.label}” before the film recipe.")
+
+    def remove_lut(self, asset: LutAsset) -> bool:
+        try:
+            removed = self.lut_library.remove(asset)
+        except LibraryError as exc:
+            messagebox.showerror("LUT library", str(exc))
+            return False
+        if removed:
+            if self.project.settings.lut and Path(self.project.settings.lut) == asset.path:
+                self.project.settings.lut = ""
+                self._sync_look_labels()
+                self._save_settings_soon()
+                self._request_preview(False)
+            self.status_var.set(f"Removed the managed LUT “{asset.label}”.")
+        self._refresh_library()
+        return removed
+

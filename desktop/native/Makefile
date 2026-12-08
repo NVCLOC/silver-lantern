@@ -11,7 +11,7 @@ CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
 CFLAGS += -DSL_SR_ENABLE_VULKAN
 LDLIBS ?= -lm -ldl
 ENGINE := $(PY) -c "import sys; sys.path.insert(0, '$(ROOT)'); from desktop.darkroom import engine as e;
-SRCS   := $(shell $(ENGINE) print(' '.join(str(p) for p in e._source_paths() if p.name != 'bridge.c'))")
+SRCS   := $(shell $(ENGINE) print(' '.join(str(p) for p in e._source_paths() if p.name not in ('bridge.c', 'bridge_common.c', 'bridge_preview.c', 'bridge_develop.c')))")
 INCS   := $(shell $(ENGINE) print(' '.join('-I' + str(d) for d in e._include_dirs()))")
 
 HEADERS := $(shell $(ENGINE) print(' '.join(str(p) for p in e._header_paths()))")
