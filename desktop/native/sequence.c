@@ -1,5 +1,6 @@
 /* sequence.c - see sequence.h. GPLv2. Part of Silver Lantern. */
 #include "sequence.h"
+#include "seq_common.h"
 
 #include <errno.h>
 #include <math.h>
@@ -159,68 +160,12 @@ void seq_reg_from_result(seq_frame_reg_t *r, const sl_reg_result *res,
 
 /* ------------------------------------------------------- frame tile store */
 
-typedef struct {
-    sl_file_store fs;
-    sl_store st;
-    sl_scratch *c;
-    int w, h, n, rows;
-    size_t row_bytes;
-    int io_error;
-} frame_store_t;
-
-static int fs_open(frame_store_t *f, const char *dir, int w, int h, int n, size_t window) {
-    sl_scratch_cfg cfg;
-    size_t tile_bytes;
-    int tiles_per_frame, total;
-    memset(f, 0, sizeof(*f));
-    if (sl_file_store_init(&f->fs, dir) != SL_SCR_OK) return -1;
-    f->st = sl_file_store_ops(&f->fs);
-    f->w = w; f->h = h; f->n = n; f->rows = SEQ_FRAME_TILE_ROWS;
-    f->row_bytes = (size_t)w * 3;
-    tile_bytes = f->row_bytes * (size_t)f->rows;
-    tiles_per_frame = (h + f->rows - 1) / f->rows;
-    total = tiles_per_frame * n;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.image_w = w;
-    cfg.image_h = h;
-    cfg.tile_w = w;                 /* full-width strips: rows are contiguous */
-    cfg.tile_h = f->rows;
-    cfg.channels = 3;
-    cfg.layers = n;
-    cfg.ram_budget_bytes = window;
-    cfg.max_files = SL_SCRATCH_MAX_FILES;
-    cfg.max_file_bytes = (uint64_t)((total + SL_SCRATCH_MAX_FILES - 1) / SL_SCRATCH_MAX_FILES) *
-                         (uint64_t)tile_bytes;
-    cfg.prefetch_depth = 0;
-    cfg.instance_id = SEQ_FRAMES_INSTANCE;
-    return sl_scratch_open(&f->st, &cfg, &f->c) == SL_SCR_OK ? 0 : -1;
-}
-
-static void fs_close(frame_store_t *f) {
-    if (f->c) sl_scratch_close(f->c, 1);
-    f->c = NULL;
-}
-
-static int fs_put_row(frame_store_t *f, int frame, int y, const uint8_t *rgb) {
-    int idx = sl_scratch_index(f->c, frame, 0, y / f->rows);
-    uint8_t *px = NULL;
-    if (idx < 0 || sl_scratch_tile(f->c, idx, SL_TILE_WRITE, &px) != SL_SCR_OK) return -1;
-    memcpy(px + (size_t)(y % f->rows) * f->row_bytes, rgb, f->row_bytes);
-    return sl_scratch_release(f->c, idx) == SL_SCR_OK ? 0 : -1;
-}
-
-static int fs_get(frame_store_t *f, int frame, int y, int x0, int count, uint8_t *rgb) {
-    int idx;
-    uint8_t *px = NULL;
-    if (y < 0 || y >= f->h || x0 < 0 || count < 0 || x0 + count > f->w) return -1;
-    idx = sl_scratch_index(f->c, frame, 0, y / f->rows);
-    if (idx < 0 || sl_scratch_tile(f->c, idx, SL_TILE_READ, &px) != SL_SCR_OK) {
-        f->io_error = 1;
-        return -1;
-    }
-    memcpy(rgb, px + (size_t)(y % f->rows) * f->row_bytes + (size_t)x0 * 3, (size_t)count * 3);
-    return sl_scratch_release(f->c, idx) == SL_SCR_OK ? 0 : -1;
-}
+typedef sl_seq_store_t frame_store_t;
+#define fs_open(f, dir, w, h, n, win) \
+    sl_seq_store_open((f), (dir), (w), (h), (n), SEQ_FRAME_TILE_ROWS, 3, SEQ_FRAMES_INSTANCE, (win))
+#define fs_close sl_seq_store_close
+#define fs_put_row sl_seq_store_put_row
+#define fs_get sl_seq_store_get
 
 /* ------------------------------------------------------------ the job ctx */
 

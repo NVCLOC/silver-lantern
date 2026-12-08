@@ -80,6 +80,7 @@ NATIVE_SOURCES = [
     "desktop/native/bridge_util.c",
     "desktop/native/preview_reg.c",
     "desktop/native/sequence.c",
+    "desktop/native/seq_common.c",
     "desktop/native/hdr_seq.c",
     "desktop/native/cr2_exif.c",
     "desktop/native/sr_gpu.c",

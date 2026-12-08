@@ -3,23 +3,11 @@
 # Each mutant removes one behaviour the adapter must have; test_30d must then FAIL.
 # Run via `make controls` (WSL/Linux, after the host objects exist). Builds in a temp dir.
 # GPLv2. Part of Silver Lantern.
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
+source "$(dirname "$0")/controls_common.sh"
 # test_30d links exactly one sl_input_event client (the adapter), never the simulator.
 OBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d|sl_simpf)\.o$')
-n=0
 
-mutant() {   # name, file, sed expression
-    tr -d '\r' < "$2" > "$T/orig.c"   # CRLF checkouts: the expressions match LF text
-    sed "$3" "$T/orig.c" > "$T/$2"
-    if cmp -s "$T/orig.c" "$T/$2"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_30d.c "$T/$2" $OBJS -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_30d.c "$1" "$2" "$3" "$OBJS"; }
 
 A=sl_30d.c
 mutant "Live View claimed"                   $A 's/out->has_live_view = 0;/out->has_live_view = 1;/'

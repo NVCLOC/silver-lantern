@@ -30,9 +30,11 @@ struct sl_denoise_stream {
     size_t rb;             /* width * 3 */
     uint8_t *orig;         /* 3 rows: hot-pixel source */
     uint8_t *hp_ring;      /* cap_hp rows: hot-pixel output / blend source */
-    uint8_t *hb_cr;        /* cap_v rows: horizontal-blurred cr */
-    uint8_t *hb_cb;        /* cap_v rows: horizontal-blurred cb */
-    uint8_t *scratch;      /* width bytes: cr/cb row before the horizontal blur */
+#define CHROMA_BIAS 256
+
+    uint16_t *hb_cr;       /* cap_v rows: horizontal-blurred cr */
+    uint16_t *hb_cb;       /* cap_v rows: horizontal-blurred cb */
+    uint16_t *scratch;     /* width u16s: cr/cb row before the horizontal blur */
     uint8_t *c_ring;       /* cap_l rows: chroma output (luma source) */
     uint8_t *out_row;      /* width*3: row handed to the emit callback */
     sl_denoise_stream_emit_fn emit;
@@ -67,7 +69,7 @@ size_t sl_denoise_stream_workspace(int width, int height, int hotpixel, fx_t chr
     if (!do_hp && !do_ch && !do_lu) return 0;
     n = align8(sizeof(struct sl_denoise_stream));
     if (do_hp) n += 3u * (size_t)width * 3u;
-    if (do_ch) n += (size_t)cap_hp * (size_t)width * 3u + 2u * (size_t)cap_v * (size_t)width + (size_t)width;
+    if (do_ch) n += (size_t)cap_hp * (size_t)width * 3u + 1u + (2u * (size_t)cap_v * (size_t)width + (size_t)width) * sizeof(uint16_t);
     if (do_lu) n += (size_t)cap_l * (size_t)width * 3u;
     n += (size_t)width * 3u;
     return n;
@@ -76,7 +78,7 @@ size_t sl_denoise_stream_workspace(int width, int height, int hotpixel, fx_t chr
 static uint8_t *row3(uint8_t *base, int cap, int y, size_t rb) {
     return base + (size_t)(y % cap) * rb;
 }
-static uint8_t *row1(uint8_t *base, int cap, int y, int w) {
+static uint16_t *row1(uint16_t *base, int cap, int y, int w) {
     return base + (size_t)(y % cap) * (size_t)w;
 }
 
@@ -128,28 +130,28 @@ static void hp_make(sl_denoise_stream_t *s, int y, uint8_t *dst) {
 
 static void chroma_hblur(sl_denoise_stream_t *s, int y) {
     const uint8_t *hp = row3(s->hp_ring, s->cap_hp, y, s->rb);
-    uint8_t *cr = row1(s->hb_cr, s->cap_v, y, s->w);
-    uint8_t *cb = row1(s->hb_cb, s->cap_v, y, s->w);
+    uint16_t *cr = row1(s->hb_cr, s->cap_v, y, s->w);
+    uint16_t *cb = row1(s->hb_cb, s->cap_v, y, s->w);
     int x, i, r = s->r, w = s->w, win = 2 * r + 1;
     for (x = 0; x < w; x++) {
         int R = hp[3 * x], G = hp[3 * x + 1], B = hp[3 * x + 2];
         int Y = (R * 77 + G * 150 + B * 29) >> 8;
-        s->scratch[x] = (uint8_t)iclamp(R - Y + 128, 0, 255);
+        s->scratch[x] = (uint16_t)(R - Y + CHROMA_BIAS);
     }
     for (x = 0; x < w; x++) {
         int sum = 0;
         for (i = -r; i <= r; i++) sum += s->scratch[iclamp(x + i, 0, w - 1)];
-        cr[x] = (uint8_t)(sum / win);
+        cr[x] = (uint16_t)(sum / win);
     }
     for (x = 0; x < w; x++) {
         int R = hp[3 * x], G = hp[3 * x + 1], B = hp[3 * x + 2];
         int Y = (R * 77 + G * 150 + B * 29) >> 8;
-        s->scratch[x] = (uint8_t)iclamp(B - Y + 128, 0, 255);
+        s->scratch[x] = (uint16_t)(B - Y + CHROMA_BIAS);
     }
     for (x = 0; x < w; x++) {
         int sum = 0;
         for (i = -r; i <= r; i++) sum += s->scratch[iclamp(x + i, 0, w - 1)];
-        cb[x] = (uint8_t)(sum / win);
+        cb[x] = (uint16_t)(sum / win);
     }
 }
 
@@ -167,7 +169,7 @@ static void chroma_emit_row(sl_denoise_stream_t *s, int o, uint8_t *dst) {
         }
         {
             int cr = sum_cr / win, cb = sum_cb / win;
-            int R = Y + (cr - 128), B = Y + (cb - 128);
+            int R = Y + (cr - CHROMA_BIAS), B = Y + (cb - CHROMA_BIAS);
             int G = (int)((256 * Y - 77 * R - 29 * B) / 150);
             dst[3 * x + 0] = (uint8_t)iclamp(R0 + fx_to_int(fx_mul(s->chroma,
                                        fx_from_int(iclamp(R, 0, 255) - R0))), 0, 255);
@@ -280,9 +282,10 @@ sl_denoise_stream_t *sl_denoise_stream_init(void *workspace, size_t bytes,
     if (do_hp) { s->orig = base + off; off += 3u * s->rb; }
     if (do_ch) {
         s->hp_ring = base + off; off += (size_t)cap_hp * s->rb;
-        s->hb_cr = base + off;   off += (size_t)cap_v * (size_t)width;
-        s->hb_cb = base + off;   off += (size_t)cap_v * (size_t)width;
-        s->scratch = base + off; off += (size_t)width;
+        off = (off + 1u) & ~(size_t)1u;
+        s->hb_cr = (uint16_t *)(base + off);   off += (size_t)cap_v * (size_t)width * sizeof(uint16_t);
+        s->hb_cb = (uint16_t *)(base + off);   off += (size_t)cap_v * (size_t)width * sizeof(uint16_t);
+        s->scratch = (uint16_t *)(base + off); off += (size_t)width * sizeof(uint16_t);
     }
     if (do_lu) { s->c_ring = base + off; off += (size_t)cap_l * s->rb; }
     s->out_row = base + off; off += s->rb;

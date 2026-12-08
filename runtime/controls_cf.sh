@@ -3,27 +3,13 @@
 # (sl_30d.c with a mounted filesystem). Each mutant removes one behaviour the adapter must
 # have; test_cf must then FAIL. Run via `make controls` (WSL/Linux, after the host objects
 # exist). Builds in a temp dir. GPLv2. Part of Silver Lantern.
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
+source "$(dirname "$0")/controls_common.sh"
 PROF="-DPROFILE_DIR=\"$(cd ../engine/profiles && pwd)\""
 # test_cf links the real objects except sl_simpf.o (never linked: test_cf provides
 # sl_input_event through sl_30d.o) and the one file each mutant replaces.
 OBJS=$(ls build/host/*.o | grep -v -E '/sl_simpf\.o$')
-n=0
 
-mutant() {   # name, file, sed expression
-    base=$(basename "$2" .c)
-    objs=$(echo "$OBJS" | grep -v "/$base\.o$")
-    tr -d '\r' < "$2" > "$T/orig.c"   # CRLF checkouts: the expressions match LF text
-    sed "$3" "$T/orig.c" > "$T/$2"
-    if cmp -s "$T/orig.c" "$T/$2"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
-    gcc -O2 -std=c99 -w $CPP $PROF -o "$T/t" test_cf.c "$T/$2" $objs -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_cf.c "$1" "$2" "$3" "$OBJS" "$PROF"; }
 
 F=sl_fio.c
 mutant "SL prefix dropped: names reach the card root" $F 's/r = strlen(f->root);/r = 0;/'

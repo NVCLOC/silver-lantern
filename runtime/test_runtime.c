@@ -349,7 +349,7 @@ static void test_jobs(const char *root) {
  * sl_cr2src's 24,528 B, making the full-width CR2 requirement 305,496 B. The platform must
  * admit exactly the requirement, refuse one byte less, and return every byte at shutdown. */
 static void test_budget_boundary(const char *root) {
-    const size_t session_want = 9664, ppm_job_want = 271304, total_want = 280968;
+    const size_t session_want = 9664, ppm_job_want = 310864, total_want = 320528;
     fresh_dir(root, "budget");
     put_ppm("WIDE8.PPM", "P6", 3596, 8, 8);
 
@@ -360,7 +360,7 @@ static void test_budget_boundary(const char *root) {
     CHECK(develop("WIDE8.PPM", "WIDE8.JPG") == SL_OK);
     CHECK(rt.job_bytes_peak == ppm_job_want);
     CHECK(sim.arena_peak == total_want);          /* session and job live together */
-    CHECK(sl_cr2src_footprint(3596) == 24528 && total_want + 24528 == 305496);
+    CHECK(sl_cr2src_footprint(3596) == 24528 && total_want + 24528 == 345056);
     CHECK(sl_rt_shutdown(&rt) == SL_OK && all_released());
 
     new_sim(g_dir, NULL, 0);

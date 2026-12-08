@@ -553,7 +553,6 @@ static void diagram_halation(const sl_gui_backend_t *be, int x, int y) {
     draw_text(be, x + 64, y + 12, "Red glow", C_RED_DIM, 1, 1);
 }
 
-static void diagram_bloom(const sl_gui_backend_t *be, int x, int y) {
 static const uint8_t BLOOM_BOX[4575] = {
 156,161,168,156,161,168,156,161,168,156,161,168,
 156,161,168,156,161,168,156,161,168,156,161,168,
@@ -938,6 +937,8 @@ static const uint8_t BLOOM_BOX[4575] = {
 156,161,168,156,161,168,156,161,168,156,161,168,
 156,161,168,
 };
+
+static void diagram_bloom(const sl_gui_backend_t *be, int x, int y) {
     int by;
     draw_text(be, x, y, "DIAGRAM: Highlight Bloom", C_AMBER_DIM, 1, 1);
     y += 10;

@@ -1603,6 +1603,15 @@ static int hidpi_dev_load(const char *path, sl_hidpi_dev_t *d, int width, int he
     return 0;
 }
 
+static int validate_develop_sources(int argc, char **argv, const char *sln,
+                                    const char *out, const char *preview,
+                                    int start, int nraw) {
+    int i;
+    if (validate_develop_sources(argc, argv, sln, out, preview, start, nraw) != 0)
+        return 1;
+    return 0;
+}
+
 static int cmd_develop16(int argc, char **argv) {
     const char *out = opt(argc, argv, "--out");
     const char *fmt_name = opt(argc, argv, "--format");
@@ -1669,20 +1678,8 @@ static int cmd_develop16(int argc, char **argv) {
         return fail("the legacy film renderer is 8-bit; use the advanced film engine for 16-bit TIFF");
     }
 
-    if (!sln) {
-        char perr[160];
-        if (policy_check(nraw, opt_int(argc, argv, "--camera-policy", 0) == 1, perr, sizeof perr) != 0)
-            return fail(perr);
-    } else if (nraw > SLN_MAX_EXPOSURES) {
-        return fail("too many SLN entries");
-    }
-
-    for (i = 0; i < (sln ? 1 : nraw); i++) {
-        const char *src = sln ? sln : argv[start + i];
-        if (output_aliases_source(out, src) ||
-            (preview && strcmp(preview, "none") != 0 && output_aliases_source(preview, src)))
-            return fail("an output would replace one of its own sources");
-    }
+    if (validate_develop_sources(argc, argv, sln, out, preview, start, nraw) != 0)
+        return 1;
 
     if (fusion && strcmp(fusion, "hdr") == 0)
         return develop_hdr(argc, argv, sln, argv + start, nraw, fmt_name, &bfilm, seed);
@@ -2040,20 +2037,8 @@ static int cmd_develop(int argc, char **argv) {
         return fail("format must be jpeg or tiff");
     if (quality < 1) quality = 1;
     if (quality > 100) quality = 100;
-    if (!sln) {
-        char perr[160];
-        if (policy_check(nraw, opt_int(argc, argv, "--camera-policy", 0) == 1, perr, sizeof perr) != 0)
-            return fail(perr);
-    } else if (nraw > SLN_MAX_EXPOSURES) {
-        return fail("too many SLN entries");
-    }
-
-    for (i = 0; i < (sln ? 1 : nraw); i++) {
-        const char *src = sln ? sln : argv[start + i];
-        if (output_aliases_source(out, src) ||
-            (preview && strcmp(preview, "none") != 0 && output_aliases_source(preview, src)))
-            return fail("an output would replace one of its own sources");
-    }
+    if (validate_develop_sources(argc, argv, sln, out, preview, start, nraw) != 0)
+        return 1;
 
     if (load_bridge_film(argc, argv, profile, &bfilm, ferr, sizeof ferr) != 0)
         return fail(ferr);

@@ -1,5 +1,6 @@
 /* hdr_seq.c — see hdr_seq.h. GPLv2. Part of Silver Lantern. */
 #include "hdr_seq.h"
+#include "seq_common.h"
 
 #include <errno.h>
 #include <math.h>
@@ -99,69 +100,12 @@ static double hdr_rot_extent(const hdr_seq_frame_t *r, int w, int h) {
 
 /* --------------------------------------------------- 16-bit Bayer tile store */
 
-typedef struct {
-    sl_file_store fs;
-    sl_store st;
-    sl_scratch *c;
-    int w, h, n, rows;
-    size_t row_bytes;
-    int io_error;
-} bayer_store_t;
-
-static int bs_open(bayer_store_t *b, const char *dir, int w, int h, int n, size_t window) {
-    sl_scratch_cfg cfg;
-    size_t tile_bytes;
-    int tiles_per_frame, total;
-    memset(b, 0, sizeof *b);
-    if (sl_file_store_init(&b->fs, dir) != SL_SCR_OK) return -1;
-    b->st = sl_file_store_ops(&b->fs);
-    b->w = w; b->h = h; b->n = n; b->rows = HDR_RAW_TILE_ROWS;
-    b->row_bytes = (size_t)w * sizeof(uint16_t);
-    tile_bytes = b->row_bytes * (size_t)b->rows;
-    tiles_per_frame = (h + b->rows - 1) / b->rows;
-    total = tiles_per_frame * n;
-    memset(&cfg, 0, sizeof cfg);
-    cfg.image_w = w;
-    cfg.image_h = h;
-    cfg.tile_w = w;
-    cfg.tile_h = b->rows;
-    cfg.channels = 2;               /* 16-bit Bayer CFA sample = 2 bytes */
-    cfg.layers = n;
-    cfg.ram_budget_bytes = window;
-    cfg.max_files = SL_SCRATCH_MAX_FILES;
-    cfg.max_file_bytes = (uint64_t)((total + SL_SCRATCH_MAX_FILES - 1) / SL_SCRATCH_MAX_FILES) *
-                         (uint64_t)tile_bytes;
-    cfg.prefetch_depth = 0;
-    cfg.instance_id = HDR_BAYER_INSTANCE;
-    return sl_scratch_open(&b->st, &cfg, &b->c) == SL_SCR_OK ? 0 : -1;
-}
-
-static void bs_close(bayer_store_t *b) {
-    if (b->c) sl_scratch_close(b->c, 1);
-    b->c = NULL;
-}
-
-static int bs_put_row(bayer_store_t *b, int frame, int y, const uint16_t *raw) {
-    int idx = sl_scratch_index(b->c, frame, 0, y / b->rows);
-    uint8_t *px = NULL;
-    if (idx < 0 || sl_scratch_tile(b->c, idx, SL_TILE_WRITE, &px) != SL_SCR_OK) return -1;
-    memcpy(px + (size_t)(y % b->rows) * b->row_bytes, raw, b->row_bytes);
-    return sl_scratch_release(b->c, idx) == SL_SCR_OK ? 0 : -1;
-}
-
-static int bs_get(bayer_store_t *b, int frame, int y, int x0, int count, uint16_t *dst) {
-    int idx;
-    uint8_t *px = NULL;
-    if (y < 0 || y >= b->h || x0 < 0 || count < 0 || x0 + count > b->w) return -1;
-    idx = sl_scratch_index(b->c, frame, 0, y / b->rows);
-    if (idx < 0 || sl_scratch_tile(b->c, idx, SL_TILE_READ, &px) != SL_SCR_OK) {
-        b->io_error = 1;
-        return -1;
-    }
-    memcpy(dst, px + (size_t)(y % b->rows) * b->row_bytes + (size_t)x0 * sizeof(uint16_t),
-           (size_t)count * sizeof(uint16_t));
-    return sl_scratch_release(b->c, idx) == SL_SCR_OK ? 0 : -1;
-}
+typedef sl_seq_store_t bayer_store_t;
+#define bs_open(b, dir, w, h, n, win) \
+    sl_seq_store_open((b), (dir), (w), (h), (n), HDR_RAW_TILE_ROWS, 2, HDR_BAYER_INSTANCE, (win))
+#define bs_close sl_seq_store_close
+#define bs_put_row sl_seq_store_put_row
+#define bs_get sl_seq_store_get
 
 /* Bilinear RGGB demosaic at a single Bayer pixel (x, y) using rows prev/curr/next
  * spanning columns [col0 .. col0 + span - 1]. Outputs raw sensor DN (no WB). */
