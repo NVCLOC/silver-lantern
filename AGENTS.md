@@ -16,10 +16,10 @@
 - **Shell**: run Linux commands (`build.sh`, `make`, `tools/*`, any POSIX script) through
   WSL Bash. Do not execute Bash syntax directly in Windows PowerShell.
 - **Branches and worktrees**:
-  - Platform work belongs on `master`, in the main checkout
-    `C:/Users/Ari/.t3/projects/silver-lantern`.
-  - Photography engine work belongs on `photography/engine`, in its dedicated worktree
-    `C:/Users/Ari/.t3/worktrees/silver-lantern/photography-engine-cc101d2fa3fe95b2`.
+  - Worktrees have been consolidated to `master` in `C:/Users/Ari/.t3/projects/silver-lantern`.
+  - Work on `master` or a short-lived worktree/branch; once merged or superseded, always
+    remove temporary worktrees (`git worktree remove` + `git worktree prune`) and delete
+    stale local branches before finishing.
 - **Verify before implementing**: run `git branch --show-current`, `git worktree list`, and
   `git status` in the target location first. Confirm the branch and worktree match the
   work being done before editing anything.
@@ -122,3 +122,25 @@ are logged in `RISK_REGISTER.md`.
 - The lead proceeds autonomously through research, source, host testing, compilation, and
   docs without re-asking; it stops for explicit authorization only before irreversible or
   persistent hardware changes.
+
+## Repo Tidiness & Anti-Bloat Policy
+
+- **Simplicity & anti-bloat**: Solve problems surgically — never blow simple fixes into
+  thousands of lines or speculative abstraction layers. Keep new source/script files
+  concise (soft guideline <= ~500–800 LOC); refactor/extract shared helpers instead of
+  duplicating functions or growing monoliths.
+- **Deprecate & remove unused code**: Delete or archive superseded code, duplicate
+  adapters, obsolete scripts, and stale docs as soon as a replacement lands. Never leave
+  parallel implementations or abandoned review scratch (`SKEPTIC_REVIEW_*`, unfinished
+  integration folders) in the tree.
+- **No one-off probes in `tools/`**: Ad-hoc RE/debug scripts (`m3_*.py`, `_probe.sh`,
+  etc.) must be deleted once findings are recorded in `RESEARCH.md` / `HARDWARE_MAP.md`.
+- **Worktree & branch hygiene**: Work on `master` or a short-lived worktree/branch; once
+  merged or superseded, always remove worktrees (`git worktree remove` +
+  `git worktree prune`) and delete local branches before finishing. Leave `git status` clean.
+- **Build & binary artifact hygiene**: Never commit `.o`, `.elf`, `.BIN`, `.img`,
+  uncompressed `.ppm` intermediates, `__pycache__`, or generated outputs. Stage flashable
+  images and packages in `dist/` or `/tmp/` and keep `.gitignore` up to date.
+- **Log rotation**: Keep top-level logs (`VERIFICATION.md`, `RESEARCH.md`,
+  `RISK_REGISTER.md`, `PROJECT_STATE.md`, `HANDOFF.md`) under ~100 KB by archiving
+  completed past milestones to `docs/archive/` with a link header.
