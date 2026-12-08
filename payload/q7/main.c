@@ -133,7 +133,8 @@ static int canon_image(const uint8_t *yuv) {
     plane_set_t set = (plane_set_t)0xFFA12F08u;
     if (yuv) {
         if (WORD(DISPLAY_TV) || WORD(LCD_ON) != 1u || WORD(LCD_DISABLED)) return -1;
-        unsigned first = !g_plane.saved;
+        /* (Re)save Canon's state on first use and whenever Canon latched its own frame since. */
+        unsigned first = !g_plane.saved || WORD(PLANE_ADDR) != g_plane.ours;
         if (first) {
             uint8_t layer = *(volatile uint8_t *)PLANE_LAYER;
             if (!WORD(PLANE_ADDR) || (layer != 0xF5u && layer != 0x0Au)) return -1;

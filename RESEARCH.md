@@ -1872,7 +1872,7 @@ and layer byte, entry 2 transparent with every photo-window byte `0x22`, black o
 `COLOR:FULL`/`COLOR:16` captions, that COLOR 16 restores Canon's words and layer and repaints the
 same render in 16 colours (plane within mean |ΔRGB| 12 of the 16-colour preview), and that MENU
 restores the plane before the heap returns to baseline. A frame Canon latches mid-lab survives
-COLOR 16 and is the one MENU restores. The original Part 1 runs with no buffer latched and so
+COLOR 16 and a stock change in FULL, and is the one MENU restores. The original Part 1 runs with no buffer latched and so
 covers the refusal fallback. Controls: `jump_leaves_canon_margin`, `lab_full_opaque_overlay`,
 `lab_color16_keeps_plane`, `lab_plane_not_restored`, `lab_restores_over_canon_frame`.
 

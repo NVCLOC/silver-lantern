@@ -1963,6 +1963,16 @@ def lab_full_colour(setup, run_to_yield):
     f.send(CMD_DIAL_CW)
     run_until(lambda: len(pal_calls) >= 5, "COLOR FULL over Canon's own frame")
     assert calls[-1][0][0] == args[0]
+    # Canon latches yet another frame while FULL stays on; a stock change takes the plane again
+    # and must save that frame, so MENU restores it and not an older one.
+    canon = [CANON_VRAM + 0x100000, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    f.send(CMD_INFO)                        # COLOR -> stock
+    run_to_yield(f)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 6, "stock change in FULL")
+    assert calls[-1][0][0] == args[0] and m.rd(PLANE_ADDR) == args[0]
     # MENU: Canon's plane is back before the heap is.
     f.send(CMD_MENU)
     for _ in range(8):
@@ -3092,6 +3102,8 @@ def main():
              ("main", "if (!full && svc->image && svc->image(NULL) != 0)", "if (0)")),
             ("lab_plane_not_restored", lab_preview_session,
              ("main", "    if (svc->image && svc->image(NULL) != 0) plane_raw = NULL;", "    (void)0;")),
+            ("lab_keeps_stale_saved_frame", lab_preview_session,
+             ("main", " || WORD(PLANE_ADDR) != g_plane.ours;", ";")),
             ("lab_restores_over_canon_frame", lab_preview_session,
              ("main", "if (WORD(PLANE_ADDR) == g_plane.ours) {", "if (1) {")),
             ("q7_skip_icache_inv", interactive_menu,
