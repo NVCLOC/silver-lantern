@@ -2767,9 +2767,10 @@ def lv_probe_session(rom, built):
     sensor are not run, so this is [EMU] evidence of the probe's control flow only, never of
     Live View on the camera. Modes: "live"; "cancelled" (the lock drops during the 1.5 s
     settle: no act); "delayed" (MainCtrl handles the start only when the stop arrives: the stop
-    is still posted, after it); "refused" (state 8: no stop); "lost" (Canon takes the card at
-    the create: no further card call, the stop is still posted)."""
-    for mode in ("live", "cancelled", "delayed", "refused", "lost"):
+    is still posted, after it); "refused" (state 8: no stop); "lost", "stat_lost" and
+    "write_lost" (Canon takes the card at the create, during the free-name stat, or with a
+    failed write: no further card call, the stop is still posted)."""
+    for mode in ("live", "cancelled", "delayed", "refused", "lost", "stat_lost", "write_lost"):
         f = Fixture(rom, built)
         m = f.m
         heap = APP_PARTITION
@@ -2817,13 +2818,30 @@ def lv_probe_session(rom, built):
                 m.wr(LV_LOCK, 0)             # owner cancels the cleaning during the settle
             return True
 
-        def on_create(path):                 # Canon 0xFF812570: CfProtectOn + [0x1BEC]++
+        def lose():                          # Canon 0xFF812570: CfProtectOn + [0x1BEC]++
+            m.u.mem_write(0x1BEC, bytes([(m.u.mem_read(0x1BEC, 1)[0] + 1) & 0xFF]))
+            m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) & ~1)
+            f.card_lost = True
+
+        def on_create(path):
             if mode == "lost":
-                m.u.mem_write(0x1BEC, bytes([(m.u.mem_read(0x1BEC, 1)[0] + 1) & 0xFF]))
-                m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) & ~1)
-                f.card_lost = True
+                lose()
+
+        def stat(mm):
+            path, rc = f._cstr(f.reg(UC_ARM_REG_R0)), f._fio_stat(mm)
+            if mode == "stat_lost" and "LVPRB" in path:
+                lose()
+            return rc
+
+        def write(mm):
+            if mode != "write_lost":
+                return f._fio_write(mm)
+            f._card_call("write")
+            lose()
+            return 0xFFFFFFFF                # the write failed as Canon took the card
 
         f.on_main_post, f.on_delay, f.on_create = main_post, delay, on_create
+        m.stubs[0xFFB4A268], m.stubs[0xFFB46C5C] = stat, write
         f.install()
         s = f.symbols["S"]
         lv_probe = s + S_DIAG + 0x53
@@ -2875,11 +2893,11 @@ def lv_probe_session(rom, built):
         assert m.u.mem_read(lv_probe, 1) == b"\x00", "the probe stayed armed"
         code = m.rd(s + S_DEV_CODE)
         data = f.card.get("A:/SL/LVPRB00.BIN")
-        assert data is not None, f"no probe record: {sorted(f.card)}"
+        assert (data is None) == (mode == "stat_lost"), f"{mode}: record {sorted(f.card)}"
         acts = [(c, d) for c, d, _ in posts]
         start, stop = (0x83, bytes((1, 0, 0x60, 0))), (0x84, b"\0")
         assert mode != "cancelled" or not acts, f"cancelled cleaning still posted {posts}"
-        if mode in ("live", "delayed", "lost"):
+        if mode in ("live", "delayed", "lost", "stat_lost", "write_lost"):
             assert acts == [start, stop], f"{mode}: MainCtrl acts {posts}"
             assert m.rd(MAIN_STATE) == 2, f"{mode}: Live View left running"
         if mode == "live":
@@ -2893,11 +2911,12 @@ def lv_probe_session(rom, built):
                 assert (h["buffer"], h["dumped"]) == (LV_BUF, 0x100000), h
                 assert h["settled"][2] == 1 and h["live"][0] == 0x400 and h["live"][9] == LV_BUF
             assert delays[:1] == [150] and 100 in delays, f"probe waits {delays}"
-        elif mode == "lost":
-            assert code == 0x108, f"lost session returned {code:#x}"
-            assert f.card_log[-1] == "creat", f"card calls after loss: {f.card_log}"
-            assert data == b"", "wrote after the session was lost"
-            assert len(f.fds) == 1                  # Canon owns the card; no close was made
+        elif mode in ("lost", "stat_lost", "write_lost"):
+            last = {"lost": "creat", "stat_lost": "stat", "write_lost": "write"}[mode]
+            assert code == 0x108, f"{mode}: lost session returned {code:#x}"
+            assert f.card_log[-1] == last, f"{mode}: card calls after loss: {f.card_log}"
+            assert data in (None, b""), f"{mode}: wrote after the session was lost"
+            assert len(f.fds) == (mode != "stat_lost")  # Canon owns the card: no close
             m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) | 1)   # card door closed: CfProtectOff
             f.card_lost = False
             f.fds.clear()
@@ -3122,7 +3141,10 @@ def main():
              ("lvprobe", "    if (WORD(MAIN_STATE) != ST_FAILED) {",
               "    if (WORD(MAIN_STATE) & (ST_LIVE | ST_DEFERRED)) {")),
             ("lv_probe_close_after_loss", lv_probe_session,
-             ("lvprobe", "if (!f->lost && svc->close(f->fd) != 0)", "if (svc->close(f->fd) != 0)")),
+             ("lvprobe", "if (held(f, ctx) && svc->close(f->fd) != 0)", "if (svc->close(f->fd) != 0)")),
+            ("lv_probe_create_after_loss", lv_probe_session,
+             ("lvprobe", "        if (held(f, ctx)) f->fd = svc->create(path, 0x1A4);",
+              "        f->fd = svc->create(path, 0x1A4);")),
             ("info_does_not_return_home", interactive_menu,
              ("ui", "        g_open = 0;              /* INFO: back to the tiles */", "        (void)0;")),
             ("q7b_view_dithered", view_session,

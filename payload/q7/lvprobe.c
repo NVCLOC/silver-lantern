@@ -109,6 +109,12 @@ typedef struct {
     int bad, lost;
 } probe_file;
 
+/* The session check before each card call: after a loss, no further card call. */
+static int held(probe_file *f, q7_ctx *ctx) {
+    if (!f->lost && ctx->check(0) == Q7_LOST) f->bad = f->lost = 1;
+    return !f->lost;
+}
+
 static void file_open(probe_file *f, q7_ctx *ctx, const q7_services *svc) {
     char path[24];
     static const char base[] = "A:/SL/LVPRB00.BIN";
@@ -119,15 +125,15 @@ static void file_open(probe_file *f, q7_ctx *ctx, const q7_services *svc) {
     if (!f->raw) return;
     if (svc->dcache_flush) svc->dcache_flush();
     f->bounce = (uint8_t *)((((uintptr_t)f->raw + 31u) & ~(uintptr_t)31u) | svc->uncached);
-    for (unsigned slot = 0; slot < 100u && f->fd < 0; ++slot) {
+    for (unsigned slot = 0; slot < 100u && f->fd < 0 && !f->lost; ++slot) {
         uint32_t size = 0;
-        if (ctx->check(0) == Q7_LOST) { f->lost = 1; break; }
         memcpy(path, base, sizeof base);
         path[11] = (char)('0' + slot / 10u);
         path[12] = (char)('0' + slot % 10u);
-        if (svc->size(path, &size) != 0) f->fd = svc->create(path, 0x1A4);
+        if (!held(f, ctx) || svc->size(path, &size) == 0) continue;
+        if (held(f, ctx)) f->fd = svc->create(path, 0x1A4);
     }
-    f->bad = f->fd < 0;
+    f->bad = f->lost || f->fd < 0;
 }
 
 static void file_write(probe_file *f, q7_ctx *ctx, const q7_services *svc, uintptr_t src,
@@ -143,7 +149,7 @@ static void file_write(probe_file *f, q7_ctx *ctx, const q7_services *svc, uintp
 static int file_close(probe_file *f, q7_ctx *ctx, const q7_services *svc) {
     if (f->fd >= 0) {
         file_write(f, ctx, svc, (uintptr_t)&g_head, sizeof g_head, 0);   /* final header */
-        if (!f->lost && svc->close(f->fd) != 0) f->bad = 1;
+        if (held(f, ctx) && svc->close(f->fd) != 0) f->bad = 1;
     }
     if (f->raw) svc->free(f->raw);
     return f->lost ? Q7_E_LOST : f->bad ? Q7_E_OUTPUT : Q7_DONE;
@@ -175,7 +181,8 @@ int q8_lv_probe(q7_ctx *ctx, const q7_services *svc) {
 
     g_head.t_start = now(svc);
     ifcontrol(0x83u, START_DATA, 5u);        /* len 5: the handler reads 4 data bytes */
-    uint32_t st = wait_state(3000u, 1);
+    /* Up to 10 s, so the stop below is decided on how MainCtrl handled this start. */
+    uint32_t st = wait_state(10000u, 1);
     g_head.t_state = now(svc);
     g_head.result = (st & ST_LIVE) ? Q8_LVP_LIVE : st == ST_FAILED ? Q8_LVP_START_FAILED
                                                                    : Q8_LVP_NO_START;
@@ -197,7 +204,7 @@ int q8_lv_probe(q7_ctx *ctx, const q7_services *svc) {
         g_head.result |= Q8_LVP_STALE;
 
     /* MainCtrl's queue is FIFO, so a stop posted after the start is handled after it, even if
-     * the start is still queued after the 3 s wait. Its handler 0xFF822100 stops state 0x400,
+     * the start is still queued after the 10 s wait. Its handler 0xFF822100 stops state 0x400,
      * cancels a deferred 0x200, and otherwise rewrites the state (0xFF824134), so the stop is
      * skipped only when Canon handled the start and refused it (state 8). */
     if (WORD(MAIN_STATE) != ST_FAILED) {

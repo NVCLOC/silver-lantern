@@ -104,14 +104,15 @@ the bootflag or flash (M4 untouched); a battery pull recovers.
   1.5 s for the MPU and snapshots again. If the lock dropped or Live View is already busy, it
   records `NOT_CLEANING` and posts nothing. Otherwise it calls Canon's `IFControl(0x83, {1, 0,
   0x60, 0}, 5)`: mode 1, Tv code `0x60` (1/30 s, index 3). `p[1]` and `p[3]` only reach two
-  halfwords that `LiveviewImage` does not copy. It waits up to 3 s for MainCtrl's state:
+  halfwords that `LiveviewImage` does not copy. It waits up to 10 s for MainCtrl's state:
   `0x400` → `LIVE`, `8` → `START_FAILED`, else `NO_START`. When `LIVE`, it waits 1 s, then
   dumps 1 MiB from the buffer at `[0xFFA4]`, read through the uncached alias, only if that
   address is 32-byte aligned and inside `[1 MiB, 31 MiB]`. If Live View stopped or the
   buffer moved during the dump, it sets the `STALE` flag (`0x100`) in the result. Then it posts
   `IFControl(0x84, {0}, 2)` (act `0x84` ignores its data) and waits up to 2 s for the stop.
   The stop is skipped only after a refused start (state 8). MainCtrl's queue is FIFO, so a
-  start still queued after the 3 s wait is handled before the stop. The stop handler
+  start still queued after the 10 s wait is handled before the stop. If MainCtrl refuses
+  such a late start, the stop takes Canon's own idle-stop path. The stop handler
   `0xFF822100` stops state `0x400` and cancels a deferred `0x200`. With nothing running, act
   `0x84` rewrites MainCtrl's state (`0xFF824134`), which is why a refused start gets no stop.
   Every card call follows a session check. After a loss, no further card call is made, not
@@ -127,7 +128,7 @@ shutter cycles counted):
 
 1. JUMP → Live View → dial to **Live View test** → SET until it shows **Armed** → JUMP to close.
 2. MENU → **Sensor cleaning** → OK, as Canon's manual describes. Canon raises the mirror.
-3. Wait 20 s (the probe takes at most about 10 s). Do not press the shutter button.
+3. Wait 30 s (the probe takes at most about 20 s). Do not press the shutter button.
 4. Turn the camera off. Canon lowers the mirror and ends the cleaning.
 5. Read `A:/SL/LVPRBnn.BIN` from the card and send it for analysis. If no file exists, the
    probe did not run (resident not stepping during cleaning, or card access refused), and that
