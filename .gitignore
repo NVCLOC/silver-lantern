@@ -62,3 +62,14 @@ build/bootprobe/
 build/bootcap*/
 build/bootflag/
 build/tmp/
+
+# Additional build, binary, and intermediate exclusions
+docs/evidence/**/*.ppm
+*.img
+gui/offline/build/
+gui/test_gui
+gui/test_gui_coexist
+host_alpha/sl_host_alpha
+engine/src/*.o
+runtime/build/
+**/__pycache__/
