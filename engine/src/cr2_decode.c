@@ -24,17 +24,33 @@ static int sl_cr2_validate_meta(const sl_cr2_meta_t *m) {
     return 0;
 }
 
+/* Paths are placed inside single quotes in a shell command; reject what could end the quoting. */
+static int shell_unsafe(const char *s) {
+    for (; *s; s++) if (*s == '\'' || *s == '\n' || *s == '\r') return 1;
+    return 0;
+}
+
+static const char *sl_tmp_dir(void) {
+    const char *d = getenv("TMPDIR");
+    if (!d || !*d) d = getenv("TEMP");
+    if (!d || !*d) d = getenv("TMP");
+    return (d && *d) ? d : "/tmp";
+}
+
 int sl_cr2_decode_file(const char *path, sl_image **out) {
-    char cmd[1024];
-    char tmp[] = "/tmp/_sl_cr2.ppm";
+    char cmd[1024], tmp[512];
+    const char *dir;
     sl_image *img;
     if (!path || !out) return -1;
-    snprintf(cmd, sizeof(cmd), "dcraw -w -c '%s' > %s 2>/dev/null", path, tmp);
+    dir = sl_tmp_dir();
+    if (shell_unsafe(path) || shell_unsafe(dir)) return -1;
+    if (snprintf(tmp, sizeof(tmp), "%s/_sl_cr2.ppm", dir) >= (int)sizeof(tmp)) return -1;
+    if (snprintf(cmd, sizeof(cmd), "dcraw -w -c '%s' > '%s' 2>/dev/null", path, tmp) >= (int)sizeof(cmd)) return -1;
     if (system(cmd) != 0) return -1;
     img = sl_image_read_ppm(tmp);
+    remove(tmp);
     if (!img) return -1;
     *out = img;
-    remove(tmp);
     return 0;
 }
 

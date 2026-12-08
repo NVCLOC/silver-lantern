@@ -6,7 +6,8 @@
 
 sl_image *sl_image_new(int w, int h) {
     sl_image *img;
-    if (w <= 0 || h <= 0) return NULL;
+    /* w*h*3 must fit in size_t: on a 32-bit build it would wrap and under-allocate. */
+    if (w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 3 / (size_t)h) return NULL;
     img = (sl_image *)malloc(sizeof *img);
     if (!img) return NULL;
     img->w = w; img->h = h;
@@ -60,11 +61,14 @@ sl_image *sl_image_read_ppm(const char *path) {
 
 int sl_image_write_ppm(const sl_image *img, const char *path) {
     FILE *f;
+    size_t n;
     if (!img) return -1;
     f = fopen(path, "wb");
     if (!f) return -1;
-    fprintf(f, "P6\n%d %d\n255\n", img->w, img->h);
-    fwrite(img->data, 1, (size_t)img->w * img->h * 3, f);
-    fclose(f);
-    return 0;
+    n = (size_t)img->w * img->h * 3;
+    if (fprintf(f, "P6\n%d %d\n255\n", img->w, img->h) < 0 || fwrite(img->data, 1, n, f) != n) {
+        fclose(f);
+        return -1;
+    }
+    return fclose(f) == 0 ? 0 : -1;  /* fclose reports the flush of buffered data */
 }

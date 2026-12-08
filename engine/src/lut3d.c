@@ -40,20 +40,20 @@ void sl_lut3d_identity(sl_lut3d_t *l) {
 
 int sl_lut3d_save_file(const sl_lut3d_t *l, const char *path) {
     FILE *f;
+    size_t n;
+    unsigned char hdr[4];
     if (!l || !path) return -1;
     f = fopen(path, "wb");
     if (!f) return -1;
-    fwrite("SL3D", 1, 4, f);
-    {
-        unsigned char hdr[4];
-        hdr[0] = (unsigned char)(l->n & 0xFF);
-        hdr[1] = (unsigned char)((l->n >> 8) & 0xFF);
-        hdr[2] = hdr[3] = 0;
-        fwrite(hdr, 1, 4, f);
+    hdr[0] = (unsigned char)(l->n & 0xFF);
+    hdr[1] = (unsigned char)((l->n >> 8) & 0xFF);
+    hdr[2] = hdr[3] = 0;
+    n = (size_t)l->n * l->n * l->n * 3;
+    if (fwrite("SL3D", 1, 4, f) != 4 || fwrite(hdr, 1, 4, f) != 4 || fwrite(l->data, 1, n, f) != n) {
+        fclose(f);
+        return -1;
     }
-    fwrite(l->data, 1, (size_t)l->n * l->n * l->n * 3, f);
-    fclose(f);
-    return 0;
+    return fclose(f) == 0 ? 0 : -1;  /* fclose reports the flush of buffered data */
 }
 
 int sl_lut3d_load_file(sl_lut3d_t **out, const char *path) {
