@@ -1,5 +1,47 @@
 # VERIFICATION
 
+## E1 Live View probe inside Canon's sensor cleaning (2026-12-07, `platform/live-view-film`) [RE] [SRC] [EMU]
+
+**Live View is still not working on the 30D.** Canon's manual sensor cleaning raises the mirror
+and opens the shutter under MPU control, so E1 uses it as the mechanical state. The route is
+traced (RESEARCH §4an, `docs/LIVE_VIEW_PLAN_30D.md`). Its OK is the only request for GUI mode
+`0x13`, which sets MainCtrl's lock flag `[0x1CA4]`. The Live View page has a new **Live View
+test** row that arms the probe. With no panel open and the lock set, the resident runs the
+module once. The module posts Canon's own Live View start through `IFControl` (act `0x83`,
+`{1, 0, 0x60, 0}`), records MainCtrl's state and 1 MiB of the readout buffer to
+`A:/SL/LVPRBnn.BIN`, then posts Canon's stop (act `0x84`). This is ready for one owner-present
+camera run. Nothing about the sensor, the readout or MainCtrl's answer during cleaning is known
+until then (R-103).
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | **PASS 27 scenario groups, 71 controls rejected** (full run); it reproduces the BIN, ELF and ENGINE.BIN. Static stack worst frame 88 B (`draw_panel_body`), `sl_task` 984 / 4,084 B: both unchanged, so the probe's waits and card writes fit the existing `sl_task` stack. New `lv_probe_session`, two modes. The real resident and module run on Canon's ROM, with the real `IFControl` and a **modelled** MainCtrl answer (state `0x400` and a buffer at `[0xFFA4]` on act `0x83`, state 2 on `0x84`). It checks: the lock alone does nothing; the Live View page's third row shows `LV TEST` `OFF`, and SET shows `ARMED` with the resident byte at 1; armed without the lock, three ticks touch no card and post nothing; with the lock, one tick posts exactly `0x83 {1,0,0x60,0}` then `0x84 {0}`, writes `LVPRB00.BIN` = header + the buffer's exact 1 MiB + final header (state 2 after the stop), returns 0 and disarms; later ticks with the lock still held do nothing; heap back to baseline; CF protection released. The cancelled mode drops the lock during the 1.5 s settle: no act is posted, and the record holds `NOT_CLEANING`. Controls rejected: `lv_probe_set_ignored` ("SET left Live View test showing 'OFF  '"), `lv_probe_without_lock` ("the armed probe ran without Canon's sensor-cleaning lock"), `lv_probe_not_one_shot` ("the probe stayed armed"), `lv_probe_ignores_cancel` ("cancelled cleaning still posted [(131, …), (132, …)]"). |
+| `engine` `make test` | All suites pass: 200/0, 715/0, 392/0, 16/0, lv_film 77/0. |
+| Host gates | `q7_rom_check`: PASS, every mutant rejected. `q7_photo_check` (IMG_8676, IMG_9013): PASS, peak arena 685,584 B, ARM stack 2,348 / 4,084 B (unchanged). `lv_film_check` (IMG_8676, IMG_9955, IMG_9963, IMG_9013): PASS (VELVIA vs TRI-X control 9.60 vs own 1.49). A build-only sweep of every r78 control mutant: all 69 behavioural mutants build, and both build-gate controls are rejected. |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,736 B `130aacd7514b70222464f8bae4a3c7f1aa8339fb5edd86e3017276dba725437c`; `SL/ENGINE.BIN` 119,020 B `e3059e7558be1cb0f49dda22cb13fdb1f885344c6a73045a0159ba0ef21256c7`. Resident .text 6,968 B (`_image_end` `0x17FE38`, 8 B under the `0x17FE40` limit), load + BSS 8,168 / 8,192 B. The probe trigger costs 16 B; the resident stops storing three `q7_ctx` fields the module never reads before writing (`reserved[3]`, and `output`/`high_water`, which `q7_main` zeroes first), so every control mutant fits again. arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2), WSL Ubuntu 24.04. |
+
+Self-review (M1: the E1 payload before it goes to the owner for a physical test):
+
+1. Hardware assumptions. **Pass, with the unknowns logged.** The only mechanical claim is
+   Canon's own: its cleaning mode moves the mirror and shutter. Whether the sensor and readout
+   run in that mode, and whether the buffer is below 32 MiB, are unknowns. The probe is built to
+   measure them (R-103), not assume them.
+2. Addresses traced. **Pass.** Every address is from the pinned 1.0.6 ROM (§4an). The probe
+   checks 12 ROM words before it does anything. The resident's lock read is one fixed RAM word.
+3. Related-model claims. **Pass.** The 20Da's MPU-driven start is labelled as the 20Da's. The
+   30D's cleaning route is traced on the 30D image.
+4. Performance. **Pass.** No timing is claimed. The probe's waits are bounded: at most 1.5 + 3
+   + 1 + 2 s plus the 1 MiB card write.
+5. Reversibility. **Pass.** RAM only. No flash, bootflag, MMIO or Canon-state writes. The only
+   Canon calls are `IFControl` with acts Canon's MPU sends itself, and the card write of one
+   new file. Power-off ends Canon's cleaning; a battery pull recovers. One mirror and shutter
+   cycle per run, like a manual cleaning.
+6. Real behaviour. **Pass for `[EMU]`.** The fixture runs the real resident, module and
+   `IFControl` on Canon's ROM. MainCtrl's answer is a model and is labelled so; it supports
+   nothing above `[EMU]`. Each new behaviour has a failing control.
+7. Tags. **Pass.** Sensor-cleaning route `[RE]`; probe `[SRC]` `[EMU]`. Live View not working.
+   `[EXEC]` needs a card record with `LIVE` and a non-constant dump.
+
 ## Live View trace and film preview option (2026-12-07, `platform/live-view-film`) [RE] [SRC] [HOST] [EMU]
 
 **Live View is still not working on the 30D.** This change traces the Live View control chain in

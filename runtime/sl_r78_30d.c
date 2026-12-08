@@ -32,6 +32,7 @@
 #define THUMB_NI __attribute__((target("thumb"), noinline))
 
 enum {
+    GUI_LOCK_FLAG = 0x1CA4,     /* MainCtrl ReqGuiLock flag (GUI mode 0x13, sensor cleaning OK) */
     CF_PROTECT_GEN = 0x1BEC,
     GUI_MODE = 0x1E90,
     GUI_BACKGROUND = 0x1EA0,
@@ -815,15 +816,12 @@ static THUMB_NI void q7_run_develop(uint32_t pending) {
     repaint_panel(pending);
 
     int status = Q7_E_LOCK;
-    if (S.mod_entry && card_lock()) {
+    if (q7_load_module() && card_lock()) {   /* loaded already unless E1's probe runs */
         q7_ctx ctx;
         ctx.abi = Q7_ABI;
         for (unsigned i = 0; i < 9u; ++i) ctx.options[i] = S.ui.opts[i];
-        ctx.reserved[0] = ctx.reserved[1] = ctx.reserved[2] = 0;
-        ctx.check = q7_check;
+        ctx.check = q7_check;   /* q7_main zeroes output and high_water; reserved is unread */
         ctx.services = 0;
-        ctx.output = 0;
-        ctx.high_water = 0;
         ctx.ui = &S.ui;
         status = call_mod(S.mod_entry, Q7_OP_DEVELOP, &ctx);
         S.ui.dev_out = ctx.output;
@@ -920,10 +918,16 @@ static THUMB_NI int sl_r78_30d_step(void) {
         if (rc > 0) { q7_unload_module(1); leave_jump_menu(session); }
         return 0;
     }
-    if (S.ctrl_linked) ctrl_stack_op(0);
+    ctrl_stack_op(0);                  /* returns at once when not linked */
     if (S.retired) { q7_unload_module(0); return -1; }
     if (!(pending & 1u) || pending == S.dismissed || !lcd_is_on()) {
         if (pending & 1u) S.dismissed = pending;
+        /* Live View probe (E1): armed on the Live View page, it runs once, with no panel,
+         * when Canon's own sensor cleaning has started. Only the cleaning dialog's OK requests
+         * GUI mode 0x13, which sets MainCtrl's GUI-lock flag (docs/LIVE_VIEW_PLAN_30D.md).
+         * The module's develop entry disarms lv_probe, then runs the probe instead of a develop.
+         * Only a failed module load leaves it armed for the next tick. */
+        if (S.ui.lv_probe + WORD(GUI_LOCK_FLAG) == 2u) q7_run_develop(0);   /* both are 0 or 1 */
         q7_unload_module(1);
         return 0;
     }

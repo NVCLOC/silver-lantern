@@ -1392,6 +1392,10 @@ int q7_main(q7_ctx *ctx) {
     ctx->output = 0;
     ctx->high_water = 0;
     const q7_services *svc = ctx->services;
+    /* E1 (lvprobe.c): one-shot, disarmed before any check below can fail, so a refused
+     * probe never runs again on the resident's next tick. */
+    int lv_probe = ctx->ui && ctx->ui->lv_probe;
+    if (lv_probe) ctx->ui->lv_probe = 0;
     if (!svc) {
         if (!rom_ok()) return Q7_E_ROM;
         q8_view_palette(0);
@@ -1402,6 +1406,7 @@ int q7_main(q7_ctx *ctx) {
             !svc->opendir || !svc->readdir || !svc->closedir || !svc->alloc || !svc->free)
             return Q7_E_ABI;
     }
+    if (lv_probe) return q8_lv_probe(ctx, svc);
 
     memset(&g_io, 0, sizeof g_io);
     g_io.svc = svc;

@@ -67,32 +67,63 @@ no such path that we know of, and the 30D's key route ends in an empty stub. Syn
 `0x83` would start the readout engine with the mirror down and the shutter closed: a black
 frame at best. Live View on the 30D therefore needs a source for the mechanical state.
 
-**Hypothesis (unverified).** The 30D's manual sensor cleaning (`"Sensor cleaning"`, `"Start
-sensor cleaning"`, dialog `MnSensorClean 0xFF8683D8`, GUI mode `0x24` via `0xFF825930`) holds the
-mirror up and the shutter open under MPU control until power-off. That mode could supply the
-mechanical state while Silver Lantern posts act `0x83` itself. Open questions: whether the
-sensor is powered in that mode, whether the TG and readout clocks run, and whether MainCtrl
-accepts act `0x83` in that state (the `[0x27720]` deferral).
+**Sensor cleaning as the mechanical source (`[RE]`, not run).** The 30D's own manual sensor
+cleaning is the only Canon path that raises the mirror and opens the shutter outside an
+exposure. The main CPU only asks; the MPU moves the mirror and shutter. Traced in the 1.0.6 ROM
+(RESEARCH §4an):
 
-### E1 experiment plan (M1-gated, not run)
+| Step | Address | What the code does |
+|---|---|---|
+| Menu item | `0xFF84FAE0` → `0xFF86823C` | `0xFF8260B0(0, 0xFF8682B4, [0x56BC])`, then GUI mode `0x24` (`0xFF825930(0x24, 0)`) |
+| Mode `0x24` | MainCtrl table `0xFF81BD70`, handler `0xFF81C438` | `FFA66A18(0x62, 1, 0xB)`: an MPU send. Class `0x62` is sent only from modes `0x24`–`0x27`; mode `0x24` is requested only by this menu item |
+| Checks | callback `0xFF8682B4` | Reads Canon properties `0x61` and `0x64`, then shows error `0x9C` (likely "Cannot clean sensor") or opens `MnSensorClean 0xFF8683D8` (handler `0xFF867FC4`) |
+| OK | `0xFF868158` | `0xFF825930(0x13, 0)`, sleep 200 ms, `0xFF825930(0, 0)`. This is the only request for mode `0x13` in the ROM |
+| Mode `0x13` | handler `0xFF81C210` | ReqGuiLock: the lock path sends MPU `0x60 {1, 0}` and sets `[0x1CA4] = 1` (`0xFF81C340` → `0xFF81C6C8`). The unlock path clears it (`0xFF81C2E8`). `[0x1CA4]` holds only 0 or 1; its readers are `0xFF81B8E4` and `0xFF81CD00` |
 
-E1 needs its own M1 self-review in VERIFICATION.md before any camera run. The owner must be
-present. Rules:
+So `[0x1CA4] == 1` is a unique, Canon-maintained sign that the owner pressed OK in the sensor
+cleaning dialog. Whether the sensor, the TG and the readout clocks run in that state, and
+whether MainCtrl accepts act `0x83` there, are unknown. Only the camera can answer, which is
+what E1 is for.
 
-1. RAM only. Nothing writes the bootflag or flash (M4 untouched). A battery pull recovers.
-2. The owner starts Canon's own sensor cleaning from Canon's menu. Silver Lantern does not move
-   the mirror.
-3. A module call runs `IFControl(0x83, {1, b1, Tv, b3}, 5)` once, so Canon builds the
-   length-prefixed copy itself. Do not call `PostMainMessage` with a hand-made copy: the handler
-   reads from `copy + 1`. It logs MainCtrl's state word and reads one frame of the readout buffer
-   to the card. Before M1, the values of `b1`, `b3` and the Tv byte must be traced from the
-   20Da's MPU message or from `0xFF822004`'s deferred path. They are not known yet.
-4. It then sends act `0x84` (stop) through `IFControl`. The stop's data and length must also be
-   traced before M1. Power-off ends the cleaning mode as Canon designed.
-5. Abort on any unexpected state word. One attempt per session. Count shutter cycles.
+### E1: the Live View probe (implemented, `[SRC]` `[EMU]`, not run on the camera)
 
-Evidence ladder: a non-black frame on the card is `[EXEC]` for the readout. A displayed live
-picture is `[FEAT]`. Until then Live View stays **not working** (R-07).
+E1 needs its M1 self-review in VERIFICATION.md (recorded) and the owner present. Nothing writes
+the bootflag or flash (M4 untouched); a battery pull recovers.
+
+- **Arm.** The Live View page has a third row, **Live View test** (`LV TEST`). SET toggles
+  `Off`/`Armed` (resident byte `q7_ui_state.lv_probe`). Starting a Develop job disarms it.
+- **Trigger.** With no Silver Lantern panel open, the resident tick runs the module's develop
+  entry once when `lv_probe == 1` and `[0x1CA4] == 1`. The module disarms `lv_probe` before
+  any check can fail, so a refused or failed probe never runs again. Only a module load that
+  fails leaves it armed (the next tick retries; R-101).
+- **Probe** (`payload/q7/lvprobe.c`). Checks 12 ROM words first. Snapshots 16 Canon words, waits
+  1.5 s for the MPU and snapshots again. If the lock dropped or Live View is already busy, it
+  records `NOT_CLEANING` and posts nothing. Otherwise it calls Canon's `IFControl(0x83, {1, 0,
+  0x60, 0}, 5)`: mode 1, Tv code `0x60` (1/30 s, index 3). `p[1]` and `p[3]` only reach two
+  halfwords that `LiveviewImage` does not copy. It waits up to 3 s for MainCtrl's state:
+  `0x400` → `LIVE`, `8` → `START_FAILED`, else `NO_START`. When `LIVE`, it waits 1 s, then
+  dumps 1 MiB from the buffer at `[0xFFA4]`, read through the uncached alias, only if that
+  address is 32-byte aligned and inside `[1 MiB, 31 MiB]`. Then it posts `IFControl(0x84, {0},
+  2)` (act `0x84` ignores its data) and waits up to 2 s for the stop.
+- **Record** `A:/SL/LVPRBnn.BIN` (first free of 00–99, append-only). It holds `q8_lvp_head`
+  (`payload/q7/lvprobe.h`) as it stood while live, then the dump, then the final header after
+  the stop. The snapshots are: MainCtrl state, GUI mode, lock, lock count, busy, LCD, the
+  `0xFF98` parameter block, the memory-suite handle, and `LiveviewImage`'s copy.
+
+**Owner procedure** (one attempt per session; a fully charged battery, since Canon refuses
+cleaning on a low one; lens attached with the cap off, pointed at a lit scene; mirror and
+shutter cycles counted):
+
+1. JUMP → Live View → dial to **Live View test** → SET until it shows **Armed** → JUMP to close.
+2. MENU → **Sensor cleaning** → OK, as Canon's manual describes. Canon raises the mirror.
+3. Wait 20 s (the probe takes at most about 10 s). Do not press the shutter button.
+4. Turn the camera off. Canon lowers the mirror and ends the cleaning.
+5. Read `A:/SL/LVPRBnn.BIN` from the card and send it for analysis. If no file exists, the
+   probe did not run (resident not stepping during cleaning, or card access refused), and that
+   is itself a result.
+
+Evidence ladder: a header with `LIVE` and a non-constant dump is `[EXEC]` for the readout. A
+displayed live picture is `[FEAT]`. Until then Live View stays **not working** (R-07).
 
 ## Film preview on the live picture (`[SRC]` `[HOST]` `[EMU]`)
 

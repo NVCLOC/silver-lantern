@@ -172,7 +172,8 @@ typedef struct {
     volatile uint8_t cur_tab;    /* focused Home tile, T_* */
     volatile uint8_t lv_film;    /* Live View page: 1 shows the Emulsion stock on the live
                                   * picture (module-owned; was an unused byte) */
-    volatile uint8_t spare;
+    volatile uint8_t lv_probe;   /* Live View page: 1 arms the one-shot E1 probe; the resident runs
+                                  * Q7_OP_DEVELOP once with it set when sensor cleaning starts */
     volatile uint8_t opts[9];
     volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
     volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
@@ -260,6 +261,11 @@ typedef struct {
     void *work;                  /* Q8_LV_WORK bytes, 8-byte aligned, kept by the session */
 } q8_lv_arg;
 int q8_lv_film(q8_lv_arg *a);
+
+/* E1 Live View probe (lvprobe.c): q7_main runs it instead of a develop while ui->lv_probe is
+ * set; q7_main disarms lv_probe first. It posts Canon's own Live View start and stop through IFControl
+ * during Canon's sensor cleaning, and records A:/SL/LVPRBnn.BIN. Camera only (services NULL). */
+int q8_lv_probe(q7_ctx *ctx, const q7_services *svc);
 
 int q7_entry(unsigned op, void *arg);
 int q7_main(q7_ctx *ctx);

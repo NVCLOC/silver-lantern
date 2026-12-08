@@ -1850,9 +1850,28 @@ Traced by disassembling `item1_MAIN_FIRMWARE.bin` (1.0.6). Full table and plan i
   empty stub: `str r0, [fp, #-0x10]` then return.
 
 Consequence: Live View on the 30D needs a source for the mirror-up, shutter-open state.
-Hypothesis: Canon's own manual sensor cleaning (`MnSensorClean 0xFF8683D8`, GUI mode `0x24`).
-This is unverified. Experiment E1 is M1-gated (R-101). The film preview filter for a live frame
-is `[SRC]` `[HOST]` `[EMU]` (R-102).
+The film preview filter for a live frame is `[SRC]` `[HOST]` `[EMU]` (R-102).
+
+Sensor cleaning, traced in the same image (`[RE]`; full table in `docs/LIVE_VIEW_PLAN_30D.md`):
+
+- The Menu item (`0xFF84FAE0` → `0xFF86823C`) requests GUI mode `0x24` (`0xFF825930(0x24, 0)`).
+  Mode `0x24`'s handler (`0xFF81C438`, table `0xFF81BD70`) sends MPU class `0x62` subcode `0xB`
+  through `0xFFA66A18`. Class `0x62` is sent only from modes `0x24`–`0x27`, and only this item
+  requests mode `0x24`.
+- The callback `0xFF8682B4` reads properties `0x61` and `0x64` and either shows error `0x9C` or
+  opens `MnSensorClean 0xFF8683D8` (handler `0xFF867FC4`). Its OK (`0xFF868158`) requests GUI mode
+  `0x13`, sleeps 200 ms, then requests mode 0. Nothing else in the ROM requests mode `0x13`.
+- Mode `0x13` (`0xFF81C210`) is ReqGuiLock. The lock path sends MPU `0x60 {1, 0}` and sets
+  `[0x1CA4] = 1` (`0xFF81C6C8`); the unlock path stores 0 (`0xFF81C2E8`). `[0x1CA4]` holds only
+  0 or 1 (readers `0xFF81B8E4`, `0xFF81CD00`), so `[0x1CA4] == 1` marks cleaning started.
+- IFControl's tail for class `0x83` (`0xFF81DAEC`) returns when `data[0] ∈ {1, 2}`; only other
+  modes reach `0xFF8116E4`. `p[1]` and `p[3]` go to `[0xFF98+0x10/0x12]`, beyond the 4 words
+  `LiveviewImage` copies to `0x265A0`. Act `0x84` does not read its data.
+- The main CPU sends no mirror command in any of this; the MPU does the mechanics.
+
+Whether the sensor and readout run during cleaning, and whether MainCtrl accepts act `0x83`
+there, is unknown. E1 (`payload/q7/lvprobe.c`) asks the camera; it is `[SRC]` `[EMU]` and
+M1-reviewed, not run (R-101).
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS

@@ -85,7 +85,7 @@ T_EMULSION, T_FUSION, T_EXPOSURE, T_LOW_LIGHT, T_DEVELOP, T_SYSTEM, T_LIVE_VIEW 
 TILES = 7
 Q7D_LOST, Q7_WHY_REQUEST, Q7_WHY_STOCK = 1 << 23, 0x10, 0x40
 THUMB_W, THUMB_H, THUMB_MAGIC = 288, 170, 0x31544C53
-SL_OUTPUT = r"A:/SL/(S\d{4}_\d{2}\.(JPG|THM)|Q7DIAG\d{2}\.TXT)"
+SL_OUTPUT = r"A:/SL/(S\d{4}_\d{2}\.(JPG|THM)|Q7DIAG\d{2}\.TXT|LVPRB\d{2}\.BIN)"
 # Palette {flag, Y}: flag <= 0x3F is transparent to Canon's encoder 0xFFA112F8 and > 0xEF
 # is its top level. Entry 0 (darkest) and 15 (lightest) are transparent, entries 1 and 7
 # are lower levels, so the top-level pair is 2 (paper) and 14 (ink); 12 top-level entries.
@@ -131,7 +131,7 @@ def build(out, mutant=None, pair_dir=None):
     env = dict(os.environ, OUT=str(out))
     env.pop("R78_TEST_SOURCE", None)
     mod_dir = pair_dir
-    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main", "lab"):
+    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main", "lab", "lvprobe"):
         mod_dir = out / "q7_mod"
         mod_dir.mkdir(exist_ok=True)
         engine = build_module(mod_dir, mutant)
@@ -257,6 +257,9 @@ class Fixture:
         self.guest_context = None
         self.sleep_ms = None
         self.sleep_ticks = None
+        self.sleep_lr = 0
+        self.on_delay = None        # returns True to let a delay pass without pausing sl_task
+        self.on_main_post = None    # MainCtrl event-4 (IFControl act) model: (class, copy)
         self.on_alloc = lambda: None
         self.reject_window_lock = False
         self.cache_ops = []
@@ -472,6 +475,11 @@ class Fixture:
         """Record MainCtrl event-6 posts (GUI-mode requests) and return as the queue post
         would; MainCtrl's own queue is not modelled. Other events run Canon's code."""
         kind, mode, arg = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        if kind == 4 and self.on_main_post:
+            self.on_main_post(mode, arg)
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_PC, self.reg(UC_ARM_REG_LR))
+            return
         if kind != 6:
             return
         guest = self.symbols["_start"] <= self._mode_lr < self.symbols["_image_end"]
@@ -692,11 +700,15 @@ class Fixture:
 
     def note_sleep(self, *_):
         self.sleep_ms = self.reg(UC_ARM_REG_R0)
+        self.sleep_lr = self.reg(UC_ARM_REG_LR)
 
     def pause_guest(self, uc, *_):
-        self.sleep_ticks = self.reg(UC_ARM_REG_R0)
+        ticks = self.reg(UC_ARM_REG_R0)
         uc.reg_write(UC_ARM_REG_PC, self.reg(UC_ARM_REG_LR))
         uc.reg_write(UC_ARM_REG_R0, 0)
+        if self.on_delay and self.on_delay(ticks):
+            return                  # a wait inside the step (the E1 probe), not its yield
+        self.sleep_ticks = ticks
         uc.emu_stop()
 
     def step(self, pause=False):
@@ -2733,6 +2745,145 @@ def jump_menu_entry(rom, built):
     assert not lcd_calls, f"guest drove the LCD itself: {[hex(a) for a in lcd_calls]}"
 
 
+LV_LOCK, LV_PARAM, LV_BUF = 0x1CA4, 0xFF98, 0x01800000
+LVP_HEAD = 12 + 16 * 4 * 4 + 4 * 4 + 4 * 2      # q8_lvp_head (payload/q7/lvprobe.h)
+LVP_MAGIC, LVP_NOT_CLEANING, LVP_LIVE = 0x31564C53, 1, 4
+
+
+def _lvp_head(data):
+    w = struct.unpack("<%dI" % (LVP_HEAD // 4), data[:LVP_HEAD])
+    return {"magic": w[0], "version": w[1], "result": w[2], "buffer": w[7], "dumped": w[8],
+            "before": w[9:25], "settled": w[25:41], "live": w[41:57], "after": w[57:73]}
+
+
+def lv_probe_session(rom, built):
+    """E1 (docs/LIVE_VIEW_PLAN_30D.md): "Live View test" on the Live View page arms
+    q7_ui_state.lv_probe. With no panel, the resident runs the module's develop entry once
+    when MainCtrl's GUI-lock flag [0x1CA4] is set (Canon's sensor-cleaning OK is its only
+    requester), and the module posts Canon's own act 0x83 through the real IFControl, then
+    act 0x84, recording A:/SL/LVPRB00.BIN. MainCtrl's answer is a MODEL here (state 0x400 and a
+    buffer at [0xFFA4] on 0x83, state 2 on 0x84): Canon's act handlers, the memory suite, the
+    MPU and the sensor are not run, so this is [EMU] evidence of the probe's control flow
+    only, never of Live View on the camera. Modes: "live" (lock held) and "cancelled" (the
+    lock drops during the probe's 1.5 s settle, so no act is posted)."""
+    for mode in ("live", "cancelled"):
+        f = Fixture(rom, built)
+        m = f.m
+        heap = APP_PARTITION
+        del m.stubs[0xFFB1E6B0], m.stubs[0xFFB17F1C], m.stubs[0xFFB17F38]
+        for addr in (0xFFB2D7DC, 0xFFB493D8, 0xFFB1E270):
+            m.stubs[addr] = lambda _: 0
+        m.wr(0xDFA8, 5)
+        assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
+        baseline = m.rd(heap + 0x20)
+        pattern = bytes((i * 7 + (i >> 9)) & 0xFF for i in range(0x100000))
+        # The fixture already maps cached RAM to 32 MiB; Canon's frames sit at LV_BUF and,
+        # as on DIGIC II, read the same through the uncached alias the probe uses.
+        m.u.mem_write(LV_BUF, pattern)
+        m.u.mem_map(LV_BUF | 0x10000000, 0x100000)
+        m.u.mem_write(LV_BUF | 0x10000000, pattern)
+        posts, delays = [], []
+
+        def main_post(cls, copy):
+            n = m.u.mem_read(copy, 1)[0]
+            posts.append((cls, bytes(m.u.mem_read(copy + 1, n)), copy))
+            if cls == 0x83:                  # model: Canon's start succeeded
+                m.wr(MAIN_STATE, 0x400)
+                m.wr(LV_PARAM + 12, LV_BUF)
+            elif cls == 0x84:                # model: Canon's stop
+                m.wr(MAIN_STATE, 2)
+
+        loop = f.symbols["sl_task"] & ~1
+
+        def delay(ticks):
+            if loop <= f.sleep_lr < loop + 0x40:   # sl_task is 0x34 B of code
+                return False                 # sl_task's yield between steps
+            if not 0x200000 <= f.sleep_lr < 0x400000:
+                return True                  # q7_check's cooperative yield inside the job
+            delays.append(ticks)
+            if mode == "cancelled" and ticks == 150:
+                m.wr(LV_LOCK, 0)             # owner cancels the cleaning during the settle
+            return True
+
+        f.on_main_post, f.on_delay = main_post, delay
+        f.install()
+        s = f.symbols["S"]
+        lv_probe = s + S_DIAG + 0x53
+        # Disarmed: the cleaning lock alone loads nothing and touches no card.
+        m.wr(LV_LOCK, 1)
+        f.card_log.clear()
+        for _ in range(3):
+            f.step()
+        assert not f.card_log and not posts and m.rd(heap + 0x20) == baseline, \
+            "the GUI lock alone started the probe"
+        m.wr(LV_LOCK, 0)
+
+        # Arm on the Live View page: row 3 shows LV TEST OFF, SET arms it.
+        f.press_jump()
+        f.step()
+        open_tile(f, T_LIVE_VIEW)
+        f.step()
+        assert_panel(f.frame(), tab=None, page=True)
+        assert m.u.mem_read(lv_probe, 1) == b"\x00", "Live View test armed at first open"
+        f.send(CMD_DIAL_CW)
+        f.send(CMD_DIAL_CW)
+        f.step()
+        assert focused_row(f.frame(), PANEL_ROW + 74, "LV TEST"), "Live View test row not focused"
+        value = decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER)
+        assert value == "OFF", f"Live View test shows {value!r} before SET"
+        f.send(CMD_SET)
+        f.step()
+        value = decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 150, 5, paper=INK, ink=PAPER)
+        assert value == "ARMED", f"SET left Live View test showing {value!r}"
+        assert m.u.mem_read(lv_probe, 1) == b"\x01", "SET did not arm the Live View test"
+        f.send(CMD_MENU)
+        f.step()
+        assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "panel left open"
+        f.card_log.clear()
+        for _ in range(3):                   # armed, no cleaning: nothing happens
+            f.step()
+        assert not f.card_log and not posts and m.u.mem_read(lv_probe, 1) == b"\x01", \
+            "the armed probe ran without Canon's sensor-cleaning lock"
+
+        # Canon's sensor-cleaning OK: GUI mode 0x13 sets the lock; one tick runs the probe.
+        m.wr(LV_LOCK, 1)
+        f.step()
+        assert m.u.mem_read(lv_probe, 1) == b"\x00", "the probe stayed armed"
+        assert m.u.mem_read(s + S_DEV_CODE, 4) == b"\0\0\0\0", \
+            f"probe returned {m.rd(s + S_DEV_CODE):#x}"
+        data = f.card.get("A:/SL/LVPRB00.BIN")
+        assert data is not None, f"no probe record: {sorted(f.card)}"
+        if mode == "live":
+            assert [(c, d) for c, d, _ in posts] == [(0x83, bytes((1, 0, 0x60, 0))), (0x84, b"\0")], \
+                f"MainCtrl acts {posts}"
+            assert len(data) == 2 * LVP_HEAD + 0x100000, f"record is {len(data)} B"
+            first, final = _lvp_head(data), _lvp_head(data[-LVP_HEAD:])
+            assert data[LVP_HEAD:LVP_HEAD + 0x100000] == pattern, "dump is not Canon's buffer"
+            assert first["after"] == (0,) * 16 and final["after"][0] == 2, "stop not recorded"
+            for h in (first, final):
+                assert (h["magic"], h["version"], h["result"]) == (LVP_MAGIC, 1, LVP_LIVE), h
+                assert (h["buffer"], h["dumped"]) == (LV_BUF, 0x100000), h
+                assert h["settled"][2] == 1 and h["live"][0] == 0x400 and h["live"][9] == LV_BUF
+            assert delays[:1] == [150] and 100 in delays, f"probe waits {delays}"
+        else:
+            assert not posts, f"cancelled cleaning still posted {posts}"
+            assert len(data) == 2 * LVP_HEAD, f"record is {len(data)} B"
+            h = _lvp_head(data)
+            assert (h["magic"], h["result"], h["dumped"]) == (LVP_MAGIC, LVP_NOT_CLEANING, 0), h
+            assert h["before"][2] == 1 and h["settled"][2] == 0, "lock snapshots wrong"
+        for _, _, copy in posts:             # MainCtrl frees each act copy after handling it
+            m.call(0xFFB17F38, (copy,))
+        # One-shot: later ticks, even with the lock still held, write and post nothing more.
+        m.wr(LV_LOCK, 1)
+        before, count = dict(f.card), len(posts)
+        f.card_log.clear()
+        for _ in range(3):
+            f.step()
+        assert f.card == before and len(posts) == count and not f.card_log, "the probe repeated"
+        assert m.rd(heap + 0x20) == baseline, "probe leaked heap or left the module loaded"
+        assert m.rd(REC_FLAG + 8) & 1 == 1 and not f.fio_open
+
+
 def failed_start(rom, built):
     for result in (0, 3, 5):
         _, entry = boot(rom, built, result)
@@ -2777,7 +2928,7 @@ def main():
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
-                 framebuffer_and_rom_guards, jump_menu_entry, failed_start,
+                 framebuffer_and_rom_guards, jump_menu_entry, lv_probe_session, failed_start,
                  stack_headroom_audit)
         controls = [
             ("recycled_handle_token", native_session, ("user != pending", "((void)user, 0)")),
@@ -2916,6 +3067,15 @@ def main():
              ("ui", "static uint8_t g_open, g_row;", "static uint8_t g_open = 1, g_row;")),
             ("lv_film_set_ignored", interactive_menu,
              ("ui", "            u->lv_film = (uint8_t)!u->lv_film;", "            (void)0;")),
+            # E1 Live View probe: armed by SET, run only inside Canon's sensor cleaning, once.
+            ("lv_probe_set_ignored", lv_probe_session,
+             ("ui", "            u->lv_probe = (uint8_t)!u->lv_probe;   /* E1: 0 or 1 */", "            (void)0;")),
+            ("lv_probe_without_lock", lv_probe_session,
+             ("S.ui.lv_probe + WORD(GUI_LOCK_FLAG) == 2u", "S.ui.lv_probe == 1u")),
+            ("lv_probe_not_one_shot", lv_probe_session,
+             ("main", "    if (lv_probe) ctx->ui->lv_probe = 0;\n", "")),
+            ("lv_probe_ignores_cancel", lv_probe_session,
+             ("lvprobe", "if (WORD(LOCK_FLAG) != 1u || (WORD", "if ((WORD")),
             ("info_does_not_return_home", interactive_menu,
              ("ui", "        g_open = 0;              /* INFO: back to the tiles */", "        (void)0;")),
             ("q7b_view_dithered", view_session,
