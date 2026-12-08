@@ -1,5 +1,49 @@
 # VERIFICATION
 
+## E1b: the first camera run, and the card lock during cleaning (2026-12-08, `platform/live-view-film`) [EXEC] [RE] [SRC] [EMU]
+
+**Live View is still not working on the 30D.** The owner ran E1 once (card from the E1 flash,
+`dd54dad`). Observed on the camera (`[EXEC]`, observations only): the Live View page's **Live
+View test** row showed `ARMED`; after Canon's sensor-cleaning OK the mirror went up and the LCD
+went off; the CF lamp never lit; the card came back with no `LVPRB` file and its files
+unchanged. So the resident ran and armed, Canon's cleaning raised the mirror, and the module
+never loaded.
+
+Cause (`[RE]`, RESEARCH §4an): `[0x1CA4]`'s reader `0xFF81CD00` calls `0xFF8496F4`
+(DisableTurnOnDisplay), which sets `[0x8E78] = 1` through `0xFFA14C14`. The card lock required
+`stock_allows_panel()`, and that requires `[0x8E78] == 0`, so it refused on every tick of the
+cleaning. The emulator missed this because its cleaning model left the display on.
+
+Fix: `stock_allows_panel()` returns 1 at once while `lv_probe` is armed and `[0x1CA4]` is set.
+The card lock still needs capture idle, the recorder parked and the card's protect bit; the
+trigger runs only in a step that found the guest live and not powering off;
+`card_session_held()` re-checks both before every card call; and no panel opens with the display
+off (`lcd_is_on()` also reads `[0x8E78]`). The trigger now tests `lv_probe & [0x1CA4]` (both 0 or
+1). To fit the reserve, `rom_verified()` (one caller) is no longer kept out of line, which saves
+16 B; the static stack check covers the larger step frame.
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | **PASS 27 scenario groups, 75 controls rejected** (full run). `lv_probe_session` now models the first run's state: GUI mode `0x13`, `[0x1CA4] = 1`, the real ROM `0xFF8496F4` (asserted to set `[0x8E78]`), RequestTurnOffDisplay and `[0x8D68] = 0`. One tick then runs and disarms the probe in all seven modes. New control `lv_probe_display_gate` (the bypass removed, which is the camera's build) is rejected with "the probe stayed armed", the camera's result. `lv_probe_without_lock` now drops the `[0x1CA4]` term of the trigger and is still rejected ("the armed probe ran without Canon's sensor-cleaning lock"). |
+| Build-only sweep | Every r78 control mutant builds inside the reserve (the two largest end at `_image_end` `0x17FE3C`). |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,732 B `1b3d8aafc763ed8ae8b2e5c8a809b7cee5c1ce4afb028254a9b0e73610f80a2d`; `SL/ENGINE.BIN` 119,268 B `19080880f6bf7960c5c968d7f9be861563acfaec46d4c955a1ba79902d4787b7` (module unchanged; the resident embeds its fingerprint). Resident `_image_end` `0x17FE34`, 12 B under the `0x17FE40` limit. arm-none-eabi-gcc 13.2.1 20231009, WSL Ubuntu 24.04. |
+
+Self-review (M1, E1b before the second physical test):
+
+1. Hardware assumptions. **Pass.** The new claim is the camera's own observation (mirror up,
+   LCD off, no card access) plus the traced `[0x8E78]` store. Whether the card-safety checks
+   pass during cleaning is not assumed; a missing record will say they do not (R-103).
+2. Addresses traced. **Pass.** `0xFF81CD00`, `0xFF8496F4`, `0xFFA14C14` and `0xFFA14C30` are
+   from the pinned 1.0.6 image (§4an). No new RAM address.
+3. Related-model claims. **Pass.** None.
+4. Performance. **Pass.** No timing claim; the probe's bounds are unchanged.
+5. Reversibility. **Pass.** RAM only, as E1. The bypass widens only when the card may be
+   locked, never what is written: one new file through Canon's file calls.
+6. Real behaviour. **Pass for `[EMU]`.** The display-off state comes from the real ROM routine,
+   and the camera's build fails the scenario as the camera did (`lv_probe_display_gate`).
+7. Tags. **Pass.** Camera observations `[EXEC]`; cause `[RE]`; fix `[SRC]` `[EMU]`. Live View
+   not working.
+
 ## E1 Live View probe inside Canon's sensor cleaning (2026-12-07, `platform/live-view-film`) [RE] [SRC] [EMU]
 
 **Live View is still not working on the 30D.** Canon's manual sensor cleaning raises the mirror

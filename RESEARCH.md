@@ -1873,6 +1873,15 @@ Whether the sensor and readout run during cleaning, and whether MainCtrl accepts
 there, is unknown. E1 (`payload/q7/lvprobe.c`) asks the camera; it is `[SRC]` `[EMU]` and
 M1-reviewed, not run (R-101).
 
+*2026-12-08, first E1 camera run (`[EXEC]` for the observations only):* the **Live View test**
+row showed `ARMED`. After the cleaning OK the mirror went up and the LCD went off. The CF lamp
+never lit, and the card had no new file, so the module never loaded. Cause, traced (`[RE]`):
+`[0x1CA4]`'s reader `0xFF81CD00` calls `0xFF8496F4` ("[DISPPOW] DisableTurnOnDisplay"), whose
+first call `0xFFA14C14` stores 1 to `[0x8E78]` (`0xFFA14C30`, from EnableTurnOnDisplay
+`0xFF849740`, stores 0). The resident's card lock required `[0x8E78] == 0` through
+`stock_allows_panel()`, so it refused for the whole cleaning. E1b skips the screen checks while
+the probe is armed and `[0x1CA4]` is set; the card-safety checks stay.
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

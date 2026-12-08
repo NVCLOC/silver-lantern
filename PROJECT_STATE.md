@@ -25,8 +25,10 @@ their own revisions.
   or shutter, and the 30D's Live View key route ends in an empty stub (`0xFFA06404`). Canon's
   own sensor cleaning is the mechanical source: its OK is traced to GUI mode `0x13` and the lock
   flag `[0x1CA4]` (`[RE]`). The **Live View test** row arms experiment E1, which posts Canon's
-  Live View start once during that cleaning and records `A:/SL/LVPRBnn.BIN`. E1 is `[SRC]`
-  `[EMU]` and M1-reviewed, waiting for the owner's camera run (R-101, R-103). A **Film preview**
+  Live View start once during that cleaning and records `A:/SL/LVPRBnn.BIN`. The first camera
+  run (2026-12-08) armed it and Canon raised the mirror, but cleaning turns the display off and
+  the card lock then refused, so nothing loaded. E1b fixes that gate (`[SRC]` `[EMU]`,
+  M1-reviewed) and waits for the next run (R-101, R-103). A **Film preview**
   option on the Live View page (off by default) filters a YUV 4:2:2 live frame with the chosen
   stock through `Q8_OP_LV_FILM`. That filter is `[SRC]` `[HOST]` `[EMU]` only, because there is
   no live frame to feed it yet (R-102).

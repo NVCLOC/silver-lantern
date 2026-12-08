@@ -2760,7 +2760,9 @@ def lv_probe_session(rom, built):
     """E1 (docs/LIVE_VIEW_PLAN_30D.md): "Live View test" on the Live View page arms
     q7_ui_state.lv_probe. With no panel, the resident runs the module's develop entry once
     when MainCtrl's GUI-lock flag [0x1CA4] is set (Canon's sensor-cleaning OK is its only
-    requester) and the card can be locked (not during GUI mode 0x13). The module posts Canon's
+    requester). The cleaning turns the display off: the real 0xFF8496F4 (DisableTurnOnDisplay,
+    called by 0xFF81CD00 while [0x1CA4] is set) sets [0x8E78], which blocked the first camera
+    run's card lock while it was gated on Canon's screen state. The module posts Canon's
     own act 0x83 through the real IFControl, then act 0x84, recording A:/SL/LVPRB00.BIN.
     MainCtrl's answer is a MODEL here (a FIFO of acts: 0x83 gives state 0x400 and a buffer at
     [0xFFA4], 0x84 gives state 2). Canon's act handlers, the memory suite, the MPU and the
@@ -2881,14 +2883,14 @@ def lv_probe_session(rom, built):
         assert not f.card_log and not posts and m.u.mem_read(lv_probe, 1) == b"\x01", \
             "the armed probe ran without Canon's sensor-cleaning lock"
 
-        # Canon's sensor-cleaning OK: GUI mode 0x13 sets the lock. The card cannot be locked
-        # in mode 0x13, so the probe waits, armed; 200 ms later Canon requests mode 0.
+        # Canon's sensor-cleaning OK: GUI mode 0x13 sets the lock and 0xFF81CD00 turns the
+        # display off (the real 0xFF8496F4 sets [0x8E78]; the LCD went dark on the camera).
         m.wr(GUI_MODE, 0x13)
         m.wr(LV_LOCK, 1)
-        f.step()
-        assert not f.card_log and not posts and m.u.mem_read(lv_probe, 1) == b"\x01", \
-            "the probe ran or disarmed in GUI mode 0x13"
-        m.wr(GUI_MODE, 0)
+        m.call(0xFF8496F4)                   # [DISPPOW] DisableTurnOnDisplay
+        m.call(0xFF8497E4)                   # RequestTurnOffDisplay
+        m.wr(0x8D68, 0)
+        assert m.rd(0x8E78) == 1, "DisableTurnOnDisplay did not set [0x8E78]"
         f.step()
         assert m.u.mem_read(lv_probe, 1) == b"\x00", "the probe stayed armed"
         code = m.rd(s + S_DEV_CODE)
@@ -3132,7 +3134,10 @@ def main():
             ("lv_probe_set_ignored", lv_probe_session,
              ("ui", "            u->lv_probe = (uint8_t)!u->lv_probe;   /* E1: 0 or 1 */", "            (void)0;")),
             ("lv_probe_without_lock", lv_probe_session,
-             ("S.ui.lv_probe + WORD(GUI_LOCK_FLAG) == 2u", "S.ui.lv_probe == 1u")),
+             ("if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) q7_run_develop(0);",
+              "if (S.ui.lv_probe) q7_run_develop(0);")),
+            ("lv_probe_display_gate", lv_probe_session,
+             ("    if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) return 1;\n", "")),
             ("lv_probe_not_one_shot", lv_probe_session,
              ("main", "    if (lv_probe) ctx->ui->lv_probe = 0;\n", "")),
             ("lv_probe_ignores_cancel", lv_probe_session,

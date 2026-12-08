@@ -265,6 +265,13 @@ static THUMB int guest_window_matches(uintptr_t node, uintptr_t owned, uint32_t 
 }
 
 static THUMB_NI int stock_allows_panel(void) {
+    /* E1: Canon's sensor cleaning turns the display off (0xFF81CD00 -> 0xFF8496F4 sets
+     * [0x8E78] through 0xFFA14C14), so the Canon screen checks below refuse for the whole
+     * cleaning. While the probe is armed and MainCtrl's GUI lock holds, they are skipped:
+     * card_lock() still needs capture idle and the recorder parked, the trigger runs only
+     * in a step that found the guest live and not powering off, card_session_held()
+     * re-checks both before every card call, and no panel opens with the display off. */
+    if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) return 1;
     unsigned irq = lock_irq();
     uintptr_t head = WORD(GUI_WINDOW_HEAD), bg = WORD(GUI_WINDOW_TAIL);
     unsigned hh = WORD(GUI_HALF_HEIGHT), mode = WORD(GUI_MODE);
@@ -855,7 +862,7 @@ static THUMB_NI int retire_guest(int restore_filter) {
     return -1;
 }
 
-static THUMB_NI int rom_verified(void) {
+static THUMB int rom_verified(void) {
     uint32_t h1 = 0x811c9dc5u, h2 = 0x9e3779b9u;
     for (unsigned i = 0; i < R_COUNT; ++i) {
         uint32_t w = WORD(ROM_ADDR[i]);
@@ -926,9 +933,9 @@ static THUMB_NI int sl_r78_30d_step(void) {
          * when Canon's own sensor cleaning has started. Only the cleaning dialog's OK requests
          * GUI mode 0x13, which sets MainCtrl's GUI-lock flag (docs/LIVE_VIEW_PLAN_30D.md).
          * The module's develop entry disarms lv_probe, then runs the probe instead of a develop.
-         * A refused module load or card lock (GUI mode 0x13 for the dialog's 200 ms, or any
-         * screen but Canon's shooting background) leaves it armed for the next tick. */
-        if (S.ui.lv_probe + WORD(GUI_LOCK_FLAG) == 2u) q7_run_develop(0);   /* both are 0 or 1 */
+         * stock_allows_panel() lets the card lock past Canon's screen checks while the probe
+         * is due; a refused module load or card lock leaves it armed for the next tick. */
+        if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) q7_run_develop(0);   /* both are 0 or 1 */
         q7_unload_module(1);
         return 0;
     }

@@ -85,7 +85,7 @@ cleaning dialog. Whether the sensor, the TG and the readout clocks run in that s
 whether MainCtrl accepts act `0x83` there, are unknown. Only the camera can answer, which is
 what E1 is for.
 
-### E1: the Live View probe (implemented, `[SRC]` `[EMU]`, not run on the camera)
+### E1: the Live View probe (implemented, `[SRC]` `[EMU]`; the first camera run loaded nothing)
 
 E1 needs its M1 self-review in VERIFICATION.md (recorded) and the owner present. Nothing writes
 the bootflag or flash (M4 untouched); a battery pull recovers.
@@ -94,12 +94,15 @@ the bootflag or flash (M4 untouched); a battery pull recovers.
   `Off`/`Armed` (resident byte `q7_ui_state.lv_probe`). Starting a Develop job disarms it.
 - **Trigger.** With no Silver Lantern panel open, the resident tick runs the module's develop
   entry once when `lv_probe == 1` and `[0x1CA4] == 1`, and only when the card can be locked.
-  The card lock needs GUI mode 0 or 2 with only Canon's shooting background showing, the
-  recorder parked and capture idle. It fails during the dialog's 200 ms in mode `0x13`, so the
-  probe stays armed and runs on a later tick, once Canon is back in mode 0. If Canon's cleaning
-  screen is anything but its shooting background, the probe never runs and no record appears
-  (R-103). The module disarms `lv_probe` before any check can fail, so a refused or failed
-  probe never runs again.
+  The first camera run (2026-12-08) showed `ARMED`, then the mirror rose and the LCD went off,
+  and no record appeared: cleaning turns the display off (`0xFF81CD00` → `0xFF8496F4` sets
+  `[0x8E78]`), and the card lock then still required Canon's screen to be up. Since E1b, while
+  the probe is armed and `[0x1CA4]` is set, the lock skips Canon's screen checks (GUI mode,
+  window, display and suspension flags) and keeps the card-safety ones: recorder parked,
+  capture idle, the card not taken, the guest live and not powering off. No panel can open
+  then, because the display is off. A refused lock leaves the probe armed for the next tick.
+  The module disarms `lv_probe` before any check can fail, so a refused or failed probe never
+  runs again.
 - **Probe** (`payload/q7/lvprobe.c`). Checks 12 ROM words first. Snapshots 16 Canon words, waits
   1.5 s for the MPU and snapshots again. If the lock dropped or Live View is already busy, it
   records `NOT_CLEANING` and posts nothing. Otherwise it calls Canon's `IFControl(0x83, {1, 0,
