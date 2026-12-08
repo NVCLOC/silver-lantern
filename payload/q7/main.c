@@ -124,9 +124,10 @@ static int canon_photo(unsigned *dir, unsigned *file) {
 /* Full colour: hand Canon's image plane our buffer exactly as playback does (0xFFA12F08 then
  * the commit 0xFFA12BC0), and put back the buffer, window and layer state Canon had. Refused
  * (16 colours) on video out, with the LCD off, or before Canon has ever set the plane, since
- * the plane could then not be returned to a buffer Canon owns. */
+ * the plane could then not be returned to a buffer Canon owns. Restore returns nonzero while
+ * Canon may still scan our buffer out: the caller must then never free it. */
 typedef int (*plane_set_t)(uintptr_t, unsigned, unsigned, unsigned, unsigned, void *, void *);
-static struct { uint32_t w[5]; uint8_t layer, saved; } g_plane;
+static struct { uint32_t w[5], ours; uint8_t layer, saved; } g_plane;
 
 static int canon_image(const uint8_t *yuv) {
     plane_set_t set = (plane_set_t)0xFFA12F08u;
@@ -145,16 +146,20 @@ static int canon_image(const uint8_t *yuv) {
             if (first) g_plane.saved = 0;   /* Canon's plane is untouched */
             return -1;
         }
+        g_plane.ours = (uintptr_t)yuv | 0x10000000u;
         ((void (*)(void))0xFFA12BC0u)();
         return 0;
     }
     if (!g_plane.saved) return 0;
     g_plane.saved = 0;
-    if ((WORD(MAIN_STATE) & 0x4040u) || WORD(SHOOT_SHUTDOWN)) return 0;
-    if (set(g_plane.w[0], g_plane.w[1], g_plane.w[2], g_plane.w[3], g_plane.w[4], 0, 0) != 0)
-        return -1;
-    if (g_plane.layer == 0x0Au) ((void (*)(void))0xFFA13074u)();
-    ((void (*)(void))0xFFA12BC0u)();
+    /* Canon latched its own frame meanwhile (e.g. playback): keep it, never the stale one. */
+    if (WORD(PLANE_ADDR) == g_plane.ours) {
+        if ((WORD(MAIN_STATE) & 0x4040u) || WORD(SHOOT_SHUTDOWN)) return 1;
+        if (set(g_plane.w[0], g_plane.w[1], g_plane.w[2], g_plane.w[3], g_plane.w[4], 0, 0) != 0)
+            return 1;
+        if (g_plane.layer == 0x0Au) ((void (*)(void))0xFFA13074u)();
+        ((void (*)(void))0xFFA12BC0u)();
+    }
     ((int (*)(int))0xFFB21D50u)(50);      /* three frames: the scan-out has left our buffer */
     return 0;
 }
@@ -1266,9 +1271,10 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
             if (full) {
                 q8_plane_fill(plane, pv->rgb);
                 full = svc->image(plane) == 0;
-            } else if (q8_lab.shown_full) {
-                svc->image(NULL);
             }
+            /* Canon may still hold an earlier FULL frame: hand the plane back, and if that
+             * failed stop drawing into the buffer and never free it. */
+            if (!full && svc->image && svc->image(NULL) != 0) plane = NULL, plane_raw = NULL;
             if (full) g_lab.yuv[2u * 4u] = 0x00u;
             else q8_lab.full = 0;
             q8_lab.shown_full = (uint8_t)full;
@@ -1315,7 +1321,8 @@ done:
     q8_lab.rendering = 0;
     q8_lab.render_gen = 0;
     q8_lab.painted_gen = 0;
-    if (q8_lab.shown_full) svc->image(NULL);   /* before the buffer goes back to the heap */
+    /* before the buffer goes back to the heap; kept if Canon may still scan it out */
+    if (svc->image && svc->image(NULL) != 0) plane_raw = NULL;
     q8_lab.shown_full = 0;
     if (plane_raw) svc->free(plane_raw);
     lab_restore_palette(io, programmed);

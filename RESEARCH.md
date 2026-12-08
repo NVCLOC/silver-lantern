@@ -1859,8 +1859,11 @@ window's position, black elsewhere, cleans the D-cache and passes the uncached a
 `0xFFA12F08(buf, 0, 0, 704, 240, 0, 0)` and `0xFFA12BC0`. Overlay palette entry 2 (flag `0x00`)
 becomes transparent over the photo window. It refuses (and the Lab falls back to 16 colours)
 on TV out, with the LCD off, when Canon has no buffer latched, or when the layer byte is not
-`0xF5`/`0x0A`. Before the first show it saves Canon's five words and layer byte. COLOR 16, every
-exit and power-off restore them (`0xFFA13074` again for layer `0x0A`) before the buffer is freed.
+`0xF5`/`0x0A`. Before the first show it saves Canon's five words and layer byte. COLOR 16, a
+refused re-show and every exit restore them (`0xFFA13074` again for layer `0x0A`) before the
+buffer is freed, but only while the plane still holds our buffer: a frame Canon latched itself
+meanwhile (playback) is kept. When the restore is unsafe (power-off) or fails, the buffer is
+never freed or written again.
 `MODULE_ROM_WORDS` fingerprints each called entry.
 
 **Emulator evidence (`tools/r78_check.py`).** `lab_full_colour` (in `lab_preview_session`) stubs
@@ -1868,9 +1871,10 @@ the three entries with the behaviour above and checks: the request (704×240, un
 and layer byte, entry 2 transparent with every photo-window byte `0x22`, black outside the window,
 `COLOR:FULL`/`COLOR:16` captions, that COLOR 16 restores Canon's words and layer and repaints the
 same render in 16 colours (plane within mean |ΔRGB| 12 of the 16-colour preview), and that MENU
-restores the plane before the heap returns to baseline. The original Part 1 runs with no buffer
-latched and so covers the refusal fallback. Controls: `jump_leaves_canon_margin`,
-`lab_full_opaque_overlay`, `lab_color16_keeps_plane`, `lab_plane_not_restored`.
+restores the plane before the heap returns to baseline. A frame Canon latches mid-lab survives
+COLOR 16 and is the one MENU restores. The original Part 1 runs with no buffer latched and so
+covers the refusal fallback. Controls: `jump_leaves_canon_margin`, `lab_full_opaque_overlay`,
+`lab_color16_keeps_plane`, `lab_plane_not_restored`, `lab_restores_over_canon_frame`.
 
 **Open (R-101).** The byte order and chroma signedness are the CHDK/ML convention for DIGIC II,
 not a 30D measurement. Whether the plane shows in Canon's Menu mode, the 704-to-720 horizontal

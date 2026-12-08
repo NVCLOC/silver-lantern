@@ -1946,10 +1946,24 @@ def lab_full_colour(setup, run_to_yield):
             n += 1
     assert err / n < 12, f"image plane does not show the lab render (mean |dRGB| {err / n:.1f})"
 
-    # Dial -> FULL again, then MENU: Canon's plane is back before the heap is.
+    # Dial -> FULL again. Canon then latches a frame of its own (playback): COLOR 16 must keep
+    # it, not put back the pre-lab one, and the next FULL saves and later restores the new one.
     f.send(CMD_DIAL_CW)
     run_until(lambda: len(pal_calls) >= 3, "COLOR FULL again")
     assert calls[-1][0][0] == args[0] and m.u.mem_read(PLANE_LAYER, 1) == b"\xF5"
+    canon = [CANON_VRAM + 0x80000, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    shown = len(calls)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 4, "COLOR 16 after Canon's own frame")
+    assert len(calls) == shown and m.rd(PLANE_ADDR) == canon[0], \
+        "COLOR 16 replaced Canon's newer frame with the pre-lab one"
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 5, "COLOR FULL over Canon's own frame")
+    assert calls[-1][0][0] == args[0]
+    # MENU: Canon's plane is back before the heap is.
     f.send(CMD_MENU)
     for _ in range(8):
         if run_to_yield(f) == 100:
@@ -3075,10 +3089,11 @@ def main():
             ("lab_full_opaque_overlay", lab_preview_session,
              ("main", "if (full) g_lab.yuv[2u * 4u] = 0x00u;", "if (full) (void)0;")),
             ("lab_color16_keeps_plane", lab_preview_session,
-             ("main", "} else if (q8_lab.shown_full) {\n                svc->image(NULL);",
-              "} else if (0) {\n                svc->image(NULL);")),
+             ("main", "if (!full && svc->image && svc->image(NULL) != 0)", "if (0)")),
             ("lab_plane_not_restored", lab_preview_session,
-             ("main", "    if (q8_lab.shown_full) svc->image(NULL);   /*", "    (void)0;   /*")),
+             ("main", "    if (svc->image && svc->image(NULL) != 0) plane_raw = NULL;", "    (void)0;")),
+            ("lab_restores_over_canon_frame", lab_preview_session,
+             ("main", "if (WORD(PLANE_ADDR) == g_plane.ours) {", "if (1) {")),
             ("q7_skip_icache_inv", interactive_menu,
              ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
               "rc0(R_DC_CLEAN_ALL);")),

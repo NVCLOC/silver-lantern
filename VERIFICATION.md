@@ -6205,11 +6205,11 @@ RAM-only change; nothing is flashed and the bootflag is untouched. RESEARCH §4a
 
 | Verification | Result |
 |---|---|
-| `python3 tools/r78_check.py item1_MAIN_FIRMWARE.bin` (30D 1.0.6) | **PASS 26 scenario groups, 70 controls rejected** (45 min). New: `lab_full_colour` inside `lab_preview_session`, `assert_own_screen` in every panel assertion; controls `jump_leaves_canon_margin` ("Canon pixel left at row 24 byte 0"), `lab_full_opaque_overlay`, `lab_color16_keeps_plane`, `lab_plane_not_restored`. Load + BSS 8,168 B / 8,192 B; sl_task stack peak 984 B. |
-| Reproducible build | Two builds byte-identical inside `r78_check.py`, and a third from the final tree: AUTOEXEC.BIN 7,716 B SHA-256 `f1a36111a62f64235cc3786df162234bc41070f25ea52bd63d3135483c94b5fa`; ELF `0fd4be2b49e2ef81344493e683b67d4fab0255a211dbfcb5e873e1f682e91951`; ENGINE.BIN 111,124 B `1c5f54b93e530f42a88b0a7784d5d44b81fc07447d4b73f792d252b276fb2856`. arm-none-eabi-gcc 13.2.1 20231009. |
+| `python3 tools/r78_check.py item1_MAIN_FIRMWARE.bin` (30D 1.0.6) | **PASS 26 scenario groups, 71 controls rejected** (49 min). New: `lab_full_colour` inside `lab_preview_session`, `assert_own_screen` in every panel assertion; controls `jump_leaves_canon_margin` ("Canon pixel left at row 24 byte 0"), `lab_full_opaque_overlay`, `lab_color16_keeps_plane`, `lab_plane_not_restored`, `lab_restores_over_canon_frame`. Load + BSS 8,168 B / 8,192 B; sl_task stack peak 984 B. |
+| Reproducible build | Two builds byte-identical inside `r78_check.py`: AUTOEXEC.BIN 7,716 B SHA-256 `c80fd5cb3164849fb877ebf667477a526c06386e1570d906407e08f11e0eec2d`; ELF `481b7ef75af792941f925d04e81311c34756b707ca9a037a1c13213b27a48ff4`; ENGINE.BIN 111,172 B `58a15d8f880e15a17cf5aa16a96c04c5c5a5b3a211846d89107c4e1824dd2a98`. arm-none-eabi-gcc 13.2.1 20231009. |
 | `python3 tools/q8_lab_check.py --cr2 IMG_8676.CR2 --cr2b IMG_9013.CR2` | **All L/E/D checks pass and 8/8 mutants rejected**, including the new `FULL_LAB` control ("Auto size develops the Lab at Fast": `(3504, 2334)`). L1 and E1 now require 1752×1167. **2 A1 fails, fixture-caused:** `_MG_2762.CR2`, used in earlier runs, is not on disk, so `IMG_9013.CR2` stood in. CINE800T blurred ΔE00 was 7.21 at Fast and 7.29 with `--full` on the same build (gate 7.0), so the size change did not cause it. |
 | `python3 tools/q7_rom_check.py item1_MAIN_FIRMWARE.bin` | PASS, every mutant rejected. |
-| `MODULE_ROM_WORDS` against the ROM | 36/36 words match `item1_MAIN_FIRMWARE.bin` (9 new image-plane entries). |
+| `MODULE_ROM_WORDS` against the ROM | 45/45 words match `item1_MAIN_FIRMWARE.bin` (9 new image-plane entries). |
 | qemu Lab job timing (`IMG_8676`, stock 0, SET) | Auto (Fast) 2.0–2.1 s; `--full` 3.8–4.1 s wall clock. Host-only; the camera gain is not measured. |
 
 ### Self-review (M1: payload for a physical test)
@@ -6220,6 +6220,6 @@ RAM-only change; nothing is flashed and the bootflag is untouched. RESEARCH §4a
 | 2. Firmware traces | **Pass.** Every called entry and RAM word is traced in RESEARCH §4an and fingerprinted in `MODULE_ROM_WORDS`. |
 | 3. Related models | **Pass, labelled.** The pixel format comes from related DIGIC II work, and is labelled as such in R-101. |
 | 4. Performance | **Estimate only.** The 190 s full-size commit is a camera log; the Fast gain is a qemu measurement (≈1.9× for the whole job). |
-| 5. Reversibility | **Pass.** RAM only. Canon's five plane words and layer byte are saved and restored on every exit path; no flash, no bootflag. |
+| 5. Reversibility | **Pass.** RAM only. Canon's five plane words and layer byte are saved and restored on every exit path unless Canon latched its own frame meanwhile; a buffer Canon may still scan out (power-off, failed restore) is never freed. No flash, no bootflag. |
 | 6. Real behaviour | **Pass [EMU], scoped.** Real 1.0.6 ROM under Unicorn for the panel; the three image-plane entries are stubs modelled on the ROM trace, so their on-body effect is not evidence above `[EMU]`. Real CR2s for the host develops. |
 | 7. Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`/`[FEAT]` claim. |
