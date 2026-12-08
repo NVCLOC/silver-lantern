@@ -3,27 +3,10 @@
 # Each mutant removes one JUMP-toggle guarantee from sl_input_30d.c (the class map) or
 # sl_coexist.c (sl_cx_jump); test_input_30d must then FAIL.
 # Run through WSL Bash: make normal-input-controls
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
-n=0
+source "$(dirname "$0")/controls_common.sh"
+OBJS=$(ls build/host/*.o | grep -v '/sl_30d\.o$')
 
-mutant() {   # name, source file, sed expressions...
-    name=$1; src=$2; shift 2
-    tr -d '\r' < "$src" > "$T/orig.c"   # CRLF checkouts: match LF text
-    sed "$@" "$T/orig.c" > "$T/$src"
-    if cmp -s "$T/orig.c" "$T/$src"; then
-        echo "FAIL control '$name': sed did not apply"; exit 1
-    fi
-    objs=$(ls build/host/*.o | grep -v -E "/(sl_30d|$(basename "$src" .c))\.o$")
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_input_30d.c "$T/$src" $objs -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then
-        echo "FAIL control '$name': mutant accepted"; exit 1
-    fi
-    echo "ok   control '$name' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_input_30d.c "$1" "$2" "$3" "$OBJS"; }
 
 # JUMP must be classified as SL's toggle key, not as a Canon status class.
 mutant "JUMP classified as hardware" sl_input_30d.c \

@@ -3,31 +3,12 @@
 # test. Each mutant removes one behaviour the integrated system must have; test_integrated
 # must then fail. Run via `make controls` (WSL/Linux) after the host objects exist.
 # GPLv2. Part of Silver Lantern.
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
+source "$(dirname "$0")/controls_common.sh"
 # sl_simpf.o is the simulator's sl_input_event client; sl_30d.o is the adapter's. Only
 # one may be linked, and this test uses the adapter.
 ALL=$(ls build/host/*.o | grep -v '/sl_simpf\.o$')
-n=0
 
-mutant() {   # name, source file (runtime/ or gui/), sed expression
-    src="$2"
-    [ -f "$src" ] || src="../gui/$2"
-    tr -d '\r' < "$src" > "$T/orig.c"
-    sed "$3" "$T/orig.c" > "$T/mutant.c"
-    if cmp -s "$T/orig.c" "$T/mutant.c"; then
-        echo "FAIL control '$1': sed did not apply"; exit 1
-    fi
-    objs=$(echo "$ALL" | grep -v "/$(basename "$2" .c)\.o$")
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_integrated.c "$T/mutant.c" $objs -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then
-        echo "FAIL control '$1': mutant accepted"; exit 1
-    fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_integrated.c "$1" "$2" "$3" "$ALL"; }
 
 mutant "display gate ignores the authority" sl_coexist.c \
     's/ \&\& cx_guest_owns(cx);/;/'

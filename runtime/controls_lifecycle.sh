@@ -3,28 +3,11 @@
 # Each mutant of sl_coexist.c removes one behaviour test_lifecycle asserts; the test must
 # then fail. Run via `make lifecycle-controls` (WSL/Linux) after the host objects exist.
 # GPLv2. Part of Silver Lantern.
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
+source "$(dirname "$0")/controls_common.sh"
 # The adapter is the test's platform; the simulator's sl_input_event client is not linked.
 ALL=$(ls build/host/*.o | grep -v '/sl_simpf\.o$')
-n=0
 
-mutant() {   # name, sed expression on sl_coexist.c
-    tr -d '\r' < sl_coexist.c > "$T/orig.c"
-    sed "$2" "$T/orig.c" > "$T/mutant.c"
-    if cmp -s "$T/orig.c" "$T/mutant.c"; then
-        echo "FAIL control '$1': sed did not apply"; exit 1
-    fi
-    objs=$(echo "$ALL" | grep -v '/sl_coexist\.o$')
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_lifecycle.c "$T/mutant.c" $objs -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then
-        echo "FAIL control '$1': mutant accepted"; exit 1
-    fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_lifecycle.c "$1" sl_coexist.c "$2" "$ALL"; }
 
 # A shot that ends before CANON_READY must not count as start-up: reverting the latch makes
 # the pre-ready toggle open a session.

@@ -3,25 +3,11 @@
 # Each mutant removes one behaviour the adapter must have; test_gui_d30 must then FAIL.
 # Run via `make controls` (WSL/Linux, after the host objects exist). Builds in a temp dir.
 # GPLv2. Part of Silver Lantern.
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
+source "$(dirname "$0")/controls_common.sh"
 # test_gui_d30 links one client of sl_input.c (sl_30d.c), never the simulator.
 OBJS=$(ls build/host/*.o | grep -v -E '/(sl_gui_d30|sl_simpf)\.o$')
-n=0
 
-mutant() {   # name, sed expression (sl_gui_d30.c only)
-    tr -d '\r' < sl_gui_d30.c > "$T/orig.c"   # CRLF checkouts: the expressions match LF text
-    sed "$2" "$T/orig.c" > "$T/sl_gui_d30.c"
-    if cmp -s "$T/orig.c" "$T/sl_gui_d30.c"; then
-        echo "FAIL control '$1': sed did not apply"; exit 1
-    fi
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_gui_d30.c "$T/sl_gui_d30.c" $OBJS -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_gui_d30.c "$1" sl_gui_d30.c "$2" "$OBJS"; }
 
 mutant "stock-owner gate removed" \
     's/if (!owner_is_sl(d)) { d->refused_stock++; return SL_GUI_D30_NOT_OWNER; }/if (0) { }/'

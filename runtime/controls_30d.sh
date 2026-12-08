@@ -26,16 +26,8 @@ mutant "per-row ownership not rechecked"     $A 's/if (!a->svc.display_owned(a->
 
 # The pixel mapping is one shared module (sl_30d_pixel.c); mutate it instead of sl_30d.o.
 P=sl_30d_pixel.c
-mutant_pixel() {   # name, sed expression
-    tr -d '\r' < "$P" > "$T/orig_p.c"
-    sed "$2" "$T/orig_p.c" > "$T/$P"
-    if cmp -s "$T/orig_p.c" "$T/$P"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
-    POBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d_pixel|sl_simpf)\.o$')
-    gcc -O2 -std=c99 -w $CPP -o "$T/t" test_30d.c "$T/$P" $POBJS -lm
-    if timeout 300 "$T/t" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+POBJS=$(ls build/host/*.o | grep -v -E '/(sl_30d_pixel|sl_simpf)\.o$')
+mutant_pixel() { mutant_exec test_30d.c "$1" "$P" "$2" "$POBJS"; }
 mutant_pixel "packed nibble order swapped"   's/if (px & 1u)/if (!(px \& 1u))/'
 mutant_pixel "live palette ignored"          's/unsigned idx = sl_30d_nearest_palette(/unsigned idx = 0 * sl_30d_nearest_palette(/'
 

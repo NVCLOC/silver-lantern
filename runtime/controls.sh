@@ -3,24 +3,11 @@
 # sl_runtime.c or sl_cr2src.c, and test_runtime must then FAIL. Run via `make controls`
 # (WSL/Linux; needs the host objects from `make test`). With SL_TEST_CR2 set to a genuine
 # 30D CR2, the RAW-path mutants run too. Builds only inside a temp dir. GPLv2.
-set -e
-cd "$(dirname "$0")"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-CPP="-I. -I../engine/src -I../gui -I../payload/text"
+source "$(dirname "$0")/controls_common.sh"
 # The adapter objects define sl_input_event too; test_runtime links the simulator's client.
 OBJS=$(ls build/host/*.o | grep -v -E '/sl_30d(_emu)?\.o$')
-n=0
 
-mutant() {   # name, file, sed expression
-    tr -d '\r' < "$2" > "$T/orig.c"   # CRLF checkouts: the expressions match LF text
-    sed "$3" "$T/orig.c" > "$T/$2"
-    if cmp -s "$T/orig.c" "$T/$2"; then echo "FAIL control '$1': sed did not apply"; exit 1; fi
-    gcc -O2 -std=c99 -w $CPP -DPROFILE_DIR="\"$PWD/../engine/profiles\"" -o "$T/t" \
-        test_runtime.c "$T/$2" $(echo "$OBJS" | grep -v "/${2%.c}\.o$") -lm
-    if timeout 600 "$T/t" "$T/store" > "$T/log" 2>&1; then echo "FAIL control '$1': mutant accepted"; exit 1; fi
-    echo "ok   control '$1' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"
-    n=$((n + 1))
-}
+mutant() { mutant_exec test_runtime.c "$1" "$2" "$3" "$OBJS" "-DPROFILE_DIR=\"$PWD/../engine/profiles\"" "$T/store" 600; }
 
 R=sl_runtime.c
 mutant "input events per step unbounded" $R 's/i < SL_RT_EVENTS_PER_STEP/1/'
