@@ -15,7 +15,8 @@ enum {
     Q8_LVP_NOT_CLEANING = 1u,      /* GUI lock not set after 1.5 s, or Live View already busy */
     Q8_LVP_NO_START = 2u,          /* act 0x83 posted, MainCtrl state never reached 0x400 */
     Q8_LVP_START_FAILED = 3u,      /* MainCtrl state 8: Canon's start refused */
-    Q8_LVP_LIVE = 4u               /* MainCtrl state 0x400: Live View running */
+    Q8_LVP_LIVE = 4u,              /* MainCtrl state 0x400: Live View running */
+    Q8_LVP_STALE = 0x100u          /* flag: Live View stopped or moved during the dump */
 };
 
 /* Snapshots, in order: [0x27160] state, [0x1E90] GUI mode, [0x1CA4] GUI lock, [0x1C84] lock

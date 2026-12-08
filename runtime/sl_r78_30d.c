@@ -926,7 +926,8 @@ static THUMB_NI int sl_r78_30d_step(void) {
          * when Canon's own sensor cleaning has started. Only the cleaning dialog's OK requests
          * GUI mode 0x13, which sets MainCtrl's GUI-lock flag (docs/LIVE_VIEW_PLAN_30D.md).
          * The module's develop entry disarms lv_probe, then runs the probe instead of a develop.
-         * Only a failed module load leaves it armed for the next tick. */
+         * A refused module load or card lock (GUI mode 0x13 for the dialog's 200 ms, or any
+         * screen but Canon's shooting background) leaves it armed for the next tick. */
         if (S.ui.lv_probe + WORD(GUI_LOCK_FLAG) == 2u) q7_run_develop(0);   /* both are 0 or 1 */
         q7_unload_module(1);
         return 0;

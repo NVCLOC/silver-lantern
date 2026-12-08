@@ -99,26 +99,29 @@ static uint32_t wait_state(unsigned ms, int started) {
 /* The card file A:/SL/LVPRBnn.BIN: the header (lvprobe.h) as it stood while Live View ran,
  * then `dumped` bytes of Canon's buffer read through the uncached alias and copied through a
  * cache-isolated bounce buffer, then the final header after the stop. The file is only ever
- * appended (no seek on a write handle). A lost card session stops the writes; the stop is
- * still sent. */
+ * appended (no seek on a write handle). Every card call follows a session check: after a
+ * loss (Canon took the card) no further card call is made, not even the close, as the develop
+ * path does. The Live View stop never depends on the card. */
 typedef struct {
     int fd;
     void *raw;
     uint8_t *bounce;
-    int bad;
+    int bad, lost;
 } probe_file;
 
-static void file_open(probe_file *f, const q7_services *svc) {
+static void file_open(probe_file *f, q7_ctx *ctx, const q7_services *svc) {
     char path[24];
     static const char base[] = "A:/SL/LVPRB00.BIN";
     f->fd = -1;
     f->bad = 1;
+    f->lost = 0;
     f->raw = svc->alloc(LVP_BOUNCE + 64u);
     if (!f->raw) return;
     if (svc->dcache_flush) svc->dcache_flush();
     f->bounce = (uint8_t *)((((uintptr_t)f->raw + 31u) & ~(uintptr_t)31u) | svc->uncached);
     for (unsigned slot = 0; slot < 100u && f->fd < 0; ++slot) {
         uint32_t size = 0;
+        if (ctx->check(0) == Q7_LOST) { f->lost = 1; break; }
         memcpy(path, base, sizeof base);
         path[11] = (char)('0' + slot / 10u);
         path[12] = (char)('0' + slot % 10u);
@@ -131,7 +134,7 @@ static void file_write(probe_file *f, q7_ctx *ctx, const q7_services *svc, uintp
                        uint32_t bytes, int uncached) {
     for (uint32_t done = 0; !f->bad && done < bytes; done += LVP_BOUNCE) {
         uint32_t n = bytes - done < LVP_BOUNCE ? bytes - done : LVP_BOUNCE;
-        if (ctx->check(done >> 12) == Q7_LOST) { f->bad = 1; break; }
+        if (ctx->check(done >> 12) == Q7_LOST) { f->bad = f->lost = 1; break; }
         memcpy(f->bounce, (const void *)((src + done) | (uncached ? svc->uncached : 0u)), n);
         if (svc->write(f->fd, f->bounce, (int)n) != (int)n) f->bad = 1;
     }
@@ -140,10 +143,10 @@ static void file_write(probe_file *f, q7_ctx *ctx, const q7_services *svc, uintp
 static int file_close(probe_file *f, q7_ctx *ctx, const q7_services *svc) {
     if (f->fd >= 0) {
         file_write(f, ctx, svc, (uintptr_t)&g_head, sizeof g_head, 0);   /* final header */
-        if (svc->close(f->fd) != 0) f->bad = 1;
+        if (!f->lost && svc->close(f->fd) != 0) f->bad = 1;
     }
     if (f->raw) svc->free(f->raw);
-    return f->bad ? Q7_E_OUTPUT : Q7_DONE;
+    return f->lost ? Q7_E_LOST : f->bad ? Q7_E_OUTPUT : Q7_DONE;
 }
 
 int q8_lv_probe(q7_ctx *ctx, const q7_services *svc) {
@@ -165,7 +168,7 @@ int q8_lv_probe(q7_ctx *ctx, const q7_services *svc) {
     probe_file f;
     if (WORD(LOCK_FLAG) != 1u || (WORD(MAIN_STATE) & (ST_LIVE | ST_DEFERRED))) {
         g_head.result = Q8_LVP_NOT_CLEANING;   /* no Canon message is sent */
-        file_open(&f, svc);
+        file_open(&f, ctx, svc);
         file_write(&f, ctx, svc, (uintptr_t)&g_head, sizeof g_head, 0);
         return file_close(&f, ctx, svc);
     }
@@ -185,11 +188,19 @@ int q8_lv_probe(q7_ctx *ctx, const q7_services *svc) {
     }
     snap(g_head.live);
     g_head.buffer = (uint32_t)buf;
-    file_open(&f, svc);
+    file_open(&f, ctx, svc);
     file_write(&f, ctx, svc, (uintptr_t)&g_head, sizeof g_head, 0);
     file_write(&f, ctx, svc, buf, g_head.dumped, 1);
+    /* Only Canon (power-off) can stop Live View during the dump; then the copy is stale RAM,
+     * never a fault (plain DRAM through the uncached alias). Flag it for the analysis. */
+    if (g_head.dumped && (!(WORD(MAIN_STATE) & ST_LIVE) || WORD(LV_PARAM + 12u) != buf))
+        g_head.result |= Q8_LVP_STALE;
 
-    if (WORD(MAIN_STATE) & (ST_LIVE | ST_DEFERRED)) {
+    /* MainCtrl's queue is FIFO, so a stop posted after the start is handled after it, even if
+     * the start is still queued after the 3 s wait. Its handler 0xFF822100 stops state 0x400,
+     * cancels a deferred 0x200, and otherwise rewrites the state (0xFF824134), so the stop is
+     * skipped only when Canon handled the start and refused it (state 8). */
+    if (WORD(MAIN_STATE) != ST_FAILED) {
         ifcontrol(0x84u, STOP_DATA, 2u);     /* Canon's stop: act 0x84 ignores its data */
         wait_state(2000u, 0);
     }

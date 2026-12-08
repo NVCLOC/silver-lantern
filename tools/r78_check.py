@@ -2760,13 +2760,16 @@ def lv_probe_session(rom, built):
     """E1 (docs/LIVE_VIEW_PLAN_30D.md): "Live View test" on the Live View page arms
     q7_ui_state.lv_probe. With no panel, the resident runs the module's develop entry once
     when MainCtrl's GUI-lock flag [0x1CA4] is set (Canon's sensor-cleaning OK is its only
-    requester), and the module posts Canon's own act 0x83 through the real IFControl, then
-    act 0x84, recording A:/SL/LVPRB00.BIN. MainCtrl's answer is a MODEL here (state 0x400 and a
-    buffer at [0xFFA4] on 0x83, state 2 on 0x84): Canon's act handlers, the memory suite, the
-    MPU and the sensor are not run, so this is [EMU] evidence of the probe's control flow
-    only, never of Live View on the camera. Modes: "live" (lock held) and "cancelled" (the
-    lock drops during the probe's 1.5 s settle, so no act is posted)."""
-    for mode in ("live", "cancelled"):
+    requester) and the card can be locked (not during GUI mode 0x13). The module posts Canon's
+    own act 0x83 through the real IFControl, then act 0x84, recording A:/SL/LVPRB00.BIN.
+    MainCtrl's answer is a MODEL here (a FIFO of acts: 0x83 gives state 0x400 and a buffer at
+    [0xFFA4], 0x84 gives state 2). Canon's act handlers, the memory suite, the MPU and the
+    sensor are not run, so this is [EMU] evidence of the probe's control flow only, never of
+    Live View on the camera. Modes: "live"; "cancelled" (the lock drops during the 1.5 s
+    settle: no act); "delayed" (MainCtrl handles the start only when the stop arrives: the stop
+    is still posted, after it); "refused" (state 8: no stop); "lost" (Canon takes the card at
+    the create: no further card call, the stop is still posted)."""
+    for mode in ("live", "cancelled", "delayed", "refused", "lost"):
         f = Fixture(rom, built)
         m = f.m
         heap = APP_PARTITION
@@ -2782,16 +2785,25 @@ def lv_probe_session(rom, built):
         m.u.mem_write(LV_BUF, pattern)
         m.u.mem_map(LV_BUF | 0x10000000, 0x100000)
         m.u.mem_write(LV_BUF | 0x10000000, pattern)
-        posts, delays = [], []
+        posts, delays, queued = [], [], []
+
+        def handle(cls):                     # model of MainCtrl handling one act, in order
+            if cls == 0x83:
+                if mode == "refused":
+                    m.wr(MAIN_STATE, 8)
+                else:
+                    m.wr(MAIN_STATE, 0x400)
+                    m.wr(LV_PARAM + 12, LV_BUF)
+            elif cls == 0x84 and m.rd(MAIN_STATE) & 0x600:
+                m.wr(MAIN_STATE, 2)
 
         def main_post(cls, copy):
             n = m.u.mem_read(copy, 1)[0]
             posts.append((cls, bytes(m.u.mem_read(copy + 1, n)), copy))
-            if cls == 0x83:                  # model: Canon's start succeeded
-                m.wr(MAIN_STATE, 0x400)
-                m.wr(LV_PARAM + 12, LV_BUF)
-            elif cls == 0x84:                # model: Canon's stop
-                m.wr(MAIN_STATE, 2)
+            queued.append(cls)
+            if mode != "delayed" or cls == 0x84:
+                while queued:
+                    handle(queued.pop(0))
 
         loop = f.symbols["sl_task"] & ~1
 
@@ -2805,7 +2817,13 @@ def lv_probe_session(rom, built):
                 m.wr(LV_LOCK, 0)             # owner cancels the cleaning during the settle
             return True
 
-        f.on_main_post, f.on_delay = main_post, delay
+        def on_create(path):                 # Canon 0xFF812570: CfProtectOn + [0x1BEC]++
+            if mode == "lost":
+                m.u.mem_write(0x1BEC, bytes([(m.u.mem_read(0x1BEC, 1)[0] + 1) & 0xFF]))
+                m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) & ~1)
+                f.card_lost = True
+
+        f.on_main_post, f.on_delay, f.on_create = main_post, delay, on_create
         f.install()
         s = f.symbols["S"]
         lv_probe = s + S_DIAG + 0x53
@@ -2845,17 +2863,27 @@ def lv_probe_session(rom, built):
         assert not f.card_log and not posts and m.u.mem_read(lv_probe, 1) == b"\x01", \
             "the armed probe ran without Canon's sensor-cleaning lock"
 
-        # Canon's sensor-cleaning OK: GUI mode 0x13 sets the lock; one tick runs the probe.
+        # Canon's sensor-cleaning OK: GUI mode 0x13 sets the lock. The card cannot be locked
+        # in mode 0x13, so the probe waits, armed; 200 ms later Canon requests mode 0.
+        m.wr(GUI_MODE, 0x13)
         m.wr(LV_LOCK, 1)
         f.step()
+        assert not f.card_log and not posts and m.u.mem_read(lv_probe, 1) == b"\x01", \
+            "the probe ran or disarmed in GUI mode 0x13"
+        m.wr(GUI_MODE, 0)
+        f.step()
         assert m.u.mem_read(lv_probe, 1) == b"\x00", "the probe stayed armed"
-        assert m.u.mem_read(s + S_DEV_CODE, 4) == b"\0\0\0\0", \
-            f"probe returned {m.rd(s + S_DEV_CODE):#x}"
+        code = m.rd(s + S_DEV_CODE)
         data = f.card.get("A:/SL/LVPRB00.BIN")
         assert data is not None, f"no probe record: {sorted(f.card)}"
+        acts = [(c, d) for c, d, _ in posts]
+        start, stop = (0x83, bytes((1, 0, 0x60, 0))), (0x84, b"\0")
+        assert mode != "cancelled" or not acts, f"cancelled cleaning still posted {posts}"
+        if mode in ("live", "delayed", "lost"):
+            assert acts == [start, stop], f"{mode}: MainCtrl acts {posts}"
+            assert m.rd(MAIN_STATE) == 2, f"{mode}: Live View left running"
         if mode == "live":
-            assert [(c, d) for c, d, _ in posts] == [(0x83, bytes((1, 0, 0x60, 0))), (0x84, b"\0")], \
-                f"MainCtrl acts {posts}"
+            assert code == 0, f"probe returned {code:#x}"
             assert len(data) == 2 * LVP_HEAD + 0x100000, f"record is {len(data)} B"
             first, final = _lvp_head(data), _lvp_head(data[-LVP_HEAD:])
             assert data[LVP_HEAD:LVP_HEAD + 0x100000] == pattern, "dump is not Canon's buffer"
@@ -2865,16 +2893,30 @@ def lv_probe_session(rom, built):
                 assert (h["buffer"], h["dumped"]) == (LV_BUF, 0x100000), h
                 assert h["settled"][2] == 1 and h["live"][0] == 0x400 and h["live"][9] == LV_BUF
             assert delays[:1] == [150] and 100 in delays, f"probe waits {delays}"
+        elif mode == "lost":
+            assert code == 0x108, f"lost session returned {code:#x}"
+            assert f.card_log[-1] == "creat", f"card calls after loss: {f.card_log}"
+            assert data == b"", "wrote after the session was lost"
+            assert len(f.fds) == 1                  # Canon owns the card; no close was made
+            m.wr(REC_FLAG + 8, m.rd(REC_FLAG + 8) | 1)   # card door closed: CfProtectOff
+            f.card_lost = False
+            f.fds.clear()
         else:
-            assert not posts, f"cancelled cleaning still posted {posts}"
+            assert code == 0, f"probe returned {code:#x}"
             assert len(data) == 2 * LVP_HEAD, f"record is {len(data)} B"
-            h = _lvp_head(data)
-            assert (h["magic"], h["result"], h["dumped"]) == (LVP_MAGIC, LVP_NOT_CLEANING, 0), h
-            assert h["before"][2] == 1 and h["settled"][2] == 0, "lock snapshots wrong"
+            h = _lvp_head(data[-LVP_HEAD:])
+            assert h["magic"] == LVP_MAGIC and h["dumped"] == 0, h
+            if mode == "cancelled":
+                assert h["result"] == LVP_NOT_CLEANING, h
+                assert h["before"][2] == 1 and h["settled"][2] == 0, "lock snapshots wrong"
+            elif mode == "delayed":                 # start still queued after the 3 s wait
+                assert h["result"] == 2 and h["after"][0] == 2, h
+            else:                                   # refused: no stop for a refused start
+                assert acts == [start], f"refused start was stopped {posts}"
+                assert h["result"] == 3 and m.rd(MAIN_STATE) == 8, h
         for _, _, copy in posts:             # MainCtrl frees each act copy after handling it
             m.call(0xFFB17F38, (copy,))
         # One-shot: later ticks, even with the lock still held, write and post nothing more.
-        m.wr(LV_LOCK, 1)
         before, count = dict(f.card), len(posts)
         f.card_log.clear()
         for _ in range(3):
@@ -3076,6 +3118,11 @@ def main():
              ("main", "    if (lv_probe) ctx->ui->lv_probe = 0;\n", "")),
             ("lv_probe_ignores_cancel", lv_probe_session,
              ("lvprobe", "if (WORD(LOCK_FLAG) != 1u || (WORD", "if ((WORD")),
+            ("lv_probe_stop_needs_state", lv_probe_session,
+             ("lvprobe", "    if (WORD(MAIN_STATE) != ST_FAILED) {",
+              "    if (WORD(MAIN_STATE) & (ST_LIVE | ST_DEFERRED)) {")),
+            ("lv_probe_close_after_loss", lv_probe_session,
+             ("lvprobe", "if (!f->lost && svc->close(f->fd) != 0)", "if (svc->close(f->fd) != 0)")),
             ("info_does_not_return_home", interactive_menu,
              ("ui", "        g_open = 0;              /* INFO: back to the tiles */", "        (void)0;")),
             ("q7b_view_dithered", view_session,

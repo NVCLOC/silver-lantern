@@ -93,9 +93,13 @@ the bootflag or flash (M4 untouched); a battery pull recovers.
 - **Arm.** The Live View page has a third row, **Live View test** (`LV TEST`). SET toggles
   `Off`/`Armed` (resident byte `q7_ui_state.lv_probe`). Starting a Develop job disarms it.
 - **Trigger.** With no Silver Lantern panel open, the resident tick runs the module's develop
-  entry once when `lv_probe == 1` and `[0x1CA4] == 1`. The module disarms `lv_probe` before
-  any check can fail, so a refused or failed probe never runs again. Only a module load that
-  fails leaves it armed (the next tick retries; R-101).
+  entry once when `lv_probe == 1` and `[0x1CA4] == 1`, and only when the card can be locked.
+  The card lock needs GUI mode 0 or 2 with only Canon's shooting background showing, the
+  recorder parked and capture idle. It fails during the dialog's 200 ms in mode `0x13`, so the
+  probe stays armed and runs on a later tick, once Canon is back in mode 0. If Canon's cleaning
+  screen is anything but its shooting background, the probe never runs and no record appears
+  (R-103). The module disarms `lv_probe` before any check can fail, so a refused or failed
+  probe never runs again.
 - **Probe** (`payload/q7/lvprobe.c`). Checks 12 ROM words first. Snapshots 16 Canon words, waits
   1.5 s for the MPU and snapshots again. If the lock dropped or Live View is already busy, it
   records `NOT_CLEANING` and posts nothing. Otherwise it calls Canon's `IFControl(0x83, {1, 0,
@@ -103,8 +107,15 @@ the bootflag or flash (M4 untouched); a battery pull recovers.
   halfwords that `LiveviewImage` does not copy. It waits up to 3 s for MainCtrl's state:
   `0x400` → `LIVE`, `8` → `START_FAILED`, else `NO_START`. When `LIVE`, it waits 1 s, then
   dumps 1 MiB from the buffer at `[0xFFA4]`, read through the uncached alias, only if that
-  address is 32-byte aligned and inside `[1 MiB, 31 MiB]`. Then it posts `IFControl(0x84, {0},
-  2)` (act `0x84` ignores its data) and waits up to 2 s for the stop.
+  address is 32-byte aligned and inside `[1 MiB, 31 MiB]`. If Live View stopped or the
+  buffer moved during the dump, it sets the `STALE` flag (`0x100`) in the result. Then it posts
+  `IFControl(0x84, {0}, 2)` (act `0x84` ignores its data) and waits up to 2 s for the stop.
+  The stop is skipped only after a refused start (state 8). MainCtrl's queue is FIFO, so a
+  start still queued after the 3 s wait is handled before the stop. The stop handler
+  `0xFF822100` stops state `0x400` and cancels a deferred `0x200`. With nothing running, act
+  `0x84` rewrites MainCtrl's state (`0xFF824134`), which is why a refused start gets no stop.
+  Every card call follows a session check. After a loss, no further card call is made, not
+  even the close, and the stop is still posted.
 - **Record** `A:/SL/LVPRBnn.BIN` (first free of 00–99, append-only). It holds `q8_lvp_head`
   (`payload/q7/lvprobe.h`) as it stood while live, then the dump, then the final header after
   the stop. The snapshots are: MainCtrl state, GUI mode, lock, lock count, busy, LCD, the
