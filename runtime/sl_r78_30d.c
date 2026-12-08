@@ -84,11 +84,12 @@ enum {
     VIEW_STRIDE = 721,
     ROW_BYTES = 360,
     FB_BYTES = ROW_BYTES * VIEW_ROWS,
-    PANEL_X = 64,
-    PANEL_ROW = 24,
-    PANEL_W = 592,
-    PANEL_ROWS = 192,
-    PANEL_BYTES = PANEL_W / 2,
+    /* The guest window is the whole overlay: Canon's Menu, which JUMP enters for the MPU's
+     * dial/SET handshake, stays fully covered. ENGINE.BIN paints the panel and its margins. */
+    PANEL_X = 0,
+    PANEL_ROW = 0,
+    PANEL_W = VIEW_W,
+    PANEL_ROWS = VIEW_ROWS,
     SDRAM_WINDOW = 0x08000000u,
     UNCACHED_RAM = 0x10000000u
 };
@@ -453,15 +454,15 @@ static THUMB_NI void draw_panel_body(uintptr_t owned, unsigned user, int x, int 
     } else {
         uintptr_t base = WORD(ctx + 0x10) + PANEL_ROW * ROW_BYTES + PANEL_X / 2;
         last = (unsigned)(y + h - 1) >> hh;
-        /* The module treats row PANEL_ROWS as a palette commit, with no VRAM
-         * write. It must pass the same ownership check as the visible rows. */
+        /* The module treats row PANEL_ROWS (Q7_SCREEN_ROWS) as a palette commit, with no
+         * VRAM write. It must pass the same ownership check as the visible rows. */
         if (last == PANEL_ROWS - 1u) ++last;
         q7_paint_arg pa = {0, 0, ink, &S.ui};
         for (row = (unsigned)y >> hh; row <= last; ++row) {
             if (!may_draw(pending, owned)) { S.blocked_draw = pending; break; }
             pa.dst = (volatile uint8_t *)(base + row * ROW_BYTES);
             pa.row = row;
-            call_mod(entry, Q7_OP_PAINT, &pa);
+            call_mod(entry, Q7_OP_SCREEN, &pa);
         }
         if (row > last) S.draw_count++;
     }

@@ -61,6 +61,11 @@ void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_
 void q8_quantize(q8_quant_work *work, const uint8_t *rgb, uint8_t *packed,
                  uint8_t yuv[64], uint8_t flag);
 
+/* Full colour: rgb (Q8_PV_W x Q8_PV_H sRGB) into a Q8_PLANE_BYTES image-plane frame (q7.h
+ * Q8_PLANE_*), placed under the overlay's photo window (screen x 72..647, rows 26..195, the
+ * 720-wide overlay mapped onto the 704-wide plane) and black elsewhere. BT.601 full range. */
+void q8_plane_fill(uint8_t *dst, const uint8_t *rgb);
+
 /* IFD2 code -> camera-linear (Q16, 1.0 = raw white above black), for tools and tests. */
 uint16_t q8_ifd2_linear(uint8_t code);
 

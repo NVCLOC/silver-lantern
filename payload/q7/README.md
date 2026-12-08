@@ -114,12 +114,16 @@ rendering, STD is 2.3–4.1 mean ΔE00, and the L* spread is 28.4 vs 28.3 on `_M
 4. **Pick a stock.** Each dial step re-renders the current stock's tone, colour, halation and
    bloom over that base. The result is quantised to 14 colours plus black and white, then
    programmed into Canon's overlay palette (`0xFFA1173C`).
-   - The caption shows the stock, `ddd-nnnn` and `MS:first/switch`.
+   - The caption shows the stock, `ddd-nnnn` and `COLOR:FULL` or `COLOR:16`.
    - SET is accepted only once the shown preview is the selected stock.
-   - Each preview pixel takes its nearest palette colour, with no dithering, by the owner's
-     choice (2026-12-07). Q8.3c's error diffusion (`RESEARCH.md` §4al) and Q8.3b's 4×4 Bayer
-     dither are removed; smooth gradients can band in 16 colours. Full-colour previews need
-     Canon's YUV image plane (`docs/LIVE_VIEW_PLAN_30D.md` S1–S3).
+   - **COLOR FULL** (the default where Canon offers the plane): the render also goes, in full
+     colour, to Canon's YUV image plane (`0xFFA12F08`, `RESEARCH.md` §4an). Overlay entry 2
+     turns transparent over the photo window. The plane is handed back to Canon's own buffer
+     and layer state on COLOR 16, MENU, SET and every exit, before the buffer is freed.
+     Canon refusing the plane (TV out, LCD off, no playback buffer) falls back to 16.
+   - **COLOR 16**: each preview pixel takes its nearest palette colour, with no dithering, by
+     the owner's choice (2026-12-07). Q8.3c's error diffusion (`RESEARCH.md` §4al) and Q8.3b's
+     4×4 Bayer dither are removed; smooth gradients can band in 16 colours.
 5. **SET.** It develops that CR2 with the chosen stock (single frame, HDR and multi-exposure
    off) into `A:/SL/Snnnn_kk.JPG`, then copies it to `DCIM/ddd*/IMG_mmmm.JPG`. The number
    mmmm is the highest free one below the source, else the highest free one below the folder's

@@ -1830,6 +1830,52 @@ The Canon MENU button reaches the same entry: in the emulator, a stock MENU pres
 
 **Open (R-59, R-78).** Confirm on the camera that JUMP in IDLE opens the panel over Canon's Menu, that the rear dial and SET drive it, that JUMP and MENU return to shooting, and that half-shutter still exits at once.
 
+### 4an — JUMP owns the whole screen; the Develop Lab in full colour on Canon's image plane (2026-12-08, `[RE]` `[EMU]`)
+
+**Problem.** From JUMP, Canon's Menu (§4am) stayed visible around the 592×192 panel at (64, 24).
+The owner wants the JUMP menu to be its own screen, with full colour. The Develop Lab looked
+frozen: the one successful Lab commit took 190 s at full size (card log, 2026-12-07).
+
+**Whole screen (no flash).** The guest window is now the whole 720×480 overlay
+(`runtime/sl_r78_30d.c`: `PANEL_X = PANEL_ROW = 0`, `PANEL_W = VIEW_W`). The module's
+`Q7_OP_SCREEN` paints each of the 240 rows: the panel at (64, 24) as before, and the margins in
+the panel's own background ink. No Canon pixel remains; it is a RAM-only change.
+
+**Canon's image plane (30D 1.0.6, `item1_MAIN_FIRMWARE.bin`).**
+
+| Address | Role |
+|---|---|
+| `0xFFA12F08(buf, x, y, w, h, cb, arg)` | Latches the next VRAM buffer: `[0x1BAEC]` address, `[0x1BAF0..0x1BAFC]` x, y, w, h, `[0x1BADC]`/`[0x1BAE0]` callback and argument; `[0x8B38] = [0x8B3C] = 1`. Refuses x not a multiple of 8, or x + w / y + h beyond the screen. |
+| `0xFFA14914` | Screen geometry: 704 wide on the LCD (`[0x8D60] == 0`), 720 on TV; 240 high; at most 720×576. |
+| `0xFFA12DC0` / `0xFFA12190` | VRAM is YUV 4:1:1 at w·h·3/2 bytes with a fixed 1080-byte row stride. |
+| `0xFFA13074` | Sets `[0x8B38] = 2` (the Live View layer state). |
+| `0xFFA12BC0` | Commits. With `[0x8B38] == 1` it calls `0xFFA14830` (layer byte `[0x8D66] = 0xF5`, `[[0x8B44]+0xDC] &= ~0xA`); with 2 it calls `0xFFA14868` (`0x0A`). |
+| `0xFF8636C8` | Playback's RefreshImageVram: `0xFFA12F08` then `0xFFA12BC0`. |
+| 20Da Live View path | `0xFFA14320`, `0xFFA12F08(buf, 0, 0, 704, 240, 0xFFA0A4CC, 0)`, `0xFFA13074`, `0xFFA12BC0`, `0xFFA13FDC`. The callbacks only log (`0xFF865694` "CompleteChangeDisplayCBR"). |
+
+**Design (`payload/q7/main.c` `canon_image`, `lab.c` `q8_plane_fill`).** COLOR FULL renders the
+Lab preview into a 1080×240 buffer as `U Y0 V Y1 Y2 Y3` (signed U/V, BT.601) at the photo
+window's position, black elsewhere, cleans the D-cache and passes the uncached address to
+`0xFFA12F08(buf, 0, 0, 704, 240, 0, 0)` and `0xFFA12BC0`. Overlay palette entry 2 (flag `0x00`)
+becomes transparent over the photo window. It refuses (and the Lab falls back to 16 colours)
+on TV out, with the LCD off, when Canon has no buffer latched, or when the layer byte is not
+`0xF5`/`0x0A`. Before the first show it saves Canon's five words and layer byte. COLOR 16, every
+exit and power-off restore them (`0xFFA13074` again for layer `0x0A`) before the buffer is freed.
+`MODULE_ROM_WORDS` fingerprints each called entry.
+
+**Emulator evidence (`tools/r78_check.py`).** `lab_full_colour` (in `lab_preview_session`) stubs
+the three entries with the behaviour above and checks: the request (704×240, uncached), the commit
+and layer byte, entry 2 transparent with every photo-window byte `0x22`, black outside the window,
+`COLOR:FULL`/`COLOR:16` captions, that COLOR 16 restores Canon's words and layer and repaints the
+same render in 16 colours (plane within mean |ΔRGB| 12 of the 16-colour preview), and that MENU
+restores the plane before the heap returns to baseline. The original Part 1 runs with no buffer
+latched and so covers the refusal fallback. Controls: `jump_leaves_canon_margin`,
+`lab_full_opaque_overlay`, `lab_color16_keeps_plane`, `lab_plane_not_restored`.
+
+**Open (R-101).** The byte order and chroma signedness are the CHDK/ML convention for DIGIC II,
+not a 30D measurement. Whether the plane shows in Canon's Menu mode, the 704-to-720 horizontal
+alignment of plane and overlay, and Fast-size timing on the body are unmeasured.
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02

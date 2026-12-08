@@ -13,8 +13,11 @@ selected RAW preview. Q8.4 still needs its own camera run.
 - **Emulsion** contains the film settings and **Output Size**. **Exposure**
   contains HDR, multi-exposure, and chroma noise reduction. **Develop** opens
   the Lab, develops the most recent CR2, or opens the saved viewer.
-- In **Develop Lab**, **INFO** selects stock, RGB Glitch, or sync. The rear
-  dial adjusts it. **SET** develops the displayed selection after its photo
+- Silver Lantern takes the whole screen: the panel's background fills the
+  margins, so Canon's menu no longer shows around it.
+- In **Develop Lab**, **INFO** selects stock, RGB Glitch, sync, or COLOR. The
+  rear dial adjusts it. **COLOR FULL** shows the photo in full colour on
+  Canon's image plane; **COLOR 16** uses the 16-colour overlay preview. **SET** develops the displayed selection after its photo
   has been painted. **MENU** cancels.
 - **View Last** shows a saved JPEG preview. **MENU** goes back to Develop.
   Earlier luma-only previews remain readable. After a new menu session, the
@@ -53,14 +56,17 @@ controls. Grain and noise reduction are evaluated in the exported JPEG.
 
 | Setting | Single-frame JPEG | Notes |
 | --- | --- | --- |
-| **Auto** | 1752 × 1167 for CUBE, 3504 × 2334 for built-in stocks | Default |
+| **Auto** | 1752 × 1167 for CUBE and every Develop Lab commit, 3504 × 2334 for other built-in-stock develops | Default |
 | **Fast** | 1752 × 1167 | Combines an RGGB quad into one pixel from the lossless RAW stream |
 | **Full** | 3504 × 2334 | Uses the existing full-resolution demosaic |
 
 HDR and multiple exposure retain full resolution. The original CR2 stays
 intact. Fast mode saves a separate Exif JPEG with its own dimensions.
 On-camera timing depends on the image, mode, and card. The target is under
-two minutes for a single-frame develop. [Verification](../VERIFICATION.md)
+two minutes for a single-frame develop. A full-size Develop Lab commit took
+190 s on the development body (card log, 2026-12-07), so Auto now develops Lab
+commits at Fast size. The Develop status line shows the percentage and a
+progress bar while the develop runs, and `Saving to DCIM` during the copy. [Verification](../VERIFICATION.md)
 records emulator timings and the scope of the estimate.
 
 ## Offline builds

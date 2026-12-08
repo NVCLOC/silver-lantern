@@ -6191,3 +6191,35 @@ release gate changes. The two latent 32-bit positive-shift overflow sites in
 | Reversibility | **Pass.** File tests use disposable host directories. No camera or card procedure was performed. |
 | Real behavior and negative controls | **Pass [HOST].** Real file bytes, publication and configuration parsing with a model grant provider. Six policy mutants failed by their expected assertion; the follow-up full target also rejected the four RAW-path mutants against the genuine CR2 (115/115 overall). Actual media behavior and publication durability remain R-46/R-47 gates. |
 | Evidence tags and promotion | **Pass.** Host/source evidence only. The minimal R-78 runtime, photography freeze, startup and recovery paths and release gates retain their existing qualification. |
+
+## JUMP owns the whole screen; Develop Lab full colour and Fast commits (2026-12-08, `platform/jump-own-screen`) `[SRC]` `[HOST]` `[EMU]`
+
+RAM-only change; nothing is flashed and the bootflag is untouched. RESEARCH §4an, RISK_REGISTER R-101.
+
+- `runtime/sl_r78_30d.c`: the guest window is the whole 720×480 overlay; `Q7_OP_SCREEN` paints
+  the margins in the panel's background ink, so Canon's Menu no longer shows around the panel.
+- `payload/q7`: Develop Lab COLOR FULL/16 (INFO → COLOR, dial). FULL puts the render on Canon's
+  image plane (`0xFFA12F08`/`0xFFA12BC0`) and restores Canon's plane before freeing the buffer.
+  Auto develops every Lab commit at Fast (1752×1167). The Develop status line shows a percentage,
+  a progress bar and `Saving to DCIM`.
+
+| Verification | Result |
+|---|---|
+| `python3 tools/r78_check.py item1_MAIN_FIRMWARE.bin` (30D 1.0.6) | **PASS 26 scenario groups, 70 controls rejected** (45 min). New: `lab_full_colour` inside `lab_preview_session`, `assert_own_screen` in every panel assertion; controls `jump_leaves_canon_margin` ("Canon pixel left at row 24 byte 0"), `lab_full_opaque_overlay`, `lab_color16_keeps_plane`, `lab_plane_not_restored`. Load + BSS 8,168 B / 8,192 B; sl_task stack peak 984 B. |
+| Reproducible build | Two builds byte-identical inside `r78_check.py`, and a third from the final tree: AUTOEXEC.BIN 7,716 B SHA-256 `f1a36111a62f64235cc3786df162234bc41070f25ea52bd63d3135483c94b5fa`; ELF `0fd4be2b49e2ef81344493e683b67d4fab0255a211dbfcb5e873e1f682e91951`; ENGINE.BIN 111,124 B `1c5f54b93e530f42a88b0a7784d5d44b81fc07447d4b73f792d252b276fb2856`. arm-none-eabi-gcc 13.2.1 20231009. |
+| `python3 tools/q8_lab_check.py --cr2 IMG_8676.CR2 --cr2b IMG_9013.CR2` | **All L/E/D checks pass and 8/8 mutants rejected**, including the new `FULL_LAB` control ("Auto size develops the Lab at Fast": `(3504, 2334)`). L1 and E1 now require 1752×1167. **2 A1 fails, fixture-caused:** `_MG_2762.CR2`, used in earlier runs, is not on disk, so `IMG_9013.CR2` stood in. CINE800T blurred ΔE00 was 7.21 at Fast and 7.29 with `--full` on the same build (gate 7.0), so the size change did not cause it. |
+| `python3 tools/q7_rom_check.py item1_MAIN_FIRMWARE.bin` | PASS, every mutant rejected. |
+| `MODULE_ROM_WORDS` against the ROM | 36/36 words match `item1_MAIN_FIRMWARE.bin` (9 new image-plane entries). |
+| qemu Lab job timing (`IMG_8676`, stock 0, SET) | Auto (Fast) 2.0–2.1 s; `--full` 3.8–4.1 s wall clock. Host-only; the camera gain is not measured. |
+
+### Self-review (M1: payload for a physical test)
+
+| Check | Result |
+|---|---|
+| 1. Hardware assumptions | **Deferred (R-101).** The image plane's YUV byte order and signed chroma follow the CHDK/ML DIGIC II convention, not a 30D measurement; plane visibility in Menu mode and 704/720 alignment are unmeasured. COLOR 16 is the in-camera fallback. |
+| 2. Firmware traces | **Pass.** Every called entry and RAM word is traced in RESEARCH §4an and fingerprinted in `MODULE_ROM_WORDS`. |
+| 3. Related models | **Pass, labelled.** The pixel format comes from related DIGIC II work, and is labelled as such in R-101. |
+| 4. Performance | **Estimate only.** The 190 s full-size commit is a camera log; the Fast gain is a qemu measurement (≈1.9× for the whole job). |
+| 5. Reversibility | **Pass.** RAM only. Canon's five plane words and layer byte are saved and restored on every exit path; no flash, no bootflag. |
+| 6. Real behaviour | **Pass [EMU], scoped.** Real 1.0.6 ROM under Unicorn for the panel; the three image-plane entries are stubs modelled on the ROM trace, so their on-body effect is not evidence above `[EMU]`. Real CR2s for the host develops. |
+| 7. Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`/`[FEAT]` claim. |
