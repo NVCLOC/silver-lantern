@@ -2809,9 +2809,10 @@ def lv_probe_session(rom, built):
                     handle(queued.pop(0))
 
         loop = f.symbols["sl_task"] & ~1
+        loop_end = min(a & ~1 for a in f.symbols.values() if a & ~1 > loop)
 
         def delay(ticks):
-            if loop <= f.sleep_lr < loop + 0x40:   # sl_task is 0x34 B of code
+            if loop <= f.sleep_lr < loop_end:    # sl_task, up to the next symbol
                 return False                 # sl_task's yield between steps
             if not 0x200000 <= f.sleep_lr < 0x400000:
                 return True                  # q7_check's cooperative yield inside the job
@@ -2844,6 +2845,7 @@ def lv_probe_session(rom, built):
 
         f.on_main_post, f.on_delay, f.on_create = main_post, delay, on_create
         m.stubs[0xFFB4A268], m.stubs[0xFFB46C5C] = stat, write
+        lamp = lamp_stubs(f)                 # called only by the SL_LV_DIAG build
         f.install()
         s = f.symbols["S"]
         lv_probe = s + S_DIAG + 0x53
@@ -2876,7 +2878,10 @@ def lv_probe_session(rom, built):
         assert m.u.mem_read(lv_probe, 1) == b"\x01", "SET did not arm the Live View test"
         f.send(CMD_MENU)
         f.step()
-        assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "panel left open"
+        if os.environ.get("SL_LV_DIAG"):     # the diagnostic build leaves Canon's Menu up
+            assert m.rd(s) == 0 and m.rd(GUI_MODE) == 2, "panel left open"
+        else:
+            assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "panel left open"
         f.card_log.clear()
         for _ in range(3):                   # armed, no cleaning: nothing happens
             f.step()
@@ -2943,8 +2948,74 @@ def lv_probe_session(rom, built):
         for _ in range(3):
             f.step()
         assert f.card == before and len(posts) == count and not f.card_log, "the probe repeated"
+        if os.environ.get("SL_LV_DIAG") and mode == "live":
+            assert blink_code(f, lamp) == 4, "the probe ran without lamp code 4"
+        assert bool(lamp) == bool(os.environ.get("SL_LV_DIAG")), "lamp use differs from the build"
         assert m.rd(heap + 0x20) == baseline, "probe leaked heap or left the module loaded"
         assert m.rd(REC_FLAG + 8) & 1 == 1 and not f.fio_open
+
+
+LAMP_ON, LAMP_OFF = 0xFFACD70C, 0xFFACD6D0          # Canon's CF-lamp routines (rom30d.h)
+
+
+def lamp_stubs(f):
+    """Record the resident's calls to Canon's CF-lamp routines as (on, hold)."""
+    calls = []
+    f.m.stubs[LAMP_ON] = lambda _: calls.append((1, f.reg(UC_ARM_REG_R0)))
+    f.m.stubs[LAMP_OFF] = lambda _: calls.append((0, f.reg(UC_ARM_REG_R0)))
+    return calls
+
+
+def blink_code(f, calls, ticks=64):
+    """Step 64 ticks (two 3.2 s cycles) and return the flashes per cycle."""
+    calls.clear()
+    for _ in range(ticks):
+        assert f.step() == 100, "the diagnostic guest stopped stepping"
+    assert len(calls) == ticks and all(hold == 0 for _, hold in calls), f"lamp calls {calls}"
+    on = [v for v, _ in calls]
+    runs = sum(1 for i in range(ticks) if on[i] and not on[i - 1])
+    assert runs % 2 == 0, f"uneven lamp cycles {on}"
+    return runs // 2
+
+
+def lv_probe_diag(rom, built):
+    """SL_LV_DIAG=1 diagnostic build only (run with --only): while MainCtrl's GUI lock [0x1CA4]
+    holds, the CF lamp flashes the furthest gate the armed E1 probe reached, every 32 ticks:
+    1 capture busy, 2 card lock refused, 3 module load failed (4, the module ran:
+    lv_probe_session). A retired guest holds the lamp lit. Every lamp call goes to Canon's own
+    routines with hold 0. [EMU] control flow only."""
+    assert os.environ.get("SL_LV_DIAG"), "lv_probe_diag needs the SL_LV_DIAG=1 build"
+    for mode, want in (("capture", 1), ("recorder", 2), ("heap", 3), ("retired", None)):
+        f = Fixture(rom, built)
+        m = f.m
+        calls = lamp_stubs(f)
+        f.install()
+        m.u.mem_write(f.symbols["S"] + S_DIAG + 0x53, b"\x01")    # Live View test armed
+        for _ in range(3):
+            f.step()
+        assert not calls and not f.card_log, f"{mode}: lamp or card used without the lock"
+        if mode == "capture":
+            m.wr(CAPTURE + 8, 0x10D)
+        elif mode == "recorder":
+            m.wr(REC_FLAG, 4)                         # SRec_Cf's flag is not the parked object
+        elif mode == "heap":
+            m.wr(HEAP_MOCK + 0x20, 0x1000)
+        else:
+            m.wr(MAIN_STATE, 0x40)                    # MainCtrl's shutdown phase
+        m.wr(LV_LOCK, 1)
+        if want is None:
+            for _ in range(3):
+                assert f.step() == 1000, "powering off did not retire the guest"
+            assert calls and set(calls) == {(1, 0)}, f"retired lamp calls {calls}"
+        else:
+            got = blink_code(f, calls)
+            assert got == want, f"{mode}: lamp code {got}, expected {want}"
+            assert not f.card_log and not f.fio_open, f"{mode}: card used {f.card_log}"
+        m.wr(LV_LOCK, 0)
+        if want is not None:
+            calls.clear()
+            f.step()
+            assert not calls, f"{mode}: lamp driven after the lock dropped"
 
 
 def failed_start(rom, built):
@@ -2982,6 +3053,7 @@ def main():
                         help="Run a named scenario or behavioral control (repeatable).")
     args = parser.parse_args()
     rom = args.main_firmware.read_bytes()
+    assert args.only or not os.environ.get("SL_LV_DIAG"),         "SL_LV_DIAG builds the diagnostic resident: run only lv_probe_diag / lv_probe_session"
     assert hashlib.sha256(rom).hexdigest() == ROM_HASH, "requires the pinned Canon 30D 1.0.6 image"
 
     with tempfile.TemporaryDirectory(prefix="sl-r78-") as tmp:
@@ -3197,8 +3269,9 @@ def main():
         built = build(dirs[0], pair_dir=mod_a)
         if args.only:
             selected = set(args.only)
-            named_cases = {case.__name__: case for case in cases}
+            named_cases = {case.__name__: case for case in cases + (lv_probe_diag,)}
             named_controls = {name: (case, mutation) for name, case, mutation in controls}
+            named_controls["lv_probe_diag_skips_gate"] = (lv_probe_diag, ("    DIAG(3);\n", ""))
             assert selected <= set(named_cases) | set(named_controls), f"unknown checks {selected}"
             for name in args.only:
                 if name in named_cases:

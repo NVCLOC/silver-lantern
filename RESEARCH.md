@@ -1882,6 +1882,23 @@ first call `0xFFA14C14` stores 1 to `[0x8E78]` (`0xFFA14C30`, from EnableTurnOnD
 `stock_allows_panel()`, so it refused for the whole cleaning. E1b skips the screen checks while
 the probe is armed and `[0x1CA4]` is set; the card-safety checks stay.
 
+*2026-12-08, second camera run (E1b, `[EXEC]` for the observations only):* same result: `ARMED`,
+mirror up, LCD off, CF lamp never lit, the card's FAT and `SL/` unchanged apart from access dates
+(raw image `D:\SilverLantern_Qual_014cfbf\card\e1b-run1-ro\after-64mib.img`). Correction to the
+E1 trace (`[RE]`): `0xFF81CD00` is not reached by the cleaning. Its only caller is `0xFF8244A0`,
+MainCtrl act handler `0xFF824494` (table `0xFF823DF4`, entry `0xFF823ED8`, next to
+`mcNoticeShutdownFactor`): with data 0 and `[0x1CA4]` set it disables the display, inhibits
+release and starts `DefectsDetectTask` (`0xFF81D144`, priority 21: 12.7 MB from the memory suite,
+then MainCtrl event 6/0x13), so it runs on the power-off that ends a cleaning. The cleaning OK's
+lock path (`0xFF81C2F4`) only counts `[0x1C84]`, sends MPU `0x60 {1, 0}`, calls `0xFF823364`
+(DisableAutoPowerOff) and sets `[0x1CA4] = 1`; the dark LCD is the 30D's normal shooting state
+after the Menu closes. Which resident gate stops the probe is not known from the ROM.
+E1c is a diagnostic build (`SL_LV_DIAG=1`, `[SRC]` `[EMU]`): while `[0x1CA4]` is set the CF lamp
+flashes, every 3.2 s, the furthest gate reached (1 capture busy, 2 card lock refused, 3 module
+load failed, 4 module ran) through Canon's lamp routines with hold 0; a retired guest holds the
+lamp lit; no flashes means the probe branch never saw the armed lock. To fit the 8 KiB reserve it
+leaves Canon's Menu open after JUMP and runs no panel Develop job.
+
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS
   (`docs/BOOTLOADER_ASSESSMENT_30D.md` §7.2), then the M4 decision. *Reviewed 2026-12-02
@@ -1956,7 +1973,8 @@ is 1.027 s of the 1.064 s 2x run (96.5%, measured by running iterations=0).
 **Numerical findings.** A gather formulation of stage A is not automatically
 equivalent to the CPU's scatter. Two unit mistakes were found and fixed before
 any speed claim:
-1. The packed lin and es offsets are float indices, while confidence and
+1. The packed lin and 
+es offsets are float indices, while confidence and
    weight offsets are pixel indices. Using pixel units for the RGB arrays made
    frame 1 read one third of the way into frame 0; the one-frame and constant
    tests passed while multi-frame textures failed.

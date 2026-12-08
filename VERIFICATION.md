@@ -1,5 +1,46 @@
 # VERIFICATION
 
+## E1c: CF-lamp gate diagnostic for the probe during cleaning (2026-12-08, `platform/live-view-film`) [EXEC] [RE] [SRC] [EMU]
+
+**Live View is still not working on the 30D.** The owner ran E1b (card from the E1b flash,
+`77cc472`). Observed (`[EXEC]`, observations only): `ARMED`, mirror up, LCD off, CF lamp never
+lit, no `LVPRB` file; the card's FAT and `SL/` differ from the flashed image only in access
+dates (raw read `card\e1b-run1-ro\after-64mib.img`, sha256 `0324ae76...28b7`). The module still
+never loaded.
+
+The E1 cause was mis-traced (`[RE]`, RESEARCH §4an): `0xFF81CD00` runs from MainCtrl act
+`0xB9` at the power-off that ends a cleaning, not during it, so `[0x8E78]` was not the gate.
+The ROM does not show which resident gate refuses, so E1c reports it on the camera.
+
+E1c is a separate diagnostic build (`SL_LV_DIAG=1` in `payload/r78/build.sh`); the normal build
+is byte-identical to E1b's. While `[0x1CA4]` is set the resident calls Canon's CF-lamp routines
+(`0xFFACD70C` / `0xFFACD6D0`, hold 0, outside the ROM fingerprint) once per 100 ms tick and
+flashes the furthest gate reached, every 3.2 s: 1 capture busy, 2 card lock refused, 3 module
+load failed, 4 module ran. A retired guest holds the lamp lit. No flashes: the probe branch never
+saw the armed lock. To fit the reserve the diagnostic build leaves Canon's Menu open after JUMP
+and runs no panel Develop job.
+
+| Check | Result |
+| --- | --- |
+| Normal build | `AUTOEXEC.BIN` `1b3d8aaf...0a2d` and `SL/ENGINE.BIN` `19080880...87b7`, identical to E1b. |
+| `tools/r78_check.py`, normal build (full run) | **PASS 27 scenario groups, 75 controls rejected**, `rc=0`; sl_task stack peak 984 B of 4,084 B. Run with the updated `lv_probe_session` (lamp stubs, `sl_task` bound from the next symbol) also passes alone. |
+| `SL_LV_DIAG=1 tools/r78_check.py --only lv_probe_diag --only lv_probe_session --only lv_probe_diag_skips_gate` | **PASS, PASS, REJECTED.** `lv_probe_diag` forces each gate (capture flag `0x10D`, SRec_Cf flag not parked, 4 KiB heap, MainCtrl state `0x40`) and counts the lamp: codes 1, 2, 3, and steady on for the retired guest; every call has hold 0; no card call; no lamp call before the lock or after it drops. `lv_probe_session` runs all seven modes on the diagnostic build and asserts code 4 after the live probe. Control `lv_probe_diag_skips_gate` (no `DIAG(3)`) is rejected: "heap: lamp code 2, expected 3". The session's lamp stubs also assert the normal build never drives the lamp. |
+| Diagnostic build | Two builds byte-identical. `AUTOEXEC.BIN` 7,728 B `491ad584890345004efa26c5d45f69e820c66806d46c7c3b35bd513ae20bc650`; `SL/ENGINE.BIN` unchanged. `_image_end` `0x17FE30`, `_bss_end` `0x17FFE8`. Card image `E1c_lvdiag_fat16.img` 67,108,864 B `415baf31bac4a785e0328526528d43ae58d0e6b0a9563416adc0d8c1d72952ce`, `q7_card verify` 35/35. arm-none-eabi-gcc 13.2.1 20231009, WSL. |
+
+Self-review (M1, E1c before the third physical test):
+
+1. Hardware assumptions. **Pass.** The lamp routines and their hold word are the ones the boot
+   path already uses (`rom30d.h`, HARDWARE_MAP); hold 0 never overrides Canon's hold.
+2. Addresses traced. **Pass.** `0xFF824494`, `0xFF823ED8`, `0xFF81CCFC`, `0xFF81D144`,
+   `0xFF81C2F4`, `0xFF823364` are from the pinned 1.0.6 image (§4an).
+3. Related-model claims. **Pass.** None.
+4. Performance. **Pass.** No timing claim.
+5. Reversibility. **Pass.** RAM only; the lamp is a status LED driven through Canon's routines;
+   the card writes are E1b's.
+6. Real behaviour. **Pass for `[EMU]`.** Real Canon allocator, flag and window code; the lamp
+   routines are stubbed to count calls.
+7. Tags. **Pass.** Camera observations `[EXEC]`; trace `[RE]`; diagnostic `[SRC]` `[EMU]`.
+
 ## E1b: the first camera run, and the card lock during cleaning (2026-12-08, `platform/live-view-film`) [EXEC] [RE] [SRC] [EMU]
 
 **Live View is still not working on the 30D.** The owner ran E1 once (card from the E1 flash,

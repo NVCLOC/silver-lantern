@@ -104,10 +104,15 @@ enum {
     R_CF_PROTECT_ON, R_CF_PROTECT_OFF, R_FIO_OPEN, R_FIO_READ, R_FIO_CLOSE,
     R_DC_CLEAN_ALL, R_IC_INV_ALL, R_IC_INV_MCR, R_DC_CLEAN_INV_ALL, R_DC_CINV_MCR,
     R_REC_WAIT_GATE, R_REC_GATE_MASK, R_REC_RECV, R_FLAG_WL, R_QUEUE_WL, R_GEN_INC,
-    R_COUNT
+    R_COUNT,
+    R_LAMP_OFF = R_COUNT, R_LAMP_ON   /* SL_LV_DIAG only; outside the fingerprint */
 };
 
+#ifdef SL_LV_DIAG
+static const uint32_t ROM_ADDR[R_COUNT + 2] = {
+#else
 static const uint32_t ROM_ADDR[R_COUNT] = {
+#endif
     0xFF90FE94u, 0xFF90FB80u, 0xFF90ECA4u, 0xFFB162E0u, 0xFFB16408u,
     0xFFB219E8u, 0xFFB219F4u, 0xFFB21D50u, 0xFF930AE0u, 0xFFB16B44u,
     0xFF92F8CCu, 0xFF92F1BCu, 0xFFB1794Cu, 0xFF92923Cu, 0xFF929288u,
@@ -115,7 +120,10 @@ static const uint32_t ROM_ADDR[R_COUNT] = {
     0xFF8250B4u, 0xFFA11CC8u,
     0xFF81A8C0u, 0xFF81A8A4u, 0xFFAAEBA4u, 0xFFAAEBDCu, 0xFFAAEC00u,
     0xFFB2FE98u, 0xFFB2FEDCu, 0xFFB2FEE0u, 0xFFB2FEF4u, 0xFFB2FF18u,
-    0xFF818F78u, 0xFF818F6Cu, 0xFF818EDCu, 0xFFB14F10u, 0xFFB159ECu, 0xFF812590u
+    0xFF818F78u, 0xFF818F6Cu, 0xFF818EDCu, 0xFFB14F10u, 0xFFB159ECu, 0xFF812590u,
+#ifdef SL_LV_DIAG
+    ROM_CFLampOff, ROM_CFLampOn
+#endif
 };
 #define ROM_FP_H1 0x8411939Du
 #define ROM_FP_H2 0xAA5FA395u
@@ -165,6 +173,7 @@ static struct {
     uint8_t jump_wait;
     volatile uint8_t ctrl_linked;
     uint8_t open_mode;
+    uint8_t diag;                      /* SL_LV_DIAG: furthest probe gate reached */
     uint32_t yield_row;
 } S;
 /* ENGINE.BIN reads this header read-only for its Q7b diagnostic record (q7.h). */
@@ -196,6 +205,14 @@ static ARM_ROM void repaint_win(uintptr_t w, uintptr_t prev, int x, int y, int w
 static THUMB_NI uint32_t rc0(unsigned idx) { return rom_fn(idx, 0, 0, 0); }
 static THUMB_NI uint32_t rc1(unsigned idx, uint32_t a0) { return rom_fn(idx, a0, 0, 0); }
 static THUMB void unlock_irq(unsigned irq) { rc1(R_UNLOCK_IRQ, irq); }
+
+#ifdef SL_LV_DIAG
+/* Diagnostic build only: Canon's CF-lamp routines with hold 0 (rom30d.h), so Canon's hold wins. */
+#define cf_lamp(on) rc1(R_LAMP_OFF + (unsigned)(on), 0)
+#define DIAG(n) (S.diag = (uint8_t)(n))
+#else
+#define DIAG(n) ((void)0)
+#endif
 static THUMB void free_win(void *p) { rc1(R_FREE, (uintptr_t)p); }
 
 static THUMB int app_heap_object(uintptr_t addr, unsigned bytes) {
@@ -626,6 +643,7 @@ static THUMB_NI int card_lock(void) {
               recorder_parked_locked(flag, q) && (WORD(flag + 8u) & 1u) != 0u;
     unlock_irq(irq);
     if (!pre) return 0;
+    DIAG(3);
     S.cf_gen = gen;
     rc0(R_CF_PROTECT_ON);
     irq = lock_irq();
@@ -824,6 +842,7 @@ static THUMB_NI void q7_run_develop(uint32_t pending) {
 
     int status = Q7_E_LOCK;
     if (q7_load_module() && card_lock()) {   /* loaded already unless E1's probe runs */
+        DIAG(4);
         q7_ctx ctx;
         ctx.abi = Q7_ABI;
         for (unsigned i = 0; i < 9u; ++i) ctx.options[i] = S.ui.opts[i];
@@ -849,8 +868,12 @@ static THUMB_NI void q7_run_develop(uint32_t pending) {
  * commands leave the mode to Canon. Callers run only while not retired or powering off,
  * after destroy_panel proved capture idle; MainCtrl arbitrates the request like a MENU press. */
 static THUMB_NI void leave_jump_menu(uint32_t session) {
+#ifdef SL_LV_DIAG
+    (void)session;   /* diagnostic build: Canon's Menu stays open for Sensor cleaning */
+#else
     if (session == S.jump_request && session != S.dismissed && WORD(GUI_MODE) == 2u)
         rc1(R_GUI_MODE_REQ, 0);
+#endif
 }
 
 static THUMB_NI int retire_guest(int restore_filter) {
@@ -911,10 +934,12 @@ static THUMB_NI int sl_r78_30d_step(void) {
         unlock_irq(irq);
         if (!owned) return retire_guest(1);
         if (!S.retired && pending != S.dismissed && (pending & 1u) && S.window_request == pending) {
+#ifndef SL_LV_DIAG   /* the diagnostic build runs no panel Develop job */
             if (S.ui.dev_req == pending && !S.ui.dev_busy) {
                 q7_run_develop(pending);
                 return 0;
             }
+#endif
             if (S.ui.menu_dirty) repaint_panel(pending);
             return 0;
         }
@@ -935,7 +960,17 @@ static THUMB_NI int sl_r78_30d_step(void) {
          * The module's develop entry disarms lv_probe, then runs the probe instead of a develop.
          * stock_allows_panel() lets the card lock past Canon's screen checks while the probe
          * is due; a refused module load or card lock leaves it armed for the next tick. */
+#ifdef SL_LV_DIAG
+        /* While the cleaning lock holds, the CF lamp blinks S.diag times every 3.2 s:
+         * 1 capture busy, 2 card lock refused, 3 module load failed, 4 module ran. */
+        if (WORD(GUI_LOCK_FLAG)) {
+            unsigned p = S.tick_count & 31u;
+            cf_lamp((p >> 2) < S.diag && !(p & 2u));
+        }
+        if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) { DIAG(1 + capture_idle()); q7_run_develop(0); }
+#else
         if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) q7_run_develop(0);   /* both are 0 or 1 */
+#endif
         q7_unload_module(1);
         return 0;
     }
@@ -957,6 +992,10 @@ void sl_task(void *arg) {
     (void)arg;
     while (sl_r78_30d_step() == 0)
         ROM(SLEEP_MS, int (*)(int))(100);
-    for (;;)
+    for (;;) {
+#ifdef SL_LV_DIAG
+        if (WORD(GUI_LOCK_FLAG)) cf_lamp(1);   /* steady lamp: the guest retired */
+#endif
         ROM(SLEEP_MS, int (*)(int))(1000);
+    }
 }
