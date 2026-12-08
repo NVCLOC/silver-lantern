@@ -34,7 +34,8 @@ enum {
     /* The resident's window is the whole 720x240 overlay: q7_paint_arg.row is a screen row
      * (Q7_SCREEN_ROWS is the palette commit) and .dst the start of that row. The module paints
      * the 592x192 panel at (64, 24) and opaque margins, so no Canon pixel shows through. */
-    Q7_OP_SCREEN = 6u
+    Q7_OP_SCREEN = 6u,
+    Q8_OP_LV_FILM = 7u      /* q8_lv_arg: film preview on one Live View frame (lvfilm.c) */
 };
 #define Q7_SCREEN_ROWS 240u
 
@@ -177,7 +178,10 @@ typedef struct {
     volatile uint8_t dev_busy;
     volatile uint8_t menu_dirty;
     volatile uint8_t cur_tab;    /* focused Home tile, T_* */
-    volatile uint8_t cur_row[2]; /* unused: the open page and its row are module BSS */
+    volatile uint8_t lv_film;    /* Live View page: 1 shows the Emulsion stock on the live
+                                  * picture (module-owned; was an unused byte) */
+    volatile uint8_t lv_probe;   /* Live View page: 1 arms the one-shot E1 probe; the resident runs
+                                  * Q7_OP_DEVELOP once with it set when sensor cleaning starts */
     volatile uint8_t opts[9];
     volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
     volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
@@ -260,6 +264,27 @@ struct q7_services {
 #define Q8_PLANE_H 240u
 #define Q8_PLANE_STRIDE 1080u
 #define Q8_PLANE_BYTES (Q8_PLANE_STRIDE * Q8_PLANE_H)
+
+/* Q8_OP_LV_FILM: a Live View session passes every display frame. With ui->lv_film set, the
+ * frame is filtered in place through a table fitted from the Emulsion settings (stock,
+ * highlights, contrast); the table lives in `work` and is refitted only when those change.
+ * Returns 0 (preview off, frame untouched), 1 (filtered), 2 (refitted, then filtered) or
+ * Q7_E_ABI for a bad argument. No Canon call, no card access, no allocation. */
+#define Q8_LV_WORK (96u * 1024u)
+typedef struct {
+    const q7_ui_state *ui;
+    uint8_t *frame;              /* YUV 4:2:2 pixel pairs, 4 bytes each */
+    uint32_t pairs;
+    uint32_t layout;             /* 0 Y0 U Y1 V, 1 U Y0 V Y1 (engine/src/lv_film.h) */
+    uint32_t range;              /* 0 full-range YUV, 1 video range (16..235) */
+    void *work;                  /* Q8_LV_WORK bytes, 8-byte aligned, kept by the session */
+} q8_lv_arg;
+int q8_lv_film(q8_lv_arg *a);
+
+/* E1 Live View probe (lvprobe.c): q7_main runs it instead of a develop while ui->lv_probe is
+ * set; q7_main disarms lv_probe first. It posts Canon's own Live View start and stop through IFControl
+ * during Canon's sensor cleaning, and records A:/SL/LVPRBnn.BIN. Camera only (services NULL). */
+int q8_lv_probe(q7_ctx *ctx, const q7_services *svc);
 
 int q7_entry(unsigned op, void *arg);
 int q7_main(q7_ctx *ctx);

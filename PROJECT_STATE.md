@@ -20,6 +20,18 @@ their own revisions.
   and Develop Lab / VIEW previews map directly to nearest palette colours with no dithering
   (R-96). Physical color, timing, card capacity and JPEG discovery still need qualification.
   [Q8.4 guide](docs/Q84_DEVELOP_LAB_30D.md).
+- **Live View is not working on the 30D.** *2026-12-07 `[RE]`:* the MPU-to-engine chain is
+  traced (RESEARCH §4an, `docs/LIVE_VIEW_PLAN_30D.md` S4). The main CPU never drives the mirror
+  or shutter, and the 30D's Live View key route ends in an empty stub (`0xFFA06404`). Canon's
+  own sensor cleaning is the mechanical source: its OK is traced to GUI mode `0x13` and the lock
+  flag `[0x1CA4]` (`[RE]`). The **Live View test** row arms experiment E1, which posts Canon's
+  Live View start once during that cleaning and records `A:/SL/LVPRBnn.BIN`. The first camera
+  run (2026-12-08) armed it and Canon raised the mirror, but cleaning turns the display off and
+  the card lock then refused, so nothing loaded. E1b fixes that gate (`[SRC]` `[EMU]`,
+  M1-reviewed) and waits for the next run (R-101, R-103). A **Film preview**
+  option on the Live View page (off by default) filters a YUV 4:2:2 live frame with the chosen
+  stock through `Q8_OP_LV_FILM`. That filter is `[SRC]` `[HOST]` `[EMU]` only, because there is
+  no live frame to feed it yet (R-102).
 
 ### Parallel development
 

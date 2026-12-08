@@ -1,5 +1,167 @@
 # VERIFICATION
 
+## E1c: CF-lamp gate diagnostic for the probe during cleaning (2026-12-08, `platform/live-view-film`) [EXEC] [RE] [SRC] [EMU]
+
+**Live View is still not working on the 30D.** The owner ran E1b (card from the E1b flash,
+`77cc472`). Observed (`[EXEC]`, observations only): `ARMED`, mirror up, LCD off, CF lamp never
+lit, no `LVPRB` file; the card's FAT and `SL/` differ from the flashed image only in access
+dates (raw read `card\e1b-run1-ro\after-64mib.img`, sha256 `0324ae76...28b7`). The module still
+never loaded.
+
+The E1 cause was mis-traced (`[RE]`, RESEARCH §4an): `0xFF81CD00` runs from MainCtrl act
+`0xB9` at the power-off that ends a cleaning, not during it, so `[0x8E78]` was not the gate.
+The ROM does not show which resident gate refuses, so E1c reports it on the camera.
+
+E1c is a separate diagnostic build (`SL_LV_DIAG=1` in `payload/r78/build.sh`); the normal build
+is byte-identical to E1b's. While `[0x1CA4]` is set the resident calls Canon's CF-lamp routines
+(`0xFFACD70C` / `0xFFACD6D0`, hold 0, outside the ROM fingerprint) once per 100 ms tick and
+flashes the furthest gate reached, every 3.2 s: 1 capture busy, 2 card lock refused, 3 module
+load failed, 4 module ran. A retired guest holds the lamp lit. No flashes: the probe branch never
+saw the armed lock. To fit the reserve the diagnostic build leaves Canon's Menu open after JUMP
+and runs no panel Develop job.
+
+| Check | Result |
+| --- | --- |
+| Normal build | `AUTOEXEC.BIN` `1b3d8aaf...0a2d` and `SL/ENGINE.BIN` `19080880...87b7`, identical to E1b. |
+| `tools/r78_check.py`, normal build (full run) | **PASS 27 scenario groups, 75 controls rejected**, `rc=0`; sl_task stack peak 984 B of 4,084 B. Run with the updated `lv_probe_session` (lamp stubs, `sl_task` bound from the next symbol) also passes alone. |
+| `SL_LV_DIAG=1 tools/r78_check.py --only lv_probe_diag --only lv_probe_session --only lv_probe_diag_skips_gate` | **PASS, PASS, REJECTED.** `lv_probe_diag` forces each gate (capture flag `0x10D`, SRec_Cf flag not parked, 4 KiB heap, MainCtrl state `0x40`) and counts the lamp: codes 1, 2, 3, and steady on for the retired guest; every call has hold 0; no card call; no lamp call before the lock or after it drops. `lv_probe_session` runs all seven modes on the diagnostic build and asserts code 4 after the live probe. Control `lv_probe_diag_skips_gate` (no `DIAG(3)`) is rejected: "heap: lamp code 2, expected 3". The session's lamp stubs also assert the normal build never drives the lamp. |
+| Diagnostic build | Two builds byte-identical. `AUTOEXEC.BIN` 7,728 B `491ad584890345004efa26c5d45f69e820c66806d46c7c3b35bd513ae20bc650`; `SL/ENGINE.BIN` unchanged. `_image_end` `0x17FE30`, `_bss_end` `0x17FFE8`. Card image `E1c_lvdiag_fat16.img` 67,108,864 B `415baf31bac4a785e0328526528d43ae58d0e6b0a9563416adc0d8c1d72952ce`, `q7_card verify` 35/35. arm-none-eabi-gcc 13.2.1 20231009, WSL. |
+
+Self-review (M1, E1c before the third physical test):
+
+1. Hardware assumptions. **Pass.** The lamp routines and their hold word are the ones the boot
+   path already uses (`rom30d.h`, HARDWARE_MAP); hold 0 never overrides Canon's hold.
+2. Addresses traced. **Pass.** `0xFF824494`, `0xFF823ED8`, `0xFF81CCFC`, `0xFF81D144`,
+   `0xFF81C2F4`, `0xFF823364` are from the pinned 1.0.6 image (§4an).
+3. Related-model claims. **Pass.** None.
+4. Performance. **Pass.** No timing claim.
+5. Reversibility. **Pass.** RAM only; the lamp is a status LED driven through Canon's routines;
+   the card writes are E1b's.
+6. Real behaviour. **Pass for `[EMU]`.** Real Canon allocator, flag and window code; the lamp
+   routines are stubbed to count calls.
+7. Tags. **Pass.** Camera observations `[EXEC]`; trace `[RE]`; diagnostic `[SRC]` `[EMU]`.
+
+## E1b: the first camera run, and the card lock during cleaning (2026-12-08, `platform/live-view-film`) [EXEC] [RE] [SRC] [EMU]
+
+**Live View is still not working on the 30D.** The owner ran E1 once (card from the E1 flash,
+`dd54dad`). Observed on the camera (`[EXEC]`, observations only): the Live View page's **Live
+View test** row showed `ARMED`; after Canon's sensor-cleaning OK the mirror went up and the LCD
+went off; the CF lamp never lit; the card came back with no `LVPRB` file and its files
+unchanged. So the resident ran and armed, Canon's cleaning raised the mirror, and the module
+never loaded.
+
+Cause (`[RE]`, RESEARCH §4an): `[0x1CA4]`'s reader `0xFF81CD00` calls `0xFF8496F4`
+(DisableTurnOnDisplay), which sets `[0x8E78] = 1` through `0xFFA14C14`. The card lock required
+`stock_allows_panel()`, and that requires `[0x8E78] == 0`, so it refused on every tick of the
+cleaning. The emulator missed this because its cleaning model left the display on.
+
+Fix: `stock_allows_panel()` returns 1 at once while `lv_probe` is armed and `[0x1CA4]` is set.
+The card lock still needs capture idle, the recorder parked and the card's protect bit; the
+trigger runs only in a step that found the guest live and not powering off;
+`card_session_held()` re-checks both before every card call; and no panel opens with the display
+off (`lcd_is_on()` also reads `[0x8E78]`). The trigger now tests `lv_probe & [0x1CA4]` (both 0 or
+1). To fit the reserve, `rom_verified()` (one caller) is no longer kept out of line, which saves
+16 B; the static stack check covers the larger step frame.
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | **PASS 27 scenario groups, 75 controls rejected** (full run). `lv_probe_session` now models the first run's state: GUI mode `0x13`, `[0x1CA4] = 1`, the real ROM `0xFF8496F4` (asserted to set `[0x8E78]`), RequestTurnOffDisplay and `[0x8D68] = 0`. One tick then runs and disarms the probe in all seven modes. New control `lv_probe_display_gate` (the bypass removed, which is the camera's build) is rejected with "the probe stayed armed", the camera's result. `lv_probe_without_lock` now drops the `[0x1CA4]` term of the trigger and is still rejected ("the armed probe ran without Canon's sensor-cleaning lock"). |
+| Build-only sweep | Every r78 control mutant builds inside the reserve (the two largest end at `_image_end` `0x17FE3C`). |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,732 B `1b3d8aafc763ed8ae8b2e5c8a809b7cee5c1ce4afb028254a9b0e73610f80a2d`; `SL/ENGINE.BIN` 119,268 B `19080880f6bf7960c5c968d7f9be861563acfaec46d4c955a1ba79902d4787b7` (module unchanged; the resident embeds its fingerprint). Resident `_image_end` `0x17FE34`, 12 B under the `0x17FE40` limit. arm-none-eabi-gcc 13.2.1 20231009, WSL Ubuntu 24.04. |
+
+Self-review (M1, E1b before the second physical test):
+
+1. Hardware assumptions. **Pass.** The new claim is the camera's own observation (mirror up,
+   LCD off, no card access) plus the traced `[0x8E78]` store. Whether the card-safety checks
+   pass during cleaning is not assumed; a missing record will say they do not (R-103).
+2. Addresses traced. **Pass.** `0xFF81CD00`, `0xFF8496F4`, `0xFFA14C14` and `0xFFA14C30` are
+   from the pinned 1.0.6 image (§4an). No new RAM address.
+3. Related-model claims. **Pass.** None.
+4. Performance. **Pass.** No timing claim; the probe's bounds are unchanged.
+5. Reversibility. **Pass.** RAM only, as E1. The bypass widens only when the card may be
+   locked, never what is written: one new file through Canon's file calls.
+6. Real behaviour. **Pass for `[EMU]`.** The display-off state comes from the real ROM routine,
+   and the camera's build fails the scenario as the camera did (`lv_probe_display_gate`).
+7. Tags. **Pass.** Camera observations `[EXEC]`; cause `[RE]`; fix `[SRC]` `[EMU]`. Live View
+   not working.
+
+## E1 Live View probe inside Canon's sensor cleaning (2026-12-07, `platform/live-view-film`) [RE] [SRC] [EMU]
+
+**Live View is still not working on the 30D.** Canon's manual sensor cleaning raises the mirror
+and opens the shutter under MPU control, so E1 uses it as the mechanical state. The route is
+traced (RESEARCH §4an, `docs/LIVE_VIEW_PLAN_30D.md`). Its OK is the only request for GUI mode
+`0x13`, which sets MainCtrl's lock flag `[0x1CA4]`. The Live View page has a new **Live View
+test** row that arms the probe. With no panel open and the lock set, the resident runs the
+module once. The module posts Canon's own Live View start through `IFControl` (act `0x83`,
+`{1, 0, 0x60, 0}`), records MainCtrl's state and 1 MiB of the readout buffer to
+`A:/SL/LVPRBnn.BIN`, then posts Canon's stop (act `0x84`). This is ready for one owner-present
+camera run. Nothing about the sensor, the readout or MainCtrl's answer during cleaning is known
+until then (R-103).
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | **PASS 27 scenario groups, 74 controls rejected** (full run). It reproduces the BIN, ELF and ENGINE.BIN. Static stack worst frame 88 B (`draw_panel_body`), `sl_task` 984 / 4,084 B: both unchanged, so the probe's waits and card writes fit the existing `sl_task` stack. New `lv_probe_session` runs the real resident, module and `IFControl` on Canon's ROM against a **modelled** MainCtrl: a FIFO of acts, where `0x83` gives state `0x400` and a buffer at `[0xFFA4]`, and `0x84` gives state 2. Every mode checks the following. The lock alone does nothing. The Live View page's third row shows `LV TEST` `OFF`, and SET shows `ARMED` with the resident byte at 1. Armed without the lock, three ticks touch no card and post nothing. In GUI mode `0x13` the card lock is refused, so the probe stays armed with no card call. Back in mode 0, one tick runs it and disarms it. Later ticks with the lock still held do nothing. The heap returns to baseline. Seven modes: **live** posts exactly `0x83 {1,0,0x60,0}` then `0x84 {0}` and writes `LVPRB00.BIN` = header + the buffer's exact 1 MiB + final header (state 2 after the stop). **cancelled** drops the lock during the 1.5 s settle: no act, `NOT_CLEANING`. **delayed** has MainCtrl handle the start only when the stop arrives: `NO_START`, the stop is still posted, and Live View ends stopped. **refused** (state 8): no stop. **lost**, **stat_lost** and **write_lost** have Canon take the card at the create, during the free-name stat, or with a failed write. Each gives `0x108`, makes no card call after the loss (no create, no close) and still posts the stop. Controls rejected: `lv_probe_set_ignored` ("SET left Live View test showing 'OFF  '"), `lv_probe_without_lock` ("the armed probe ran without Canon's sensor-cleaning lock"), `lv_probe_not_one_shot` ("the probe stayed armed"), `lv_probe_ignores_cancel` ("cancelled cleaning still posted …"), `lv_probe_stop_needs_state` ("delayed: MainCtrl acts [(131, …)]": no stop), `lv_probe_close_after_loss` ("card call close after the session was lost") and `lv_probe_create_after_loss` ("card call creat after the session was lost"). |
+| `engine` `make test` | All suites pass: 200/0, 715/0, 392/0, 16/0, lv_film 77/0. |
+| Host gates | `q7_rom_check`: PASS, every mutant rejected. `q7_photo_check` (IMG_8676, IMG_9013): PASS, peak arena 685,584 B, ARM stack 2,348 / 4,084 B (unchanged). `lv_film_check` (IMG_8676, IMG_9955, IMG_9963, IMG_9013): PASS (VELVIA vs TRI-X control 9.60 vs own 1.49). A build-only sweep of every r78 control mutant: all 69 behavioural mutants build, and both build-gate controls are rejected. |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,732 B `1eef4670e030082b600792394157a0e0234279420ef5f18ae2b4273013c6d843`; `SL/ENGINE.BIN` 119,268 B `19080880f6bf7960c5c968d7f9be861563acfaec46d4c955a1ba79902d4787b7`. Resident .text 6,964 B (`_image_end` `0x17FE34`, 12 B under the `0x17FE40` limit; the resident embeds the paired ENGINE.BIN's fingerprint, so its hash follows the module), load + BSS 8,168 / 8,192 B. The probe trigger costs 16 B; the resident stops storing three `q7_ctx` fields the module never reads before writing (`reserved[3]`, and `output`/`high_water`, which `q7_main` zeroes first), so every control mutant fits again. arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2), WSL Ubuntu 24.04. |
+
+Self-review (M1: the E1 payload before it goes to the owner for a physical test):
+
+1. Hardware assumptions. **Pass, with the unknowns logged.** The only mechanical claim is
+   Canon's own: its cleaning mode moves the mirror and shutter. Whether the sensor and readout
+   run in that mode, and whether the buffer is below 32 MiB, are unknowns. The probe is built to
+   measure them (R-103), not assume them.
+2. Addresses traced. **Pass.** Every address is from the pinned 1.0.6 ROM (§4an). The probe
+   checks 12 ROM words before it does anything. The resident's lock read is one fixed RAM word.
+3. Related-model claims. **Pass.** The 20Da's MPU-driven start is labelled as the 20Da's. The
+   30D's cleaning route is traced on the 30D image.
+4. Performance. **Pass.** No timing is claimed. The probe's waits are bounded: at most 1.5 + 10
+   + 1 + 2 s plus the 1 MiB card write.
+5. Reversibility. **Pass.** RAM only. No flash, bootflag, MMIO or Canon-state writes. The only
+   Canon calls are `IFControl` with acts Canon's MPU sends itself, and the card write of one
+   new file. Power-off ends Canon's cleaning; a battery pull recovers. One mirror and shutter
+   cycle per run, like a manual cleaning.
+6. Real behaviour. **Pass for `[EMU]`.** The fixture runs the real resident, module and
+   `IFControl` on Canon's ROM. MainCtrl's answer is a model and is labelled so; it supports
+   nothing above `[EMU]`. The stop rule rests on the traced handler (`0xFF822100` is
+   state-guarded; act `0x84` with nothing running rewrites the state at `0xFF824134`). Each new
+   behaviour has a failing control. A GPT 6.2 Sol review found a missed stop for a start
+   still queued, card calls after a loss, a stale-dump case and the GUI mode `0x13` card-lock
+   gate. All four are fixed or documented and covered by the modes above. The start wait is
+   now 10 s, so the stop is decided on MainCtrl's handling of the start.
+7. Tags. **Pass.** Sensor-cleaning route `[RE]`; probe `[SRC]` `[EMU]`. Live View not working.
+   `[EXEC]` needs a card record with `LIVE` and a non-constant dump.
+
+## Live View trace and film preview option (2026-12-07, `platform/live-view-film`) [RE] [SRC] [HOST] [EMU]
+
+**Live View is still not working on the 30D.** This change traces the Live View control chain in
+the 1.0.6 ROM (RESEARCH §4an, `docs/LIVE_VIEW_PLAN_30D.md` S4). It finds that the main CPU never
+drives the mirror or shutter, and that the 30D's Live View key route ends in an empty stub
+(`0xFFA06404`). It plans the M1-gated experiment E1 (R-101). It also adds a **Film preview**
+option, Off by default, to the Live View page. With the option on, `Q8_OP_LV_FILM` filters a YUV
+4:2:2 live frame with the Develop menu's stock (R-102). No code posts Live View messages to
+Canon, and nothing calls the new op on the camera yet.
+
+| Check | Result |
+| --- | --- |
+| `engine/tests/test_lv_film` (new, in `make test`) | **77 passed, 0 failed.** Reference: the real `sl_film_pixel` render of 13 `.film` profiles over 40,000 random 4:2:2 pairs. Fitted mean 0.62–2.41 codes, p99 3–19. Identity table exact (max change ≤ 2). Video range identity ≤ 3. UYVY unaligned path = aligned YUYV. Controls rejected: wrong layout (> 4× error), cross-stock table (Velvia's table on Tri-X 78.30 vs 0.82), NULL arguments refused. Host 0.39 ms per 720×240 frame. |
+| `tools/lv_film_check.py` (new; exact ENGINE.BIN under qemu-arm, 4 genuine 30D CR2s: IMG_8676, IMG_9955, IMG_9963, IMG_9013) | **PASS.** The module's output vs. its own Develop Lab render, per stock, in 4:2:2: STD 0.00–0.81 mean (identity), other stocks 0.00–3.24 mean, p99 ≤ 23. CINE800T is reported, not gated: its Lab render carries spatial halation (up to 9.00 mean, p99 43). The ratio test (≥ 2.5× closer than the unfiltered frame) applies where a stock moves the photo by ≥ 5 codes. Controls: option off leaves the frame byte-identical; a cached second call returns 1 with identical output; a misaligned work buffer returns `0x10B`; VELVIA's output misses the TRI-X render by ≥ 3× (40.23 vs 0.68 on IMG_8676). Fit about 90 ms per stock change, 288×170 frame 0.3 ms (qemu wall clock, not a camera timing). |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | **PASS 26 scenario groups, 66 controls rejected** (full run), and it reproduces the BIN, ELF and ENGINE.BIN hashes below. `interactive_menu` now also checks the Live View page's second row: Film preview is focused by the dial, shows OFF, the resident byte `S_DIAG + 0x52` is 0 at first open, SET shows ON with the byte at 1, and SET again shows OFF with the byte at 0. New control `lv_film_set_ignored` is rejected (`--only` run) with `SET left Film preview showing 'OFF'`. Static stack worst frame 88 B (`draw_panel_body`), `sl_task` 984 / 4,084 B: both unchanged. |
+| `engine` `make test` | All suites pass: 200/0, 715/0, 392/0, 16/0, lv_film 77/0. |
+| Host gates | `q7_rom_check`: PASS, every mutant rejected. `q7_photo_check` (IMG_8676, IMG_9013): PASS, peak arena 685,584 B, ARM stack 2,348 / 4,084 B (unchanged). `q8_lab_check` (IMG_8676, IMG_9013): the same 2 A1 CINE800T failures as recorded for clean `master` (IMG_9013 stands in for the private `_MG_2758`), every other check and control PASS. |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,728 B `6a5bfe93c1f3e4bb2f8806812b2d8d5bec5838194ece93908d04e77141b05600`; `SL/ENGINE.BIN` 117,240 B `3c46fbc013b73749bc3b667688d3169f6816647379051ef21867d1d003a807dc`. Resident load + BSS 8,168 / 8,192 B (unchanged). arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2), WSL Ubuntu 24.04. |
+| Cost estimate | The aligned YUYV loop of `sl_lvf_apply` compiles to 84 ARM instructions per pixel pair (objdump of `engine.elf`): about 7–11 M cycles per 720×240 frame before cache misses. **Estimate, not measured on the camera.** |
+
+Self-review (M0-level; nothing goes to the camera):
+
+1. Hardware assumptions. **Pass.** No hardware behaviour is claimed. The live-frame layout, range and pitch are unknown, and the op takes both layouts and both ranges (R-102).
+2. Addresses traced. **Pass.** Every Live View address in §4an comes from disassembling the pinned 1.0.6 ROM. The empty stub was re-read for this record.
+3. Related-model claims. **Pass.** The 20Da's MPU-driven mechanics are labelled as 20Da behaviour. The sensor-cleaning route is labelled a hypothesis.
+4. Performance. **Pass.** Every timing is labelled qemu or host wall clock. The per-frame cost is labelled an estimate.
+5. Reversibility. **Pass.** Nothing touches flash, the bootflag or the MPU. E1 is a plan that needs its own M1 review (R-101).
+6. Real behaviour. **Pass.** The tests run the real ENGINE.BIN on genuine CR2s, against the real film renderer. Each check has a failing control.
+7. Tags. **Pass.** Live View: `[RE]`, not working. Film preview: `[SRC]` `[HOST]` `[EMU]`.
+
 ## Six-tile Home on the camera, and no dithering (2026-12-07, `platform/camera-six-tile`) [SRC] [HOST] [EMU]
 
 The camera module now opens on the Home screen from `docs/GUI_DESIGN_SPEC.md`: six tiles

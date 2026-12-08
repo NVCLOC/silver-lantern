@@ -24,6 +24,7 @@ cflags=(
     -I"$pair_dir" -Ipayload/q7 -Ipayload/runtime -Igui -Iruntime -Iengine/src
     "-ffile-prefix-map=$PWD=." "-ffile-prefix-map=$pair_dir=."
 )
+[[ -z "${SL_LV_DIAG:-}" ]] || cflags+=(-DSL_LV_DIAG)   # CF-lamp gate code during cleaning
 if [[ "$src_r78" != "runtime/sl_r78_30d.c" ]]; then
     cflags+=("-ffile-prefix-map=$(dirname "$src_r78")=.")
 fi
