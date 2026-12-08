@@ -66,7 +66,17 @@ static const uint32_t MODULE_ROM_WORDS[][2] = {
     {0xFFAA09DCu, 0xE3A0001Au}, /*   mov r0, #0x1a (message 0x1a) */
     {0xFFAA09F8u, 0xFFA9F150u}, /*   literal "[DCF] GetDirNumFromDcfID" */
     {0xFFA1173Cu, 0xE92D4FF0u}, /* SetYUVPaletteToDisplayDevice */
-    {0xFFA11740u, 0xE3A01005u}  /*   mov r1, #5 */
+    {0xFFA11740u, 0xE3A01005u}, /*   mov r1, #5 */
+    /* Image plane (RESEARCH 4an): the playback/Live View VRAM display calls. */
+    {0xFFA12F08u, 0xE92D4FF0u}, /* set image plane (buf, x, y, w, h, cb, arg) */
+    {0xFFA12F30u, 0xEB000677u}, /*   bl 0xFFA14914 (display geometry) */
+    {0xFFA13050u, 0x0001BAECu}, /*   literal: pending buffer address */
+    {0xFFA12BC0u, 0xE92D4070u}, /* commit display registers */
+    {0xFFA13074u, 0xE52DE004u}, /* image layer state 2 (0x0A) */
+    {0xFFA1309Cu, 0x00008B38u}, /*   literal: layer request */
+    {0xFFA14830u, 0xE59F3024u}, /* layer 0xF5 writer */
+    {0xFFA14958u, 0x00008D60u}, /*   literal: TV-out flag */
+    {0xFFB21D50u, 0xE92D4010u}  /* SleepTask(ms) */
 };
 
 enum {
@@ -87,7 +97,10 @@ enum {
     SHOOT_SHUTDOWN = 0x2CA20u,
     PLAY_IMAGE_ID = 0x4198u,     /* current playback DCF id (getter 0xFF84144C) */
     DCF_MANAGER = 0xD198u,       /* DCF manager object; its calls assert when it is NULL */
-    LIVE_YUV_PALETTE = 0x1B908u  /* 16 x {flag,Y,U,V} Canon last programmed */
+    LIVE_YUV_PALETTE = 0x1B908u, /* 16 x {flag,Y,U,V} Canon last programmed */
+    PLANE_ADDR = 0x1BAECu,       /* image plane buffer, x, y, w, h (0xFFA12F08 stores them) */
+    PLANE_LAYER = 0x8D66u,       /* byte: 0xF5 after playback's request, 0x0A after state 2 */
+    DISPLAY_TV = 0x8D60u         /* nonzero: video out, not the LCD */
 };
 
 static uint32_t canon_now_ms(void) {
@@ -105,6 +118,50 @@ static int canon_photo(unsigned *dir, unsigned *file) {
     if (d < 100u || d > 999u || f < 1u || f > 9999u) return -1;
     *dir = d;
     *file = f;
+    return 0;
+}
+
+/* Full colour: hand Canon's image plane our buffer exactly as playback does (0xFFA12F08 then
+ * the commit 0xFFA12BC0), and put back the buffer, window and layer state Canon had. Refused
+ * (16 colours) on video out, with the LCD off, or before Canon has ever set the plane, since
+ * the plane could then not be returned to a buffer Canon owns. Restore returns nonzero while
+ * Canon may still scan our buffer out: the caller must then never free it. */
+typedef int (*plane_set_t)(uintptr_t, unsigned, unsigned, unsigned, unsigned, void *, void *);
+static struct { uint32_t w[5], ours; uint8_t layer, saved; } g_plane;
+
+static int canon_image(const uint8_t *yuv) {
+    plane_set_t set = (plane_set_t)0xFFA12F08u;
+    if (yuv) {
+        if (WORD(DISPLAY_TV) || WORD(LCD_ON) != 1u || WORD(LCD_DISABLED)) return -1;
+        /* (Re)save Canon's state on first use and whenever Canon latched its own frame since. */
+        unsigned first = !g_plane.saved || WORD(PLANE_ADDR) != g_plane.ours;
+        if (first) {
+            uint8_t layer = *(volatile uint8_t *)PLANE_LAYER;
+            if (!WORD(PLANE_ADDR) || (layer != 0xF5u && layer != 0x0Au)) return -1;
+            for (unsigned i = 0; i < 5u; ++i) g_plane.w[i] = WORD(PLANE_ADDR + 4u * i);
+            g_plane.layer = layer;
+            g_plane.saved = 1;
+        }
+        ((void (*)(void))0xFFB2FEF4u)();   /* the display reads SDRAM, not the D-cache */
+        if (set((uintptr_t)yuv | 0x10000000u, 0, 0, Q8_PLANE_W, Q8_PLANE_H, 0, 0) != 0) {
+            if (first) g_plane.saved = 0;   /* Canon's plane is untouched */
+            return -1;
+        }
+        g_plane.ours = (uintptr_t)yuv | 0x10000000u;
+        ((void (*)(void))0xFFA12BC0u)();
+        return 0;
+    }
+    if (!g_plane.saved) return 0;
+    g_plane.saved = 0;
+    /* Canon latched its own frame meanwhile (e.g. playback): keep it, never the stale one. */
+    if (WORD(PLANE_ADDR) == g_plane.ours) {
+        if ((WORD(MAIN_STATE) & 0x4040u) || WORD(SHOOT_SHUTDOWN)) return 1;
+        if (set(g_plane.w[0], g_plane.w[1], g_plane.w[2], g_plane.w[3], g_plane.w[4], 0, 0) != 0)
+            return 1;
+        if (g_plane.layer == 0x0Au) ((void (*)(void))0xFFA13074u)();
+        ((void (*)(void))0xFFA12BC0u)();
+    }
+    ((int (*)(int))0xFFB21D50u)(50);      /* three frames: the scan-out has left our buffer */
     return 0;
 }
 
@@ -131,7 +188,8 @@ static const q7_services CANON_SERVICES = {
     .now_ms       = canon_now_ms,
     .photo        = canon_photo,
     .palette      = (void (*)(const uint8_t *))0xFFA1173Cu,
-    .live_palette = (const volatile uint8_t *)LIVE_YUV_PALETTE
+    .live_palette = (const volatile uint8_t *)LIVE_YUV_PALETTE,
+    .image        = canon_image
 };
 
 typedef struct {
@@ -775,7 +833,13 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
 
     unsigned size = io->ui ? io->ui->diag_flags & Q8_SIZE_MASK : Q8_SIZE_AUTO;
     int custom = ctx->options[0] == Q8_STOCK_CUBE;
-    int fast = io->frames == 1u && (size == Q8_SIZE_FAST || (size == Q8_SIZE_AUTO && custom));
+    /* AUTO: Fast for a cube and for every Develop Lab commit (io->resolved), which on the
+     * camera took 190 s at full size (card log Q7DIAG07, 2026-12-07); full for the rest. */
+    int fast = io->frames == 1u &&
+               (size == Q8_SIZE_FAST || (size == Q8_SIZE_AUTO && (custom || io->resolved)));
+#ifdef Q8_MUTANT_FULL_LAB /* negative control for tools/q8_lab_check.py only */
+    fast = io->frames == 1u && (size == Q8_SIZE_FAST || (size == Q8_SIZE_AUTO && custom));
+#endif
     size_t arena_bytes = svc->max_arena ? (size_t)svc->max_arena : q7_arena_need(ctx->options, fast);
     if (!arena_bytes) return SL_ERR_UNSUPPORTED;
     size_t total_alloc = arena_bytes + Q7_BOUNCE_BYTES + 96u;
@@ -1117,7 +1181,7 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     if (!raw) return Q7_E_ARENA;
     q8_preview *pv = (q8_preview *)(((uintptr_t)arena + 7u) & ~(uintptr_t)7u);
     int rc = Q7_DONE, programmed = 0;
-    void *cube = NULL;
+    void *cube = NULL, *plane_raw = NULL;
     q8_lab_rgb = pv->rgb;
 
     if (join_path(io->path, sizeof io->path, svc->root, "DCIM", io->folder, io->cr2_name[0]) != 0) {
@@ -1161,6 +1225,14 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
         for (unsigned i = 0; i < 16u; ++i) if (g_lab.saved[i * 4u] > top) top = g_lab.saved[i * 4u];
         if (top >= 0xF0u) flag = (uint8_t)top;
     }
+    /* Full colour: the photo on Canon's image plane, 32-byte aligned for the cache clean. */
+    uint8_t *plane = NULL;
+    if (svc->image && q8_lab.full) {
+        void *data = NULL;
+        plane_raw = alloc_workspace(svc, Q8_PLANE_BYTES + 32u, NULL, &data);
+        if (plane_raw) plane = (uint8_t *)(((uintptr_t)data + 31u) & ~(uintptr_t)31u);
+    }
+    if (!plane) q8_lab.full = 0;
     uint8_t o[9];
     memcpy(o, ctx->options, sizeof o);
     unsigned idle_tick = 8u;
@@ -1177,9 +1249,10 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
             }
             break;
         }
-        if (want != q8_lab.shown) {
+        if (want != q8_lab.shown || q8_lab.full != q8_lab.shown_full) {
             q8_lab.rendering = 1;
             if (q8_lab.commit) continue;
+            int fresh = want != q8_lab.shown;  /* else only COLOR changed: no re-render */
             o[0] = (uint8_t)(want & Q8_LAB_STOCK_MASK);
 #ifdef Q8_MUTANT_IGNORE_STOCK /* negative control: the dial never reaches the renderer */
             o[0] = ctx->options[0];
@@ -1189,13 +1262,28 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
                 if (rc != Q7_DONE) break;
             }
             const sl_lut3d_rows *look = o[0] == Q8_STOCK_CUBE ? &g_cube : NULL;
-            if (q8_preview_render_cube(pv, o, want >> Q8_LAB_GLITCH_SHIFT, look) != 0) { rc = SL_ERR_CORRUPT; break; }
+            if (fresh && q8_preview_render_cube(pv, o, want >> Q8_LAB_GLITCH_SHIFT, look) != 0) { rc = SL_ERR_CORRUPT; break; }
             st = poll_session(io, 1u);
             if (st != Q7_GO) { rc = status_of(st); break; }
             q8_preview_quantize(pv, &q7_thumb[0][0], g_lab.yuv, flag);
+            /* FULL: the render goes to the image plane and the photo window's one overlay
+             * entry (2) turns transparent over it; Canon refusing the plane falls back to 16. */
+            unsigned full = q8_lab.full && plane;
+            if (full) {
+                q8_plane_fill(plane, pv->rgb);
+                full = svc->image(plane) == 0;
+            }
+            /* Canon may still hold an earlier FULL frame: hand the plane back, and if that
+             * failed stop drawing into the buffer and never free it. */
+            if (!full && svc->image && svc->image(NULL) != 0) plane = NULL, plane_raw = NULL;
+            if (full) g_lab.yuv[2u * 4u] = 0x00u;
+            else q8_lab.full = 0;
+            q8_lab.shown_full = (uint8_t)full;
             uint32_t now = now_ms(io);
-            if (q8_lab.renders++ == 0) q8_lab.t_first = now - io->t0;
-            else q8_lab.t_switch = now - t_dial;
+            if (fresh) {
+                if (q8_lab.renders++ == 0) q8_lab.t_first = now - io->t0;
+                else q8_lab.t_switch = now - t_dial;
+            }
             uint32_t gen = q8_lab.render_gen + 1u;
             q8_lab.shown = (uint8_t)want;
             q8_lab.render_gen = gen;
@@ -1234,6 +1322,10 @@ done:
     q8_lab.rendering = 0;
     q8_lab.render_gen = 0;
     q8_lab.painted_gen = 0;
+    /* before the buffer goes back to the heap; kept if Canon may still scan it out */
+    if (svc->image && svc->image(NULL) != 0) plane_raw = NULL;
+    q8_lab.shown_full = 0;
+    if (plane_raw) svc->free(plane_raw);
     lab_restore_palette(io, programmed);
     q8_lab_rgb = NULL;
     if (cube) svc->free(cube);
@@ -1313,6 +1405,7 @@ static __attribute__((noinline)) int lab_job(q7_ctx *ctx, q7_io *io) {
     if (!q7_options_valid(ctx->options)) return SL_ERR_UNSUPPORTED;
     memset((void *)&q8_lab, 0, sizeof q8_lab);
     q8_lab.shown = 0xFFu;
+    q8_lab.full = io->svc->image != NULL;   /* COLOR starts at FULL where Canon offers it */
     q8_lab.selection = ctx->options[0];
     q8_lab.phase = Q8_PH_PREVIEW;
     q7_thumb_out = 0; /* q7_thumb now holds palette indices, not a VIEW luma preview */
@@ -1382,6 +1475,7 @@ int __attribute__((section(".text.q7_entry"))) q7_entry(unsigned op, void *arg) 
     if (op == Q7_OP_CMD) return q7_menu_cmd((q7_cmd_arg *)arg);
     if (op == Q7_OP_PREP) return (int)q7_prep_draw((q7_prep_arg *)arg);
     if (op == Q7_OP_PAINT) { q7_paint_row((const q7_paint_arg *)arg); return 0; }
+    if (op == Q7_OP_SCREEN) { q7_paint_screen_row((const q7_paint_arg *)arg); return 0; }
     if (op == Q7_OP_DEVELOP) return q7_main((q7_ctx *)arg);
     return Q7_E_ABI;
 }

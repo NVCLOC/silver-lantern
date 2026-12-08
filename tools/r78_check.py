@@ -73,6 +73,8 @@ FRONT_BG = b"\x33" * FB_BYTES
 # Panel in window space (720x480) and in back-buffer rows (y >> 1).
 PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 64, 48, 592, 384
 PANEL_ROW, PANEL_ROWS, PANEL_BYTES = 24, 192, 296
+# The guest window itself is the whole overlay (720x480 window space), the panel centred in it.
+WIN_RECT = (0, 0, VIEW_W, 2 * VIEW_ROWS)
 # State block offsets in `S` (runtime/sl_r78_30d.c).
 S_WINDOW, S_WINDOW_REQUEST, S_BLOCKED_DRAW, S_CTRL = 0x00, 0x04, 0x08, 0x30
 # q7_ui_state (payload/q7/q7.h) lives at S+0x44: dev_code +0x44, dev_state +0x4E, dev_busy +0x4F.
@@ -808,7 +810,7 @@ class Fixture:
     def front(self):
         return bytes(self.m.u.mem_read(FRONT_FB, FB_BYTES))
 
-    def redraw(self, window, x=PANEL_X, y=PANEL_Y, w=PANEL_W, h=PANEL_H):
+    def redraw(self, window, x=WIN_RECT[0], y=WIN_RECT[1], w=WIN_RECT[2], h=WIN_RECT[3]):
         finish = _track_callback_stack(self.m.u, self.symbols["draw_panel"],
                                        GUI_DRAW_MAX_STACK, "gui_draw")
         try:
@@ -862,14 +864,20 @@ def panel_row(frame, row):
     return frame[start:start + PANEL_BYTES]
 
 
-def assert_panel(frame, paper=PAPER, ink=INK, tab=0, page=False):
-    """Classic two-ink panel: border, header, the six-tile strip with `tab` focused, and the
-    Home or page footer."""
-    for i, (actual, original) in enumerate(zip(frame, BG)):
+def assert_own_screen(frame, margin):
+    """The guest owns the whole overlay: every byte outside the 592x192 panel is the panel's
+    opaque background ink, so none of Canon's Menu (BG) shows around or beneath it."""
+    for i, actual in enumerate(frame):
         y, x = divmod(i, ROW)
         if not (PANEL_ROW <= y < PANEL_ROW + PANEL_ROWS and
                 PANEL_X // 2 <= x < PANEL_X // 2 + PANEL_BYTES):
-            assert actual == original, "paint escaped its window"
+            assert actual == margin, f"Canon pixel left at row {y} byte {x}: {actual:#04x}"
+
+
+def assert_panel(frame, paper=PAPER, ink=INK, tab=0, page=False):
+    """Classic two-ink panel: border, header, the six-tile strip with `tab` focused, and the
+    Home or page footer."""
+    assert_own_screen(frame, paper)
     edge = bytes([ink]) * PANEL_BYTES
     side = bytes([ink]) + bytes([paper]) * (PANEL_BYTES - 2) + bytes([ink])
     for sep in (0, 19, 35, 168, PANEL_ROWS - 1):
@@ -1819,6 +1827,167 @@ def lab_preview_session(rom, built):
     assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
     assert m.rd(heap + 0x20) == baseline
 
+    lab_full_colour(setup, run_to_yield)
+
+
+# Canon's image plane (RESEARCH 4ao): 0xFFA12F08 latches (buffer, x, y, w, h, cb, arg) at
+# 0x1BAEC.., 0xFFA13074 requests layer state 2, and the commit 0xFFA12BC0 writes the layer byte
+# [0x8D66] (0xF5 for a 0xFFA12F08 request, 0x0A for state 2). Modelled at those three entries.
+PLANE_ADDR, PLANE_LAYER = 0x1BAEC, 0x8D66
+PLANE_W, PLANE_H, PLANE_STRIDE = 704, 240, 1080
+CANON_VRAM = 0x10600040                 # the buffer playback left on the plane
+
+
+def plane_rgb(buf):
+    """Decode a U Y0 V Y1 Y2 Y3 (signed U/V, BT.601 full range) frame to rows of RGB."""
+    out = []
+    for y in range(PLANE_H):
+        row = []
+        line = buf[y * PLANE_STRIDE:(y + 1) * PLANE_STRIDE]
+        for x in range(0, PLANE_W, 4):
+            u, v = [c - 256 if c > 127 else c for c in (line[x * 3 // 2], line[x * 3 // 2 + 2])]
+            for luma in (line[x * 3 // 2 + 1], *line[x * 3 // 2 + 3:x * 3 // 2 + 6]):
+                row.append(tuple(max(0, min(255, round(c))) for c in (
+                    luma + 1.402 * v, luma - 0.344 * u - 0.714 * v, luma + 1.772 * u)))
+        out.append(row)
+    return out
+
+
+def lab_full_colour(setup, run_to_yield):
+    """COLOR FULL: the lab render goes to Canon's image plane in full colour, the overlay's
+    photo window turns transparent over it, COLOR 16 hands the plane back to Canon's buffer
+    and layer state and repaints the 16-colour preview of the same render, and MENU restores
+    Canon's plane before the buffer returns to the heap."""
+    f, m, heap, baseline, pal_calls, originals, palette = setup()
+    s = f.symbols["S"]
+    canon = [CANON_VRAM, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    calls, commits, state = [], [], {"req": 0}
+
+    def stub_set(_):
+        sp = f.reg(UC_ARM_REG_SP)
+        args = [f.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        args += [m.rd(sp + 4 * i) for i in range(3)]
+        own = args[0] != CANON_VRAM
+        frame = bytes(m.u.mem_read(args[0] & ~0x10000000, PLANE_H * PLANE_STRIDE)) if own else None
+        for i in range(5):
+            m.wr(PLANE_ADDR + 4 * i, args[i])
+        state["req"] = 1
+        calls.append((args, frame))
+        return 0
+
+    def stub_state2(_):
+        state["req"] = 2
+        return 0
+
+    def stub_commit(_):
+        m.u.mem_write(PLANE_LAYER, b"\xF5" if state["req"] == 1 else b"\x0A")
+        commits.append(m.rd(PLANE_ADDR))
+        state["req"] = 0
+        return 0
+
+    m.stubs[0xFFA12F08], m.stubs[0xFFA13074], m.stubs[0xFFA12BC0] = stub_set, stub_state2, stub_commit
+
+    def run_until(done, what):
+        for _ in range(64):
+            ms = run_to_yield(f)
+            if done():
+                return
+            assert ms in (10, 50), f"{what}: sleep={ms} code={m.rd(s + S_DEV_CODE):#x}"
+        raise AssertionError(f"{what} never happened")
+
+    def photo(fr):
+        return b"".join(panel_row(fr, 2 + y)[4:4 + THUMB_W] for y in range(THUMB_H))
+
+    f.card_log.clear()
+    f.send(CMD_SET)
+    run_until(lambda: pal_calls, "first FULL preview")
+    (args, full_frame), = calls
+    assert args[0] & 0x10000000 and args[1:] == [0, 0, PLANE_W, PLANE_H, 0, 0], \
+        f"image plane request {[hex(a) for a in args]}"
+    assert commits == [args[0]] and m.u.mem_read(PLANE_LAYER, 1) == b"\xF5", "plane not committed"
+    assert pal_calls[0][8] == 0x00 and pal_calls[0][0] >= 0xF0 and pal_calls[0][4] >= 0xF0, \
+        "FULL palette: entry 2 must be transparent, black and white opaque"
+    fr = f.frame()
+    assert photo(fr) == b"\x22" * (THUMB_W * THUMB_H), "FULL left opaque pixels in the photo window"
+    assert decode(fr, PANEL_ROW + 175, PANEL_X // 2 + 206, 10, paper=0x00, ink=0x11) == "COLOR:FULL"
+    rgb = plane_rgb(full_frame)
+    assert rgb[10][10] == (0, 0, 0) and rgb[230][350] == (0, 0, 0), "plane outside the window not black"
+
+    # INFO x3 -> COLOR, dial -> 16: Canon's plane and layer back, the same render in 16 colours.
+    for _ in range(3):
+        f.send(CMD_INFO)
+        run_to_yield(f)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 2, "COLOR 16")
+    assert calls[-1][0][:5] == canon and m.u.mem_read(PLANE_LAYER, 1) == b"\x0A", \
+        "COLOR 16 did not restore Canon's buffer, window and layer state"
+    assert pal_calls[1][8] >= 0xF0, "16-colour palette left entry 2 transparent"
+    fr16 = f.frame()
+    assert decode(fr16, PANEL_ROW + 175, PANEL_X // 2 + 206, 8, paper=0x11, ink=0x00) == "COLOR:16"
+    indices = photo(fr16)
+    assert any(b != 0x22 for b in indices), "16-colour preview not painted"
+    pal = pal_calls[1]
+
+    def pal_rgb(i):
+        luma, u, v = pal[4 * i + 1], pal[4 * i + 2] - 128, pal[4 * i + 3] - 128
+        return [luma + 1.402 * v, luma - 0.344 * u - 0.714 * v, luma + 1.772 * u]
+
+    # The plane holds the same render at the window: within quantisation of the 16-colour one.
+    err, n = 0.0, 0
+    for py in range(0, THUMB_H, 7):
+        for px in range(0, THUMB_W, 9):
+            ref = pal_rgb(indices[py * THUMB_W + px] >> 4)
+            ox = 72 + 2 * px                       # overlay x of this preview pixel
+            got = rgb[26 + py][min(PLANE_W - 1, round(ox * PLANE_W / 720))]
+            err += sum(abs(a - b) for a, b in zip(got, ref)) / 3
+            n += 1
+    assert err / n < 12, f"image plane does not show the lab render (mean |dRGB| {err / n:.1f})"
+
+    # Dial -> FULL again. Canon then latches a frame of its own (playback): COLOR 16 must keep
+    # it, not put back the pre-lab one, and the next FULL saves and later restores the new one.
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 3, "COLOR FULL again")
+    assert calls[-1][0][0] == args[0] and m.u.mem_read(PLANE_LAYER, 1) == b"\xF5"
+    canon = [CANON_VRAM + 0x80000, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    shown = len(calls)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 4, "COLOR 16 after Canon's own frame")
+    assert len(calls) == shown and m.rd(PLANE_ADDR) == canon[0], \
+        "COLOR 16 replaced Canon's newer frame with the pre-lab one"
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 5, "COLOR FULL over Canon's own frame")
+    assert calls[-1][0][0] == args[0]
+    # Canon latches yet another frame while FULL stays on; a stock change takes the plane again
+    # and must save that frame, so MENU restores it and not an older one.
+    canon = [CANON_VRAM + 0x100000, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    f.send(CMD_INFO)                        # COLOR -> stock
+    run_to_yield(f)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 6, "stock change in FULL")
+    assert calls[-1][0][0] == args[0] and m.rd(PLANE_ADDR) == args[0]
+    # MENU: Canon's plane is back before the heap is.
+    f.send(CMD_MENU)
+    for _ in range(8):
+        if run_to_yield(f) == 100:
+            break
+    assert m.rd(s + S_DEV_CODE) == 0x107
+    assert [m.rd(PLANE_ADDR + 4 * i) for i in range(5)] == canon and \
+        m.u.mem_read(PLANE_LAYER, 1) == b"\x0A", "MENU left the image plane on the lab's buffer"
+    assert bytes(m.u.mem_read(gui.YUV_TABLE, 64)) == palette, "MENU left the lab palette"
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
+    assert m.rd(heap + 0x20) == baseline, "full-colour preview leaked heap"
+    assert f.card == originals and "creat" not in f.card_log
+
 
 def clock_tick_coexistence(rom, built):
     """Q7c: Canon's Menu/Info 1 s RTC minute-rollover timer (0xFF82EF54 -> 0xFF82AFEC ->
@@ -2106,7 +2275,7 @@ def jump_and_restore(rom, built):
     assert f.m.rd(guest + 0x2C) == f.menu_win and f.m.rd(WINDOW_TAIL) == f.bg_window,         "panel is not over Canon's Menu"
     assert f.m.rd(0x5958) == f.symbols["S"] + S_CTRL, "dial/SET controller not linked"
     assert [f.m.rd(guest + k) for k in (0x10, 0x14, 0x18, 0x1C)] == \
-        [PANEL_X, PANEL_Y, PANEL_W, PANEL_H], "window rect is not in 720x480 window space"
+        list(WIN_RECT), "guest window does not cover the whole 720x480 window space"
     assert_panel(f.frame())
 
     # Half-height clip: window-space y 3..4 of the panel is back-buffer rows 1 and 2 only.
@@ -2176,7 +2345,7 @@ def draw_preemption(rom, built):
     f.install()
     guest = f.open()
     f.m.u.mem_write(BACK_FB, BG)
-    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
+    row_end = BACK_FB + ROW - 1          # the end of the window's first (margin) row
 
     def start_capture(_uc, _access, _addr, _size, _value, _data):
         # Interrupt the draw at the end of its first row. The stock flag transition
@@ -2186,8 +2355,8 @@ def draw_preemption(rom, built):
     hook = f.m.u.hook_add(UC_HOOK_MEM_WRITE, start_capture, begin=row_end, end=row_end)
     f.redraw(guest)
     f.m.u.hook_del(hook)
-    assert f.frame()[row_end - BACK_FB] == INK
-    assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], "later rows drew after capture"
+    assert f.frame()[row_end - BACK_FB] == PAPER
+    assert f.frame()[ROW:] == BG[ROW:], "later rows drew after capture"
     f.m.call(0xFF816B98)
     f.step()
     assert f.freed == [guest], "a capture observed only during draw did not dismiss the panel"
@@ -2297,7 +2466,7 @@ def stock_modal(rom, built):
     f = Fixture(rom, built)
     f.install()
     guest = f.open()
-    modal = f.m.call(CREATE, (PANEL_X, PANEL_Y, PANEL_W, PANEL_H), (BACKGROUND_DRAW, 0))
+    modal = f.m.call(CREATE, WIN_RECT, (BACKGROUND_DRAW, 0))
     assert f.m.call(SHOW, (modal,)) == 0 and f.m.rd(WINDOW_HEAD) == modal
     frame = f.frame()
     assert frame == BG, "stock modal failed to paint over the guest"
@@ -2410,7 +2579,7 @@ def native_session(rom, built):
 
     # Mid-repaint capture during atomic open_panel must stop after row 0, mark
     # dismissed, and reclaim both window and ENGINE.BIN with zero leak on the next idle step.
-    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
+    row_end = BACK_FB + ROW - 1
 
     def trigger_capture_once(*_):
         f.wr(CAPTURE + 8, 0x10D)
@@ -2419,8 +2588,7 @@ def native_session(rom, built):
     f.press_jump()
     f.step()
     m.u.hook_del(cap_hook)
-    assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], \
-        "open_panel kept drawing after mid-repaint capture"
+    assert f.frame()[ROW:] == BG[ROW:], "open_panel kept drawing after mid-repaint capture"
     assert m.rd(heap + 0x20) < baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
     m.call(0xFF816B98)
     f.step()
@@ -2926,6 +3094,19 @@ def main():
             ("q8_lab_allows_unpainted_set", lab_preview_session,
              ("main", "            if (q8_lab.painted_gen != gen) { rc = Q8_E_DISPLAY; break; }",
               "            (void)gen;")),
+            # JUMP owns the whole screen; the Lab's FULL colour lives on Canon's image plane.
+            ("jump_leaves_canon_margin", interactive_menu,
+             ("ui", "        fill_bytes(a->dst, LEFT, edge);\n", "")),
+            ("lab_full_opaque_overlay", lab_preview_session,
+             ("main", "if (full) g_lab.yuv[2u * 4u] = 0x00u;", "if (full) (void)0;")),
+            ("lab_color16_keeps_plane", lab_preview_session,
+             ("main", "if (!full && svc->image && svc->image(NULL) != 0)", "if (0)")),
+            ("lab_plane_not_restored", lab_preview_session,
+             ("main", "    if (svc->image && svc->image(NULL) != 0) plane_raw = NULL;", "    (void)0;")),
+            ("lab_keeps_stale_saved_frame", lab_preview_session,
+             ("main", " || WORD(PLANE_ADDR) != g_plane.ours;", ";")),
+            ("lab_restores_over_canon_frame", lab_preview_session,
+             ("main", "if (WORD(PLANE_ADDR) == g_plane.ours) {", "if (1) {")),
             ("q7_skip_icache_inv", interactive_menu,
              ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
               "rc0(R_DC_CLEAN_ALL);")),

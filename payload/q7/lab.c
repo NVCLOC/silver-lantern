@@ -1,5 +1,6 @@
 /* Q8 Develop Lab preview (see lab.h). No camera addresses, paths or opens. GPLv2. */
 #include "lab.h"
+#include "q7.h"
 #include "bend.h"
 #include "render.h"
 #include "film.h"
@@ -361,4 +362,38 @@ void q8_quantize(q8_quant_work *p, const uint8_t *rgb, uint8_t *packed, uint8_t 
 
 void q8_preview_quantize(q8_preview *p, uint8_t *packed, uint8_t yuv[64], uint8_t flag) {
     q8_quantize(&p->quant, p->rgb, packed, yuv, flag);
+}
+
+static int8_t chroma(int sum) {           /* sum: 4 pixels x 256 x chroma */
+    sum = (sum + 512) >> 10;
+    return (int8_t)(sum < -128 ? -128 : sum > 127 ? 127 : sum);
+}
+
+void q8_plane_fill(uint8_t *dst, const uint8_t *rgb) {
+    enum { WIN_X = 72u, WIN_Y = 26u, OVERLAY_W = 720u };
+    for (unsigned y = 0; y < Q8_PLANE_H; ++y) {
+        uint8_t *d = dst + y * Q8_PLANE_STRIDE;
+        unsigned ry = y - WIN_Y;          /* wraps above the window */
+        for (unsigned x = 0; x < Q8_PLANE_W; x += 4u, d += 6) {
+            int su = 0, sv = 0;
+            uint8_t yy[4];
+            for (unsigned k = 0; k < 4u; ++k) {
+                unsigned ox = ((x + k) * OVERLAY_W + Q8_PLANE_W / 2u) / Q8_PLANE_W - WIN_X;
+                int r = 0, g = 0, b = 0;
+                if (ry < Q8_PV_H && ox < 2u * Q8_PV_W) {
+                    const uint8_t *s = rgb + (ry * Q8_PV_W + (ox >> 1)) * 3u;
+                    r = s[0]; g = s[1]; b = s[2];
+                }
+                yy[k] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                su += -43 * r - 85 * g + 128 * b;
+                sv += 128 * r - 107 * g - 21 * b;
+            }
+            d[0] = (uint8_t)chroma(su);
+            d[1] = yy[0];
+            d[2] = (uint8_t)chroma(sv);
+            d[3] = yy[1];
+            d[4] = yy[2];
+            d[5] = yy[3];
+        }
+    }
 }

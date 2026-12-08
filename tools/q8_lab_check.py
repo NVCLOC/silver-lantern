@@ -43,7 +43,8 @@ Negative controls (each must FAIL the named check): Q8_MUTANT=IGNORE_STOCK (dial
 reaches the renderer -> L1 distinct previews), ABOVE_MAX (export above the folder's highest
 -> L1 next-number check), NO_RESTORE (palette left programmed -> L1/L4 palette restore),
 TAKE_FIRST (duplicate number takes the first CR2 -> L11), ORIENT1 (Orientation forced to 1 ->
-E1, needs --cr2-portrait), NO_LATEST_EXPORT (DEVELOP LATEST skips the copy -> D1), 420 (the
+E1, needs --cr2-portrait), FULL_LAB (Auto develops the Lab at full size -> L1
+export size), NO_LATEST_EXPORT (DEVELOP LATEST skips the copy -> D1), 420 (the
 develop encodes 4:2:0 -> E1 SOF0).
 
 Timings are qemu-arm wall clock on the host. --ratio R also prints camera estimates
@@ -198,6 +199,8 @@ def l1(b, tmp, cr2a, chk, out=None, tag="L1"):
         f"calls={r['palette_calls']} restored={r['palette_restored']}")
     chk(f"{tag} zero open handles", r["open_fds"] == 0 and r["open_dirs"] == 0, "")
     final = np.asarray(Image.open(card / "SL" / sljpg[0]).convert("RGB")) if sljpg else None
+    size = None if final is None else final.shape[1::-1]
+    chk(f"{tag} Auto size develops the Lab at Fast 1752x1167", size == (1752, 1167), str(size))
     return r, dump, final
 
 
@@ -377,7 +380,7 @@ def e1(b, tmp, cr2, chk, tag="E1"):
         chk(f"{tag} {label} SOF0 4:2:2 like Canon (Y 0x21, Cb/Cr 0x11)", samp == [0x21, 0x11, 0x11], f"{samp}")
         chk(f"{tag} {label} no JFIF APP0 (DCF Exif-only)", 0xE0 not in marks, f"{[hex(m) for m in marks]}")
         im.load()
-        chk(f"{tag} {label} decodes fully", im.size == (3504, 2334), f"{im.size}")
+        chk(f"{tag} {label} decodes fully (Auto: Fast)", im.size == (1752, 1167), f"{im.size}")
     return want
 
 
@@ -521,7 +524,8 @@ def main():
         if not a.no_controls:
             for mutant, must in (("IGNORE_STOCK", "L1 14 distinct previews"),
                                  ("ABOVE_MAX", "L1 folder highest number unchanged (Canon next capture)"),
-                                 ("NO_RESTORE", "L1 Canon palette restored")):
+                                 ("NO_RESTORE", "L1 Canon palette restored"),
+                                 ("FULL_LAB", "L1 Auto size develops the Lab at Fast 1752x1167")):
                 print(f"== control {mutant} (must fail: {must})")
                 mb = build(tmp / f"m_{mutant}", mutant)
                 mc = Checker()

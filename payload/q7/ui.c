@@ -32,6 +32,7 @@ enum {
     CMD_SET_IDLE = 0x10000034u
 };
 enum { THEMED = 0x10000u, VIEW_COLOR = 0x11100u };
+enum { DEV_ROWS = 2334u, BAR_X = 150u, BAR_W = 130u };   /* Develop progress bar (bytes) */
 
 /* Indices in main.c's GUI_DESIGN_SPEC palette, doubled into both 4bpp nibbles. */
 enum {
@@ -68,7 +69,7 @@ static const char OPTION_HELP[] =
     "How bright tones roll off\0Separation of light and dark\0"
     "The RAW original is preserved\0Merge a 3-shot AEB bracket\0"
     "Blend 2 to 4 consecutive RAWs\0Reduce color noise\0"
-    "How multiple RAWs combine\0Auto: fast for a cube, full for stocks\0"
+    "How multiple RAWs combine\0Auto: fast for Lab and cubes, else full\0"
     "Canon controls exposure and metering\0Canon controls exposure and metering\0"
     "Zebras need a live image source\0No live image source yet (R-07)";
 
@@ -188,8 +189,13 @@ static unsigned wrap(unsigned v, unsigned n, unsigned up) {
 }
 
 static void lab_dial(int clockwise) {
-    static const uint8_t shift[Q8_LAB_FIELDS] = {0, Q8_LAB_GLITCH_SHIFT, Q8_LAB_SYNC_SHIFT};
+    static const uint8_t shift[Q8_LAB_FIELDS] = {0, Q8_LAB_GLITCH_SHIFT, Q8_LAB_SYNC_SHIFT, 0};
     unsigned field = q8_lab.field;
+    if (field == Q8_LAB_COLOR) {         /* FULL <-> 16: the job re-presents the same render */
+        (void)clockwise;
+        q8_lab.full = (uint8_t)!q8_lab.full;
+        return;
+    }
     unsigned count = field == Q8_LAB_STOCK ? Q7_STOCKS + q8_lab.cube_ready : 4u;
     unsigned mask = field == Q8_LAB_STOCK ? Q8_LAB_STOCK_MASK : 3u;
     unsigned selected = q8_lab.selection;
@@ -445,7 +451,10 @@ static void paint_lab(volatile uint8_t *dst, unsigned r, unsigned ink) {
     dst[PANEL_BYTES - 1u] = fg;
     if (r >= 2u && r < 2u + Q7_THUMB_H) {
         const uint8_t *src = q7_thumb[r - 2u];
-        for (unsigned x = 0; x < Q7_THUMB_W; ++x) dst[4u + x] = src[x];
+        if (q8_lab.shown_full)               /* entry 2 is transparent: the image plane shows */
+            fill_bytes(dst + 4u, Q7_THUMB_W, 0x22u);
+        else
+            for (unsigned x = 0; x < Q7_THUMB_W; ++x) dst[4u + x] = src[x];
         if (g_paint_gen == q8_lab.render_gen) g_paint_rows++;
     } else if (r >= 175u && r < 182u) {
         unsigned gr = r - 175u, shown = q8_lab.shown;
@@ -462,10 +471,8 @@ static void paint_lab(volatile uint8_t *dst, unsigned r, unsigned ink) {
         p = draw_dec(dst + 137, q8_lab.dir, 3, gr, ink);
         p = draw_str(p, "-", gr, ink);
         draw_dec(p, q8_lab.file, 4, gr, ink);
-        p = draw_str(dst + 206, "MS:", gr, ink);
-        p = draw_dec(p, q8_lab.t_first > 99999u ? 99999u : q8_lab.t_first, 5, gr, ink);
-        p = draw_str(p, "/", gr, ink);
-        draw_dec(p, q8_lab.t_switch > 99999u ? 99999u : q8_lab.t_switch, 5, gr, ink);
+        p = draw_str(dst + 206, "COLOR:", gr, field == Q8_LAB_COLOR ? hi : ink);
+        draw_str(p, q8_lab.full ? "FULL" : "16", gr, field == Q8_LAB_COLOR ? hi : ink);
     } else if (r >= 183u && r < 190u) {
         draw_str(dst + 4, "INFO:FIELD DIAL:ADJ SET:DEVELOP MENU:EXIT", r - 183u, ink);
         if (q8_lab.latest) draw_str(dst + 250, "NEWEST", r - 183u, ink);
@@ -597,9 +604,18 @@ static void themed_row(volatile uint8_t *dst, unsigned r, const q7_ui_state *u) 
             unsigned state = u->dev_state & 3u;
             unsigned color = state == DEV_ERR ? RED : state == DEV_DONE ? GREEN : AMBER;
             volatile uint8_t *p = draw_str(dst + 12, nth_str(STATUS, state), gr, colors(CHARCOAL, color));
-            if (state == DEV_BUSY && u->dev_prog) {
-                p = draw_str(p, "   Row ", gr, colors(CHARCOAL, color));
-                draw_dec(p, u->dev_prog, 4, gr, colors(CHARCOAL, color));
+            if (state == DEV_BUSY && u->dev_act == Q8_ACT_LAB && q8_lab.phase == Q8_PH_EXPORT) {
+                draw_str(p, "   Saving to DCIM", gr, colors(CHARCOAL, color));
+            } else if (state == DEV_BUSY && u->dev_prog) {
+                /* Rows are full-resolution rows of the 30D's 2334 (fast passes 2 per row). */
+                unsigned pct = u->dev_prog >= DEV_ROWS ? 100u : u->dev_prog * 100u / DEV_ROWS;
+                p = draw_dec(p + 18, pct, 3, gr, colors(CHARCOAL, color));
+                draw_str(p, "%", gr, colors(CHARCOAL, color));
+                unsigned fill = pct * BAR_W / 100u;
+                if (gr >= 1u && gr <= 5u) {
+                    fill_bytes(dst + BAR_X, fill, AMBER);
+                    fill_bytes(dst + BAR_X + fill, BAR_W - fill, LINE);
+                }
             } else if (state == DEV_BUSY) {
                 draw_str(p, "   Reading RAW", gr, colors(CHARCOAL, color));
             }
@@ -616,6 +632,27 @@ static void themed_row(volatile uint8_t *dst, unsigned r, const q7_ui_state *u) 
                 draw_dec(p, g_disp[6], 4, gr, ink);
             }
         }
+    }
+}
+
+/* Full-screen row R: the panel's background ink (CHARCOAL themed, black in the Lab, the dark
+ * live ink otherwise) fills everything outside the panel, so Canon's Menu never shows. */
+void q7_paint_screen_row(const q7_paint_arg *a) {
+    enum { TOP = 24u, LEFT = 32u, ROW = 360u };
+    unsigned r = a->row;
+    uint8_t edge = (uint8_t)a->ink;
+    q7_paint_arg p = *a;
+    if (r >= Q7_SCREEN_ROWS) {
+        p.row = PANEL_ROWS;
+        q7_paint_row(&p);
+    } else if (r < TOP || r >= TOP + PANEL_ROWS) {
+        fill_bytes(a->dst, ROW, edge);
+    } else {
+        fill_bytes(a->dst, LEFT, edge);
+        fill_bytes(a->dst + LEFT + PANEL_BYTES, ROW - LEFT - PANEL_BYTES, edge);
+        p.dst = a->dst + LEFT;
+        p.row = r - TOP;
+        q7_paint_row(&p);
     }
 }
 
