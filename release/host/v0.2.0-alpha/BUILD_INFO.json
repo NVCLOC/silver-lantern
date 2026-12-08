@@ -1,0 +1,26 @@
+{
+  "build_commands": [
+    "make -C engine clean",
+    "make -C engine -j16",
+    "(tests skipped)"
+  ],
+  "build_time_utc": "2026-12-08T19:12:47Z",
+  "git_branch": "master",
+  "git_commit": "67d96c862aba3238a31b90700140915af6c59e3d",
+  "platform": "linux-x86_64",
+  "product": "silver-lantern",
+  "python": "3.12.3",
+  "reproducibility_notes": [
+    "Binary hashes depend on host toolchain, libc, and environment; BUILD_INFO records them.",
+    "SOURCE_DATE_EPOCH is set from git commit time when not provided.",
+    "No proprietary Canon firmware, decrypted firmware, or private RAW fixtures are packaged.",
+    "Camera/FIR artifacts are excluded from the host release; see FIR_MANIFEST.md for research artifact provenance."
+  ],
+  "source_date_epoch": "1796757167",
+  "toolchain": {
+    "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "make": "GNU Make 4.3",
+    "uname": "Linux wintop 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux"
+  },
+  "version": "0.2.0-alpha"
+}

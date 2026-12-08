@@ -1,0 +1,25 @@
+{
+  "schema": "silver-lantern.q7-manifest.v1",
+  "version": "0.2.0-alpha",
+  "git_commit": "67d96c862aba3238a31b90700140915af6c59e3d",
+  "artifacts": [
+    {
+      "path": "sl_q7_fat16.img",
+      "bytes": 67108864,
+      "sha256": "814fadbf9583b3cc447c335acc27eb365894c5e694ebd5c009f6eee190fec151",
+      "description": "Strict FAT16 bootable CF card image (64 MiB, 8,057 clusters)"
+    },
+    {
+      "path": "AUTOEXEC.BIN",
+      "bytes": 7724,
+      "sha256": "d700bc02b7be86d8218cd35353c0798a94b79f6de7931fd61b1d02fe048f0521",
+      "description": "Route-B resident loader & R-78 runtime"
+    },
+    {
+      "path": "SL/ENGINE.BIN",
+      "bytes": 120976,
+      "sha256": "e84a8fda7d8e7d24268b885f0fdd26601774c58c8666c7cfe2c27c71165981fd",
+      "description": "Staged Q7/Q8.4 photography engine & six-tile UI module"
+    }
+  ]
+}

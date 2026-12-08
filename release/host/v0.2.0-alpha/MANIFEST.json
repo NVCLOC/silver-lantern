@@ -1,0 +1,394 @@
+{
+  "build_time_utc": "2026-12-08T19:12:47Z",
+  "capability_boundary": {
+    "unverified_camera_features": "No [FEAT]/[PHOTO] camera runtime claims for this host release. Camera execution is limited to documented volatile experiments; normal shooting/runtime integration is unverified.",
+    "working_host_features": "See docs/CAPABILITIES.md; host engine CLI, profiles, and tests validated on host."
+  },
+  "components": [
+    {
+      "kind": "metadata",
+      "name": "meta:BUILD_INFO.json",
+      "notes": "Build environment and reproducibility metadata.",
+      "path": "BUILD_INFO.json",
+      "sha256": "e45be5b7f3526562dd78c5b18861feb764bcee164433975a0164d394a03a5a82",
+      "size_bytes": 1050,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "doc:LICENSE",
+      "notes": "Documentation included in release package.",
+      "path": "LICENSE",
+      "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
+      "size_bytes": 17984,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "doc:README.md",
+      "notes": "Documentation included in release package.",
+      "path": "README.md",
+      "sha256": "d0d8a20e791c5c6f1bdd027be87428c9286acd5ccafe1e21fd86d25b3865dce4",
+      "size_bytes": 10856,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "doc:THIRD_PARTY_LICENSES.md",
+      "notes": "Documentation included in release package.",
+      "path": "THIRD_PARTY_LICENSES.md",
+      "sha256": "ca22993146d5d8af26129e2787661957a07167070730b01cad839375474b0968",
+      "size_bytes": 2333,
+      "status": "informational"
+    },
+    {
+      "kind": "metadata",
+      "name": "meta:VERSION",
+      "notes": "",
+      "path": "VERSION",
+      "sha256": "8965695edd429595d9e79e69e7bc545cea3ebb7ba2dfc50fd71be268f7ad6e45",
+      "size_bytes": 12,
+      "status": "informational"
+    },
+    {
+      "kind": "host-binary",
+      "name": "sl",
+      "notes": "Built from engine/ via make; host-only executable.",
+      "path": "bin/sl",
+      "sha256": "aa0f8a0d1f9e845e0b295b4674839c8769dd4a96eed2f86fb59834a4ba187fa0",
+      "size_bytes": 134336,
+      "status": "working-host"
+    },
+    {
+      "kind": "host-binary",
+      "name": "slsim",
+      "notes": "Built from engine/ via make; host-only executable.",
+      "path": "bin/slsim",
+      "sha256": "a0517fb7ae3bc3a2205ee229f4539e721d5f515bf2ae997879bb3da9a26e1263",
+      "size_bytes": 138872,
+      "status": "working-host"
+    },
+    {
+      "kind": "documentation",
+      "name": "doc:CAPABILITIES.md",
+      "notes": "Documentation included in release package.",
+      "path": "docs/CAPABILITIES.md",
+      "sha256": "1b0efc583beccf2edee9632ea3ba8b3e6f99595bcaacc238595fff565f4ec815",
+      "size_bytes": 6931,
+      "status": "informational"
+    },
+    {
+      "kind": "documentation",
+      "name": "doc:HOST_RELEASE.md",
+      "notes": "Documentation included in release package.",
+      "path": "docs/HOST_RELEASE.md",
+      "sha256": "48c24f91b206656d0ed840542c49ece76acaed13b33b3357933d1b46844bc820",
+      "size_bytes": 2889,
+      "status": "informational"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:README.md",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/README.md",
+      "sha256": "d72f89bbbe8040b7360e2e674bd271aae9a59d43f3179e0834032749b9c3cfb7",
+      "size_bytes": 3725,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v1-lantern-aperture-128.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v1-lantern-aperture-128.png",
+      "sha256": "6282ca1d5bf81e9e449ac7787c0ddb68032db22eff5060a4b30158103e42c80a",
+      "size_bytes": 4175,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v1-lantern-aperture-24.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v1-lantern-aperture-24.png",
+      "sha256": "0f5b81826a03268d3e188040252cc0b6d275815f6e58f37b452d97d61b25a91c",
+      "size_bytes": 1270,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v1-lantern-aperture-48.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v1-lantern-aperture-48.png",
+      "sha256": "d74326beaa8d3099450955afccfc39973f73c281c5dea49d8b87aaa3fcd0d6a9",
+      "size_bytes": 2464,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v1-lantern-aperture.pcraft",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v1-lantern-aperture.pcraft",
+      "sha256": "08595a0fdab267d4dc974f39d7dbecd97855ddcd6e14a4c84c8f624f159facfe",
+      "size_bytes": 100710,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v2-aperture-beacon-128.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v2-aperture-beacon-128.png",
+      "sha256": "5e18d8e619d03a4fb39b83ae243409737f97eb2b9e7b0204d1790533b321e2e4",
+      "size_bytes": 7022,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v2-aperture-beacon-24.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v2-aperture-beacon-24.png",
+      "sha256": "0f35abc0b74c2c92245ba84641e211b84640073fde6991926b70722babc85624",
+      "size_bytes": 2101,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v2-aperture-beacon-48.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v2-aperture-beacon-48.png",
+      "sha256": "778c2bd31d75240f005bc33bda7dfc02ffa798b7504b0e5f896d66f631c0f3c3",
+      "size_bytes": 5002,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v2-aperture-beacon.pcraft",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v2-aperture-beacon.pcraft",
+      "sha256": "48559301bc14c5203dd6c28764449f2e100c9243827ca34f6f2af24f5a1c9659",
+      "size_bytes": 107088,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-128-indexed16.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-128-indexed16.png",
+      "sha256": "69faf4fb9b74d4bd912333dd602f3c9fa6d32a1699fc8152683511e5460f86c7",
+      "size_bytes": 2172,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-128.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-128.png",
+      "sha256": "31482d02ac7c305a34b43ccd1ed9b631af17bae246e8a1a30da11ecacad84abb",
+      "size_bytes": 12371,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-16.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-16.png",
+      "sha256": "360c3f85f8ea40916c21531f679d27ab93c28980e9fe82150c6b23be4d294ec9",
+      "size_bytes": 1015,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-24.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-24.png",
+      "sha256": "2429c5638339a09c8b27fdb733c0fbc99a7529575617da5143144e4beaa8d6eb",
+      "size_bytes": 1461,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-256.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-256.png",
+      "sha256": "e1a7bfbe4f00c5cf27ef1c7cd56e63de7f6d2b1f56e5bf58b3f702a6d50173fe",
+      "size_bytes": 33301,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-32.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-32.png",
+      "sha256": "be8b0be478580882be29a0dfa27d7cd0176ef4cab442eeb7133de442edf90559",
+      "size_bytes": 1876,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-48.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-48.png",
+      "sha256": "803caa0c6d6f6dfe62d5987346d6abdd70cc94a4ad6043aec50ec688a1e38edf",
+      "size_bytes": 3276,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-64-indexed16.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-64-indexed16.png",
+      "sha256": "d069d2895fa7c0b0af6864c26b486b9c9596e5d92b3090714349ba27a798504c",
+      "size_bytes": 1193,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-64.png",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-64.png",
+      "sha256": "c76cd5930feb21ee11a18f788f1172614cbd3537b52ddd92647a4be922317d25",
+      "size_bytes": 4481,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern-refined.pcraft",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern-refined.pcraft",
+      "sha256": "8c84fdd67b007ce34f20770ea86d0f44d0ae6c5cc82300792ce3a7b699df2f12",
+      "size_bytes": 94547,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "branding-asset",
+      "name": "branding:sl-icon-v3-shutter-lantern.pcraft",
+      "notes": "Official V3 Shutter Lantern mark and branding assets.",
+      "path": "share/silver-lantern/assets/branding/sl-icon-v3-shutter-lantern.pcraft",
+      "sha256": "b670ae35cf65684c804f6981976c35a904fcf6343a74e3f4f5fc14246dbd0c5d",
+      "size_bytes": 94539,
+      "status": "official-v3-branding"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:cinestill800t",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/cinestill800t.film",
+      "sha256": "cbc2b6b7c4e1c07d9c1dd77f733762c1a726af806efcd02f4ef14cc7b254496a",
+      "size_bytes": 379,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:delta3200",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/delta3200.film",
+      "sha256": "48a9d306fe3a3ed269cd032d038b7644c1469c1cede96bae1090d461fdeb2b8c",
+      "size_bytes": 222,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:ektar100",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/ektar100.film",
+      "sha256": "7b4af71d3472663496c2331a65d50044b0b8bcb769715484b71077443536eedf",
+      "size_bytes": 353,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:gold200",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/gold200.film",
+      "sha256": "23e2f16f52d868fdeaf8f19605ae4d066f675d467e25a74496423d3460d457a4",
+      "size_bytes": 366,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:hp5plus",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/hp5plus.film",
+      "sha256": "a259e569a0a28a77bda27d30fa056e56da8cb8c18b0fb198395667cee4c4e78b",
+      "size_bytes": 204,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:portra160",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/portra160.film",
+      "sha256": "127f38faef521fae978beb61a6fc47fc714e66eef7d6106f0c8c6eecc9ebc428",
+      "size_bytes": 355,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:portra400",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/portra400.film",
+      "sha256": "9128cd2c2bcce6b65594eebfddb0db016ce3e665ce6c0f6e410e9ec72e0de17b",
+      "size_bytes": 355,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:provia100f",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/provia100f.film",
+      "sha256": "95a34d85427fcdf27492ab7bb2500dc2bf0647536c578a61c4e8772298208f51",
+      "size_bytes": 316,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:superia400",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/superia400.film",
+      "sha256": "95ee40b0cf313c02392fe5290237ed66b0666a252dfdb01fcc39878028927d80",
+      "size_bytes": 376,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:tmax3200",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/tmax3200.film",
+      "sha256": "4016775dab3238c52547a4622ea8e180405769d70765258cbae75528ca8b708b",
+      "size_bytes": 220,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:trix400",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/trix400.film",
+      "sha256": "53293c8aafc49b5dad565fedba3c28779ec9f5b33d738756453edd450fd9394d",
+      "size_bytes": 204,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:ultramax400",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/ultramax400.film",
+      "sha256": "73e426ec9b0b675c5dc47b4c62335c284759eaf1a608e4137489e93f31f1aad4",
+      "size_bytes": 359,
+      "status": "working-host"
+    },
+    {
+      "kind": "film-profile",
+      "name": "profile:velvia50",
+      "notes": "Portable film profile data; photographic calibration unverified on camera.",
+      "path": "share/silver-lantern/profiles/velvia50.film",
+      "sha256": "e3374923b201cdd7c066273bb075d46dd54f8eee79e52c228f5e1bb9fabc2304",
+      "size_bytes": 312,
+      "status": "working-host"
+    }
+  ],
+  "git_commit": "67d96c862aba3238a31b90700140915af6c59e3d",
+  "host_only": true,
+  "platform": "linux-x86_64",
+  "product": "silver-lantern",
+  "release": "0.2.0-alpha",
+  "release_channel": "alpha",
+  "schema": "silver-lantern.host-release-manifest.v1"
+}

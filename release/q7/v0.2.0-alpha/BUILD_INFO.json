@@ -1,0 +1,18 @@
+{
+  "schema": "silver-lantern.q7-build-info.v1",
+  "version": "0.2.0-alpha",
+  "git_commit": "67d96c862aba3238a31b90700140915af6c59e3d",
+  "toolchain": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
+  "target": {
+    "body": "Canon EOS 30D",
+    "installed_firmware": "1.0.6",
+    "cpu": "armv5te",
+    "route": "B (bootflag-autoload)"
+  },
+  "build_commands": [
+    "OUT=dist/silver-lantern-v0.2.0-alpha-eos30d bash payload/q7/build.sh",
+    "python3 tools/q7_card.py build dist/silver-lantern-v0.2.0-alpha-eos30d dist/silver-lantern-v0.2.0-alpha-eos30d/sl_q7_fat16.img",
+    "python3 tools/q7_card.py verify dist/silver-lantern-v0.2.0-alpha-eos30d dist/silver-lantern-v0.2.0-alpha-eos30d/sl_q7_fat16.img",
+    "python3 tools/q7_card.py self-test dist/silver-lantern-v0.2.0-alpha-eos30d"
+  ]
+}
