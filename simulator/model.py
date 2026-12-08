@@ -21,6 +21,27 @@ BACK = "BACK"
 # the UI must not silently simulate them.
 CAP_LIVE_VIEW = "live_view"
 CAP_FUSION = "fusion"
+CAP_CANON_EXPOSURE = "canon_exposure"  # Canon owns EV compensation and metering
+CAP_LIVE_IMAGE = "live_image"  # zebras need a live image source
+CAP_MULTI_FRAME = "multi_frame"  # no multi-frame capture source is connected
+
+# Develop Contrast options, index 2 is neutral (matches gui/sl_gui_catalog.h).
+CONTRAST_OPTIONS = ["-2", "-1", "0", "+1", "+2"]
+TONE_STRIP_STEPS = 16
+
+
+def tone_strip(contrast: str) -> List[int]:
+    """Grey values of the 16-step reference after Contrast, pivoted on mid-gray.
+
+    Mirrors ui_step() in gui/offline/ui.c: gain 2..6 over 4, truncated toward zero.
+    """
+    gain = 2 + CONTRAST_OPTIONS.index(contrast)
+    out = []
+    for step in range(TONE_STRIP_STEPS):
+        ref = step * 255 // (TONE_STRIP_STEPS - 1)
+        value = 128 + int((ref - 128) * gain / 4)
+        out.append(max(0, min(255, value)))
+    return out
 
 
 @dataclass(frozen=True)
@@ -89,49 +110,38 @@ class SettingItem:
             return self.help.unavailable
         return "Capability unavailable"
 
+    @property
+    def editable(self) -> bool:
+        return self.kind in (ItemKind.CHOICE, ItemKind.TOGGLE)
+
+    def shown_value(self, app: "GuiApp") -> object:
+        """The uncommitted draft while this row is open for editing, else the saved value."""
+        if app.screen == Screen.DETAIL and app.detail_key == self.key:
+            return app.draft
+        return self.value
+
     def display_value(self, app: "GuiApp") -> str:
         if not self.is_available(app):
             return "Unavailable"
+        value = self.shown_value(app)
         if self.kind == ItemKind.TOGGLE:
-            return "On" if bool(self.value) else "Off"
+            return "On" if bool(value) else "Off"
         if self.kind == ItemKind.ACTION:
             return "Run"
-        if self.kind == ItemKind.INFO:
-            return str(self.value)
-        return str(self.value)
+        return str(value)
 
-    def activate(self, app: "GuiApp") -> str:
-        """Apply SET/activate on this item. Returns status message."""
-        if not self.is_available(app):
-            return self.unavailable_reason(app)
-        if self.kind == ItemKind.CHOICE and self.options:
-            idx = self.options.index(self.value) if self.value in self.options else 0
-            self.value = self.options[(idx + 1) % len(self.options)]
-            return f"{self.label}: {self.value}"
+    def step(self, value: object, direction: int) -> object:
+        """Next draft after one dial turn: +1 clockwise (DOWN), -1 counter-clockwise (UP)."""
         if self.kind == ItemKind.TOGGLE:
-            self.value = not bool(self.value)
-            return f"{self.label}: {self.display_value(app)}"
-        if self.kind == ItemKind.ACTION:
-            return self.perform_action(app)
-        return f"{self.label}: {self.display_value(app)}"
-
-    def adjust(self, app: "GuiApp", direction: int) -> str:
-        """Adjust value by logical dial direction (+1 DOWN/CW, -1 UP/CCW)."""
-        if not self.is_available(app):
-            return self.unavailable_reason(app)
-        if self.kind == ItemKind.CHOICE and self.options:
-            idx = self.options.index(self.value) if self.value in self.options else 0
-            idx = (idx + direction) % len(self.options)
-            self.value = self.options[idx]
-            return f"{self.label}: {self.value}"
-        if self.kind == ItemKind.TOGGLE:
-            self.value = not bool(self.value)
-            return f"{self.label}: {self.display_value(app)}"
-        return f"{self.label}: {self.display_value(app)}"
+            return not bool(value)
+        idx = self.options.index(value) if value in self.options else 0
+        return self.options[(idx + direction) % len(self.options)]
 
     def perform_action(self, app: "GuiApp") -> str:
         if self.key == "about":
             app.status = "Silver Lantern host simulator"
+        if self.key == "tone_strip":
+            return f"Tone strip at Contrast {app.get_setting('develop', 'contrast').value}"
         return f"{self.label}"
 
 
@@ -229,10 +239,14 @@ class GuiApp:
         self.home_focus = 0  # 0..len(tiles)-1 = tile, len(tiles) = Live View shortcut
         self.active_tile: Optional[str] = None
         self.detail_key: Optional[str] = None
+        self.draft: object = None  # uncommitted value of the open detail row
         self.live_view = LiveViewState(supported=False)
         self.capabilities = {
             CAP_LIVE_VIEW: self.live_view.supported,
             CAP_FUSION: False,  # Planned objective only; no implementation exists.
+            CAP_CANON_EXPOSURE: False,  # Canon owns exposure and metering on the 30D.
+            CAP_LIVE_IMAGE: False,  # No live image source for zebras.
+            CAP_MULTI_FRAME: False,  # No multi-frame capture source.
         }
         self.status = "Ready"
         self._screens = self._build_screens()
@@ -378,6 +392,8 @@ class GuiApp:
                     SettingItem(
                         "ev_comp", "EV Comp", ItemKind.CHOICE,
                         "0.0", ["-2.0", "-1.0", "-0.5", "0.0", "+0.5", "+1.0", "+2.0"],
+                        capability=CAP_CANON_EXPOSURE,
+                        capability_note="Canon controls exposure and metering.",
                         description="Exposure compensation",
                         help=_h(
                             "EV Comp biases exposure brighter (+) or darker (-).",
@@ -389,6 +405,8 @@ class GuiApp:
                     SettingItem(
                         "metering", "Metering", ItemKind.CHOICE,
                         "Evaluative", ["Evaluative", "Partial", "Spot"],
+                        capability=CAP_CANON_EXPOSURE,
+                        capability_note="Canon controls exposure and metering.",
                         description="Metering display mode",
                         help=_h(
                             "Metering selects how the scene is evaluated for exposure.",
@@ -409,6 +427,8 @@ class GuiApp:
                     ),
                     SettingItem(
                         "zebra", "Zebras", ItemKind.TOGGLE, False,
+                        capability=CAP_LIVE_IMAGE,
+                        capability_note="Zebras require a live image source.",
                         description="Clipping warning overlay",
                         help=_h(
                             "Zebras overlay stripes on areas near or at clipping.",
@@ -457,6 +477,8 @@ class GuiApp:
                     SettingItem(
                         "multi_frame", "Multi-Frame Merge", ItemKind.CHOICE,
                         "Off", ["Off", "2 frames", "4 frames", "8 frames", "16 frames"],
+                        capability=CAP_MULTI_FRAME,
+                        capability_note="No multi-frame capture source is connected.",
                         description="Multi-frame noise merge",
                         help=_h(
                             "Multi-Frame Merge combines multiple exposures to reduce noise.",
@@ -514,6 +536,16 @@ class GuiApp:
                             "Standard for normal use; Soft for portraits; Hard for punch; Filmic for rolloff.",
                             "Contrast shape, highlight rolloff, and shadow response.",
                             "Aggressive curves can clip or crush detail. Filmic may reduce midtone contrast.",
+                        ),
+                    ),
+                    SettingItem(
+                        "tone_strip", "Test tone strip", ItemKind.ACTION, "Run",
+                        description="Contrast on a 16-step reference",
+                        help=_h(
+                            "Test tone strip applies the saved Contrast to a 16-step grey reference.",
+                            "Use to see how Contrast shifts tones around middle gray.",
+                            "Shadow and highlight separation in the strip only.",
+                            "Host preview of one setting; no camera processing is run.",
                         ),
                     ),
                 ],
@@ -707,6 +739,7 @@ class GuiApp:
             item = screen.items[screen.selected]
             self.screen = Screen.DETAIL
             self.detail_key = item.key
+            self.draft = item.value
             if item.is_available(self):
                 self.status = f"{item.label}: {item.display_value(self)}"
             else:
@@ -716,29 +749,42 @@ class GuiApp:
 
     # --- detail/help ---
 
+    def _close_detail(self) -> None:
+        self.screen = Screen.TILE
+        self.detail_key = None
+        self.draft = None
+
     def _handle_detail(self, event: str) -> str:
         screen = self.get_active_screen()
         item = self.get_detail_item()
         if screen is None or item is None:
             self.screen = Screen.TILE if screen else Screen.HOME
             self.detail_key = None
+            self.draft = None
             self.status = "Back"
             return self.status
-        if event == BACK:
-            self.screen = Screen.TILE
-            self.detail_key = None
+        if event == BACK:  # MENU discards the uncommitted draft
+            self._close_detail()
             self.status = item.label
             return self.status
         if not item.is_available(self):
             # Prevent accidental activation of unavailable features.
             self.status = item.unavailable_reason(self)
             return self.status
-        if event == UP:
-            self.status = item.adjust(self, -1)
-        elif event == DOWN:
-            self.status = item.adjust(self, 1)
+        if event in (UP, DOWN):  # dial changes the draft only
+            if item.editable:
+                self.draft = item.step(self.draft, 1 if event == DOWN else -1)
+                self.status = f"{item.label}: {item.display_value(self)}"
         elif event == SET:
-            self.status = item.activate(self)
+            if item.editable:  # SET commits the draft
+                item.value = self.draft
+                self._close_detail()
+                self.status = f"{item.label}: {item.display_value(self)}"
+            elif item.kind == ItemKind.ACTION:
+                self.status = item.perform_action(self)
+            else:
+                self._close_detail()
+                self.status = item.label
         return self.status
 
     # --- Live View shortcut ---

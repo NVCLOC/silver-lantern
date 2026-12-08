@@ -13,7 +13,7 @@ from typing import List, Tuple
 from PIL import Image, ImageDraw
 
 from .icons import ICON_H, ICON_W, ICONS
-from .model import GuiApp, ItemKind, Screen
+from .model import GuiApp, ItemKind, Screen, tone_strip
 
 RENDER_WIDTH = 320
 RENDER_HEIGHT = 240
@@ -266,19 +266,20 @@ def _draw_footer(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) -> No
 
 
 def _footer_hint(app: GuiApp) -> str:
+    # Physical controls only: the rear dial moves, SET opens or commits, MENU backs out.
     if app.screen == Screen.HOME:
-        return "SET:Open  UP/DOWN:Move"
+        return "DIAL:Move SET:Open"
     if app.screen == Screen.TILE:
-        return "SET:Help  BACK:Home"
+        return "DIAL:Move SET:Open MENU:Home"
     if app.screen == Screen.DETAIL:
         item = app.get_detail_item()
         if item and not item.is_available(app):
-            return "BACK:Return  Unavailable"
+            return "MENU:Return Unavailable"
         if item and item.kind == ItemKind.INFO:
-            return "BACK:Return"
+            return "MENU:Return"
         if item and item.kind == ItemKind.ACTION:
-            return "SET:Run  BACK:Return"
-        return "UP/DN:Adj  SET:Cycle  BACK"
+            return "SET:Run MENU:Return"
+        return "DIAL:Edit SET:Save MENU:Discard"
     return app.status
 
 
@@ -389,11 +390,12 @@ def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) 
 
 _DIAGRAM_KEYS = {
     "grain", "halation", "bloom", "multi_frame", "zebra",
-    "ev_comp", "tone_curve", "alignment", "super_resolution",
+    "ev_comp", "tone_curve", "alignment", "super_resolution", "tone_strip",
 }
 _DIAGRAM_H = {
     "grain": 30, "halation": 27, "bloom": 27, "multi_frame": 30,
     "zebra": 27, "ev_comp": 30, "tone_curve": 33, "alignment": 23, "super_resolution": 27,
+    "tone_strip": 26,
 }
 
 
@@ -545,17 +547,19 @@ def _draw_detail_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp
         if diagram_y > max_diagram_y:
             diagram_y = max(66, max_diagram_y)
         if diagram_y + diagram_h <= bottom_limit:
-            _draw_setting_diagram(draw, img, item, diagram_y, bottom_limit)
+            _draw_setting_diagram(draw, img, app, item, diagram_y, bottom_limit)
 
 
-def _draw_setting_diagram(draw, img, item, y_top, y_bottom):
+def _draw_setting_diagram(draw, img, app, item, y_top, y_bottom):
     """Draw small explanatory diagrams for selected settings."""
     if y_bottom - y_top < 20:
         return
     key = item.key
     x = 10
     # Common diagram area
-    if key == "grain":
+    if key == "tone_strip":
+        _diagram_tone_strip(draw, img, x, y_top, app.get_setting("develop", "contrast").value)
+    elif key == "grain":
         _diagram_grain(draw, img, x, y_top)
     elif key == "halation":
         _diagram_halation(draw, img, x, y_top)
@@ -573,6 +577,14 @@ def _draw_setting_diagram(draw, img, item, y_top, y_bottom):
         _diagram_alignment(draw, img, x, y_top)
     elif key == "super_resolution":
         _diagram_super_res(draw, img, x, y_top)
+
+
+def _diagram_tone_strip(draw, img, x, y, contrast):
+    draw_text(img, x, y, "DIAGRAM: Tone strip at saved Contrast", AMBER_DIM, 1)
+    y += 10
+    for i, v in enumerate(tone_strip(contrast)):
+        bx = x + i * 18
+        draw_rect(draw, (bx, y, bx + 15, y + 14), fill=(v, v, v), outline=SILVER_DIM)
 
 
 def _diagram_grain(draw, img, x, y):

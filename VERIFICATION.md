@@ -1,5 +1,89 @@
 # VERIFICATION
 
+## Six-tile Home on the camera, and no dithering (2026-12-07, `platform/camera-six-tile`) [SRC] [HOST] [EMU]
+
+The camera module now opens on the Home screen from `docs/GUI_DESIGN_SPEC.md`: six tiles
+(Emulsion, Fusion, Exposure, Low Light, Develop, System) in a 2×3 grid with their icons, plus
+a Live View entry in the footer. The Quick Control Dial moves between tiles, SET opens one, and
+INFO on a page returns to the tiles. Every JUMP opens on Home; the focused tile and all settings
+stay in resident memory. The pages carry the camera's real controls: Emulsion has stock, grain,
+highlights, contrast, KEEP CR2 and OUTPUT SIZE. Fusion has HDR, multi-exposure and blend. Low
+Light has chroma NR. Develop keeps its three actions and status. System keeps its diagnostics.
+Exposure and Live View only list their controls as unavailable, with the reason. Text uses the
+shared 5×7 alphabet (`gui/sl_gui_bitmaps.h`), so labels are mixed case, as in the spec, and
+themed page rows include a 1 px charcoal separator between cards.
+
+By the owner's choice, nothing is dithered any more. The Develop Lab maps each preview pixel to
+its nearest palette colour (Q8.3c error diffusion removed). VIEW maps each pixel to the nearest
+live neutral ink (ordered dither removed). Smooth gradients can now band (R-96).
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | PASS 26 scenario groups, 66 controls rejected. Covers Home six-tile navigation, mixed-case spec rendering + 24×24 icons, INFO back to tiles, unavailable Exposure/Live View pages, and undithered VIEW and Develop Lab previews. New controls rejected with exact messages: `six_tile_home_skipped`, `info_does_not_return_home`, `q7b_view_dithered`, `q8_lab_preview_dithered`. |
+| Build | Two clean builds byte-identical. `AUTOEXEC.BIN` 7,724 B `89139f6e8d26666b41a89e4f9586a260c9b571a431b5ba9bcf3f36c496acb4f1`; `SL/ENGINE.BIN` 109,524 B `02fb12e297e6c3c13450f975aa9346fd4bd3117006a88cd31b5bbce6e3564845`. Resident load + BSS 8,168 / 8,192 B. arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2). |
+| Stack | Static worst frame 88 B (`draw_panel_body`); dynamic `sl_task` 984 / 4,084 B (3,100 B headroom), `ctrl_observer` 104 B, `gui_draw` 224 B. |
+| Host gates | `q7_rom_check`, `loader_contract_check` (1.0.6 bootloader), `autoload_card self-test` (33 checks, 15/15 controls), `q7_card self-test` (35 checks, 5/5 controls), `q7_photo_check` (IMG_8676, IMG_9013; peak arena 685,584 B, stack 2,348 B): rc 0. `q84_cube_check` (IMG_8676): rc 0 (`cube-17-auto` 1.76 s, `cube-33-auto` 1.74 s, `cube-65-auto` 2.02 s, `cube-65-full` 2.45 s, `standard-fast` 1.78 s, `standard-full` 3.42 s ARM926 qemu wall). `q8_lab_check`: all L1–L13, E1, D1–D3 and mutant controls PASS; `IMG_8676` A1 panel ΔE00 without dithering PASS (PORTRA 2.90, VELVIA 4.62, TRI-X 0.78); `IMG_9013` stand-in STD panel ΔE00 5.78 (vs 5.37 dithered), CINE800T 7.29 blurred / 8.84 panel (vs 7.29 / 8.36 dithered, R-96). |
+| Screens & candidate card | `camera_home.png` and `camera_emulsion.png` rendered from Unicorn frames and visually inspected; 64 MiB candidate FAT16 image `sl10_six_tile_fat16.img` verified 35/35 by `tools/q7_card.py` (staged locally under `artifacts/candidates/sl10-six-tile/`, not flashed and not committed). |
+
+Self-review (M1 for the UI and preview-mapping change):
+
+1. No new hardware assumption. The UI draws into the same 4-bit overlay and the same
+   16-entry palette as before.
+2. No new firmware address.
+3. Nothing is carried over from another model.
+4. Timing: 65³ cube development remains 2.02 s auto / 2.45 s full in QEMU ARM926 (within the
+   50–80 s 30D estimate, under 1–2 min); the Lab nearest-colour map is simpler than error diffusion.
+5. Nothing is flashed and no bootflag is written. The card files replace old ones like any update.
+6. The r78 scenarios drive the real resident and module on Canon's ROM code. Every new behaviour
+   has a demonstrated failing control (`six_tile_home_skipped`, `info_does_not_return_home`,
+   `q7b_view_dithered`, `q8_lab_preview_dithered`).
+7. Highest tag is `[EMU]`. Physical LCD appearance and undithered preview banding remain pending (R-96, R-100).
+
+## JUMP opens full control through Canon's Menu request (2026-12-07, `platform/jump-full-control`) [SRC] [HOST] [EMU] [RE]
+
+JUMP pressed in shooting IDLE now asks Canon for its own Menu GUI mode with the
+same call Canon's MENU key makes (`0xFF825930(2, 0)`, RESEARCH §4am). The panel
+opens inside that mode, so the Quick Control Dial and SET reach Silver Lantern
+without the earlier "MENU, then DELETE" step. Closing with JUMP, MENU or DELETE
+asks Canon for mode 0 and returns to shooting. Half-shutter, PLAY and capture
+keep Canon's own handling. The resident's private LCD wake code is gone; Canon's
+mode change turns the LCD on and off. The theme palette is now exactly the
+GUI_DESIGN_SPEC §3 colours (AMBER was one step off), and OUTPUT SIZE reads FULL
+when MULTI-EXP is on, because that job always develops at full size.
+
+Also merged: `t3/desktop-export-bug-fixes` (`49868d1`) and
+`t3/offline-gui-simulator-fixes` (`8d9a4cd`). Not merged:
+`t3/fix-engine-host-bugs` (`6eb6056`) edits frozen photography files, so it
+belongs on `photography/engine`.
+
+| Check | Result |
+| --- | --- |
+| `tools/r78_check.py` (1.0.6 ROM, Unicorn) | PASS 26 scenario groups, 63 controls rejected. New `jump_menu_entry`: dark IDLE JUMP makes exactly one guest request (mode 2), the panel is parented to Canon's Menu window, dial/SET stay with Silver Lantern, JUMP close requests mode 0 and frees the window, MENU/half-shutter/PLAY/Trash/internal-command paths, and a Canon that ignores the request (21 steps, no allocation). |
+| New controls | `jump_menu_not_requested`, `jump_opens_without_canon_menu`, `jump_close_stays_in_canon_menu`, `jump_close_ignores_dismissal`, `jump_play_requests_idle`, `jump_internal_cmd_cancels`, `q84_theme_drifts_from_spec`, `q84_multi_exp_shows_auto_size`: each rejected with its assertion message. |
+| Build | Two builds byte-identical. `AUTOEXEC.BIN` 7,728 B `00f2ca30ac273ebef4272e72b9b3a87a93b14b92e075e7a3207924a6e8e9804f`; `SL/ENGINE.BIN` 108,176 B `5ddbf433f1dba24da8bb0a056dcec6eceb061110490a42b9d4f50194b886ee57`. Resident load + BSS 8,168 / 8,192 B. arm-none-eabi-gcc 13.2.1 20231009 (15:13.2.rel1-2). |
+| Stack | Static worst frame 88 B (`draw_panel_body`); dynamic `sl_task` 1,000 / 4,084 B. |
+| Host gates | `q7_rom_check`, `loader_contract_check` (1.0.6 bootloader), `autoload_card self-test`, `q7_card self-test`, `q7_photo_check` (IMG_8676, IMG_9013): rc 0. `q84_cube_check` (IMG_8676): rc 0. `q8_lab_check`: 2 failures, A1 CINE800T 7.29 / 8.36 ΔE00 on `IMG_9013`, which stands in for the private `_MG_2758` the Q8.4 evidence used; a clean `master` build (`afb93b74…`, the recorded Q8.4 engine) fails the same two checks with identical numbers. `q8_color_check` (`IMG_8676`, `IMG_9013`, `IMG_9955`, `IMG_9963`): 8 failures (scenes 3–4 and 4-scene mean), identical to the clean `master` build (`afb93b74…`) on the same four fixtures. |
+| Merged branches | `make -C gui/offline test`: 207 incremental frames match full redraws, 14 simulator frames pixel-matched; `controls`: 12/12 mutants rejected. `pytest simulator/tests`: 63 passed. Desktop: 134 tests, 9 skipped, 1 failure (`test_frozen_surface_hashes`): this Windows checkout of `engine/src/cr2_decode.c` has CRLF endings; the index copy is LF and has no content diff, so the committed frozen file is intact. |
+
+Self-review (M1, before the camera test):
+
+1. The JUMP path uses Canon's own MENU-key request, traced in the 1.0.6 ROM
+   (`0xFF825930` → MainCtrl event 6 → `0xFF81BE7C` → SetGUIMode `0xFF825978`).
+   Whether dial and SET reach the panel on the camera is not shown yet: R-100.
+2. Every address is in RESEARCH §4am with its trace.
+3. No claim is carried over from another model.
+4. No performance claim.
+5. Nothing is flashed and no bootflag is written. The card files are ordinary
+   files; removing `AUTOEXEC.BIN` or pulling the battery returns stock behaviour.
+6. The scenarios run Canon's real ROM code under Unicorn; every new positive check
+   has a control that fails with its own message.
+7. Highest tag is `[EMU]`. No `[EXEC]` claim until the camera test.
+
+Camera test still to do (R-100): in shooting mode with the LCD off, press JUMP.
+Canon's Menu should appear for a moment and the panel open over it. Turn the Quick
+Control Dial and press SET to change GRAIN, then press JUMP: the LCD should go off
+and a capture should work normally.
+
 ## Branch integration into master (2026-12-07) [SRC] [HOST] [EMU]
 
 Merged on `integration/master-sync-1207` from Q8.4 `7dfd05c`: the film
@@ -6107,3 +6191,35 @@ release gate changes. The two latent 32-bit positive-shift overflow sites in
 | Reversibility | **Pass.** File tests use disposable host directories. No camera or card procedure was performed. |
 | Real behavior and negative controls | **Pass [HOST].** Real file bytes, publication and configuration parsing with a model grant provider. Six policy mutants failed by their expected assertion; the follow-up full target also rejected the four RAW-path mutants against the genuine CR2 (115/115 overall). Actual media behavior and publication durability remain R-46/R-47 gates. |
 | Evidence tags and promotion | **Pass.** Host/source evidence only. The minimal R-78 runtime, photography freeze, startup and recovery paths and release gates retain their existing qualification. |
+
+## JUMP owns the whole screen; Develop Lab full colour and Fast commits (2026-12-08, `platform/jump-own-screen`) `[SRC]` `[HOST]` `[EMU]`
+
+RAM-only change; nothing is flashed and the bootflag is untouched. RESEARCH §4an, RISK_REGISTER R-101.
+
+- `runtime/sl_r78_30d.c`: the guest window is the whole 720×480 overlay; `Q7_OP_SCREEN` paints
+  the margins in the panel's background ink, so Canon's Menu no longer shows around the panel.
+- `payload/q7`: Develop Lab COLOR FULL/16 (INFO → COLOR, dial). FULL puts the render on Canon's
+  image plane (`0xFFA12F08`/`0xFFA12BC0`) and restores Canon's plane before freeing the buffer.
+  Auto develops every Lab commit at Fast (1752×1167). The Develop status line shows a percentage,
+  a progress bar and `Saving to DCIM`.
+
+| Verification | Result |
+|---|---|
+| `python3 tools/r78_check.py item1_MAIN_FIRMWARE.bin` (30D 1.0.6) | **PASS 26 scenario groups, 71 controls rejected** (49 min). New: `lab_full_colour` inside `lab_preview_session`, `assert_own_screen` in every panel assertion; controls `jump_leaves_canon_margin` ("Canon pixel left at row 24 byte 0"), `lab_full_opaque_overlay`, `lab_color16_keeps_plane`, `lab_plane_not_restored`, `lab_restores_over_canon_frame`. Load + BSS 8,168 B / 8,192 B; sl_task stack peak 984 B. |
+| Reproducible build | Two builds byte-identical inside `r78_check.py`: AUTOEXEC.BIN 7,716 B SHA-256 `c80fd5cb3164849fb877ebf667477a526c06386e1570d906407e08f11e0eec2d`; ELF `481b7ef75af792941f925d04e81311c34756b707ca9a037a1c13213b27a48ff4`; ENGINE.BIN 111,172 B `58a15d8f880e15a17cf5aa16a96c04c5c5a5b3a211846d89107c4e1824dd2a98`. arm-none-eabi-gcc 13.2.1 20231009. |
+| `python3 tools/q8_lab_check.py --cr2 IMG_8676.CR2 --cr2b IMG_9013.CR2` | **All L/E/D checks pass and 8/8 mutants rejected**, including the new `FULL_LAB` control ("Auto size develops the Lab at Fast": `(3504, 2334)`). L1 and E1 now require 1752×1167. **2 A1 fails, fixture-caused:** `_MG_2762.CR2`, used in earlier runs, is not on disk, so `IMG_9013.CR2` stood in. CINE800T blurred ΔE00 was 7.21 at Fast and 7.29 with `--full` on the same build (gate 7.0), so the size change did not cause it. |
+| `python3 tools/q7_rom_check.py item1_MAIN_FIRMWARE.bin` | PASS, every mutant rejected. |
+| `MODULE_ROM_WORDS` against the ROM | 45/45 words match `item1_MAIN_FIRMWARE.bin` (9 new image-plane entries). |
+| qemu Lab job timing (`IMG_8676`, stock 0, SET) | Auto (Fast) 2.0–2.1 s; `--full` 3.8–4.1 s wall clock. Host-only; the camera gain is not measured. |
+
+### Self-review (M1: payload for a physical test)
+
+| Check | Result |
+|---|---|
+| 1. Hardware assumptions | **Deferred (R-101).** The image plane's YUV byte order and signed chroma follow the CHDK/ML DIGIC II convention, not a 30D measurement; plane visibility in Menu mode and 704/720 alignment are unmeasured. COLOR 16 is the in-camera fallback. |
+| 2. Firmware traces | **Pass.** Every called entry and RAM word is traced in RESEARCH §4an and fingerprinted in `MODULE_ROM_WORDS`. |
+| 3. Related models | **Pass, labelled.** The pixel format comes from related DIGIC II work, and is labelled as such in R-101. |
+| 4. Performance | **Estimate only.** The 190 s full-size commit is a camera log; the Fast gain is a qemu measurement (≈1.9× for the whole job). |
+| 5. Reversibility | **Pass.** RAM only. Canon's five plane words and layer byte are saved and restored on every exit path unless Canon latched its own frame meanwhile; a buffer Canon may still scan out (power-off, failed restore) is never freed. No flash, no bootflag. |
+| 6. Real behaviour | **Pass [EMU], scoped.** Real 1.0.6 ROM under Unicorn for the panel; the three image-plane entries are stubs modelled on the ROM trace, so their on-body effect is not evidence above `[EMU]`. Real CR2s for the host develops. |
+| 7. Evidence tags | **Pass.** `[SRC]` `[HOST]` `[EMU]` only; no `[EXEC]`/`[FEAT]` claim. |

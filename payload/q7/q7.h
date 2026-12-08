@@ -30,11 +30,19 @@ enum {
     Q7_OP_PREP = 2u,
     Q7_OP_PAINT = 3u,
     Q7_OP_DEVELOP = 4u,
-    Q7_OP_THEME_OFF = 5u
+    Q7_OP_THEME_OFF = 5u,
+    /* The resident's window is the whole 720x240 overlay: q7_paint_arg.row is a screen row
+     * (Q7_SCREEN_ROWS is the palette commit) and .dst the start of that row. The module paints
+     * the 592x192 panel at (64, 24) and opaque margins, so no Canon pixel shows through. */
+    Q7_OP_SCREEN = 6u
 };
+#define Q7_SCREEN_ROWS 240u
 
-/* Tabs and develop states. */
-enum { TAB_FILM = 0, TAB_EXP = 1, TAB_SYS = 2, TAB_DEV = 3, TAB_COUNT = 4 };
+/* Home tiles (q7_ui_state.cur_tab; Live View is the footer entry) and develop states. */
+enum {
+    T_EMULSION = 0, T_FUSION = 1, T_EXPOSURE = 2, T_LOW_LIGHT = 3, T_DEVELOP = 4, T_SYSTEM = 5,
+    T_LIVE_VIEW = 6, T_COUNT = 7
+};
 enum { DEV_IDLE = 0, DEV_BUSY = 1, DEV_DONE = 2, DEV_ERR = 3 };
 
 /* check() results. A cancel carries the failed resident conditions in bits 4..7 (Q7b
@@ -133,7 +141,7 @@ typedef struct {
     volatile uint8_t shown;     /* complete selection on screen, 0xFF: none yet */
     volatile uint8_t commit;    /* SET accepted for the shown selection */
     volatile uint8_t rendering; /* blocks SET while a new preview is being drawn */
-    volatile uint8_t field;     /* INFO cycles STOCK, GLITCH, SYNC */
+    volatile uint8_t field;     /* INFO cycles STOCK, GLITCH, SYNC, COLOR */
     volatile uint8_t phase;     /* Q8_PH_* */
     volatile uint8_t latest;    /* 1: the photo is the newest CR2 (no playback selection) */
     uint16_t dir, file;         /* source DCF folder and file numbers */
@@ -144,11 +152,14 @@ typedef struct {
     volatile uint32_t render_gen;  /* generation of q7_thumb awaiting paint */
     volatile uint32_t painted_gen; /* generation fully painted by paint_lab */
     volatile uint8_t cube_ready;
+    volatile uint8_t full;       /* COLOR FULL requested: the photo on Canon's image plane */
+    volatile uint8_t shown_full; /* the shown preview is on the image plane (palette entry 2
+                                  * transparent over it); 0: the 16-colour overlay preview */
 } q8_lab_state;
 enum { Q8_PH_PREVIEW = 1u, Q8_PH_DEVELOP = 2u, Q8_PH_EXPORT = 3u, Q8_PH_DONE = 4u };
 extern q8_lab_state q8_lab;
 enum {
-    Q8_LAB_STOCK = 0, Q8_LAB_GLITCH = 1, Q8_LAB_SYNC = 2, Q8_LAB_FIELDS = 3,
+    Q8_LAB_STOCK = 0, Q8_LAB_GLITCH = 1, Q8_LAB_SYNC = 2, Q8_LAB_COLOR = 3, Q8_LAB_FIELDS = 4,
     Q8_LAB_STOCK_MASK = 0x0F, Q8_LAB_GLITCH_SHIFT = 4, Q8_LAB_SYNC_SHIFT = 6
 };
 
@@ -165,8 +176,8 @@ typedef struct {
     volatile uint8_t dev_state;
     volatile uint8_t dev_busy;
     volatile uint8_t menu_dirty;
-    volatile uint8_t cur_tab;
-    volatile uint8_t cur_row[2];
+    volatile uint8_t cur_tab;    /* focused Home tile, T_* */
+    volatile uint8_t cur_row[2]; /* unused: the open page and its row are module BSS */
     volatile uint8_t opts[9];
     volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
     volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
@@ -237,13 +248,25 @@ struct q7_services {
     int (*photo)(unsigned *dir, unsigned *file);
     void (*palette)(const uint8_t *yuv64);
     const volatile uint8_t *live_palette;
+    /* image: show yuv (Q8_PLANE_* layout) on Canon's image plane, the full-colour layer under
+     * the overlay; NULL restores the plane Canon had. 0 on success. NULL service: 16 colours. */
+    int (*image)(const uint8_t *yuv);
 };
+
+/* Canon's image plane on the LCD (RESEARCH 4an): YUV 4:1:1, 6 bytes per 4 pixels in the
+ * order U Y0 V Y1 Y2 Y3 (U, V signed), a fixed 1080-byte stride (720 px, 0xFFA12190), and a
+ * 704 x 240 window (0xFFA14914 with [0x8D60] == 0, as Live View's 0xFFA09F88 passes it). */
+#define Q8_PLANE_W 704u
+#define Q8_PLANE_H 240u
+#define Q8_PLANE_STRIDE 1080u
+#define Q8_PLANE_BYTES (Q8_PLANE_STRIDE * Q8_PLANE_H)
 
 int q7_entry(unsigned op, void *arg);
 int q7_main(q7_ctx *ctx);
 int q7_menu_cmd(q7_cmd_arg *a);
 unsigned q7_prep_draw(q7_prep_arg *a);
 void q7_paint_row(const q7_paint_arg *a);
+void q7_paint_screen_row(const q7_paint_arg *a);
 
 /* Preview state shared by main.c (develop/VIEW) and ui.c (rendering), in module BSS. */
 extern uint8_t q7_thumb[Q7_THUMB_H][Q7_THUMB_W];

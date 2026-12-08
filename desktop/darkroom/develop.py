@@ -8,10 +8,12 @@ bridge receives. It never processes pixels and never changes the bridge.
 
 from __future__ import annotations
 
+import math
+import re
 import zlib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 from . import processing
 from .capabilities import UnavailableError
@@ -103,6 +105,29 @@ def seed_for(settings: FilmSettings, inputs: Sequence[DevelopInput],
     return zlib.crc32(material.encode("utf-8", "surrogatepass")) & 0xFFFFFFFF
 
 
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def exposures_error(text: str, count: int) -> str:
+    """Why the HDR exposure override cannot be sent for ``count`` exposures ("" if it can).
+
+    The bridge takes exactly one positive finite linear value per exposure.
+    An empty override means "no override" and is valid.
+    """
+    text = (text or "").strip()
+    if not text:
+        return ""
+    values = [v.strip(" \t") for v in text.split(",")]
+    if len(values) != count:
+        return (f"The exposure override lists {len(values)} value(s), but this sequence has "
+                f"{count} accepted exposure(s). Enter one value per exposure, or clear it.")
+    for number, value in enumerate(values, 1):
+        if not _DECIMAL.fullmatch(value) or not (0.0 < float(value) < math.inf):
+            return (f"Exposure override value #{number} ({value or 'empty'}) must be a "
+                    "positive number.")
+    return ""
+
+
 def validate(spec: DevelopSpec, *, batch: bool = False) -> None:
     """Raise DevelopError unless the bridge will accept the plan."""
     n = len(spec.inputs)
@@ -146,11 +171,11 @@ def validate(spec: DevelopSpec, *, batch: bool = False) -> None:
                 "The experimental 16-bit export reads CR2 files directly and does not "
                 "develop SLN container entries. Use JPEG / 8-bit TIFF, or open the "
                 "original CR2 files.")
-        if spec.mode == MODE_SEQUENCE and spec.settings.fusion != "blend":
+        if spec.mode == MODE_SEQUENCE and spec.settings.fusion not in ("blend", "hdr"):
             raise DevelopError(
-                "The experimental 16-bit export supports linear-light blending only. "
-                "Choose the blend fusion, or JPEG / 8-bit TIFF for registered denoise "
-                "or super-resolution.")
+                "The experimental 16-bit export supports linear-light blending and HDR "
+                "reconstruction. Choose blend or HDR, or JPEG / 8-bit TIFF for registered "
+                "denoise or super-resolution.")
     else:
         if spec.profile_path is None or not Path(spec.profile_path).is_file():
             raise DevelopError("the film profile is missing; choose another profile")
@@ -161,6 +186,10 @@ def validate(spec: DevelopSpec, *, batch: bool = False) -> None:
             ))
         except (ValueError, UnavailableError) as exc:
             raise DevelopError(str(exc))
+    if spec.fusion == "hdr":
+        message = exposures_error(spec.settings.exposures, n)
+        if message:
+            raise DevelopError(message)
 
     out = _resolved(spec.output)
     for item in spec.inputs:
@@ -193,15 +222,33 @@ def validate_and_raise(spec: DevelopSpec, *, batch: bool = False) -> DevelopSpec
 def build_args(bridge: Bridge, spec: DevelopSpec) -> list[str]:
     """The exact bridge command for ``spec``; raises DevelopError if invalid."""
     validate_and_raise(spec, batch=True)
+    return bridge_args(bridge, spec)
+
+
+def bridge_args(bridge: Bridge, spec: DevelopSpec) -> list[str]:
+    """Bridge command for ``spec`` without re-validating it.
+
+    The single mapping from settings to bridge options, used by the queue
+    (through build_args) and by the UI Export, so the same settings always
+    produce the same options. Callers validate the spec first.
+    """
     settings = spec.settings.validate()
     inputs = spec.inputs
+    reference = min(max(spec.reference, 0), len(inputs) - 1)
+    fusion = spec.fusion
+    blend = "single" if spec.mode != MODE_SEQUENCE else settings.blend
+    raws: list[str | int]
+    if spec.source_kind == SOURCE_SLN:
+        raws = [int(i.entry) for i in inputs if i.entry is not None]
+    else:
+        raws = [str(i.path) for i in inputs]
+    exposures = settings.exposures if fusion == "hdr" else ""
     if spec.high_precision:
-        ref = inputs[min(max(spec.reference, 0), len(inputs) - 1)]
+        ref = inputs[reference]
         exif = ref.exif or {}
         return bridge.develop16_args(
-            [i.path for i in inputs], spec.output, settings.format,
-            "single" if spec.mode != MODE_SEQUENCE else settings.blend,
-            settings.weight,
+            raws, spec.output, settings.format, blend, settings.weight,
+            profile=spec.profile_path if settings.format == "tiff16" else None,
             push_pull=settings.push_pull,
             exposure_seconds=exif.get("exposure_seconds"),
             fnumber=exif.get("fnumber"),
@@ -210,19 +257,29 @@ def build_args(bridge: Bridge, spec: DevelopSpec) -> list[str]:
             source_name=ref.filename,
             lut=(settings.lut or None) if settings.format == "tiff16" else None,
             calibration=spec.calibration_args,
+            fusion=fusion,
+            sln=spec.container if spec.source_kind == SOURCE_SLN else None,
+            reference=reference,
+            ram_budget_mb=settings.ram_budget_mb,
+            work_root=spec.work_root,
+            preview_out=spec.preview_out,
+            preview_w=spec.preview_w,
+            preview_h=spec.preview_h,
+            seed=spec.project_seed,
+            overrides=settings.overrides(),
+            film_engine=settings.film_engine,
+            look="neutral" if settings.format == "dng" else settings.look,
+            hdr_tonemap=settings.hdr_tonemap,
+            hdr_exposure=settings.hdr_exposure,
+            hdr_white=settings.hdr_white,
+            hdr_deghost=settings.hdr_deghost,
+            exposures=exposures,
         )
-    raws: Iterable[str | int]
-    if spec.source_kind == SOURCE_SLN:
-        raws = [int(i.entry) for i in inputs if i.entry is not None]
-    else:
-        raws = [i.path for i in inputs]
-    blend = "single" if spec.mode != MODE_SEQUENCE else settings.blend
-    reference = min(max(spec.reference, 0), len(inputs) - 1)
-    args = bridge.develop_args(
+    return bridge.develop_args(
         raws, spec.output, settings.format, settings.quality, spec.profile_path,
         blend, settings.weight, spec.project_seed,
         spec.preview_out, spec.preview_w, spec.preview_h, settings.overrides(),
-        fusion=spec.fusion,
+        fusion=fusion,
         sln=spec.container if spec.source_kind == SOURCE_SLN else None,
         sr_scale=settings.sr_scale,
         reference=reference,
@@ -230,8 +287,14 @@ def build_args(bridge: Bridge, spec: DevelopSpec) -> list[str]:
         work_root=spec.work_root,
         lut=settings.lut or None,
         calibration=spec.calibration_args,
+        film_engine=settings.film_engine,
+        look=settings.look,
+        hdr_tonemap=settings.hdr_tonemap,
+        hdr_exposure=settings.hdr_exposure,
+        hdr_white=settings.hdr_white,
+        hdr_deghost=settings.hdr_deghost,
+        exposures=exposures,
     )
-    return args
 
 
 def _exif_datetime(text: str) -> str:

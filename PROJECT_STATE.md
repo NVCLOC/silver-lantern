@@ -9,13 +9,16 @@ their own revisions.
 ### Camera hardware milestone
 
 - [Physical platform 1758512](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md): S0 single-card backup, Q1 diagnostic, Q2 bootflag change, Q3 native passthrough, Q4 task residency, Q5c native status panel and Q6b interactive four-tab menu are recorded as physically successful on one EOS 30D with firmware 1.0.6. Q3 produced nine decodable stock JPEGs recovered from FAT16; Q4 produced six directly readable stock JPEGs.
-- Q6b provides FILM/EXP/SYS/PAL tabs, neutral palette and native dial/SET editing in Canon MENU context. JUMP-from-idle opens a panel but dial/SET remain restricted there. Its exact binary is 7,732 B, with load+BSS 8,136 B of 8,192 B. A live heap sample reports 2,160,404 B (2.06 MiB) free. Neither total free heap nor the static frame sizes prove peak capture headroom.
+- Q6b provides FILM/EXP/SYS/PAL tabs, neutral palette and native dial/SET editing in Canon MENU context. On that build, JUMP-from-idle opened a panel but dial/SET stayed restricted there. *2026-12-07 `[RE]` `[EMU]`:* JUMP now requests Canon's Menu mode through `0xFF825930(2, 0)` and opens the full-control panel over it (RESEARCH §4am, R-100). The camera test is pending. Its exact binary is 7,732 B, with load+BSS 8,136 B of 8,192 B. A live heap sample reports 2,160,404 B (2.06 MiB) free. Neither total free heap nor the static frame sizes prove peak capture headroom.
 - R-82 FAT12/FAT16 mismatch corrected in the card builder; Q4 verified the corrected geometry. R-83 lock-free diagnostic strip removed by Q6. R-80 enabler MPU behavior mitigated on this body by the successful Q2 run; interrupted-write recovery remains unverified. Both formal release gates remain WITHHELD.
 - Q7c developed a 3504 × 2334 JPEG and showed VIEW LAST on the development body. Q8.3b later showed the Lab photo preview. Hardware evidence is tied to those builds.
 - Q8.4 renders the documented settings palette, saves indexed-color thumbnails,
   and applies full sRGB SL3D cubes up to 65³ in Develop Lab and JPEG export.
-  Fast single-frame development bins RAW to 1752 × 1167. Physical color,
-  timing, card capacity and JPEG discovery still need qualification.
+  Fast single-frame development bins RAW to 1752 × 1167. *2026-12-07 `[SRC]` `[HOST]` `[EMU]`:*
+  the camera module now opens on the six-tile Home screen from `docs/GUI_DESIGN_SPEC.md`
+  (Emulsion, Fusion, Exposure, Low Light, Develop, System, plus Live View in the footer),
+  and Develop Lab / VIEW previews map directly to nearest palette colours with no dithering
+  (R-96). Physical color, timing, card capacity and JPEG discovery still need qualification.
   [Q8.4 guide](docs/Q84_DEVELOP_LAB_30D.md).
 
 ### Parallel development

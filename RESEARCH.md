@@ -87,6 +87,8 @@ demonstrated** and is the open risk (R-07). Our plan:
   (`SelectTgTable`), **before** declaring full-field LV infeasible.
 - We will **not** silently substitute a simulated preview for Live View. If full-field proves
   impossible, the limitation will be documented with the specific readout-mode evidence.
+- *2026-12-07:* the staged plan and ROM anchors (image plane, Live View engine, TG tables)
+  are in `docs/LIVE_VIEW_PLAN_30D.md`; `tools/lv_scan.py` regenerates the map.
 
 ## 4. Low-light reality check `[RE]`/`[DOC]`
 
@@ -1805,6 +1807,78 @@ Blue noise removes the periodicity but keeps Bayer's noise level. Plain FS has t
 **Result on the ARM build (`tools/q8_preview_quality.py`, 7 CR2s × 14 stocks, 98 renders byte-identical to the Bayer build).** Q8.3c vs Q8.3b: grid4 **0.041 vs 3.024** L* (max 0.105 vs 4.144); S-CIELAB **2.585 vs 3.218** (0.80×; p95 8.51 vs 10.00; worst scene `_MG_2761` 4.20 vs 4.70); sparkle **2.39 vs 3.29 ‰** (all of it in `_MG_2761`/`_MG_2763`; 0.00–0.04 ‰ in the other five scenes); block ΔE00 **1.699 vs 1.947**; mean L* bias +0.06 vs +0.23; stock distinctness kept 0.991 vs 0.983 (p5 0.915 vs 0.873). The unguarded mutant scores sparkle 15.56 ‰ and S-CIELAB 3.64. Cost (qemu-arm): `q8_preview_quantize` 6.70 vs 4.54 ms best-of-30 (1.48×), lab stock switch 36 vs 34 ms average, first preview 95 vs 93 ms; at the ×34 estimate about +0.07 s per switch on the camera. Module memory 149,168 vs 148,200 B (+968 B code), lab arena unchanged.
 
 Remaining: the gain is a panel model until the operator steps Q1–Q4 in `docs/Q83_DEVELOP_LAB_30D.md` run on the camera (R-96). `VIEW LAST`'s luma preview (`ui.c` `paint_view`) still uses its own 4×4 ordered dither over the live neutral inks; it was outside this change.
+
+### 4am — JUMP opens a full-control panel through Canon's own MENU request (2026-12-07, `[RE]` `[EMU]`)
+
+**Problem.** Q5c/Q6b proved the panel on hardware only from MENU → Trash. From the shooting IDLE screen, JUMP opened the panel, but the rear dial and SET did not reach it. Canon's IDLE screen does not report a menu GUI mode to the MPU, so those controls stay with the shooting screen (R-78 row: "IDLE dial/SET remain restricted"). No second CFW is needed: Canon's own MENU button already uses the path that unlocks them.
+
+**Canon's GUI-mode request (30D 1.0.6, `item1_MAIN_FIRMWARE.bin`).**
+
+| Address | Role |
+|---|---|
+| `0xFF825930(mode, arg)` | Public request. Calls the callback in `[0x1E98]`, or does nothing if it is unset. |
+| `[0x1E98] = 0xFF81B7C4` | MainCtrl's callback: `0xFF81B5E4(6, mode, arg)` posts MainCtrl event 6. |
+| `0xFF81CD64` → `0xFF81BD50` | MainCtrl's event-6 dispatch and its mode switch. Mode 2 (`0xFF81BE7C`) checks the busy word `[0x1C94]` and starts the MPU GUI-mode handshake (`0xFF93557C`). |
+| `0xFF82AB34` → `0xFF825978` | The MPU reply. GuiMainTask then runs SetGUIMode, which writes `[0x1E90]` and calls `[0x1E9C]`. |
+| `0xFF81CB20(mode)` | A 12-way table that reports the new GUI mode to the MPU. In MENU mode the MPU forwards the rear dial (`0x82B`/`0x82C`) and SET (`0x812`). |
+
+The Canon MENU button reaches the same entry: in the emulator, a stock MENU press (`0x80F`) in IDLE records `0xFF825930(2, 0)` from Canon code.
+
+**Design (`runtime/sl_r78_30d.c`).** JUMP in IDLE (`[0x1E90] == 0`) passes the stock gates (`stock_allows_panel`, `capture_idle`) and then calls `0xFF825930(2, 0)`, the request Canon's own MENU button makes. It records the session in `jump_request`. The panel waits up to `JUMP_POLLS` (2 s) for `[0x1E90] == 2` with the LCD on, then opens over Canon's Menu window. If MainCtrl refuses (busy, capture, power-off), the session is dismissed with nothing allocated or drawn. The guest never drives the LCD: Canon's Menu turns it on, so the Q5 LCD-wake calls `0xFF8497BC`/`0xFF8497E4` were removed. While Canon is entering its Menu, its own commands do not cancel the session. The guest's close keys (JUMP, MENU) call `0xFF825930(0, 0)`, so the user returns to shooting, not to Canon's Menu. Canon-driven endings (half-shutter, capture, a stock modal, PLAY) leave the mode to Canon and make no request. A MENU → Trash session never asks Canon to leave its Menu. MENU → Trash is unchanged. The ROM fingerprint now pins `0xFF825930`, 38 words in all (`0x8411939D`/`0xAA5FA395`). Resident load+BSS is 8,168 / 8,192 B, unchanged.
+
+**Emulator evidence (`tools/r78_check.py` `jump_menu_entry` and the updated scenarios).** In dark IDLE, JUMP records exactly one guest `(2, 0)` request. Canon's Menu window comes up with the LCD on. The panel's window is parented to the Menu window and its controller heads the CtrlSrv stack. DIAL, SET and INFO reach Silver Lantern and never Canon's IDLE handler `0xFF8249E8`. JUMP and MENU closes free the window, request `(0, 0)` and return to the shooting background with the LCD off. Half-shutter and PLAY endings make no guest request. A Trash session closes back to Canon's Menu. A Canon command during entry does not cancel the session. A refused request (MainCtrl never switches) opens nothing in 21 polls. Six negative controls fail as expected: no request, open without Canon's Menu, close stays in the Menu, close after a Canon dismissal, IDLE requested on PLAY, and an internal command cancelling the session. The fixture models MainCtrl's reply: it hooks the event-6 post and performs the Menu window, mode and LCD changes Canon would make. The MPU handshake is therefore **not** emulated, and the dial unlock is an `[RE]` reading of `0xFF81CB20`, not a measurement.
+
+**Open (R-59, R-78).** Confirm on the camera that JUMP in IDLE opens the panel over Canon's Menu, that the rear dial and SET drive it, that JUMP and MENU return to shooting, and that half-shutter still exits at once.
+
+### 4an — JUMP owns the whole screen; the Develop Lab in full colour on Canon's image plane (2026-12-08, `[RE]` `[EMU]`)
+
+**Problem.** From JUMP, Canon's Menu (§4am) stayed visible around the 592×192 panel at (64, 24).
+The owner wants the JUMP menu to be its own screen, with full colour. The Develop Lab looked
+frozen: the one successful Lab commit took 190 s at full size (card log, 2026-12-07).
+
+**Whole screen (no flash).** The guest window is now the whole 720×480 overlay
+(`runtime/sl_r78_30d.c`: `PANEL_X = PANEL_ROW = 0`, `PANEL_W = VIEW_W`). The module's
+`Q7_OP_SCREEN` paints each of the 240 rows: the panel at (64, 24) as before, and the margins in
+the panel's own background ink. No Canon pixel remains; it is a RAM-only change.
+
+**Canon's image plane (30D 1.0.6, `item1_MAIN_FIRMWARE.bin`).**
+
+| Address | Role |
+|---|---|
+| `0xFFA12F08(buf, x, y, w, h, cb, arg)` | Latches the next VRAM buffer: `[0x1BAEC]` address, `[0x1BAF0..0x1BAFC]` x, y, w, h, `[0x1BADC]`/`[0x1BAE0]` callback and argument; `[0x8B38] = [0x8B3C] = 1`. Refuses x not a multiple of 8, or x + w / y + h beyond the screen. |
+| `0xFFA14914` | Screen geometry: 704 wide on the LCD (`[0x8D60] == 0`), 720 on TV; 240 high; at most 720×576. |
+| `0xFFA12DC0` / `0xFFA12190` | VRAM is YUV 4:1:1 at w·h·3/2 bytes with a fixed 1080-byte row stride. |
+| `0xFFA13074` | Sets `[0x8B38] = 2` (the Live View layer state). |
+| `0xFFA12BC0` | Commits. With `[0x8B38] == 1` it calls `0xFFA14830` (layer byte `[0x8D66] = 0xF5`, `[[0x8B44]+0xDC] &= ~0xA`); with 2 it calls `0xFFA14868` (`0x0A`). |
+| `0xFF8636C8` | Playback's RefreshImageVram: `0xFFA12F08` then `0xFFA12BC0`. |
+| 20Da Live View path | `0xFFA14320`, `0xFFA12F08(buf, 0, 0, 704, 240, 0xFFA0A4CC, 0)`, `0xFFA13074`, `0xFFA12BC0`, `0xFFA13FDC`. The callbacks only log (`0xFF865694` "CompleteChangeDisplayCBR"). |
+
+**Design (`payload/q7/main.c` `canon_image`, `lab.c` `q8_plane_fill`).** COLOR FULL renders the
+Lab preview into a 1080×240 buffer as `U Y0 V Y1 Y2 Y3` (signed U/V, BT.601) at the photo
+window's position, black elsewhere, cleans the D-cache and passes the uncached address to
+`0xFFA12F08(buf, 0, 0, 704, 240, 0, 0)` and `0xFFA12BC0`. Overlay palette entry 2 (flag `0x00`)
+becomes transparent over the photo window. It refuses (and the Lab falls back to 16 colours)
+on TV out, with the LCD off, when Canon has no buffer latched, or when the layer byte is not
+`0xF5`/`0x0A`. Before the first show it saves Canon's five words and layer byte. COLOR 16, a
+refused re-show and every exit restore them (`0xFFA13074` again for layer `0x0A`) before the
+buffer is freed, but only while the plane still holds our buffer: a frame Canon latched itself
+meanwhile (playback) is kept. When the restore is unsafe (power-off) or fails, the buffer is
+never freed or written again.
+`MODULE_ROM_WORDS` fingerprints each called entry.
+
+**Emulator evidence (`tools/r78_check.py`).** `lab_full_colour` (in `lab_preview_session`) stubs
+the three entries with the behaviour above and checks: the request (704×240, uncached), the commit
+and layer byte, entry 2 transparent with every photo-window byte `0x22`, black outside the window,
+`COLOR:FULL`/`COLOR:16` captions, that COLOR 16 restores Canon's words and layer and repaints the
+same render in 16 colours (plane within mean |ΔRGB| 12 of the 16-colour preview), and that MENU
+restores the plane before the heap returns to baseline. A frame Canon latches mid-lab survives
+COLOR 16 and a stock change in FULL, and is the one MENU restores. The original Part 1 runs with no buffer latched and so
+covers the refusal fallback. Controls: `jump_leaves_canon_margin`, `lab_full_opaque_overlay`,
+`lab_color16_keeps_plane`, `lab_plane_not_restored`, `lab_restores_over_canon_frame`.
+
+**Open (R-101).** The byte order and chroma signedness are the CHDK/ML convention for DIGIC II,
+not a 30D measurement. Whether the plane shows in Canon's Menu mode, the 704-to-720 horizontal
+alignment of plane and overlay, and Fast-size timing on the body are unmeasured.
 
 - ~~Determine the `AUTOEXEC.BIN` load base and the bootloader's card-image behaviour (B-R1,
   H-6)~~ — done `[RE]` `[EMU]`, §4q. Next on route B: the read-only flag readout D-FLAGS

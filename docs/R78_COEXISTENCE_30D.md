@@ -2,13 +2,18 @@
 
 **Evidence** [SRC] [RE] [EMU] [HOST], EOS 30D 1.0.6, offline.
 This builds directly on the unified native-startup + R-78 baseline (`f526457`, reconciling `master` `9539dd3`, [the startup reachability review at `4c8408f`](https://github.com/NVCLOC/silver-lantern/blob/4c8408f5dd1dd2dd0dd6829c7416a1ce8a31f060/docs/NATIVE_STARTUP_REVIEW_30D.md#7-normal-context-services-under-the-revised-architecture), and the `d652b86` prototype) and resolves the remaining offline qualification blockers (concurrency, resource ownership, stack headroom, reproducible ELF+BIN builds, word-aligned card packaging, and offline recovery artifacts in `docs/RECOVERY_PAYLOADS_30D.md`).
-The first menu is a read-only status panel. JUMP toggles it when Canon is in its
-shooting IDLE screen (`GUI_MODE == 0`, `LCD_DISABLED (0x8E78) == 0`, capture idle),
-waking the rear LCD asynchronously via Canon's `RequestTurnOnDisplay` (`0xFF8497BC`)
-when IDLE has it asleep (`LCD_ON (0x8D68) == 0`) and returning it to sleep via
-`RequestTurnOffDisplay` (`0xFF8497E4`) only on clean IDLE close.
-Canon continues to handle JUMP in playback and menus and owns all other controls.
-A Canon command or observed loss of the eligible state dismisses the panel.
+JUMP opens the panel from Canon's shooting IDLE screen (`GUI_MODE == 0`,
+`LCD_DISABLED (0x8E78) == 0`, capture idle). *Since 2026-12-07 (`RESEARCH.md` §4am, R-100,
+`[RE]` `[EMU]`):* JUMP calls Canon's GUI-mode request `0xFF825930(2, 0)`, the call Canon's
+MENU button makes. The panel opens over Canon's Menu once `[0x1E90] == 2` and the LCD is on.
+In that mode the MPU hands the rear dial and SET to the GUI, so JUMP gives the same full
+control as MENU → Trash. The resident no longer wakes or sleeps the LCD itself (the Q5
+`0xFF8497BC`/`0xFF8497E4` calls were removed). Canon's Menu turns the LCD on. JUMP or MENU
+closes the panel and calls `0xFF825930(0, 0)` to return to shooting. If Canon has not entered
+its Menu within 2 s, the session ends with nothing drawn.
+Canon continues to handle JUMP in playback and owns all other controls.
+A Canon command or observed loss of the eligible state dismisses the panel and leaves the
+GUI mode to Canon.
 
 `payload/r78/build.sh` compiles deterministic named `.o` objects (`entry.o`, `boot.o`,
 `sl_r78_30d.o`, `sl_gui_render.o`) with `-fstack-usage`, `-ffile-prefix-map`, and
@@ -130,12 +135,17 @@ Sixteen scenario groups pass with twenty-four rejected controls (`tools/r78_chec
   cached and uncached (`0x11000000`) SDRAM, plus 18-entry ROM fingerprint refusal before
   observer installation (`framebuffer_and_rom_guards` + controls `fb_guard_bypass`,
   `rom_fingerprint_bypass`);
-- cold-boot dark IDLE LCD wake/sleep (`idle_lcd_wake_and_sleep` + controls
-  `q5_capture_polarity_inverted`, `q5_lcd_disabled_inverted`, `missing_lcd_wake`,
-  `spurious_lcd_off_after_capture`): observer installs while `[0x8D68] == 0`, `[0x8E78] == 0`,
-  `CaptureEventFlag == 0x10C`; `JUMP` wakes the rear LCD via `0xFF8497BC` before opening,
-  sleeps back via `0xFF8497E4` only on clean IDLE close (never after MENU/capture takeover
-  or an already-on LCD), and cancels cleanly after 15 polls if LCD wake does not complete;
+- cold-boot dark IDLE JUMP entry through Canon's Menu (`jump_menu_entry` + controls
+  `q5_capture_polarity_inverted`, `q5_lcd_disabled_inverted`, `jump_menu_not_requested`,
+  `jump_opens_without_canon_menu`, `jump_close_stays_in_canon_menu`,
+  `jump_close_ignores_dismissal`, `jump_play_requests_idle`, `jump_internal_cmd_cancels`).
+  The observer installs while `[0x8D68] == 0`, `[0x8E78] == 0` and
+  `CaptureEventFlag == 0x10C`. JUMP makes one `0xFF825930(2, 0)` request. The panel opens over
+  Canon's Menu with DIAL, SET and INFO routed to it. JUMP and MENU closes request
+  `(0, 0)`. Half-shutter, PLAY and Trash sessions make no request. A Canon command during
+  entry does not cancel the session. A refused request opens nothing in 21 polls. The guest
+  never calls the LCD functions. (This replaces the 2026-12-03 `idle_lcd_wake_and_sleep`
+  scenario and its `missing_lcd_wake`/`spurious_lcd_off_after_capture` controls.)
 - eight repeated open/close cycles (alternating JUMP dismissal and capture dismissal across
   `0x10D` capture-active / `0x10E` post-capture-idle) returning the real Canon heap to its
   exact starting free-byte count while rejecting stale callbacks targeting a recycled window

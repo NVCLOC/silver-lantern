@@ -375,7 +375,7 @@ class HighPrecisionSettingsTests(unittest.TestCase):
                          "denoise")
 
     def test_capture_time_is_converted_for_exif(self):
-        from desktop.darkroom.ui import _exif_datetime
+        from desktop.darkroom.develop import _exif_datetime
         self.assertEqual(_exif_datetime("2026-11-30 12:00:00"), "2026:11:30 12:00:00")
         self.assertEqual(_exif_datetime(""), "")
 

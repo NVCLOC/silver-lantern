@@ -18,6 +18,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import calibration as calibration_mod
+from . import develop
 from . import engine as engine_mod
 from . import paths
 from . import preview as preview_mod
@@ -58,14 +59,6 @@ FORMAT_LABELS = {
     "dng": "Linear DNG (16-bit, experimental)",
 }
 FORMAT_BY_LABEL = {label: value for value, label in FORMAT_LABELS.items()}
-
-
-def _exif_datetime(text: str) -> str:
-    """Model ISO-ish capture time -> EXIF ``YYYY:MM:DD HH:MM:SS``."""
-    text = str(text or "").strip()
-    if len(text) >= 19:
-        return text[:10].replace("-", ":") + " " + text[11:19]
-    return ""
 
 
 FILM_SLIDERS = (
@@ -767,12 +760,18 @@ class DarkroomApp:
         self._show_placeholder("New sequence. Drop CR2 exposures or an SLN container to begin.")
         self.status_var.set("New sequence ready.")
 
+    def _save_project(self) -> None:
+        try:
+            self.project.save()
+        except OSError as exc:
+            messagebox.showerror("Session", f"Could not save the session file: {exc}")
+
     def _reset_project(self, settings: FilmSettings | None = None) -> None:
         self.project = new_project(self.catalog.first())
         if settings is not None:
             self.project.settings = settings
         self.project.sidecar = paths.sessions_dir() / "session.json"
-        self.project.save()
+        self._save_project()
         self._thumbs.clear()
         self._queued_cache.clear()
         self._refresh_tree()
@@ -817,7 +816,7 @@ class DarkroomApp:
             first = Path(candidates[0])
             self.project.name = (first.stem if self.project.source_kind == SOURCE_SLN
                                  else first.parent.name) or "Sequence"
-        self.project.save()
+        self._save_project()
         self._refresh_tree(self.project.selected)
         self._update_summary()
         if self.project.selected:
@@ -857,7 +856,7 @@ class DarkroomApp:
         e = self.project.toggle_reject()
         if e is None:
             return
-        self.project.save()
+        self._save_project()
         self._refresh_tree(e.fingerprint)
         self._update_summary()
         self._update_info()
@@ -1042,18 +1041,22 @@ class DarkroomApp:
         self._ensure_caches()
 
     def _calibration_args(self, exposures: list[Exposure]) -> list[str]:
+        try:
+            return self._calibration_args_strict(exposures)
+        except calibration_mod.CalibrationError as exc:
+            self.status_var.set(f"Sensor calibration not applied: {exc}")
+            return []
+
+    def _calibration_args_strict(self, exposures: list[Exposure]) -> list[str]:
+        """Calibration options; raises CalibrationError when the selected profile fails."""
         path = self.project.settings.calibration
         if not path:
             return []
         cached = getattr(self, "_cal_profile", None)
-        try:
-            if not cached or cached[0] != path:
-                cached = (path, calibration_mod.load(path))
-                self._cal_profile = cached
-            return calibration_mod.bridge_args(cached[1], [(e.exif or {}).get("iso") for e in exposures])
-        except calibration_mod.CalibrationError as exc:
-            self.status_var.set(f"Sensor calibration not applied: {exc}")
-            return []
+        if not cached or cached[0] != path:
+            cached = (path, calibration_mod.load(path))
+            self._cal_profile = cached
+        return calibration_mod.bridge_args(cached[1], [(e.exif or {}).get("iso") for e in exposures])
 
     def calibration_args(self, exposures: list[Exposure]) -> list[str]:
         """Public wrapper used by the batch planner."""
@@ -1681,6 +1684,11 @@ class DarkroomApp:
         fusion = "blend"
         if not inspect and len(exposures) >= 2:
             fusion = s.fusion
+        if fusion == "hdr":
+            message = develop.exposures_error(s.exposures, len(exposures))
+            if message:
+                self._show_placeholder(message)
+                return
         blend = "single" if (inspect or s.mode == MODE_SINGLE) else s.blend
         reg_cache = None
         if fusion != "blend":
@@ -1878,6 +1886,22 @@ class DarkroomApp:
                 "The legacy film renderer is 8-bit. Choose the advanced film engine for "
                 "16-bit TIFF, or export JPEG / 8-bit TIFF.")
             return
+        # Refuse before the save dialog: a bad override or a calibration that
+        # cannot load must not be exported silently without its settings.
+        if fusion == "hdr":
+            message = develop.exposures_error(s.exposures, len(active))
+            if message:
+                messagebox.showerror("Develop & Export", message)
+                return
+        try:
+            calibration = self._calibration_args_strict(active)
+        except calibration_mod.CalibrationError as exc:
+            messagebox.showerror(
+                "Sensor calibration",
+                f"The selected sensor calibration could not be applied, so nothing was "
+                f"exported: {exc}\n\nChoose a valid profile.json in the Film tab, or clear "
+                "the calibration.")
+            return
         ext = {"jpeg": ".jpg", "tiff": ".tif", "tiff16": ".tif", "dng": ".dng"}[s.format]
         first = active[0]
         suffix = "_16bit" if high_precision else Path(s.profile).stem
@@ -1893,7 +1917,10 @@ class DarkroomApp:
         if not path:
             return
         out = Path(path)
-        if out.suffix.lower() not in (".jpg", ".jpeg", ".tif", ".tiff", ".dng"):
+        # The file must carry the suffix of the chosen format, not just any known one.
+        known = {"jpeg": (".jpg", ".jpeg"), "tiff": (".tif", ".tiff"),
+                 "tiff16": (".tif", ".tiff"), "dng": (".dng",)}[s.format]
+        if out.suffix.lower() not in known:
             out = out.with_suffix(ext)
         if out.exists() and not messagebox.askyesno("Overwrite", f"{out.name} already exists. Replace it?"):
             return
@@ -1923,63 +1950,30 @@ class DarkroomApp:
         preview_out: Path | None = (
             None if (high_precision and s.format == "dng")
             else paths.cache_dir() / f"output-{job_id}.ppm")
-        blend = "single" if s.mode == MODE_SINGLE else s.blend
         pmax_w, pmax_h = self._preview_bounds()
         selected = self.project.selected_exposure()
         reference = active.index(selected) if selected in active else len(active) // 2
         paths.jobs_dir().mkdir(parents=True, exist_ok=True)
-        if high_precision:
-            ref = active[reference]
-            ex = ref.exif or {}
-            args = self.bridge.develop16_args(
-                [e.entry for e in active] if sln else [e.path for e in active],
-                out, s.format, blend, s.weight,
-                profile=profile.path if (profile and s.format == "tiff16") else None,
-                push_pull=s.push_pull,
-                exposure_seconds=ex.get("exposure_seconds"),
-                fnumber=ex.get("fnumber"),
-                iso=ex.get("iso"),
-                captured_at=_exif_datetime(ex.get("captured_at", "")),
-                source_name=ref.filename,
-                lut=(s.lut or None) if s.format == "tiff16" else None,
-                calibration=self._calibration_args(active),
-                fusion=fusion,
-                sln=self.project.container if sln else None,
-                reference=reference,
-                ram_budget_mb=s.ram_budget_mb,
-                work_root=paths.jobs_dir(),
-                preview_out=preview_out,
-                preview_w=pmax_w,
-                preview_h=pmax_h,
-                seed=self.project.seed(),
-                overrides=s.overrides(),
-                film_engine=s.film_engine,
-                look=("neutral" if s.format == "dng" else s.look),
-                hdr_tonemap=s.hdr_tonemap,
-                hdr_exposure=s.hdr_exposure,
-                hdr_white=s.hdr_white,
-                hdr_deghost=s.hdr_deghost,
-                exposures=s.exposures if fusion == "hdr" else "",
-            )
-        else:
-            args = self.bridge.develop_args(
-                [e.entry for e in active] if sln else [e.path for e in active],
-                out, s.format, s.quality, profile.path,
-                blend, s.weight, self.project.seed(), preview_out, pmax_w, pmax_h,
-                s.overrides(),
-                fusion=fusion, sln=self.project.container if sln else None, sr_scale=s.sr_scale,
-                reference=reference, ram_budget_mb=s.ram_budget_mb, work_root=paths.jobs_dir(),
-                lut=s.lut or None, calibration=self._calibration_args(active),
-                film_engine=s.film_engine, look=s.look,
-                hdr_tonemap=s.hdr_tonemap, hdr_exposure=s.hdr_exposure,
-                hdr_white=s.hdr_white, hdr_deghost=s.hdr_deghost,
-                exposures=s.exposures if fusion == "hdr" else "",
-            )
-        cleanup = [Path(str(out) + ".part")]
-        if preview_out is not None:
-            cleanup.append(Path(str(preview_out) + ".part"))
+        spec = develop.DevelopSpec(
+            inputs=tuple(develop.DevelopInput(
+                path=e.path, entry=e.entry, name=e.filename, exif=e.exif,
+                fingerprint=e.fingerprint) for e in active),
+            source_kind=self.project.source_kind,
+            settings=s,
+            output=out,
+            project_seed=self.project.seed(),
+            profile_path=profile.path if profile else None,
+            container=self.project.container if sln else None,
+            preview_out=preview_out,
+            preview_w=pmax_w,
+            preview_h=pmax_h,
+            work_root=paths.jobs_dir(),
+            reference=reference,
+            calibration_args=tuple(calibration),
+        )
+        args = develop.bridge_args(self.bridge, spec)
         job = self.manager.submit(
-            "develop", f"Developing {len(active)} exposure(s)", args, cleanup=cleanup,
+            "develop", f"Developing {len(active)} exposure(s)", args, cleanup=spec.cleanup(),
         )
         self._job_meta[job.id] = {
             "kind": "develop", "output": str(out),
@@ -2166,7 +2160,7 @@ class DarkroomApp:
                     excluded = [f"#{x['source'] + 1}: {x['reason']}" for x in r.get("registration", [])
                                 if not x.get("used") and x.get("reason")]
                     text += f", {r['fusion']}"
-                    if r.get("frames_used", 0) >= 0:
+                    if r.get("frames_used") is not None:
                         text += f", {r['frames_used']} registered"
                         if excluded:
                             text += f", excluded {', '.join(excluded)}"

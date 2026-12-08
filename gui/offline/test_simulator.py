@@ -49,6 +49,12 @@ def capture(library, export):
         # Check the two nibbles of an actual focus edge individually.
         assert s.image().getpixel((8, 40)) == PALETTE[5]
         assert s.image().getpixel((9, 40)) == PALETTE[2]
+        assert s.image().getpixel((5, 225)) == PALETTE[1]  # footer without LV focus
+        send(s, *("cw",) * 6)  # tile 6 is the Live View position
+        assert s.image().getpixel((5, 225)) == PALETTE[5], "live view focus not drawn"
+        assert s.image().getpixel((7, 225)) == PALETTE[2]
+        frame(s, "home-live-view")
+        send(s, "cw")  # wrap to Emulsion
         for i, name in enumerate(PAGES):
             send(s, "set")
             frame(s, name)
@@ -120,6 +126,15 @@ def arbitration(library):
         assert not s.lib.sim_working(s.handle) and s.lib.sim_shots(s.handle) == 2
         send(s, "jump", "shutdown", "jump", "cw", "set")
         assert s.owner == "Shutdown" and s.command("expose") == 0
+    with session(library) as s:
+        # The first shutter press in Canon menu or playback only returns to shooting.
+        for mode, name in (("menu", "Canon menu"), ("play", "Canon playback")):
+            for shutter in ("full", "half"):
+                send(s, mode)
+                assert s.owner == name
+                assert s.command(shutter) == 0
+                assert s.owner == "Canon shooting", f"{shutter} in {name} did not return to shooting"
+        assert s.lib.sim_shots(s.handle) == 0, "shutter in menu or playback exposed"
     with session(library) as s:
         physical = ("jump", "ccw", "cw", "set", "menu", "play", "main-cw", "main-ccw",
                     "half", "full", "other")

@@ -9,7 +9,7 @@ The old scored milestone inventory below remains a historical snapshot; its perc
 | Q1-Q2 CF boot configuration | DONE on development body | [Physical record](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md); interrupted-write recovery unverified |
 | Q3-Q4 normal startup and residency | DONE on development body | Stock shooting, playback, shutdown and card-less startup observed |
 | Q5c status panel | DONE on development body | Native IDLE wake/JUMP |
-| Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted |
+| Q6b interactive menu | DONE on development body | Four tabs; dial/SET in Canon MENU context; IDLE editing restricted on that build. JUMP full control through Canon's Menu is `[EMU]` (2026-12-07, R-100) |
 | Q7c staged CR2 development | DONE on development body | The operator completed a full JPEG and VIEW LAST. Broader capture/card qualification remains open |
 | Q8.4 Develop Lab and settings | DONE offline | Native indexed color, 65³ cube, and fast/full JPEG exports. Physical timing, LCD, and playback tests remain open |
 | Q7 support: portable RAW | DONE offline on orchestrator | [Three-file re-freeze](https://github.com/NVCLOC/silver-lantern/blob/a57eda5/docs/PHOTOGRAPHY_STATE.md); hardware integration not established |
@@ -42,8 +42,10 @@ Exif 4:2:2 file in DCIM under a free number below the source or folder high
 number. Physical playback discovery, return to the selected photo, and capture
 numbering are open, as are direct entry inside PLAY and live-tilt playback.
 See the [30D qualification sequence](docs/Q83_DEVELOP_LAB_30D.md).
-Q8.3c (offline) replaces the preview's 4×4 ordered dither, reported as
-distracting on the camera, with error diffusion; its physical check is open (R-96).
+Q8.3c (offline) replaced the preview's 4×4 ordered dither with error diffusion
+(`013af76`); on 2026-12-07 (`platform/camera-six-tile`, `[SRC]` `[EMU]`) the
+camera module moved to the six-tile Home screen from `docs/GUI_DESIGN_SPEC.md`
+and removed all preview dithering by the owner's choice (R-96; physical check open).
 
 Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and PLANNED count as zero. This measures milestone coverage, not effort, release readiness, time remaining or probability of success. Category totals do not overlap. Evidence: `[DOC]` documentation; `[RE]` firmware analysis; `[SRC]` compilation/source; `[HOST]` host test; `[EMU]` emulator; `[EXEC]` physical execution; `[FEAT]` physical feature; `[PHOTO]` photographic validation. Evidence tags describe the claimed scope, not independent verification by the author of this snapshot.
 

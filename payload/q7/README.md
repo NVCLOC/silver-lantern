@@ -18,24 +18,33 @@ Q7 is two files on an ordinary FAT16 card:
 
 | File | Size | Lives in | Role |
 |---|---|---|---|
-| `AUTOEXEC.BIN` (`runtime/sl_r78_30d.c` via `payload/r78/build.sh`) | load + BSS ≤ 8 KiB | `[0x17E000, 0x180000)` | Coexistence, CtrlSrv, window, LCD power, card session (R-29), SHA-256 pairing, loading and freeing the module |
+| `AUTOEXEC.BIN` (`runtime/sl_r78_30d.c` via `payload/r78/build.sh`) | load + BSS ≤ 8 KiB | `[0x17E000, 0x180000)` | Coexistence, CtrlSrv, window, Canon GUI-mode request for JUMP, card session (R-29), SHA-256 pairing, loading and freeing the module |
 | `A:/SL/ENGINE.BIN` (`main.c`, `ui.c`, `develop.c`, `bracket.c` + frozen engine) | about 53 KB file, 111,000 B in memory (Q7b) | Canon app heap `0xFFB17F1C`, only while the menu is open | Menu logic, 4bpp rows, DCF discovery, CR2 → JPEG, preview, Q7b record |
 
 - **Loading:** the resident loads `ENGINE.BIN` when the menu opens (`MENU` → Trash, or `JUMP` in
   IDLE) and frees it when the menu closes. Shooting therefore holds 0 B of Canon's heap.
+- **JUMP entry:** JUMP in IDLE first asks Canon for its Menu mode (`0xFF825930(2, 0)`, the
+  request the MENU button makes). The panel then opens over Canon's Menu with the rear dial and
+  SET, exactly as after MENU → Trash. JUMP or MENU closes it and returns to shooting
+  (`0xFF825930(0, 0)`). See `RESEARCH.md` §4am and R-100 (`[EMU]`; not yet run on the camera).
 - **Pairing:** the resident accepts only the `ENGINE.BIN` whose SHA-256 it was built with
   (`pair.inc`), so the pair is always built together.
 - **Interface:** `q7.h` is the ABI. The module's only entry point is
   `q7_entry(op, arg)` at offset 0.
 
-Menu tabs:
-- **`FILM`:** 14 stocks, grain, highlights, contrast, and `KEEP CR2` (locked on).
-- **`EXP`:** 3-frame HDR at 1 EV / 2 EV, 2X–4X multi-exposure, NR, and the ADD/AVG/LIGHTEN/DARKEN
-  blend.
-- **`SYS`:** live heap and state, plus Q7b record words `H` and `W`.
-- **`DEV`:**
-  - Three actions, `DEVELOP LATEST`, `VIEW LAST` and (Q8) `DEVELOP LAB`. The dial moves between them; past the ends it moves
-    on to the `SYS` or `FILM` tab. `SET` runs the selected action.
+Home screen (`docs/GUI_DESIGN_SPEC.md`): every JUMP opens on six tiles in a 2×3 grid plus a
+Live View entry in the footer. The Quick Control Dial moves between them, `SET` opens one, and
+`INFO` on a page goes back to the tiles. The focused tile is remembered between sessions.
+- **Emulsion:** 14 stocks, grain, highlights, contrast, `KEEP CR2` (locked on) and `OUTPUT SIZE`.
+- **Fusion:** 3-frame HDR at 1 EV / 2 EV, 2X–4X multi-exposure and the ADD/AVG/LIGHTEN/DARKEN blend.
+- **Exposure:** marked unavailable. EV comp, metering and zebras are listed with the reason
+  (Canon keeps exposure; zebras need a live image). `SET` changes nothing.
+- **Low Light:** chroma NR.
+- **System:** live heap and state, plus Q7b record words `H` and `W`.
+- **Live View:** marked unavailable (no live image source yet, R-07; `docs/LIVE_VIEW_PLAN_30D.md`).
+- **Develop:**
+  - Three actions, `DEVELOP LATEST`, `VIEW LAST` and (Q8) `DEVELOP LAB`. The dial moves between
+    them and wraps. `SET` runs the selected action.
   - A state line (`STATE`, `CODE`, `ROW`) and an output line (`OUT`, `FRAMES`, `KEEP CR2`).
   - Lines with the Q7b record: `D T R`, `E P Q`, `V K N` (Q8 moves `G C S` to `SYS`).
 
@@ -52,8 +61,9 @@ following the lab's export rules below. Originals are only ever opened read-only
 - **What `VIEW LAST` shows:** the preview developed in this menu session, from memory. Otherwise it
   reads the newest `.THM` in `A:/SL` inside the card session; the read is read-only. A missing or
   malformed preview gives `ERR 010C`.
-- **Display:** the preview is dithered over the live neutral inks and fills the panel. `DIAL`,
-  `SET` or `INFO` returns to the menu, and `MENU` closes it.
+- **Display:** each preview pixel takes the nearest live neutral ink, with no dithering (smooth
+  tones can band), and fills the panel. `DIAL`, `SET` or `INFO` returns to the menu, and `MENU`
+  closes it.
 
 **Q7b diagnostic record:**
 - **When it is written:** at the first check of a job that is not `GO`.
@@ -104,12 +114,16 @@ rendering, STD is 2.3–4.1 mean ΔE00, and the L* spread is 28.4 vs 28.3 on `_M
 4. **Pick a stock.** Each dial step re-renders the current stock's tone, colour, halation and
    bloom over that base. The result is quantised to 14 colours plus black and white, then
    programmed into Canon's overlay palette (`0xFFA1173C`).
-   - The caption shows the stock, `ddd-nnnn` and `MS:first/switch`.
+   - The caption shows the stock, `ddd-nnnn` and `COLOR:FULL` or `COLOR:16`.
    - SET is accepted only once the shown preview is the selected stock.
-   - **Q8.3c (`RESEARCH.md` §4al):** each of the 576×170 panel nibbles is chosen by serpentine
-     Floyd–Steinberg error diffusion (carry clamped to ±16 per channel, picks more than 20 codes
-     further than the pixel's own nearest colour refused) instead of Q8.3b's 4×4 Bayer dither,
-     whose grid was visible on the camera. The error rows share the halation stream buffer.
+   - **COLOR FULL** (the default where Canon offers the plane): the render also goes, in full
+     colour, to Canon's YUV image plane (`0xFFA12F08`, `RESEARCH.md` §4an). Overlay entry 2
+     turns transparent over the photo window. The plane is handed back to Canon's own buffer
+     and layer state on COLOR 16, MENU, SET and every exit, before the buffer is freed.
+     Canon refusing the plane (TV out, LCD off, no playback buffer) falls back to 16.
+   - **COLOR 16**: each preview pixel takes its nearest palette colour, with no dithering, by
+     the owner's choice (2026-12-07). Q8.3c's error diffusion (`RESEARCH.md` §4al) and Q8.3b's
+     4×4 Bayer dither are removed; smooth gradients can band in 16 colours.
 5. **SET.** It develops that CR2 with the chosen stock (single frame, HDR and multi-exposure
    off) into `A:/SL/Snnnn_kk.JPG`, then copies it to `DCIM/ddd*/IMG_mmmm.JPG`. The number
    mmmm is the highest free one below the source, else the highest free one below the folder's
@@ -144,7 +158,7 @@ See [the 30D qualification sequence](../../docs/Q83_DEVELOP_LAB_30D.md).
 
 | Check | What it runs |
 |---|---|
-| `q8_preview_quality.py` | Q8.3c. The lab job of the candidate and of the Q8.3b dither (`Q8_MUTANT=BAYER_DITHER`) on real 30D CR2s, every stock. Q1 renders byte-identical; panel vs render: Q2 4×4 grid structure, Q3 isolated off-colour dots, Q4 S-CIELAB at the 30D panel geometry, Q5 block ΔE00 and L* bias, Q6 stock distinctness kept, Q7 cost (lab switch and `q8_preview_quantize` alone via `q8_quant_bench.c`), Q8 module memory. Mutants `BAYER_DITHER` (Q2) and `ED_UNGUARDED` (Q3) must fail. |
+| `q8_preview_quality.py` | Retired with dithering (2026-12-07). It compared Q8.3c error diffusion with the Q8.3b Bayer dither; its evidence stays at `013af76`. `r78_check.py` now rejects any dithered Lab or VIEW pixel (`q8_lab_preview_dithered`, `q7b_view_dithered`). |
 | `q8_bend_check.py` | Real 30D CR2s under ARM emulation. INFO and both dial directions, three chroma faults, independent sync, ignored early SET, preview-to-JPEG agreement, palette restore and original hashes. The chroma-disabled, sync-disabled and export-disabled controls fail. |
 
 | Check | What it runs |

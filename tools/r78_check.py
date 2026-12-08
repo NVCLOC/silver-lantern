@@ -50,6 +50,12 @@ VX_NAME_RESERVE = 12
 CTRL_SLOT, CTRL_DEFAULT = 0x13C4C, 0xFF90FE94
 BACKGROUND_DRAW = 0xFF825D18
 CREATE, SHOW, DELETE = 0xFF92FD38, 0xFF930130, 0xFF92F0DC
+# Canon's GUI-mode request: the IDLE handler answers MENU with 0xFF825930(2, 0), which calls the
+# MainCtrl callback registered in [0x1E98] (0xFF81B7C4) to post MainCtrl event 6 via 0xFF81B5E4.
+GUI_MODE_REQ, GUI_MODE_CB, MAINCTRL_GUI_CB, MAINCTRL_POST = 0xFF825930, 0x1E98, 0xFF81B7C4, 0xFF81B5E4
+MENU_USER = 0xCAFE
+MENU_POOL = 0x23F000    # Canon's own Menu window record: app heap, outside the guest pools
+CAPTURE_START = 0xFF816B70
 LOCK_WINDOWS = 0xFF930AE0
 SLEEP, TASK_DELAY = 0xFFB21D50, 0xFFB363C0
 WINDOW_HEAD, WINDOW_TAIL = 0x5C48, 0x5C4C
@@ -67,12 +73,18 @@ FRONT_BG = b"\x33" * FB_BYTES
 # Panel in window space (720x480) and in back-buffer rows (y >> 1).
 PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 64, 48, 592, 384
 PANEL_ROW, PANEL_ROWS, PANEL_BYTES = 24, 192, 296
+# The guest window itself is the whole overlay (720x480 window space), the panel centred in it.
+WIN_RECT = (0, 0, VIEW_W, 2 * VIEW_ROWS)
 # State block offsets in `S` (runtime/sl_r78_30d.c).
 S_WINDOW, S_WINDOW_REQUEST, S_BLOCKED_DRAW, S_CTRL = 0x00, 0x04, 0x08, 0x30
 # q7_ui_state (payload/q7/q7.h) lives at S+0x44: dev_code +0x44, dev_state +0x4E, dev_busy +0x4F.
 S_DEV_CODE, S_DEV_STATE, S_DEV_BUSY = 0x44 + 0x44, 0x44 + 0x4E, 0x44 + 0x4F
 # Q7b: diagnostic record sys[14] at +0x00, dev_act +0x5D, diag_flags +0x5E (q7.h Q7D_*).
 S_DIAG, S_DEV_ACT, S_DIAG_FLAGS = 0x44, 0x44 + 0x5D, 0x44 + 0x5E
+S_CUR_TAB = 0x44 + 0x51
+# Home tiles (payload/q7/q7.h T_*); Live View is the seventh, footer entry.
+T_EMULSION, T_FUSION, T_EXPOSURE, T_LOW_LIGHT, T_DEVELOP, T_SYSTEM, T_LIVE_VIEW = range(7)
+TILES = 7
 Q7D_LOST, Q7_WHY_REQUEST, Q7_WHY_STOCK = 1 << 23, 0x10, 0x40
 THUMB_W, THUMB_H, THUMB_MAGIC = 288, 170, 0x31544C53
 SL_OUTPUT = r"A:/SL/(S\d{4}_\d{2}\.(JPG|THM)|Q7DIAG\d{2}\.TXT)"
@@ -85,6 +97,7 @@ PAPER, INK = 0x22, 0xEE
 CMD_MENU, JUMP, CMD_SET, CMD_INFO = 0x80F, 0x810, 0x812, 0x829
 CMD_DIAL_CW, CMD_DIAL_CCW = 0x82B, 0x82C
 CMD_PLAY, CMD_DELETE, CMD_CLOCK_TICK, CMD_SET_IDLE = 0x10000000, 0x10000001, 0x10000006, 0x10000034
+CMD_CANON_INTERNAL = 0x10000016   # a CtrlSrv command Canon's IDLE handler ignores
 SL_TASK_MAX_STACK = 1024
 CTRL_OBSERVER_MAX_STACK = 256
 GUI_DRAW_MAX_STACK = 256
@@ -120,7 +133,7 @@ def build(out, mutant=None, pair_dir=None):
     env = dict(os.environ, OUT=str(out))
     env.pop("R78_TEST_SOURCE", None)
     mod_dir = pair_dir
-    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main"):
+    if mutant and len(mutant) == 3 and mutant[0] in ("ui", "main", "lab"):
         mod_dir = out / "q7_mod"
         mod_dir.mkdir(exist_ok=True)
         engine = build_module(mod_dir, mutant)
@@ -257,6 +270,13 @@ class Fixture:
         self.card_lost = False      # Canon's own protect handler has taken the card
         self.on_create = lambda path: None
         self.paused = False
+        # MainCtrl event 6 (GUI-mode request) posts: (mode, arg, from_guest).
+        self.mode_requests = []
+        self.pending_modes = []
+        self.canon_follows = True   # False models MainCtrl refusing (mode change in progress)
+        self.menu_win = None
+        self.canon_exit = False     # Canon leaves its Menu on its own at the next follow_canon
+        self._mode_lr = 0
 
         for addr in (0xFFB21A10, 0xFFB21CD8, 0xFFB21D08,
                      0xFFB15C88, 0xFFB16408, 0xFFB1F4C0, 0xFFB162E0, 0xFF8120DC):
@@ -289,6 +309,11 @@ class Fixture:
         m.stubs[0xFF928770] = lambda _: 0
         m.stubs[0xFF854920] = lambda _: self.jumps.append(self.reg(UC_ARM_REG_R0))
         m.stubs[0xFF90F5B4] = self.end_dispatch
+        m.wr(GUI_MODE_CB, MAINCTRL_GUI_CB)
+        m.u.hook_add(UC_HOOK_CODE, self._mainctrl_post, begin=MAINCTRL_POST, end=MAINCTRL_POST)
+        m.u.hook_add(UC_HOOK_CODE, self._note_mode_caller, begin=GUI_MODE_REQ, end=GUI_MODE_REQ)
+        m.u.hook_add(UC_HOOK_CODE, lambda *_: self._canon_leaves(), begin=CAPTURE_START,
+                     end=CAPTURE_START)
         # Mock app-heap object at [0xDFA8] reporting 2.0 MiB free (matches Q6b hardware).
         m.wr(0xDFA8, HEAP_MOCK)
         m.wr(HEAP_MOCK + 0x20, 0x00200000)
@@ -413,7 +438,86 @@ class Fixture:
         return 0
 
     def wr(self, addr, value):
+        # Canon leaves its Menu (deleting the Menu window) when the test moves it to another
+        # mode, on half-shutter, or when a capture starts; the window goes at the next
+        # follow_canon, as Canon's GUI task would, so the guest sees the change first.
+        if ((addr == GUI_MODE and value != 2) or (addr == SHUTTER_STATE and value & 7) or
+                (addr == CAPTURE + 8 and value & 1)):
+            self._canon_leaves(keep_mode=addr == GUI_MODE)
         self.m.wr(addr, value)
+
+    def _canon_leaves(self, keep_mode=False):
+        if self.menu_win is not None:
+            self.canon_exit = "keep" if keep_mode else "idle"
+
+    def stock_head(self):
+        return self.menu_win if self.menu_win is not None else self.bg_window
+
+    def _canon_window_op(self, fn):
+        """Canon's Menu window comes from its own heap block, not the guest pools."""
+        m, watched = self.m, (0xFFB1E6B0, 0xFFB1E270, 0xFFB17F1C, 0xFFB17F38)
+        had = {a for a in watched if a in m.executed}
+        saved, busy = m.stubs.copy(), self.reject_window_lock
+        m.stubs[0xFFB1E6B0] = lambda _: MENU_POOL
+        m.stubs[0xFFB17F38] = lambda _: 0
+        self.reject_window_lock = False     # Canon's GUI task waits for the lock
+        try:
+            return fn()
+        finally:
+            m.stubs, self.reject_window_lock = saved, busy
+            m.executed.difference_update(set(watched) - had)
+
+    def _note_mode_caller(self, *_):
+        self._mode_lr = self.reg(UC_ARM_REG_LR)
+
+    def _mainctrl_post(self, uc, *_):
+        """Record MainCtrl event-6 posts (GUI-mode requests) and return as the queue post
+        would; MainCtrl's own queue is not modelled. Other events run Canon's code."""
+        kind, mode, arg = (self.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        if kind != 6:
+            return
+        guest = self.symbols["_start"] <= self._mode_lr < self.symbols["_image_end"]
+        self.mode_requests.append((mode, arg, guest))
+        if guest:
+            self.pending_modes.append(mode)
+        self._mode_lr = 0
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_PC, self.reg(UC_ARM_REG_LR))
+
+    def _drop_menu(self):
+        win, self.menu_win = self.menu_win, None
+        assert self._canon_window_op(lambda: self.m.call(DELETE, (win,))) == 0,             "Canon Menu window delete failed"
+
+    def follow_canon(self):
+        """Canon's MainCtrl/MPU/GuiMainTask answer to the guest's GUI-mode requests, which run
+        at higher priority than sl_task: Menu (mode 2) creates Canon's Menu window over the
+        shooting background and turns the LCD on; mode 0 deletes it and IDLE turns it off."""
+        m = self.m
+        if self.canon_exit and self.menu_win is not None:
+            self._drop_menu()
+            if self.canon_exit == "idle":
+                m.wr(GUI_MODE, 0)
+        self.canon_exit = False
+        while self.pending_modes:
+            mode = self.pending_modes.pop(0)
+            if not self.canon_follows:
+                continue
+            if mode == 2 and m.rd(GUI_MODE) == 0 and self.menu_win is None:
+                rows = VIEW_ROWS << m.rd(HALF_HEIGHT)
+                self.menu_win = self._canon_window_op(
+                    lambda: m.call(CREATE, (0, 0, VIEW_W, rows), (BACKGROUND_DRAW, MENU_USER)))
+                assert self.menu_win == MENU_POOL
+                assert self._canon_window_op(lambda: m.call(SHOW, (self.menu_win,))) == 0
+                assert m.rd(WINDOW_HEAD) == self.menu_win
+                m.wr(GUI_MODE, 2)
+                if m.rd(0x8D68) == 0:
+                    m.call(0xFF8497BC)
+                    assert self.service_display_task() == "on"
+            elif mode == 0 and m.rd(GUI_MODE) == 2 and self.menu_win is not None:
+                self._drop_menu()
+                m.wr(GUI_MODE, 0)
+                m.call(0xFF8497E4)          # start IDLE mode 0xFF824D64 sleeps the rear LCD
+                self.service_display_task()
 
     def reg(self, register):
         return self.m.u.reg_read(register)
@@ -632,6 +736,7 @@ class Fixture:
         assert used <= SL_TASK_MAX_STACK, \
             f"sl_task stack watermark {used} B exceeded {SL_TASK_MAX_STACK} B"
         self.guest_context = uc.context_save()
+        self.follow_canon()
         return self.sleep_ms
 
     def send(self, command):
@@ -653,6 +758,7 @@ class Fixture:
         self.ctrl_peak_stack = max(self.ctrl_peak_stack, finish_obs(), finish_ctl())
         assert self.reg(UC_ARM_REG_PC) == gui.RET, "CtrlSrv dispatch did not return"
         assert not self.held
+        self.follow_canon()
 
     def press_jump(self):
         """Pump the stock physical JUMP packet through both queues on this CPU."""
@@ -704,7 +810,7 @@ class Fixture:
     def front(self):
         return bytes(self.m.u.mem_read(FRONT_FB, FB_BYTES))
 
-    def redraw(self, window, x=PANEL_X, y=PANEL_Y, w=PANEL_W, h=PANEL_H):
+    def redraw(self, window, x=WIN_RECT[0], y=WIN_RECT[1], w=WIN_RECT[2], h=WIN_RECT[3]):
         finish = _track_callback_stack(self.m.u, self.symbols["draw_panel"],
                                        GUI_DRAW_MAX_STACK, "gui_draw")
         try:
@@ -716,13 +822,13 @@ class Fixture:
 
 
 def font_table():
-    """The Q7 UI module's own glyph table, parsed from source (data, not behaviour)."""
-    src = (ROOT / "payload/q7/ui.c").read_text(encoding="utf-8")
-    chars = re.search(r'GLYPHS\[\] = "([^"]+)"', src).group(1)
-    body = src[src.index("FONT[sizeof GLYPHS - 1][7] = {"):]
-    rows = re.findall(r"\{((?:0x[0-9A-F]{2},?){7})\}", body[:body.index("};")])
-    assert len(rows) == len(chars) and len(set(rows)) == len(rows)
-    return {tuple(int(v, 16) for v in row.split(",")): ch for row, ch in zip(rows, chars)}
+    """The shared 5x7 alphabet the Q7 UI module draws with (gui/sl_gui_bitmaps.h, parsed as data)."""
+    src = (ROOT / "gui/sl_gui_bitmaps.h").read_text(encoding="utf-8")
+    rows = re.findall(r"/\*\s*(\d+) .*?\*/\s*\{((?:0x[0-9A-F]{2},?){7})\}", src)
+    assert len(rows) == 95, "FONT_5X7 must cover ASCII 32..126"
+    table = {tuple(int(v, 16) for v in row.split(",")): chr(int(code)) for code, row in rows if code != "32"}
+    assert len(table) == 94, "two FONT_5X7 glyphs are identical"
+    return table
 
 
 FONT = font_table()
@@ -758,12 +864,20 @@ def panel_row(frame, row):
     return frame[start:start + PANEL_BYTES]
 
 
-def assert_panel(frame, paper=PAPER, ink=INK, tab=0):
-    for i, (actual, original) in enumerate(zip(frame, BG)):
+def assert_own_screen(frame, margin):
+    """The guest owns the whole overlay: every byte outside the 592x192 panel is the panel's
+    opaque background ink, so none of Canon's Menu (BG) shows around or beneath it."""
+    for i, actual in enumerate(frame):
         y, x = divmod(i, ROW)
         if not (PANEL_ROW <= y < PANEL_ROW + PANEL_ROWS and
                 PANEL_X // 2 <= x < PANEL_X // 2 + PANEL_BYTES):
-            assert actual == original, "paint escaped its window"
+            assert actual == margin, f"Canon pixel left at row {y} byte {x}: {actual:#04x}"
+
+
+def assert_panel(frame, paper=PAPER, ink=INK, tab=0, page=False):
+    """Classic two-ink panel: border, header, the six-tile strip with `tab` focused, and the
+    Home or page footer."""
+    assert_own_screen(frame, paper)
     edge = bytes([ink]) * PANEL_BYTES
     side = bytes([ink]) + bytes([paper]) * (PANEL_BYTES - 2) + bytes([ink])
     for sep in (0, 19, 35, 168, PANEL_ROWS - 1):
@@ -771,12 +885,26 @@ def assert_panel(frame, paper=PAPER, ink=INK, tab=0):
     assert panel_row(frame, 20) == side, "panel paper is not the darkest neutral visible entry"
     assert decode(frame, PANEL_ROW + 6, PANEL_X // 2 + 93, 17, paper=ink, ink=paper) == \
         "SILVER LANTERN Q7", "panel header title"
-    for ti, name in enumerate(("FILM", "EXP", "SYS", "DEV")):
+    for ti, name in enumerate(("FILM", "FUSE", "EXPO", "LOW", "DEV", "SYS")):
         tp, ti_ink = (ink, paper) if ti == tab else (paper, ink)
-        assert decode(frame, PANEL_ROW + 24, PANEL_X // 2 + 16 + ti * 68 + 8,
-                      len(name), paper=tp, ink=ti_ink) == name, f"tab {name}"
-    assert decode(frame, PANEL_ROW + 175, PANEL_X // 2 + 8, 39, paper=paper, ink=ink) == \
-        "DIAL:NAV SET:EDIT INFO:TAB MENU:EXIT K:", "panel footer"
+        assert decode(frame, PANEL_ROW + 24, PANEL_X // 2 + 16 + ti * 44 + 4,
+                      len(name), paper=tp, ink=ti_ink) == name, f"tile strip {name}"
+    footer = "DIAL:NAV SET:EDIT INFO:HOME MENU:EXIT K:" if page else "DIAL:MOVE SET:OPEN MENU:EXIT K:"
+    assert decode(frame, PANEL_ROW + 175, PANEL_X // 2 + 8, len(footer), paper=paper, ink=ink) ==         footer, "panel footer"
+
+
+def focused_row(frame, row, label):
+    """A classic list row (Home tile or page option) drawn inverted with its '>' marker."""
+    return (decode(frame, row, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">" and
+            decode(frame, row, PANEL_X // 2 + 18, len(label), paper=INK, ink=PAPER) == label)
+
+
+def open_tile(f, tile):
+    """On Home, turn the Quick Control Dial to `tile` (T_*) and press SET to open its page."""
+    focus = f.m.u.mem_read(f.symbols["S"] + S_CUR_TAB, 1)[0]
+    for _ in range((tile - focus) % TILES):
+        f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
 
 
 def canon_gui_geometry(rom, built):
@@ -862,8 +990,40 @@ def interactive_menu(rom, built):
     assert guest != f.bg_window
     assert m.rd(0x5958) == s_ctrl and m.rd(s_ctrl + 8) == SCRATCH + 0x30, \
         "menu controller not linked ahead of Canon IDLEHandler"
-    assert_panel(f.frame(), tab=0)
-    # Row 0 (STOCK / STD) highlighted (inverted), Row 1 (GRAIN / OFF) normal.
+    # Every open starts on Home: the six tiles and Live View, Emulsion focused.
+    assert_panel(f.frame(), tab=T_EMULSION)
+    home = [(PANEL_ROW + 42 + 16 * i, name) for i, name in enumerate(
+        ("EMULSION", "FUSION", "EXPOSURE", "LOW LIGHT", "DEVELOP", "SYSTEM", "LIVE VIEW"))]
+    assert focused_row(f.frame(), home[0][0], "EMULSION")
+    for row, name in home[1:]:
+        assert decode(f.frame(), row, PANEL_X // 2 + 18, len(name)) == name, f"Home lacks {name}"
+    for row, name in (home[2], home[6]):
+        assert decode(f.frame(), row, PANEL_X // 2 + 150, 11) == "UNAVAILABLE", f"{name} not marked"
+    # The dial walks the tiles and wraps (CCW from Emulsion reaches Live View) without
+    # reaching Canon IDLEHandler; SET on Live View only explains why it is unavailable.
+    m.executed.clear()
+    f.send(CMD_DIAL_CCW)
+    assert 0xFF8249E8 not in m.executed, "DIAL CCW leaked to Canon IDLEHandler"
+    f.step()
+    assert_panel(f.frame(), tab=None)
+    assert focused_row(f.frame(), home[6][0], "LIVE VIEW")
+    opts = m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9)
+    f.send(CMD_SET)
+    f.send(CMD_SET)
+    f.step()
+    assert_panel(f.frame(), tab=None, page=True)
+    assert focused_row(f.frame(), PANEL_ROW + 42, "LIVE VIEW")
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 11, paper=INK, ink=PAPER) == "UNAVAILABLE"
+    f.send(CMD_INFO)
+    f.send(CMD_DIAL_CW)
+    f.step()
+    assert_panel(f.frame(), tab=T_EMULSION)
+    assert m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9) == opts, "Live View SET changed a setting"
+
+    # SET opens Emulsion. Row 0 (STOCK / STD) highlighted (inverted), Row 1 (GRAIN / OFF) normal.
+    f.send(CMD_SET)
+    f.step()
+    assert_panel(f.frame(), tab=T_EMULSION, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 18, 5, paper=INK, ink=PAPER) == "STOCK"
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER) == "STD"
@@ -913,14 +1073,21 @@ def interactive_menu(rom, built):
     f.step()
     assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 8, 1, paper=INK, ink=PAPER) == ">"
 
-    # INFO switches to EXP tab without reaching Canon IDLEHandler; SET edits HDR -> 3F 1EV.
+    # INFO returns to the tiles (Emulsion still focused) without reaching Canon IDLEHandler.
     m.executed.clear()
     f.send(CMD_INFO)
     assert 0xFF8249E8 not in m.executed, "INFO leaked to Canon IDLEHandler"
     f.step()
-    assert_panel(f.frame(), tab=1)
+    assert_panel(f.frame(), tab=T_EMULSION)
+    assert focused_row(f.frame(), home[0][0], "EMULSION")
+
+    # Fusion: SET edits HDR -> 3F 1EV.
+    open_tile(f, T_FUSION)
+    f.step()
+    assert_panel(f.frame(), tab=T_FUSION, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 18, 3, paper=INK, ink=PAPER) == "HDR"
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3, paper=INK, ink=PAPER) == "OFF"
+    assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 18, 5) == "BLEND"
     f.send(CMD_SET)
     f.step()
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 6, paper=INK, ink=PAPER) == "3F 1EV"
@@ -931,10 +1098,38 @@ def interactive_menu(rom, built):
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, 3) == "OFF"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 2, paper=INK, ink=PAPER) == "2X"
 
-    # INFO switches to SYS tab; verify live Canon app-heap free RAM [0xDFA8]+0x20 readout (R-28).
+    # Exposure only explains why its controls are unavailable: SET changes nothing.
     f.send(CMD_INFO)
+    open_tile(f, T_EXPOSURE)
+    opts = m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9)
+    for _ in range(3):
+        f.send(CMD_SET)
+        f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=2)
+    assert_panel(f.frame(), tab=T_EXPOSURE, page=True)
+    for i, name in enumerate(("EV COMP", "METERING", "ZEBRAS")):
+        row = PANEL_ROW + 42 + 16 * i
+        ink, paper = (PAPER, INK) if i == 0 else (INK, PAPER)
+        assert decode(f.frame(), row, PANEL_X // 2 + 18, len(name), paper=paper, ink=ink) == name
+        assert decode(f.frame(), row, PANEL_X // 2 + 150, 11, paper=paper, ink=ink) == "UNAVAILABLE"
+    assert m.u.mem_read(f.symbols["S"] + S_DIAG + 0x54, 9) == opts, "an unavailable control changed a setting"
+
+    # Low Light: chroma NR cycles OFF -> LOW -> HIGH -> OFF.
+    f.send(CMD_INFO)
+    open_tile(f, T_LOW_LIGHT)
+    f.step()
+    assert_panel(f.frame(), tab=T_LOW_LIGHT, page=True)
+    for value in ("OFF", "LOW", "HIGH", "OFF"):
+        assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 18, 2, paper=INK, ink=PAPER) == "NR"
+        assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 150, len(value), paper=INK, ink=PAPER) == value
+        f.send(CMD_SET)
+        f.step()
+
+    # System: live Canon app-heap free RAM [0xDFA8]+0x20 readout (R-28).
+    f.send(CMD_INFO)
+    open_tile(f, T_SYSTEM)
+    f.step()
+    assert_panel(f.frame(), tab=T_SYSTEM, page=True)
     hfree = m.rd(heap + 0x20)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 21) == \
         f"HEAP {hfree:08X} KB:{hfree >> 10:04X}", "SYS free-heap readout mismatch"
@@ -943,10 +1138,11 @@ def interactive_menu(rom, built):
     # Q7b: the diagnostic record's last two words (no job yet: zero).
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 21) == "H:00000000 W:00000000"
 
-    # INFO switches to DEV tab; verify live develop trigger + state + frames readout.
+    # Develop: live develop trigger + state + frames readout.
     f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11) == "  VIEW LAST"
     assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13) == "  DEVELOP LAB"   # Q8
@@ -955,27 +1151,37 @@ def interactive_menu(rom, built):
     for i, label in enumerate("DTR EPQ VKN".split()):     # Q8: GCS moved to SYS line 6
         assert decode(f.frame(), PANEL_ROW + 122 + 16 * i, PANEL_X // 2 + 10, 32) == \
             " ".join(f"{c}:00000000" for c in label), f"DEV diagnostic line {i}"
-    # Q7b/Q8: the dial walks DEVELOP -> VIEW -> LAB inside DEV, then leaves for FILM; CCW returns.
+    # The dial walks DEVELOP -> VIEW -> LAB and wraps inside the page; CCW returns.
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16) == "  DEVELOP LATEST"
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
     assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 1
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=3)
     assert decode(f.frame(), PANEL_ROW + 74, PANEL_X // 2 + 10, 13, paper=INK, ink=PAPER) == "> DEVELOP LAB"
     assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 2
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=0)
-    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0, "leaving DEV kept VIEW"
-    f.send(CMD_DIAL_CCW)                     # FILM rows wrap; INFO x3 returns to DEV
-    for _ in range(3):
-        f.send(CMD_INFO)
+    assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0
+    f.send(CMD_DIAL_CCW)
+    f.send(CMD_DIAL_CCW)
+    f.send(CMD_INFO)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP)
+    assert m.u.mem_read(f.symbols["S"] + S_DEV_ACT, 1)[0] == 0, "leaving Develop kept VIEW"
+    # OUTPUT SIZE is AUTO again, but MULTI-EXP 2X always develops at FULL, so it reads FULL.
+    open_tile(f, T_EMULSION)
+    f.send(CMD_DIAL_CCW)
+    f.step()
+    assert decode(f.frame(), PANEL_ROW + 122, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FULL", \
+        "OUTPUT SIZE hides that MULTI-EXP develops at FULL"
+    f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
+    f.step()
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 42, PANEL_X // 2 + 10, 16, paper=INK, ink=PAPER) == "> DEVELOP LATEST"
 
     # MENU closes Silver Lantern cleanly WITHOUT leaking 0x80F to Canon IDLEHandler.
@@ -987,17 +1193,24 @@ def interactive_menu(rom, built):
     assert m.rd(0x5958) == SCRATCH + 0x30, "menu controller left linked after MENU close"
     assert m.rd(heap + 0x20) == baseline, "interactive menu leaked heap (window or ENGINE.BIN)"
 
-    # Re-open -> settings persisted across module reload; PLAY dismisses AND reaches Canon IDLEHandler.
+    # Re-open -> Home with the last tile focused; settings persisted across module reload;
+    # PLAY dismisses AND reaches Canon IDLEHandler.
     f.press_jump()
     f.step()
     assert m.rd(0x5958) == s_ctrl
+    assert_panel(f.frame(), tab=T_DEVELOP)
+    assert focused_row(f.frame(), home[4][0], "DEVELOP")
+    f.send(CMD_SET)
+    f.step()
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 33) == "OUT:S0000-00 FRAMES:2 KEEP CR2:ON"
     m.executed.clear()
     f.send(CMD_PLAY)
     assert 0xFF8249E8 in m.executed, "PLAY was swallowed instead of forwarded to Canon"
+    f.wr(GUI_MODE, 1)                   # Canon starts playback, leaving its Menu
     f.step()
     assert m.rd(WINDOW_HEAD) == f.bg_window and m.rd(0x5958) == SCRATCH + 0x30
     assert m.rd(heap + 0x20) == baseline, "PLAY close leaked heap"
+    assert all(not g or mode != 0 for mode, _, g in f.mode_requests[-1:]),         "guest asked for IDLE although Canon's PLAY ended the session"
 
 
 def develop_session(rom, built):
@@ -1032,10 +1245,9 @@ def develop_session(rom, built):
         f.press_jump()
         f.step()
         assert m.rd(WINDOW_HEAD) != f.bg_window
-        for _ in range(3):
-            f.send(CMD_INFO)
+        open_tile(f, T_DEVELOP)
         f.step()
-        assert_panel(f.frame(), tab=3)
+        assert_panel(f.frame(), tab=T_DEVELOP, page=True)
         s = f.symbols["S"]
         created = []
 
@@ -1134,9 +1346,9 @@ def develop_session(rom, built):
 def view_session(rom, built):
     """Q7b VIEW: DEV dial to VIEW LAST, SET loads the newest A:/SL/Snnnn_kk.THM through
     Canon's FIO under the card session, and the resident paints it: rows 2..171, bytes
-    4..291, every nibble an ordered dither between the two live neutral levels around the
-    sample. Black is the darkest top-level ink, white the lightest, and a mid sample mixes
-    two neighbouring levels exactly 8/16. Any navigation key returns to the menu."""
+    4..291, every pixel the nearest live neutral level, never dithered (owner's choice).
+    Black is the darkest top-level ink, white the lightest, and a mid sample is one flat
+    level. Any navigation key returns to the menu."""
     f = Fixture(rom, built)
     m = f.m
     heap = APP_PARTITION
@@ -1157,8 +1369,7 @@ def view_session(rom, built):
     f.install()
     f.press_jump()
     f.step()
-    for _ in range(3):
-        f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.send(CMD_DIAL_CW)                      # DEVELOP -> VIEW LAST
     f.step()
     f.card_log.clear()
@@ -1181,12 +1392,12 @@ def view_session(rom, built):
         row = panel_row(frame, 2 + ty)[4:4 + THUMB_W]
         nibbles += [b >> 4 for b in row] + [b & 15 for b in row]
     levels = {v: nibbles.count(v) for v in set(nibbles)}
-    assert sorted(levels) == [8, 9] and levels[8] == levels[9], f"mid-grey dither {levels}"
+    assert len(levels) == 1 and set(levels) <= {8, 9}, f"mid-grey is dithered, not one flat ink: {levels}"
     assert panel_row(frame, 2 + THUMB_H)[4:4 + THUMB_W] == bytes([PAPER]) * THUMB_W
-    # DIAL returns to the DEV tab with VIEW LAST still selected and the result shown.
+    # DIAL returns to the Develop page with VIEW LAST still selected and the result shown.
     f.send(CMD_DIAL_CW)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 10, 11, paper=INK, ink=PAPER) == "> VIEW LAST"
     assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 20) == "STATE:DONE CODE:0000"
     assert decode(f.frame(), PANEL_ROW + 106, PANEL_X // 2 + 10, 12) == "OUT:S0003-01"
@@ -1221,16 +1432,54 @@ def themed_view_session(rom, built, capture=None):
     f.step()  # repaint through the palette installed after the first complete draw
     assert len(palette_writes) == 1 and palette_writes[-1] != stock, "settings palette was not installed"
     theme = palette_writes[-1]
-    assert tuple(theme[24:28]) == (0xFF, 165, 75, 162), "amber theme ink missing"
+    assert theme[24] == 0xFF, "amber theme ink missing"
+    # Every themed entry is its docs/GUI_DESIGN_SPEC.md section 3 colour in full-range BT.601.
+    spec = dict((name, tuple(map(int, rgb))) for name, *rgb in re.findall(
+        r"^\| `(\w+)` \| \((\d+), (\d+), (\d+)\) \|",
+        (ROOT / "docs/GUI_DESIGN_SPEC.md").read_text(encoding="utf-8"), re.M))
+    for i, name in enumerate(("CHARCOAL", "CHARCOAL_2", "CHARCOAL_3", "CHARCOAL_4", "SILVER",
+                              "SILVER_DIM", "AMBER", "AMBER_DIM", "RED_DIM", "GREEN_DIM",
+                              "CYAN_DIM", "AMBER_BG")):
+        r, g, b = spec[name]
+        want = (round(0.299 * r + 0.587 * g + 0.114 * b),
+                round(128 - 0.168736 * r - 0.331264 * g + 0.5 * b),
+                round(128 + 0.5 * r - 0.418688 * g - 0.081312 * b))
+        assert tuple(theme[4 * i + 1:4 * i + 4]) == want, f"theme {name} differs from GUI_DESIGN_SPEC"
+    # The theme also reaches a JUMP session: f.open() pressed JUMP, which went through
+    # Canon's own Menu request (GUI mode 2), and the palette was still installed.
+    assert m.rd(GUI_MODE) == 2, "themed session was not a JUMP session in Canon's Menu"
+    # Home (GUI_DESIGN_SPEC): large amber title, 2x3 tiles with icons, Emulsion focused,
+    # Exposure marked unavailable, Live View entry in the footer.
     panel = f.frame()
-    assert decode(panel, PANEL_ROW + 7, PANEL_X // 2 + 10, 14,
+    x = PANEL_X // 2
+    assert decode(panel, PANEL_ROW + 4, x + 8, 14, wide=1, tall=1,
                   paper=0x11, ink=0x66) == "SILVER LANTERN"
-    assert decode(panel, PANEL_ROW + 51, PANEL_X // 2 + 13, 10,
-                  paper=0x22, ink=0x66) == "FILM STOCK"
-    assert decode(panel, PANEL_ROW + 59, PANEL_X // 2 + 13, 26,
-                  paper=0x22, ink=0x55) == "COLOR AND TONE OF THE JPEG"
+    assert decode(panel, PANEL_ROW + 8, x + 296 - 8 - 24, 4, paper=0x11, ink=0x44) == "Home"
+    tiles = ((0x22, 0x66, "Emulsion", "Look & output"), (0x11, 0x44, "Fusion", "HDR & multi-exp"),
+             (0x11, 0x44, "Exposure", "Tone & metering"), (0x11, 0x44, "Low Light", "Noise & detail"),
+             (0x11, 0x44, "Develop", "Render & review"), (0x11, 0x44, "System", "Status & info"))
+    for i, (bg, fg, name, sub) in enumerate(tiles):
+        top, left = PANEL_ROW + 27 + 48 * (i // 2), x + 6 + 146 * (i % 2)
+        assert panel[(top - 0) * ROW + left] == (0x66 if i == 0 else 0x33), f"{name} tile border"
+        assert decode(panel, top + 9, left + 40, len(name), paper=bg, ink=fg) == name, f"tile {name}"
+        assert decode(panel, top + 20, left + 40, len(sub), paper=bg, ink=0x55) == sub, f"{name} subtitle"
+        icon = b"".join(panel[(top + 10 + k) * ROW + left + 8:(top + 10 + k) * ROW + left + 32] for k in range(24))
+        assert set(icon) == {bg, fg}, f"{name} icon not drawn in its tile inks"
+    assert decode(panel, PANEL_ROW + 27 + 48 + 31, x + 6 + 40, 11, paper=0x11, ink=0x88) == "Unavailable"
+    assert decode(panel, PANEL_ROW + 180, x + 8, 14, paper=0x11, ink=0x55) == "LV unavailable"
+    assert decode(panel, PANEL_ROW + 180, x + 176, 19, paper=0x11, ink=0x44) == "Dial move  SET open"
     if capture:
-        capture("Settings", panel, theme)
+        capture("Home", panel, theme)
+    # SET opens Emulsion: page title, its options in the spec's mixed-case labels.
+    f.send(CMD_SET)
+    f.step()
+    panel = f.frame()
+    assert decode(panel, PANEL_ROW + 8, x + 296 - 8 - 48, 8, paper=0x11, ink=0x44) == "Emulsion"
+    assert decode(panel, PANEL_ROW + 51, x + 13, 10, paper=0x22, ink=0x66) == "Film stock"
+    assert decode(panel, PANEL_ROW + 59, x + 13, 26, paper=0x22, ink=0x55) == "Color and tone of the JPEG"
+    if capture:
+        capture("Emulsion", panel, theme)
+    f.send(CMD_INFO)
 
     palette = bytearray(bytes((255, 0, 128, 128, 255, 255, 128, 128)) + theme[8:])
     palette[::4] = b"\xff" * 16
@@ -1239,8 +1488,7 @@ def themed_view_session(rom, built, capture=None):
     packed = bytes((0x6A,)) * n
     f.card["A:/SL/S0003_01.THM"] = struct.pack("<4I", THUMB_MAGIC, THUMB_W | THUMB_H << 16,
                                               0x000301, 0x31565559) + b"\x80" * n + palette + packed
-    for _ in range(3):
-        f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.send(CMD_DIAL_CW)
     f.send(CMD_SET)
     f.step()
@@ -1320,8 +1568,7 @@ def lab_session(rom, built):
         f.press_jump()
         f.step()
         assert m.rd(WINDOW_HEAD) != f.bg_window
-        for _ in range(3):
-            f.send(CMD_INFO)
+        open_tile(f, T_DEVELOP)
         f.send(CMD_DIAL_CW)
         f.send(CMD_DIAL_CW)                  # DEVELOP -> VIEW -> DEVELOP LAB
         f.step()
@@ -1465,8 +1712,7 @@ def lab_preview_session(rom, built):
         f.send(CMD_DELETE)
         f.step()
         assert m.rd(WINDOW_HEAD) != f.bg_window
-        for _ in range(3):
-            f.send(CMD_INFO)
+        open_tile(f, T_DEVELOP)
         f.send(CMD_DIAL_CW)
         f.send(CMD_DIAL_CW)
         f.step()
@@ -1510,6 +1756,9 @@ def lab_preview_session(rom, built):
     assert photo_top[:140] != photo_top[148:] and photo_top != photo_bot, \
         "preview photo quadrants did not paint into VRAM"
     assert any((b >> 4) >= 2 or (b & 15) >= 2 for b in photo_top), "photo area has no image colors"
+    # No dithering: both screen pixels of every preview pixel carry the same palette index.
+    photo = b"".join(panel_row(fr, 2 + y)[4:4 + THUMB_W] for y in range(THUMB_H))
+    assert all(b >> 4 == b & 15 for b in photo), "Develop Lab preview is dithered"
     # Q7c clock tick (0x10000006) during lab preview must not cancel or disturb it.
     req_before = m.rd(s + 0x44 + 0x38)
     f.send(CMD_CLOCK_TICK)
@@ -1566,7 +1815,7 @@ def lab_preview_session(rom, built):
         "blocked paint modified Canon's palette"
     assert "creat" not in f.card_log and f.card == originals
     f.reject_window_lock = False
-    f.send(CMD_DIAL_CCW)                     # repaint DEV tab (stays on TAB_DEV)
+    f.send(CMD_DIAL_CCW)                     # repaint the Develop page (stays on it)
     f.send(CMD_DIAL_CW)
     f.step()
     assert decode(f.frame(), PANEL_ROW + 90, PANEL_X // 2 + 10, 19) == "STATE:ERR CODE:0113", \
@@ -1577,6 +1826,167 @@ def lab_preview_session(rom, built):
     f.step()
     assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
     assert m.rd(heap + 0x20) == baseline
+
+    lab_full_colour(setup, run_to_yield)
+
+
+# Canon's image plane (RESEARCH 4ao): 0xFFA12F08 latches (buffer, x, y, w, h, cb, arg) at
+# 0x1BAEC.., 0xFFA13074 requests layer state 2, and the commit 0xFFA12BC0 writes the layer byte
+# [0x8D66] (0xF5 for a 0xFFA12F08 request, 0x0A for state 2). Modelled at those three entries.
+PLANE_ADDR, PLANE_LAYER = 0x1BAEC, 0x8D66
+PLANE_W, PLANE_H, PLANE_STRIDE = 704, 240, 1080
+CANON_VRAM = 0x10600040                 # the buffer playback left on the plane
+
+
+def plane_rgb(buf):
+    """Decode a U Y0 V Y1 Y2 Y3 (signed U/V, BT.601 full range) frame to rows of RGB."""
+    out = []
+    for y in range(PLANE_H):
+        row = []
+        line = buf[y * PLANE_STRIDE:(y + 1) * PLANE_STRIDE]
+        for x in range(0, PLANE_W, 4):
+            u, v = [c - 256 if c > 127 else c for c in (line[x * 3 // 2], line[x * 3 // 2 + 2])]
+            for luma in (line[x * 3 // 2 + 1], *line[x * 3 // 2 + 3:x * 3 // 2 + 6]):
+                row.append(tuple(max(0, min(255, round(c))) for c in (
+                    luma + 1.402 * v, luma - 0.344 * u - 0.714 * v, luma + 1.772 * u)))
+        out.append(row)
+    return out
+
+
+def lab_full_colour(setup, run_to_yield):
+    """COLOR FULL: the lab render goes to Canon's image plane in full colour, the overlay's
+    photo window turns transparent over it, COLOR 16 hands the plane back to Canon's buffer
+    and layer state and repaints the 16-colour preview of the same render, and MENU restores
+    Canon's plane before the buffer returns to the heap."""
+    f, m, heap, baseline, pal_calls, originals, palette = setup()
+    s = f.symbols["S"]
+    canon = [CANON_VRAM, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    calls, commits, state = [], [], {"req": 0}
+
+    def stub_set(_):
+        sp = f.reg(UC_ARM_REG_SP)
+        args = [f.reg(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        args += [m.rd(sp + 4 * i) for i in range(3)]
+        own = args[0] != CANON_VRAM
+        frame = bytes(m.u.mem_read(args[0] & ~0x10000000, PLANE_H * PLANE_STRIDE)) if own else None
+        for i in range(5):
+            m.wr(PLANE_ADDR + 4 * i, args[i])
+        state["req"] = 1
+        calls.append((args, frame))
+        return 0
+
+    def stub_state2(_):
+        state["req"] = 2
+        return 0
+
+    def stub_commit(_):
+        m.u.mem_write(PLANE_LAYER, b"\xF5" if state["req"] == 1 else b"\x0A")
+        commits.append(m.rd(PLANE_ADDR))
+        state["req"] = 0
+        return 0
+
+    m.stubs[0xFFA12F08], m.stubs[0xFFA13074], m.stubs[0xFFA12BC0] = stub_set, stub_state2, stub_commit
+
+    def run_until(done, what):
+        for _ in range(64):
+            ms = run_to_yield(f)
+            if done():
+                return
+            assert ms in (10, 50), f"{what}: sleep={ms} code={m.rd(s + S_DEV_CODE):#x}"
+        raise AssertionError(f"{what} never happened")
+
+    def photo(fr):
+        return b"".join(panel_row(fr, 2 + y)[4:4 + THUMB_W] for y in range(THUMB_H))
+
+    f.card_log.clear()
+    f.send(CMD_SET)
+    run_until(lambda: pal_calls, "first FULL preview")
+    (args, full_frame), = calls
+    assert args[0] & 0x10000000 and args[1:] == [0, 0, PLANE_W, PLANE_H, 0, 0], \
+        f"image plane request {[hex(a) for a in args]}"
+    assert commits == [args[0]] and m.u.mem_read(PLANE_LAYER, 1) == b"\xF5", "plane not committed"
+    assert pal_calls[0][8] == 0x00 and pal_calls[0][0] >= 0xF0 and pal_calls[0][4] >= 0xF0, \
+        "FULL palette: entry 2 must be transparent, black and white opaque"
+    fr = f.frame()
+    assert photo(fr) == b"\x22" * (THUMB_W * THUMB_H), "FULL left opaque pixels in the photo window"
+    assert decode(fr, PANEL_ROW + 175, PANEL_X // 2 + 206, 10, paper=0x00, ink=0x11) == "COLOR:FULL"
+    rgb = plane_rgb(full_frame)
+    assert rgb[10][10] == (0, 0, 0) and rgb[230][350] == (0, 0, 0), "plane outside the window not black"
+
+    # INFO x3 -> COLOR, dial -> 16: Canon's plane and layer back, the same render in 16 colours.
+    for _ in range(3):
+        f.send(CMD_INFO)
+        run_to_yield(f)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 2, "COLOR 16")
+    assert calls[-1][0][:5] == canon and m.u.mem_read(PLANE_LAYER, 1) == b"\x0A", \
+        "COLOR 16 did not restore Canon's buffer, window and layer state"
+    assert pal_calls[1][8] >= 0xF0, "16-colour palette left entry 2 transparent"
+    fr16 = f.frame()
+    assert decode(fr16, PANEL_ROW + 175, PANEL_X // 2 + 206, 8, paper=0x11, ink=0x00) == "COLOR:16"
+    indices = photo(fr16)
+    assert any(b != 0x22 for b in indices), "16-colour preview not painted"
+    pal = pal_calls[1]
+
+    def pal_rgb(i):
+        luma, u, v = pal[4 * i + 1], pal[4 * i + 2] - 128, pal[4 * i + 3] - 128
+        return [luma + 1.402 * v, luma - 0.344 * u - 0.714 * v, luma + 1.772 * u]
+
+    # The plane holds the same render at the window: within quantisation of the 16-colour one.
+    err, n = 0.0, 0
+    for py in range(0, THUMB_H, 7):
+        for px in range(0, THUMB_W, 9):
+            ref = pal_rgb(indices[py * THUMB_W + px] >> 4)
+            ox = 72 + 2 * px                       # overlay x of this preview pixel
+            got = rgb[26 + py][min(PLANE_W - 1, round(ox * PLANE_W / 720))]
+            err += sum(abs(a - b) for a, b in zip(got, ref)) / 3
+            n += 1
+    assert err / n < 12, f"image plane does not show the lab render (mean |dRGB| {err / n:.1f})"
+
+    # Dial -> FULL again. Canon then latches a frame of its own (playback): COLOR 16 must keep
+    # it, not put back the pre-lab one, and the next FULL saves and later restores the new one.
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 3, "COLOR FULL again")
+    assert calls[-1][0][0] == args[0] and m.u.mem_read(PLANE_LAYER, 1) == b"\xF5"
+    canon = [CANON_VRAM + 0x80000, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    shown = len(calls)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 4, "COLOR 16 after Canon's own frame")
+    assert len(calls) == shown and m.rd(PLANE_ADDR) == canon[0], \
+        "COLOR 16 replaced Canon's newer frame with the pre-lab one"
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 5, "COLOR FULL over Canon's own frame")
+    assert calls[-1][0][0] == args[0]
+    # Canon latches yet another frame while FULL stays on; a stock change takes the plane again
+    # and must save that frame, so MENU restores it and not an older one.
+    canon = [CANON_VRAM + 0x100000, 0, 0, PLANE_W, PLANE_H]
+    for i, v in enumerate(canon):
+        m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
+    f.send(CMD_INFO)                        # COLOR -> stock
+    run_to_yield(f)
+    f.send(CMD_DIAL_CW)
+    run_until(lambda: len(pal_calls) >= 6, "stock change in FULL")
+    assert calls[-1][0][0] == args[0] and m.rd(PLANE_ADDR) == args[0]
+    # MENU: Canon's plane is back before the heap is.
+    f.send(CMD_MENU)
+    for _ in range(8):
+        if run_to_yield(f) == 100:
+            break
+    assert m.rd(s + S_DEV_CODE) == 0x107
+    assert [m.rd(PLANE_ADDR + 4 * i) for i in range(5)] == canon and \
+        m.u.mem_read(PLANE_LAYER, 1) == b"\x0A", "MENU left the image plane on the lab's buffer"
+    assert bytes(m.u.mem_read(gui.YUV_TABLE, 64)) == palette, "MENU left the lab palette"
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
+    assert m.rd(heap + 0x20) == baseline, "full-colour preview leaked heap"
+    assert f.card == originals and "creat" not in f.card_log
 
 
 def clock_tick_coexistence(rom, built):
@@ -1684,10 +2094,9 @@ def clock_tick_coexistence(rom, built):
     assert m.rd(WINDOW_HEAD) == guest and m.rd(0x5958) == s + S_CTRL
 
     # 2d) Mid-develop: 0x10000006 fires while sl_task is preempted at creat -> NOT cancelled!
-    for _ in range(3):
-        f.send(CMD_INFO)
+    open_tile(f, T_DEVELOP)
     f.step()
-    assert_panel(f.frame(), tab=3)
+    assert_panel(f.frame(), tab=T_DEVELOP, page=True)
 
     def start_and_pause(after_pause):
         created = []
@@ -1742,9 +2151,10 @@ def clock_tick_coexistence(rom, built):
         f.step()
         assert m.rd(WINDOW_HEAD) == menu_win and m.rd(0x5958) == SCRATCH + 0x30
         assert m.rd(heap + 0x20) == baseline and card_without_diags() == originals
-        # Re-open in MENU for the next check (cur_tab persists as TAB_DEV).
+        # Re-open in MENU: Home with Develop still focused; SET opens it for the next check.
         f.send(CMD_DELETE)
         f.step()
+        f.send(CMD_SET)
         guest = m.rd(WINDOW_HEAD)
         assert guest != menu_win
 
@@ -1815,6 +2225,7 @@ def menu_mode_and_half_shutter(rom, built):
 
     # Full native DIAL + SET + INFO work over Canon MENU without leaking to Canon.
     m.executed.clear()
+    f.send(CMD_SET)
     f.send(CMD_DIAL_CW)
     f.send(CMD_SET)
     assert 0xFF8249E8 not in m.executed, "DIAL/SET leaked to Canon in MENU mode"
@@ -1822,7 +2233,7 @@ def menu_mode_and_half_shutter(rom, built):
     assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FINE"
     f.send(CMD_INFO)
     f.step()
-    assert_panel(f.frame(), tab=1)
+    assert_panel(f.frame(), tab=T_EMULSION)
 
     # DELETE closes Silver Lantern and restores Canon's Menu window with LCD still ON.
     m.executed.clear()
@@ -1855,12 +2266,16 @@ def jump_and_restore(rom, built):
     f.install()
     f.send(command)
     assert 0xFF8249E8 in f.m.executed, "Canon IDLE handler did not receive JUMP"
+    # JUMP asks Canon for its Menu with the request Canon's IDLE handler makes for MENU.
+    assert f.mode_requests == [(2, 0, True)], f"JUMP GUI-mode request {f.mode_requests}"
+    assert f.menu_win is not None and f.m.rd(GUI_MODE) == 2, "Canon did not enter its Menu"
     f.step()
     guest = f.m.rd(WINDOW_HEAD)
-    assert guest != f.bg_window, "no guest window"
-    assert f.m.rd(guest + 0x2C) == f.bg_window and f.m.rd(WINDOW_TAIL) == f.bg_window
+    assert guest not in (f.bg_window, f.menu_win), "no guest window"
+    assert f.m.rd(guest + 0x2C) == f.menu_win and f.m.rd(WINDOW_TAIL) == f.bg_window,         "panel is not over Canon's Menu"
+    assert f.m.rd(0x5958) == f.symbols["S"] + S_CTRL, "dial/SET controller not linked"
     assert [f.m.rd(guest + k) for k in (0x10, 0x14, 0x18, 0x1C)] == \
-        [PANEL_X, PANEL_Y, PANEL_W, PANEL_H], "window rect is not in 720x480 window space"
+        list(WIN_RECT), "guest window does not cover the whole 720x480 window space"
     assert_panel(f.frame())
 
     # Half-height clip: window-space y 3..4 of the panel is back-buffer rows 1 and 2 only.
@@ -1871,8 +2286,12 @@ def jump_and_restore(rom, built):
     f.send(command)
     f.step()
     assert f.freed == [guest]
-    assert f.m.rd(WINDOW_HEAD) == f.m.rd(WINDOW_TAIL) == f.bg_window
+    assert f.mode_requests[1:] == [(0, 0, True)], "JUMP close did not leave Canon's Menu"
+    assert f.m.rd(WINDOW_HEAD) == f.m.rd(WINDOW_TAIL) == f.bg_window and f.m.rd(GUI_MODE) == 0
     assert f.frame() == BG, "stock compositor failed to restore the underlying LCD"
+    # The same MainCtrl request as Canon's own MENU press in IDLE (0xFF824BEC -> 0xFF825930).
+    f.send(CMD_MENU)
+    assert f.mode_requests[-1] == (2, 0, False), f"Canon MENU request {f.mode_requests[-1]}"
 
 
 def playback(rom, built):
@@ -1926,7 +2345,7 @@ def draw_preemption(rom, built):
     f.install()
     guest = f.open()
     f.m.u.mem_write(BACK_FB, BG)
-    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
+    row_end = BACK_FB + ROW - 1          # the end of the window's first (margin) row
 
     def start_capture(_uc, _access, _addr, _size, _value, _data):
         # Interrupt the draw at the end of its first row. The stock flag transition
@@ -1936,8 +2355,8 @@ def draw_preemption(rom, built):
     hook = f.m.u.hook_add(UC_HOOK_MEM_WRITE, start_capture, begin=row_end, end=row_end)
     f.redraw(guest)
     f.m.u.hook_del(hook)
-    assert f.frame()[row_end - BACK_FB] == INK
-    assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], "later rows drew after capture"
+    assert f.frame()[row_end - BACK_FB] == PAPER
+    assert f.frame()[ROW:] == BG[ROW:], "later rows drew after capture"
     f.m.call(0xFF816B98)
     f.step()
     assert f.freed == [guest], "a capture observed only during draw did not dismiss the panel"
@@ -2025,6 +2444,9 @@ def background_replacement(rom, built):
     f.wr(0x1EA0, 7)
     f.step()
     assert f.freed == [f.bg_window, guest], "stock background replacement orphaned guest window"
+    assert f.m.rd(WINDOW_HEAD) == f.m.rd(WINDOW_TAIL) == f.menu_win, "guest left Canon's Menu"
+    f.wr(GUI_MODE, 0)                   # Canon rebuilds the shooting screen
+    f.follow_canon()
     assert f.m.rd(WINDOW_HEAD) == f.m.rd(WINDOW_TAIL) == 0
     f.bg_window = f.m.call(CREATE, (0, 0, VIEW_W, VIEW_ROWS << 1), (BACKGROUND_DRAW, 0))
     f.wr(0x1EA0, f.bg_window)
@@ -2044,7 +2466,7 @@ def stock_modal(rom, built):
     f = Fixture(rom, built)
     f.install()
     guest = f.open()
-    modal = f.m.call(CREATE, (PANEL_X, PANEL_Y, PANEL_W, PANEL_H), (BACKGROUND_DRAW, 0))
+    modal = f.m.call(CREATE, WIN_RECT, (BACKGROUND_DRAW, 0))
     assert f.m.call(SHOW, (modal,)) == 0 and f.m.rd(WINDOW_HEAD) == modal
     frame = f.frame()
     assert frame == BG, "stock modal failed to paint over the guest"
@@ -2056,7 +2478,11 @@ def stock_modal(rom, built):
     assert f.frame() == frame, "guest changed modal pixels"
     assert f.m.call(DELETE, (modal,)) == 0
     f.step()
-    assert f.m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, "guest reopened over Canon"
+    assert f.m.rd(WINDOW_HEAD) == f.menu_win and f.frame() == BG, "guest reopened over Canon"
+    assert not any(g and mode == 0 for mode, _, g in f.mode_requests),         "a Canon modal made the guest leave Canon's Menu"
+    f.wr(GUI_MODE, 0)                   # the user leaves Canon's Menu with MENU
+    f.step()
+    assert f.m.rd(WINDOW_HEAD) == f.bg_window
     f.open()
 
 
@@ -2064,11 +2490,13 @@ def interleaving(rom, built):
     f = Fixture(rom, built)
     f.install()
     f.send(JUMP)
-    f.send(JUMP)
+    f.send(JUMP)                        # reaches Canon's Menu before the panel opened
     f.step()
-    assert f.m.rd(WINDOW_HEAD) == f.bg_window, "two pending JUMPs opened the menu"
+    assert f.m.rd(WINDOW_HEAD) == f.menu_win, "two pending JUMPs opened the menu"
+    f.wr(GUI_MODE, 0)                   # the user leaves Canon's Menu
+    f.step()
     f.send(JUMP)
-    f.on_alloc = lambda: f.wr(GUI_MODE, 2)
+    f.on_alloc = lambda: f.wr(GUI_MODE, 1)   # Canon starts playback during the allocation
     f.step()
     assert f.frame() == BG, "late Canon takeover still drew"
     assert f.m.rd(WINDOW_HEAD) == f.bg_window, "late Canon takeover published a window"
@@ -2151,7 +2579,7 @@ def native_session(rom, built):
 
     # Mid-repaint capture during atomic open_panel must stop after row 0, mark
     # dismissed, and reclaim both window and ENGINE.BIN with zero leak on the next idle step.
-    row_end = BACK_FB + PANEL_ROW * ROW + PANEL_X // 2 + PANEL_BYTES - 1
+    row_end = BACK_FB + ROW - 1
 
     def trigger_capture_once(*_):
         f.wr(CAPTURE + 8, 0x10D)
@@ -2160,8 +2588,7 @@ def native_session(rom, built):
     f.press_jump()
     f.step()
     m.u.hook_del(cap_hook)
-    assert f.frame()[(PANEL_ROW + 1) * ROW:] == BG[(PANEL_ROW + 1) * ROW:], \
-        "open_panel kept drawing after mid-repaint capture"
+    assert f.frame()[ROW:] == BG[ROW:], "open_panel kept drawing after mid-repaint capture"
     assert m.rd(heap + 0x20) < baseline - 60 and m.rd(WINDOW_HEAD) != f.bg_window
     m.call(0xFF816B98)
     f.step()
@@ -2174,7 +2601,7 @@ def native_session(rom, built):
         f.step()
         guest = m.rd(WINDOW_HEAD)
         assert heap <= guest < heap + 0x180000 and m.rd(heap + 0x20) < baseline - len(f.engine)
-        assert f.frame() != BG and m.rd(guest + 0x2c) == f.bg_window
+        assert f.frame() != BG and m.rd(guest + 0x2c) == f.menu_win
         token = m.rd(guest + 0x24)
         if prior:
             old_handle, old_token = prior
@@ -2329,94 +2756,130 @@ def stack_headroom_audit(rom, built):
         f"gui_draw peak {STACK_PEAKS['gui_draw']}"
 
 
-def idle_lcd_wake_and_sleep(rom, built):
-    """Exercise the real EOS 30D cold-boot IDLE state (rear LCD off, [0x8D68]=0,
-    [0x8E78]=0, CaptureEventFlag=0x10C): install observer while dark, wake rear
-    LCD via 0xFF8497BC on JUMP, sleep back via 0xFF8497E4 only on clean IDLE
-    close, leave LCD alone on MENU/capture takeover, and time out cleanly."""
+def jump_menu_entry(rom, built):
+    """JUMP from the dark shooting IDLE screen gives the full interactive menu (R-78, R-59).
+    The guest makes Canon's own MENU request (0xFF825930(2, 0) -> MainCtrl event 6, the
+    MPU GUI-mode handshake that hands the dials and SET to the GUI), opens over Canon's Menu,
+    takes DIAL/SET/INFO, and on its own close keys asks Canon back to IDLE. Canon-driven
+    endings (half-shutter, PLAY) leave the mode to Canon. The guest never drives the LCD."""
     f = Fixture(rom, built, lcd_on=False)
     m = f.m
+    s_ctrl = f.symbols["S"] + S_CTRL
+    lcd_calls = []
+
+    def note_lcd(uc, addr, *_):
+        if f.symbols["_start"] <= f.reg(UC_ARM_REG_LR) < f.symbols["_image_end"]:
+            lcd_calls.append(addr)
+
+    for addr in (0xFF8497BC, 0xFF8497E4):
+        m.u.hook_add(UC_HOOK_CODE, note_lcd, begin=addr, end=addr)
     assert m.rd(0x8D68) == 0 and m.rd(0x8E78) == 0 and m.rd(CAPTURE + 8) == 0x10C
-    # Observer must install in cold-boot IDLE even when rear LCD is off.
     f.install()
 
-    # A) JUMP in dark IDLE wakes LCD asynchronously, then opens & draws once LCD_ON==1.
+    def guest_requests():
+        return [mode for mode, _, g in f.mode_requests if g]
+
+    # A) Physical JUMP in dark IDLE: Canon's Menu comes up (LCD on), the panel opens over it.
     f.press_jump()
-    f.step()
-    assert m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG, \
-        "opened or drew while LCD was still off"
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1, "did not call RequestTurnOnDisplay (0xFF8497BC)"
-    assert f.service_display_task() == "on" and m.rd(0x8D68) == 1
+    assert guest_requests() == [2] and m.rd(GUI_MODE) == 2 and m.rd(0x8D68) == 1, "JUMP did not bring up Canon's Menu"
     f.step()
     guest = m.rd(WINDOW_HEAD)
-    assert guest != f.bg_window and f.frame() != BG, "panel failed to open after LCD woke"
-
-    # Closing via second JUMP in IDLE frees window and sleeps rear LCD back off.
+    assert guest not in (f.bg_window, f.menu_win) and m.rd(guest + 0x2C) == f.menu_win, "panel not opened over Canon's Menu"
+    assert m.rd(0x5958) == s_ctrl, "dial/SET controller not linked over Canon's Menu"
+    assert_panel(f.frame(), tab=0)
+    m.executed.clear()
+    f.send(CMD_SET)
+    f.send(CMD_DIAL_CW)
+    f.send(CMD_SET)
+    assert 0xFF8249E8 not in m.executed, "DIAL/SET leaked to Canon"
+    f.step()
+    assert decode(f.frame(), PANEL_ROW + 58, PANEL_X // 2 + 150, 4, paper=INK, ink=PAPER) == "FINE", "DIAL/SET did not change the setting"
+    f.send(CMD_INFO)
+    f.step()
+    assert_panel(f.frame(), tab=T_EMULSION)
+    m.executed.clear()
     f.press_jump()
+    assert 0xFF8249E8 not in m.executed, "closing JUMP leaked to Canon's Menu"
     f.step()
-    assert f.freed == [guest] and m.rd(WINDOW_HEAD) == f.bg_window and f.frame() == BG
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 2, "did not call RequestTurnOffDisplay (0xFF8497E4)"
-    assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
+    assert f.freed == [guest] and guest_requests() == [2, 0], "JUMP close did not leave Menu"
+    assert m.rd(GUI_MODE) == 0 and m.rd(WINDOW_HEAD) == m.rd(WINDOW_TAIL) == f.bg_window, "JUMP close did not return to shooting"
+    assert m.rd(0x5958) == SCRATCH + 0x30 and f.frame() == BG and m.rd(0x8D68) == 0, "JUMP close left the controller or LCD"
 
-    # B) Opening from dark IDLE then entering MENU must NOT sleep Canon's LCD.
-    f.press_jump()
+    # B) MENU also closes a JUMP session back to shooting.
+    guest = f.open()
+    f.send(CMD_MENU)
     f.step()
-    assert f.service_display_task() == "on"
+    assert f.freed[-1] == guest and guest_requests()[-2:] == [2, 0] and m.rd(GUI_MODE) == 0, "MENU close did not return to shooting"
+
+    # C) Half-shutter: the guest closes at once and leaves the mode to Canon.
+    guest = f.open()
+    before = len(f.mode_requests)
+    f.wr(SHUTTER_STATE, 4)
     f.step()
-    guest2 = m.rd(WINDOW_HEAD)
-    assert guest2 != f.bg_window
-    f.wr(GUI_MODE, 2)
-    f.send(0x802)
+    assert f.freed[-1] == guest and m.rd(WINDOW_HEAD) == f.bg_window and m.rd(GUI_MODE) == 0, "half-shutter did not close the panel"
+    assert len(f.mode_requests) == before, "guest asked Canon for a mode on half-shutter"
+    f.wr(SHUTTER_STATE, 0)
     f.step()
-    assert f.freed == [guest, guest2]
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1 and m.rd(0x8D68) == 1, \
-        "slept Canon LCD during MENU transition"
-    # Return to dark IDLE as Canon's changeMode(0) does.
+    assert m.rd(WINDOW_HEAD) == f.bg_window, "releasing half-shutter reopened the panel"
+
+    # D) PLAY ends the session through Canon while Canon is still in its Menu: no IDLE request.
+    guest = f.open()
+    before = len(guest_requests())
+    f.send(CMD_PLAY)
+    f.step()
+    assert f.freed[-1] == guest and len(guest_requests()) == before, \
+        "guest asked for IDLE while Canon's PLAY was switching modes"
+    f.wr(GUI_MODE, 1)
+    f.step()
     f.wr(GUI_MODE, 0)
-    m.call(0xFF8497E4)
-    assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
+    f.step()
 
-    # C) Opening from dark IDLE then taking a photo must NOT sleep Canon's LCD
-    #    after capture ends and returns to IDLE (0x10E).
-    f.press_jump()
+    # E) MENU -> Trash (Q6b path) closes back to Canon's Menu without any guest request.
+    menu = m.call(CREATE, (0, 0, VIEW_W, 480), (BACKGROUND_DRAW, 0xBEEF))
+    assert m.call(SHOW, (menu,)) == 0
+    m.call(0xFF8497BC)
+    f.service_display_task()
+    f.wr(GUI_MODE, 2)
+    before = len(f.mode_requests)
+    f.send(CMD_DELETE)
     f.step()
-    assert f.service_display_task() == "on"
+    guest = m.rd(WINDOW_HEAD)
+    assert guest != menu and m.rd(guest + 0x2C) == menu and m.rd(0x5958) == s_ctrl, "Trash session not opened over Canon's Menu"
+    f.send(CMD_MENU)
     f.step()
-    guest3 = m.rd(WINDOW_HEAD)
-    assert guest3 != f.bg_window
-    m.call(0xFF816B70)
-    assert m.rd(CAPTURE + 8) == 0x10D
-    f.step()
-    assert len(f.freed) == 2, "destroyed window during active capture"
-    m.call(0xFF816B98)
-    assert m.rd(CAPTURE + 8) == 0x10E
-    f.step()
-    assert f.freed == [guest, guest2, guest3]
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1 and m.rd(0x8D68) == 1, \
-        "slept Canon LCD after capture takeover"
+    assert m.rd(WINDOW_HEAD) == menu and len(f.mode_requests) == before, \
+        "a Trash session left Canon's Menu"
+    f.wr(GUI_MODE, 0)
+    assert m.call(DELETE, (menu,)) == 0
 
-    # D) When LCD is already ON before JUMP, closing via JUMP must NOT sleep it.
-    guest4 = f.open()
-    f.press_jump()
+    # F) Canon's own internal command while it enters the Menu does not cancel the session.
+    f.send(JUMP)
+    f.send(CMD_CANON_INTERNAL)
     f.step()
-    assert f.freed == [guest, guest2, guest3, guest4]
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1 and m.rd(0x8D68) == 1, \
-        "slept an LCD that Canon already had on"
+    guest = m.rd(WINDOW_HEAD)
+    assert guest not in (f.bg_window, f.menu_win), "Canon's command cancelled the JUMP session"
+    f.send(JUMP)
+    f.step()
+    assert m.rd(WINDOW_HEAD) == f.bg_window and m.rd(GUI_MODE) == 0, "JUMP did not close the session"
 
-    # E) Bounded wake timeout: if LCD refuses to turn on (0x8D68 stays 0),
-    #    guest cancels cleanly after 30 polls with zero allocation.
-    m.call(0xFF8497E4)
-    assert f.service_display_task() == "off" and m.rd(0x8D68) == 0
-    alloc_before = f.next_alloc
-    f.press_jump()
-    f.step()
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 1
-    for _ in range(30):
+    # G) MainCtrl refuses the mode change (one in progress): the guest waits JUMP_POLLS steps
+    #    without allocating or drawing, even with the LCD on, then gives up cleanly.
+    m.call(0xFF8497BC)
+    f.service_display_task()
+    alloc_before, before = f.next_alloc, len(f.mode_requests)
+    f.canon_follows = False
+    f.send(JUMP)
+    assert guest_requests()[-1] == 2 and len(f.mode_requests) == before + 1, "refused request not made once"
+    for _ in range(21):
         f.step()
-        assert (m.rd(DISPLAY_POWER + 8) & 3) == 1
-    f.step()
-    assert (m.rd(DISPLAY_POWER + 8) & 3) == 2, "LCD wake timeout did not cancel request"
-    assert f.next_alloc == alloc_before and m.rd(WINDOW_HEAD) == f.bg_window
+        assert f.next_alloc == alloc_before and m.rd(WINDOW_HEAD) == f.bg_window, \
+            "opened without Canon's Menu"
+    assert f.frame() == BG and len(f.mode_requests) == before + 1, "refused request drew or asked again"
+    f.canon_follows = True
+    m.call(0xFF8497E4)
+    f.service_display_task()
+    f.open()
+    assert not lcd_calls, f"guest drove the LCD itself: {[hex(a) for a in lcd_calls]}"
 
 
 def failed_start(rom, built):
@@ -2463,7 +2926,7 @@ def main():
                  menu_mode_and_half_shutter, jump_and_restore, playback, capture, draw_preemption,
                  shutdown, guards_and_ownership, registration_race, background_replacement,
                  stock_modal, interleaving, native_session, delete_recycled_window_race,
-                 framebuffer_and_rom_guards, idle_lcd_wake_and_sleep, failed_start,
+                 framebuffer_and_rom_guards, jump_menu_entry, failed_start,
                  stack_headroom_audit)
         controls = [
             ("recycled_handle_token", native_session, ("user != pending", "((void)user, 0)")),
@@ -2494,15 +2957,25 @@ def main():
             ("playback", playback, ("if (pending & 1u) S.ui.request = pending + 1u;\n    return 1;",
                                     "if (pending & 1u) S.ui.request = pending + 1u;\n    return 0;")),
             ("capture", capture, ("(b & 0x0Du) == 0x0Cu", "(b & 0x0Du) != 0")),
-            ("q5_capture_polarity_inverted", idle_lcd_wake_and_sleep,
+            ("q5_capture_polarity_inverted", jump_menu_entry,
              ("(b & 0x0Du) == 0x0Cu", "(b & 0x0Fu) == 0x0Du")),
-            ("q5_lcd_disabled_inverted", idle_lcd_wake_and_sleep,
+            ("q5_lcd_disabled_inverted", jump_menu_entry,
              ("return WORD(LCD_ON) == 1 && WORD(LCD_DISABLED) == 0;",
               "return WORD(LCD_ON) == 1 && WORD(LCD_DISABLED) == 1;")),
-            ("missing_lcd_wake", idle_lcd_wake_and_sleep,
-             ("req_lcd(1);", "(void)0;")),
-            ("spurious_lcd_off_after_capture", idle_lcd_wake_and_sleep,
-             ("if (!stock_ok || !cap_ok) clear_lcd_wake();", "(void)0;")),
+            # JUMP full-control entry through Canon's Menu.
+            ("jump_menu_not_requested", jump_menu_entry,
+             ("rc1(R_GUI_MODE_REQ, 2u);", "(void)0;")),
+            ("jump_opens_without_canon_menu", jump_menu_entry,
+             ("(WORD(GUI_MODE) != 2u || !lcd_is_on() || !stock_allows_panel())", "(0)")),
+            ("jump_close_stays_in_canon_menu", jump_menu_entry,
+             ("rc1(R_GUI_MODE_REQ, 0);", "(void)0;")),
+            ("jump_close_ignores_dismissal", jump_menu_entry,
+             ("session == S.jump_request && session != S.dismissed &&", "session == S.jump_request &&")),
+            ("jump_play_requests_idle", jump_menu_entry,
+             ("        S.jump_request = 0;   /* Canon's own command", "        /* Canon's own command")),
+            ("jump_internal_cmd_cancels", jump_menu_entry,
+             ("    if ((pending & 1u) && pending == S.jump_request && !S.window && !is_menu_cmd(command))\n        return 1;\n",
+              "")),
             ("draw_preemption", draw_preemption,
              ("if (!may_draw(pending, owned)) { S.blocked_draw = pending; break; }",
               "if (0) { S.blocked_draw = pending; break; }")),
@@ -2557,8 +3030,8 @@ def main():
             ("q6b_jump_opens_in_menu", menu_mode_and_half_shutter,
              ("(command == CMD_JUMP && mode == 0)", "(command == CMD_JUMP)")),
             ("q7_module_heap_leak", interactive_menu,
-             ("if (rc > 0) { q7_unload_module(1); sleep_lcd_if_woke(); }",
-              "if (rc > 0) { q7_unload_module(0); sleep_lcd_if_woke(); }")),
+             ("if (rc > 0) { q7_unload_module(1); leave_jump_menu(session); }",
+              "if (rc > 0) { q7_unload_module(0); leave_jump_menu(session); }")),
             ("q7_menu_does_not_cancel", develop_session,
              ("(req != u->request ? Q7_WHY_REQUEST : 0u) |", "0u |")),
             ("q7_lost_session_released", develop_session,
@@ -2582,10 +3055,21 @@ def main():
              ("ui", "    if (q7_viewing) {\n        paint_view(dst, r, ink);", "    if (0) {\n        paint_view(dst, r, ink);")),
             ("q84_no_settings_palette", themed_view_session,
              ("main", "    svc->palette(theme_live);", "    (void)svc;")),
+            ("q84_theme_drifts_from_spec", themed_view_session,
+             ("main", "{166, 75, 161}", "{165, 75, 162}")),
+            ("q84_multi_exp_shows_auto_size", interactive_menu,
+             ("ui", "multi ? 2u : ", "0u ? 2u : ")),
             ("q84_no_color_view", themed_view_session,
              ("ui", "        if (q8_view_color_visible()) return VIEW_COLOR;", "        if (0) return VIEW_COLOR;")),
-            ("q7b_view_not_dithered", view_session,
-             ("ui", "unsigned p0 = f > ((b >> x) & 15u) ? hi : lo;", "unsigned p0 = lo;")),
+            ("six_tile_home_skipped", interactive_menu,
+             ("ui", "static uint8_t g_open, g_row;", "static uint8_t g_open = 1, g_row;")),
+            ("info_does_not_return_home", interactive_menu,
+             ("ui", "        g_open = 0;              /* INFO: back to the tiles */", "        (void)0;")),
+            ("q7b_view_dithered", view_session,
+             ("ui", "p = (e >> 8) >= 8u ?", "p = (e >> 8) > ((tx ^ ty) & 15u) ?")),
+            ("q8_lab_preview_dithered", lab_preview_session,
+             ("lab", "packed[i] = (uint8_t)(q << 4 | q);",
+              "packed[i] = (uint8_t)(q << 4 | (q ^ 1u));")),
             ("q7b_view_takes_oldest", view_session,
              ("main", "if (key > best_key) { best_key = key;", "if (!best_key || key < best_key) { best_key = key;")),
             # Q7c clock-tick coexistence and non-blanket controls.
@@ -2610,6 +3094,19 @@ def main():
             ("q8_lab_allows_unpainted_set", lab_preview_session,
              ("main", "            if (q8_lab.painted_gen != gen) { rc = Q8_E_DISPLAY; break; }",
               "            (void)gen;")),
+            # JUMP owns the whole screen; the Lab's FULL colour lives on Canon's image plane.
+            ("jump_leaves_canon_margin", interactive_menu,
+             ("ui", "        fill_bytes(a->dst, LEFT, edge);\n", "")),
+            ("lab_full_opaque_overlay", lab_preview_session,
+             ("main", "if (full) g_lab.yuv[2u * 4u] = 0x00u;", "if (full) (void)0;")),
+            ("lab_color16_keeps_plane", lab_preview_session,
+             ("main", "if (!full && svc->image && svc->image(NULL) != 0)", "if (0)")),
+            ("lab_plane_not_restored", lab_preview_session,
+             ("main", "    if (svc->image && svc->image(NULL) != 0) plane_raw = NULL;", "    (void)0;")),
+            ("lab_keeps_stale_saved_frame", lab_preview_session,
+             ("main", " || WORD(PLANE_ADDR) != g_plane.ours;", ";")),
+            ("lab_restores_over_canon_frame", lab_preview_session,
+             ("main", "if (WORD(PLANE_ADDR) == g_plane.ours) {", "if (1) {")),
             ("q7_skip_icache_inv", interactive_menu,
              ("rc0(R_DC_CLEAN_ALL);\n            rc0(R_IC_INV_ALL);",
               "rc0(R_DC_CLEAN_ALL);")),
