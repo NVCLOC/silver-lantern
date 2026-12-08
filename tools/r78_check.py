@@ -1968,6 +1968,7 @@ def lab_full_colour(setup, run_to_yield):
     canon = [CANON_VRAM + 0x100000, 0, 0, PLANE_W, PLANE_H]
     for i, v in enumerate(canon):
         m.wr(PLANE_ADDR + 4 * i, v)
+    m.u.mem_write(PLANE_LAYER, b"\x0A")
     f.send(CMD_INFO)                        # COLOR -> stock
     run_to_yield(f)
     f.send(CMD_DIAL_CW)
