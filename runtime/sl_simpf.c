@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L   /* open(O_EXCL)/fdopen: host-only simulator, not the camera */
 #include "sl_simpf.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -114,6 +115,7 @@ static sl_status_t sim_poll(void *ctx, SlInputEvent *out, uint32_t *ts) {
     if (ts) *ts = (uint32_t)s->script_pos * 20u;
     if (s->keyq_pos < s->keyq_len) {
         *out = s->keyq[s->keyq_pos++];
+        if (s->keyq_pos == s->keyq_len) s->keyq_pos = s->keyq_len = 0;   /* drained: room for new keys */
         return SL_OK;
     }
     if (s->script && s->script_pos < s->script_len) {
@@ -153,7 +155,7 @@ static sl_file_t sim_open(void *ctx, const char *name, SlFileMode mode) {
     if (fd == SIM_MAX_FILES) return SL_ERR_BUSY;
     if (mode == SL_FILE_CREATE_EXCL) {
         int osfd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);   /* atomic create-if-absent */
-        if (osfd < 0) return SL_ERR_EXISTS;
+        if (osfd < 0) return errno == EEXIST ? SL_ERR_EXISTS : SL_ERR_IO;
         s->files[fd] = fdopen(osfd, "wb");
         if (!s->files[fd]) { close(osfd); remove(path); return SL_ERR_IO; }
         return fd;
@@ -193,7 +195,7 @@ static sl_status_t sim_read_at(void *ctx, sl_file_t fd, uint64_t off, void *buf,
     pos = ftell(f);
     if (pos < 0 || fseek(f, (long)off, SEEK_SET) != 0) return SL_ERR_IO;
     *got = fread(buf, 1, len, f);
-    if (ferror(f) || fseek(f, pos, SEEK_SET) != 0) return SL_ERR_IO;
+    if (fseek(f, pos, SEEK_SET) != 0 || ferror(f)) return SL_ERR_IO;   /* restore even after a read error */
     return SL_OK;
 }
 
@@ -242,7 +244,8 @@ static sl_status_t sim_remove(void *ctx, const char *name) {
     s->file_calls++;
     if (!s->storage_dir) return SL_ERR_UNSUPPORTED;
     if (!sim_path(s, name, path)) return SL_ERR_INVALID_ARG;
-    return remove(path) == 0 ? SL_OK : SL_ERR_NOT_FOUND;
+    if (remove(path) == 0) return SL_OK;
+    return errno == ENOENT ? SL_ERR_NOT_FOUND : SL_ERR_IO;
 }
 
 /* ---- public ---- */

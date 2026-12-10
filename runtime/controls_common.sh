@@ -23,9 +23,15 @@ mutant_exec() {
         exit 1
     fi
     gcc -O2 -std=c99 -w $CPP $cflags -o "$T/t" "$test_c" "$T/${base}.c" $filtered_objs -lm
+    local rc=0
     # shellcheck disable=SC2086
-    if timeout "$tsec" "$T/t" $run_args > "$T/log" 2>&1; then
+    timeout "$tsec" "$T/t" $run_args > "$T/log" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
         echo "FAIL control '$name': mutant accepted"
+        exit 1
+    fi
+    if [ "$rc" -ge 124 ] && [ "$rc" -le 127 ]; then   # timeout(1) or exec failure, not a verdict
+        echo "FAIL control '$name': timeout or tool error (exit $rc), not a rejection"
         exit 1
     fi
     echo "ok   control '$name' rejected ($(grep -c '^FAIL' "$T/log") failing checks)"

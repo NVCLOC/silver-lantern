@@ -12,6 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from film_lab.pipeline import LookSpec, apply_look, sample_lut3d
 from film_lab.lut_io import CubeLUT, apply_lut_tetrahedral, inspect_lut
 from film_lab.stocks import list_stocks, get_stock_look, look_from_description, refine_look_nl
+
+
+def test_keywords_match_word_starts_not_substrings():
+    base = get_stock_look("portra-400")
+    _, changes = refine_look_nl(base, "more textured")      # "red" is inside "textured"
+    assert not any("red saturation" in c for c in changes), changes
+    _, changes = refine_look_nl(base, "more reds")
+    assert any("red saturation" in c for c in changes), changes
 from film_lab.versioning import next_version_dir, export_look_bundle, load_latest_look, diff_look_specs
 
 

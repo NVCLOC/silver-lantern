@@ -16,10 +16,8 @@ if str(_THIS_DIR) not in sys.path:
 
 import numpy as np
 
-from film_lab.colorspace import SRGB_SPEC
-from film_lab.pipeline import LookSpec, apply_look, sample_lut3d
+from film_lab.pipeline import LookSpec
 from film_lab.lut_io import (
-    CubeLUT,
     read_cube,
     write_cube,
     read_sl3d,
@@ -228,7 +226,13 @@ def cmd_refine(args: argparse.Namespace) -> int:
     val_imgs = [load_image_rgb_float(p, max_dim=512) for p in (args.photos or []) if Path(p).is_file()]
     opt = iterative_evaluate_and_refine(updated, validation_images=val_imgs, max_iterations=2)
 
-    out_root = Path(args.out) if args.out else meta_path.parent.parent.parent
+    vdir = meta_path.parent
+    if args.out:
+        out_root = Path(args.out)
+    elif vdir.name.startswith("v") and vdir.name[1:].isdigit():
+        out_root = vdir.parent.parent          # <root>/<slug>/vN/metadata.json
+    else:
+        out_root = vdir                        # a flat folder: export beside it, never above
     res = _run_export_and_visuals(
         opt.best_look,
         out_root,
@@ -448,7 +452,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    missing = [p for p in (getattr(args, "photos", None) or []) if not Path(p).is_file()]
+    if missing:
+        parser.error("--photo not found: " + ", ".join(missing))
+    try:
+        return int(args.func(args))
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

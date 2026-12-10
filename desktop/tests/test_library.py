@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from desktop.darkroom import paths
 from desktop.darkroom.library import (
@@ -171,9 +173,26 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(self.luts.import_file(good).sha256)
 
     def test_default_paths_are_outside_the_repository(self):
-        self.assertNotEqual(paths.library_dir(), paths.repo_root())
-        self.assertIn(paths.data_dir(), paths.batch_queue_path().parents)
+        # The platform default (no SL_DARKROOM_HOME), pointed at a temp base.
+        env = {k: v for k, v in os.environ.items() if k != "SL_DARKROOM_HOME"}
+        env.update(LOCALAPPDATA=str(self.root), XDG_STATE_HOME=str(self.root))
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(paths.Path, "home", return_value=self.root):
+            self.assertIn(self.root, paths.data_dir().parents)
+            for p in (paths.library_dir(), paths.batch_queue_path()):
+                self.assertNotIn(paths.repo_root(), p.parents)
+            self.assertIn(paths.data_dir(), paths.batch_queue_path().parents)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CubeTitleTests(unittest.TestCase):
+    def test_title_keyword_is_matched_whole(self):
+        from desktop.darkroom.library import _cube_title
+        with tempfile.TemporaryDirectory() as td:
+            cube = Path(td) / "look.cube"
+            cube.write_text('TITLES_ARE_NOT_TITLE x\nTITLE "Real name"\nLUT_3D_SIZE 2\n',
+                            encoding="utf-8")
+            self.assertEqual(_cube_title(cube), "Real name")

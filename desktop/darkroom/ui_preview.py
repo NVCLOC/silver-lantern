@@ -305,9 +305,6 @@ class PreviewMixin:
             x + w - 10, y + 10, anchor=tk.NE, text="AFTER", fill="#ffffff",
             font=("Segoe UI", 9, "bold"))
 
-    def _center_preview(self) -> None:
-        self._render_preview_canvas()
-
     def _on_canvas_configure(self, _event=None) -> None:
         if self._preview_after_photo is not None:
             self._render_preview_canvas()
@@ -346,7 +343,6 @@ class PreviewMixin:
     def _set_split_from_event(self, event) -> None:
         w = self._preview_photo.width() if self._preview_photo is not None else 1
         cw = max(1, self.canvas.winfo_width())
-        ch = max(1, self.canvas.winfo_height())
         x0 = max(0, (cw - w) // 2)
         ratio = (event.x - x0) / max(1, w)
         self._preview_split = max(0.02, min(0.98, ratio))

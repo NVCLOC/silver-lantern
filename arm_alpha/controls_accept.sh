@@ -11,7 +11,7 @@ set -u
 cd "$(dirname "$0")"
 CC=${CC:-cc}
 CFLAGS=${CFLAGS:--O2 -std=c99 -Wall -Wextra -Wno-unused-parameter}
-CPPFLAGS=${CPPFLAGS:--I. -I../runtime -I../gui -I../engine/src -I../engine -I../payload/text}
+CPPFLAGS=${CPPFLAGS:--DSL_ENGINE_NO_HOST_IO -I. -I../runtime -I../gui -I../engine/src -I../engine -I../payload/text}
 OBJDIR=build-host
 MAIN=build-host-accept/accept_minimal.o
 T=$(mktemp -d)
@@ -57,7 +57,11 @@ control() { # name, expected failing area, source file, tool (sed|perl), express
         echo "FAIL control '$name': the acceptance suite accepted the mutant"
         exit 1
     fi
-    if [ "$rc" -ge 124 ]; then
+    if [ "$rc" -ge 124 ] && [ "$rc" -le 127 ]; then   # timeout(1) or exec failure, not a verdict
+        echo "FAIL control '$name': timeout or tool error (exit $rc), not a rejection"
+        exit 1
+    fi
+    if [ "$rc" -ge 128 ]; then
         # An abort or fault is a rejection (SL-038): the mutant does not survive the suite.
         echo "ok   control '$name' rejected by crash (exit $rc)"
         n=$((n + 1))

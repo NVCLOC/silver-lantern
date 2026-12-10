@@ -442,8 +442,8 @@ class LibraryMixin:
         self.project.settings.lut = str(asset.path)
         self._sync_look_labels()
         self._save_settings_soon()
-        self._request_preview(False)
         self.status_var.set(f"Using LUT “{asset.label}” before the film recipe.")
+        self._request_preview(False)   # after the status, so preview progress is not hidden
 
     def remove_lut(self, asset: LutAsset) -> bool:
         try:

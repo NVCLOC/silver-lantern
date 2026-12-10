@@ -1,15 +1,14 @@
 """Filesystem locations for the desktop darkroom.
 
-All generated state (session sidecar, preview caches, bridge build) lives
-outside the repository by default and never beside the original CR2 files.
-Originals are opened read-only.
+Session sidecar, preview caches, jobs and the library live in the user data
+directory, never beside the original CR2 files; the bridge build defaults to
+the ignored ``desktop/build``. Originals are opened read-only.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import re
 import shutil
 import sys
 import time
@@ -130,11 +129,6 @@ def prune_jobs(max_age_days: float = 7.0) -> int:
         except OSError:
             continue
     return removed
-
-
-def safe_stem(text: str, limit: int = 48) -> str:
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-._")
-    return (stem or "darkroom")[:limit]
 
 
 # v2: slice-correct CR2 frames with the active-area crop (v1 proxies were

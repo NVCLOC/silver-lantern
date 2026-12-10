@@ -14,8 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-PROXY_MAX_W = 1200
-PROXY_MAX_H = 900
 REGISTRATION_MAX_DIM = 640
 REGISTRATION_VERSION = "sl-preview-reg-v1"
 
@@ -30,7 +28,7 @@ def _proxy_identity(path: Path) -> str:
 
 def registration_key(proxies: Iterable[Path], reference: int,
                      max_dim: int = REGISTRATION_MAX_DIM) -> str:
-    h = hashlib.sha256()
+    h = hashlib.sha256()   # sha256 here and sha1 below name existing cache files: keep both
     h.update(REGISTRATION_VERSION.encode("utf-8"))
     h.update(b"\0")
     h.update(f"{int(reference)}\0{int(max_dim)}\0".encode("utf-8"))

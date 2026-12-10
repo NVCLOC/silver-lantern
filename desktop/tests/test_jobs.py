@@ -10,6 +10,14 @@ from pathlib import Path
 from desktop.darkroom.jobs import JobManager
 
 
+def _wait_for(condition, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out waiting for the job state")
+        time.sleep(0.01)
+
+
 class _FakeBridge:
     def __init__(self, code: str):
         self.code = code
@@ -55,7 +63,7 @@ class JobTests(unittest.TestCase):
         m = JobManager(_FakeBridge(code), on_event=events.append)
         first = m.submit("test", "first", [])
         second = m.submit("test", "second", [])
-        time.sleep(0.1)
+        _wait_for(lambda: first.status == "running")
         self.assertTrue(m.cancel(second.id))
         self.assertFalse(m.cancel("does-not-exist"))
         self.assertTrue(m.wait_idle(5.0))
@@ -68,7 +76,7 @@ class JobTests(unittest.TestCase):
         code = "import time\nprint('PROGRESS 0.1 work', flush=True)\ntime.sleep(30)\n"
         m = JobManager(_FakeBridge(code))
         job = m.submit("test", "running", [])
-        time.sleep(0.25)
+        _wait_for(lambda: job.progress >= 0.1)      # the process is up and reporting
         self.assertTrue(m.cancel(job.id))
         self.assertTrue(m.wait_idle(5.0))
         m.shutdown()
@@ -81,7 +89,7 @@ class JobTests(unittest.TestCase):
             code = "import time\nprint('PROGRESS 0.1 develop', flush=True)\ntime.sleep(30)\n"
             m = JobManager(_FakeBridge(code))
             j = m.submit("test", "cancel", [], cleanup=[part])
-            time.sleep(0.25)
+            _wait_for(lambda: j.progress >= 0.1)
             self.assertTrue(m.cancel_current())
             self.assertTrue(m.wait_idle(5.0))
             m.shutdown()
@@ -100,7 +108,7 @@ class JobTests(unittest.TestCase):
 
         m = JobManager(SlowStartBridge())
         j = m.submit("test", "startup-race", [])
-        time.sleep(0.08)  # cancel after the job is active but before Popen returns
+        _wait_for(lambda: j.status == "running")  # active, but start() is still sleeping
         self.assertTrue(m.cancel(j.id))
         self.assertTrue(m.wait_idle(5.0))
         m.shutdown()

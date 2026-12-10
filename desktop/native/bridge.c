@@ -272,6 +272,9 @@ static int cmd_cache(int argc, char **argv) {
     uint32_t entry;
     int dw, dh, rc;
     if (!out) return bridge_fail("cache needs --out");
+    if (!sln && start >= argc) return bridge_fail("cache needs --out and a CR2 path");
+    if (bridge_output_aliases_source(out, sln ? sln : argv[start]))
+        return bridge_fail("the cache file would replace its own source");
     bridge_progress(0.01, "open");
     if (sln) {
         if (bridge_parse_entry(bridge_opt(argc, argv, "--entry"), &entry) != 0)
@@ -285,7 +288,6 @@ static int cmd_cache(int argc, char **argv) {
         }
         path = tmp;
     } else {
-        if (start >= argc) return bridge_fail("cache needs --out and a CR2 path");
         path = argv[start];
     }
     rc = bridge_develop_cr2_progress(path, &full, 0.02, 0.90);

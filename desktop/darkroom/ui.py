@@ -8,9 +8,7 @@ available and the status bar says drag-and-drop is unavailable.
 
 from __future__ import annotations
 
-import hashlib
 import queue
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,83 +16,66 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import calibration as calibration_mod
-from . import develop
 from . import engine as engine_mod
 from . import paths
-from . import preview as preview_mod
-from . import processing
 from . import theme
 from .batch import BatchRunner, BatchStore
 from .exif import format_aperture, format_focal, format_shutter
-from .engine import EngineError
-from .errors import explain
 from .importers import (
     ImporterRegistry, IncompleteContainerError, default_registry, expand_input_paths,
 )
-from .jobs import Job, JobManager
-from .library import LibraryError, LutAsset, LutLibrary, Recipe, RecipeStore
+from .jobs import JobManager
+from .library import LutLibrary, RecipeStore
 from .model import (
-    BLEND_MODES, DESKTOP_MAX_EXPOSURES, FILM_ENGINES, FORMATS, FUSIONS, HDR_TONEMAPS,
-    HIGH_PRECISION_FORMATS, LOOKS, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_DEVELOP, OUTPUT_SLN,
-    SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, SR_SCALES, Exposure, FilmSettings, Project,
-    desktop_outputs, new_project,
+    DESKTOP_MAX_EXPOSURES, FORMATS, FUSIONS, HIGH_PRECISION_FORMATS, MODE_SEQUENCE,
+    OUTPUT_DEVELOP, OUTPUT_SLN, SLN_MAX_EXPOSURES, SOURCE_CR2, SOURCE_SLN, Exposure,
+    FilmSettings, Project, desktop_outputs, new_project,
 )
 from .profiles import ProfileCatalog
-from .ui_batch import BatchPanel
+from .ui_batch import FORMAT_BY_LABEL, FORMAT_LABELS, BatchPanel
 from .ui_export import ExportJobsMixin
 from .ui_library import LibraryMixin, LibraryPanel
 from .ui_preview import PreviewMixin
 from .ui_panels import build_advanced_tab, build_right_panel
 
 BG = theme.BG
-PANEL = theme.PANEL
-PANEL_2 = theme.PANEL_2
-FG = theme.FG
 MUTED = theme.MUTED
 ACCENT = theme.ACCENT
 DANGER = theme.DANGER
-OK = theme.OK
 
-FORMAT_LABELS = {
-    "jpeg": "JPEG",
-    "tiff": "TIFF (8-bit)",
-    "tiff16": "TIFF (16-bit, experimental)",
-    "dng": "Linear DNG (16-bit, experimental)",
-}
-FORMAT_BY_LABEL = {label: value for value, label in FORMAT_LABELS.items()}
 
 
 FILM_SLIDERS = (
-    ("push_pull", "Push / pull", -3.0, 3.0, 0.1),
-    ("grain_intensity", "Film grain", 0.0, 1.5, 0.01),
-    ("halation_intensity", "Halation", 0.0, 1.5, 0.01),
-    ("saturation", "Saturation", 0.25, 1.75, 0.01),
-    ("contrast", "Contrast", 0.4, 1.6, 0.01),
-    ("bloom", "Highlight bloom", 0.0, 0.6, 0.01),
+    ("push_pull", "Push / pull", -3.0, 3.0),
+    ("grain_intensity", "Film grain", 0.0, 1.5),
+    ("halation_intensity", "Halation", 0.0, 1.5),
+    ("saturation", "Saturation", 0.25, 1.75),
+    ("contrast", "Contrast", 0.4, 1.6),
+    ("bloom", "Highlight bloom", 0.0, 0.6),
 )
 
 ADVANCED_SLIDERS = (
-    ("toe", "Toe", 0.0, 1.0, 0.01),
-    ("shoulder", "Shoulder", 0.0, 1.0, 0.01),
-    ("pivot", "Tonal pivot", 0.02, 0.50, 0.01),
-    ("hue_shift", "Hue shift", -1.0, 1.0, 0.01),
-    ("grain_shadow_boost", "Grain shadow boost", 0.0, 1.0, 0.01),
-    ("grain_highlight_falloff", "Grain highlight falloff", 0.0, 1.0, 0.01),
-    ("halation_threshold", "Halation threshold", 0.0, 0.999, 0.01),
-    ("halation_red_shift", "Halation red shift", 0.0, 1.0, 0.01),
-    ("bloom_radius", "Bloom radius", 0.0, 32.0, 0.1),
-    ("bloom_threshold", "Bloom threshold", 0.0, 0.999, 0.01),
-    ("bloom_veil", "Bloom veil", 0.0, 1.0, 0.01),
-    ("bloom_veil_radius", "Bloom veil radius", 0.0, 32.0, 0.1),
-    ("bloom_veil_threshold", "Bloom veil threshold", 0.0, 0.999, 0.01),
-    ("shadow_strength", "Shadow tint strength", 0.0, 1.0, 0.01),
-    ("highlight_strength", "Highlight tint strength", 0.0, 1.0, 0.01),
-    ("shadow_tint_r", "Shadow tint R", 0.5, 1.5, 0.005),
-    ("shadow_tint_g", "Shadow tint G", 0.5, 1.5, 0.005),
-    ("shadow_tint_b", "Shadow tint B", 0.5, 1.5, 0.005),
-    ("highlight_tint_r", "Highlight tint R", 0.5, 1.5, 0.005),
-    ("highlight_tint_g", "Highlight tint G", 0.5, 1.5, 0.005),
-    ("highlight_tint_b", "Highlight tint B", 0.5, 1.5, 0.005),
+    ("toe", "Toe", 0.0, 1.0),
+    ("shoulder", "Shoulder", 0.0, 1.0),
+    ("pivot", "Tonal pivot", 0.02, 0.50),
+    ("hue_shift", "Hue shift", -1.0, 1.0),
+    ("grain_shadow_boost", "Grain shadow boost", 0.0, 1.0),
+    ("grain_highlight_falloff", "Grain highlight falloff", 0.0, 1.0),
+    ("halation_threshold", "Halation threshold", 0.0, 0.999),
+    ("halation_red_shift", "Halation red shift", 0.0, 1.0),
+    ("bloom_radius", "Bloom radius", 0.0, 32.0),
+    ("bloom_threshold", "Bloom threshold", 0.0, 0.999),
+    ("bloom_veil", "Bloom veil", 0.0, 1.0),
+    ("bloom_veil_radius", "Bloom veil radius", 0.0, 32.0),
+    ("bloom_veil_threshold", "Bloom veil threshold", 0.0, 0.999),
+    ("shadow_strength", "Shadow tint strength", 0.0, 1.0),
+    ("highlight_strength", "Highlight tint strength", 0.0, 1.0),
+    ("shadow_tint_r", "Shadow tint R", 0.5, 1.5),
+    ("shadow_tint_g", "Shadow tint G", 0.5, 1.5),
+    ("shadow_tint_b", "Shadow tint B", 0.5, 1.5),
+    ("highlight_tint_r", "Highlight tint R", 0.5, 1.5),
+    ("highlight_tint_g", "Highlight tint G", 0.5, 1.5),
+    ("highlight_tint_b", "Highlight tint B", 0.5, 1.5),
 )
 
 
@@ -114,10 +95,10 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
 
         self._events: queue.Queue = queue.Queue()
         self.manager = JobManager(bridge, on_event=self._job_event)
+        self.batch_panel: BatchPanel | None = None   # set before the runner can call back
         self.batch_store = BatchStore()
         self.batch_runner = BatchRunner(bridge, self.manager, self.batch_store,
                                         on_change=self._batch_changed)
-        self.batch_panel: BatchPanel | None = None
         self.library_panel: LibraryPanel | None = None
         self._library_window: tk.Toplevel | None = None
         self._job_meta: dict[str, dict[str, Any]] = {}
@@ -148,6 +129,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         self._preview_after: str | None = None
         self._save_after: str | None = None
         self._loading_settings = False
+        self._cal_profile: tuple | None = None
         self._buttons: list[ttk.Button] = []
         self.last_output = ""
         self._closing = False
@@ -299,7 +281,9 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         buttons = ttk.Frame(parent)
         buttons.grid(row=2, column=0, sticky="ew", pady=(8, 4))
         ttk.Button(buttons, text="Reject / restore", command=self.toggle_reject).pack(side=tk.LEFT)
-        ttk.Button(buttons, text="Inspect", command=self.inspect).pack(side=tk.LEFT, padx=(6, 0))
+        inspect_left = ttk.Button(buttons, text="Inspect", command=self.inspect)
+        inspect_left.pack(side=tk.LEFT, padx=(6, 0))
+        self._buttons.append(inspect_left)   # disabled with the others while busy
         self.summary_var = tk.StringVar(value="No exposures")
         ttk.Label(parent, textvariable=self.summary_var, style="Muted.TLabel",
                   wraplength=330, justify=tk.LEFT).grid(row=3, column=0, sticky="w", pady=(6, 0))
@@ -378,7 +362,6 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
                   anchor=tk.E).grid(row=0, column=1, padx=(6, 0))
         self._scale_vars[key] = var
         self._scale_value_vars[key] = value_var
-        setattr(self, f"_scale_{key}", scale)
         return row + 1
 
     def _build_advanced_tab(self, parent: ttk.Frame) -> None:
@@ -472,6 +455,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
             self.status_var.set("No CR2 files or SLN containers found in the dropped selection.")
             return
         added = 0
+        first_ok: Path | None = None   # names the project; candidates[0] may have failed
         errors: list[str] = []
         for path in candidates:
             importer = self.registry.for_path(path)
@@ -496,11 +480,12 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
                     errors.append(f"{path.name}: {exc}")
                     break
                 added += 1
+                first_ok = first_ok or Path(path)
         self.project.sort()
         if not self.project.selected and self.project.exposures:
             self.project.selected = self.project.exposures[0].fingerprint
-        if added and self.project.name == "Untitled sequence":
-            first = Path(candidates[0])
+        if first_ok is not None and self.project.name == "Untitled sequence":
+            first = first_ok
             self.project.name = (first.stem if self.project.source_kind == SOURCE_SLN
                                  else first.parent.name) or "Sequence"
         self._save_project()
@@ -509,7 +494,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         if self.project.selected:
             self._on_select()
         self._ensure_caches()
-        if getattr(self, "batch_panel", None) is not None:
+        if self.batch_panel is not None:
             self.batch_panel._update_preview()
         if errors:
             self.status_var.set(f"Added {added} exposure(s); {len(errors)} skipped. " + errors[0])
@@ -620,7 +605,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
             self._sync_mode_state()
         finally:
             self._loading_settings = False
-        if getattr(self, "batch_panel", None) is not None:
+        if self.batch_panel is not None:
             self.batch_panel._update_preview()
 
     def _apply_profile(self) -> None:
@@ -746,7 +731,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         path = self.project.settings.calibration
         if not path:
             return []
-        cached = getattr(self, "_cal_profile", None)
+        cached = self._cal_profile
         try:
             stamp = Path(path).stat()
             key = (path, stamp.st_mtime_ns, stamp.st_size)
@@ -755,7 +740,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         if not cached or cached[0] != key:
             cached = (key, calibration_mod.load(path))
             self._cal_profile = cached
-        return calibration_mod.bridge_args(cached[1], [(e.exif or {}).get("iso") for e in exposures])
+        return calibration_mod.bridge_options(cached[1], [(e.exif or {}).get("iso") for e in exposures])
 
     def calibration_args(self, exposures: list[Exposure]) -> list[str]:
         """Public wrapper used by the batch planner."""
@@ -773,7 +758,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         return target
 
     def _batch_changed(self) -> None:
-        panel = getattr(self, "batch_panel", None)
+        panel = self.batch_panel
         if panel is not None:
             try:
                 panel.refresh()
@@ -942,7 +927,7 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         self._sync_hdr_state()
 
     def _save_settings_soon(self) -> None:
-        if getattr(self, "_closing", False):
+        if self._closing:
             # close() saves synchronously; a timer scheduled now would fire
             # after the root is destroyed ("invalid command name ...").
             return

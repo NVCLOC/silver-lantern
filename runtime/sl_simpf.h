@@ -55,7 +55,7 @@ sl_platform_t sl_simpf_platform(sl_simpf_t *s);
 int sl_simpf_open_files(const sl_simpf_t *s);
 int sl_simpf_write_ppm(const sl_simpf_t *s, const char *host_path);
 /* Queue the logical events of one 30D MPU key message (code, param), e.g. 0xAA 0x01 for one
- * Quick Control Dial detent clockwise. Events beyond SIM_KEYQ are dropped. */
+ * Quick Control Dial detent clockwise. Events beyond SIM_KEYQ not yet polled are dropped. */
 void sl_simpf_key(sl_simpf_t *s, int code, int param);
 
 #endif /* SL_SIMPF_H */

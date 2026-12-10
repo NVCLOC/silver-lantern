@@ -10,7 +10,7 @@ from a firmware update the operator legally owns.
 | Magic Lantern installer tools (`eos_tools_v11`, decrypt/dissect/assemble) | frantony/magic-lantern | GPLv2 / CHDK-forum tools | FIR handling reference; our `tools/fir_*.py` are clean re-implementations of the documented algorithm |
 | 400plus | github.com/400plus/400plus | GPLv2 | VxWorks libc shim patterns, menu/scripting ideas |
 | 350D extra-features / `bootflg2` | github.com/sporadic-a/350d-extra-features (CHDK forum, maiohwmai/Peabody) | forum-published source | BOOTDISK-flag enabler reference only |
-| TkDND (via `tkinterdnd2` 0.7.0) | github.com/petasis/tkdnd, tkinterdnd2 packaging | TkDND permissive (Petasis); MIT (wrapper) | Vendored desktop drag-and-drop runtime under `desktop/vendor/tkinterdnd2` for Windows/Linux x64 and arm64; no engine or camera use |
+| TkDND 2.10.3 (vendored `libtkdnd2.10.3` binaries), via `tkinterdnd2` (wrapper version not recorded in the vendored copy) | github.com/petasis/tkdnd, tkinterdnd2 packaging | TkDND permissive (Petasis); MIT (wrapper) | Vendored desktop drag-and-drop runtime under `desktop/vendor/tkinterdnd2` for Windows/Linux x64 and arm64; no engine or camera use |
 | Vulkan-Headers (C headers only, 1.3.275) | github.com/KhronosGroup/Vulkan-Headers | Apache-2.0 | Vendored under `engine/experimental/superresolution/gpu/vulkan/third_party/vulkan/include` for the optional desktop SR backend; no embedded-engine or camera use |
 | FIR "fw2" key tables | PAR 2007 "30D Firmware Decrypter" (CHDK forum) | published reverse-engineering tables | decryption of the operator's own firmware |
 

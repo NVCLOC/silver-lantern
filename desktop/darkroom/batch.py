@@ -30,7 +30,7 @@ from .engine import Bridge
 from .errors import ErrorDetail, explain
 from .jobs import Job, JobManager
 from .model import (
-    MODE_SEQUENCE, MODE_SINGLE, OUTPUT_DEVELOP, SOURCE_CR2, SOURCE_SLN,
+    DESKTOP_MAX_EXPOSURES, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_DEVELOP, SOURCE_CR2, SOURCE_SLN,
     FilmSettings,
 )
 
@@ -332,21 +332,41 @@ class BatchJob:
         clone.started = None
         clone.finished = None
         clone.output_existed_at_start = False
-        clone.work_root = str(paths.jobs_dir() / f"batch-{clone.id}")
+        clone.work_root = str(default_work_root(clone.id))
         spec = clone.spec()
-        spec = replace(spec, work_root=Path(clone.work_root))
         chosen = Path(output) if output is not None else Path(clone.output)
         if not clone.overwrite:
             chosen = naming.unique_path(chosen, taken)
         spec = develop.with_output(spec, chosen)
         clone.args = [str(a) for a in develop.build_args(bridge, spec)]
         clone.output = str(chosen)
-        clone.cleanup = [str(p) for p in develop.with_output(spec, chosen).cleanup()]
+        clone.cleanup = [str(p) for p in spec.cleanup()]
         return clone
 
 
 def default_work_root(job_id: str) -> Path:
     return paths.jobs_dir() / f"batch-{job_id}"
+
+
+def naming_context(chunk: Sequence[BatchExposure], *, sequence_name: str, recipe_name: str,
+                   settings: FilmSettings, index: int, total: int) -> naming.NamingContext:
+    """Naming tokens for one job; the batch panel preview uses it too."""
+    first = chunk[0]
+    exif = first.exif or {}
+    return naming.NamingContext.from_values(
+        name=Path(first.filename).stem or Path(first.path).stem,
+        sequence=sequence_name,
+        recipe=recipe_name or Path(settings.profile).stem,
+        profile=Path(settings.profile).stem,
+        format=naming.extension_for_format(settings.format),
+        captured_at=str(exif.get("captured_at") or ""),
+        index=index,
+        total=total,
+        frames=len(chunk),
+        fusion=settings.fusion if len(chunk) > 1 else "blend",
+        camera=str(exif.get("model") or ""),
+        iso=exif.get("iso"),
+    )
 
 
 def plan_jobs(
@@ -388,13 +408,13 @@ def plan_jobs(
     if source_kind == SOURCE_CR2 and container is not None:
         raise QueueError("a CR2 batch cannot carry an SLN container")
 
-    size = 64 if per_frame else max(1, min(int(group_size or 1), 64))
+    size = max(1, min(int(group_size or 1), DESKTOP_MAX_EXPOSURES))
     chunks: list[list[BatchExposure]] = (
         [[e] for e in exposures] if per_frame else
         [list(exposures[i:i + size]) for i in range(0, len(exposures), size)]
     )
-    if any(len(c) > 64 for c in chunks):
-        raise QueueError("a development job cannot hold more than 64 exposures")
+    if any(len(c) > DESKTOP_MAX_EXPOSURES for c in chunks):
+        raise QueueError(f"a development job cannot hold more than {DESKTOP_MAX_EXPOSURES} exposures")
     total_jobs = int(total) if total is not None else len(chunks)
     profile = Path(profile_path) if profile_path else paths.profiles_dir() / settings.profile
     taken: list[Path] = [Path(p) for p in taken_outputs]
@@ -408,26 +428,11 @@ def plan_jobs(
         job_settings = job_settings.validate()
         index = index_offset + offset + 1
         first = chunk[0]
-        stem = Path(first.filename).stem or Path(first.path).stem
-        context = naming.NamingContext.from_values(
-            name=stem,
-            sequence=sequence_name,
-            recipe=recipe_name or Path(job_settings.profile).stem,
-            profile=Path(job_settings.profile).stem,
-            format=naming.extension_for_format(job_settings.format),
-            captured_at=str((first.exif or {}).get("captured_at") or ""),
-            index=index,
-            total=total_jobs,
-            frames=len(chunk),
-            fusion=job_settings.fusion if len(chunk) > 1 else "blend",
-            camera=str((first.exif or {}).get("model") or ""),
-            iso=(first.exif or {}).get("iso"),
-        )
+        context = naming_context(chunk, sequence_name=sequence_name, recipe_name=recipe_name,
+                                 settings=job_settings, index=index, total=total_jobs)
         file_name = naming.render_filename(pattern, context)
         output = output_dir / file_name
-        if overwrite:
-            output = Path(output)
-        else:
+        if not overwrite:
             output = naming.unique_path(output, taken)
         taken.append(output)
         ref = 0

@@ -12,12 +12,10 @@ Supports:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Any
 import numpy as np
 
 from .colorspace import (
-    srgb_to_lab,
-    delta_e_ciede2000,
     srgb_to_linear,
     linear_srgb_to_oklab,
 )
@@ -28,7 +26,6 @@ from .pipeline import (
     SplitToneSpec,
     MonochromeSpec,
     SpatialFilmSpec,
-    HUE_ANCHORS_DEG,
     apply_look,
     sample_lut3d,
 )

@@ -11,7 +11,6 @@ otherwise, like the other bridge integration tests.
 from __future__ import annotations
 
 import math
-import os
 import struct
 import tempfile
 import unittest
@@ -19,14 +18,7 @@ from pathlib import Path
 
 from desktop.darkroom import paths
 from desktop.darkroom.engine import Bridge
-
-
-def _fixture() -> Path | None:
-    env = os.environ.get("SL_TEST_CR2")
-    if env and Path(env).is_file():
-        return Path(env)
-    candidate = paths.repo_root() / "artifacts" / "fixtures" / "canonraw" / "IMG_8676.CR2"
-    return candidate if candidate.is_file() else None
+from desktop.tests import cr2_fixture as _fixture
 
 
 def _tiff_rgb(path: Path) -> tuple[int, int, bytes]:

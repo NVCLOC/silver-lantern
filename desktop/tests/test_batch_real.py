@@ -18,7 +18,7 @@ from pathlib import Path
 
 from desktop.darkroom import batch, paths
 from desktop.darkroom.batch import (
-    BatchExposure, BatchRunner, BatchStore, CANCELLED, DONE, INTERRUPTED, QUEUED,
+    BatchExposure, BatchRunner, BatchStore, CANCELLED, DONE,
 )
 from desktop.darkroom.engine import Bridge
 from desktop.darkroom.jobs import JobManager

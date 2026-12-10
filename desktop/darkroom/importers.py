@@ -185,7 +185,10 @@ def default_registry(bridge: engine_mod.Bridge) -> ImporterRegistry:
 
 
 def expand_input_paths(paths: Iterable[str | Path], extensions: Iterable[str]) -> list[Path]:
-    """Expand files and folders into candidate files, sorted deterministically."""
+    """Expand files and folders into candidate files.
+
+    Arguments keep their order; each folder's files are added in sorted order.
+    """
     wanted = {e.lower() for e in extensions}
     out: list[Path] = []
     for item in paths:
@@ -199,9 +202,9 @@ def expand_input_paths(paths: Iterable[str | Path], extensions: Iterable[str]) -
     # Stable de-duplication by resolved path.
     seen: set[str] = set()
     unique: list[Path] = []
-    for p in out:
-        key = str(p)
+    for found in out:
+        key = str(found)
         if key not in seen:
             seen.add(key)
-            unique.append(p)
+            unique.append(found)
     return unique

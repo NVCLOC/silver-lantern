@@ -218,11 +218,6 @@ def unique_path(path: Path, taken: Iterable[Path | str] = (), overwrite: bool = 
     return candidate
 
 
-def preview(pattern: str, context: NamingContext) -> str:
-    """UI preview; returns the rendered file name or raises NamingError."""
-    return render_filename(pattern, context)
-
-
 def token_help() -> str:
     return "\n".join(f"{{{name}}}  {text}" for name, text in TOKENS.items())
 

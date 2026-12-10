@@ -167,14 +167,15 @@ def read_cube(path: str | Path) -> CubeLUT:
                     continue
 
             upper = line.upper()
-            if upper.startswith("TITLE"):
+            key = upper.split(None, 1)[0]      # the whole keyword: TITLEX is not TITLE
+            if key == "TITLE":
                 rest = line[5:].strip()
                 if rest.startswith('"') and rest.endswith('"') and len(rest) >= 2:
                     title = rest[1:-1]
                 else:
                     title = rest
                 continue
-            if upper.startswith("LUT_3D_SIZE"):
+            if key == "LUT_3D_SIZE":
                 parts = line.split()
                 if len(parts) != 2:
                     raise ValueError(f"Line {line_no}: malformed LUT_3D_SIZE: {line!r}")
@@ -185,13 +186,13 @@ def read_cube(path: str | Path) -> CubeLUT:
                 if size < 2 or size > 256:
                     raise ValueError(f"Line {line_no}: LUT_3D_SIZE out of range [2, 256]: {size}")
                 continue
-            if upper.startswith("LUT_1D_SIZE"):
+            if key == "LUT_1D_SIZE":
                 raise ValueError(
                     f"Line {line_no}: 1D-only LUT_1D_SIZE files are not supported by read_cube (expected 3D LUT)."
                 )
-            if upper.startswith("DOMAIN_MIN") or upper.startswith("LUT_3D_INPUT_RANGE"):
+            if key == "DOMAIN_MIN" or key == "LUT_3D_INPUT_RANGE":
                 parts = line.split()
-                if upper.startswith("DOMAIN_MIN"):
+                if key == "DOMAIN_MIN":
                     if len(parts) != 4:
                         raise ValueError(f"Line {line_no}: malformed DOMAIN_MIN: {line!r}")
                     domain_min = tuple(float(v) for v in parts[1:4])  # type: ignore[assignment]
@@ -202,7 +203,7 @@ def read_cube(path: str | Path) -> CubeLUT:
                     domain_min = (lo, lo, lo)
                     domain_max = (hi, hi, hi)
                 continue
-            if upper.startswith("DOMAIN_MAX"):
+            if key == "DOMAIN_MAX":
                 parts = line.split()
                 if len(parts) != 4:
                     raise ValueError(f"Line {line_no}: malformed DOMAIN_MAX: {line!r}")
@@ -361,9 +362,18 @@ def apply_lut_tetrahedral(
     return out.reshape(orig_shape)
 
 
-def apply_lut_trilinear(rgb: np.ndarray, lut: CubeLUT) -> np.ndarray:
+def apply_lut_trilinear(
+    rgb: np.ndarray,
+    lut: CubeLUT,
+    *,
+    input_space: ColorSpaceSpec | str = SRGB_SPEC,
+    allow_space_mismatch: bool = False,
+) -> np.ndarray:
     """Reference trilinear 3D LUT interpolation (used for comparison/testing)."""
+    validate_color_space_compatibility(lut.input_space, input_space, allow_mismatch=allow_space_mismatch)
     x = np.asarray(rgb, dtype=np.float64)
+    if x.shape[-1] != 3:
+        raise ValueError(f"Expected last dimension 3, got shape {x.shape}")
     orig_shape = x.shape
     pts = x.reshape(-1, 3)
     dmin = np.asarray(lut.domain_min, dtype=np.float64)
@@ -516,8 +526,7 @@ def apply_sl3d_exact_c_behavior(img_uint8: np.ndarray, raw_sl3d_bytes: bytes) ->
     Used to verify integer arithmetic, channel ordering, endpoint clamping, and
     truncation behavior against the actual C engine.
     """
-    if len(raw_sl3d_bytes) < 8 or raw_sl3d_bytes[:4] != b"SL3D":
-        raise ValueError("Invalid SL3D buffer")
+    decode_sl3d(raw_sl3d_bytes)   # validates magic, N (2..65) and the payload length
     n = struct.unpack("<H", raw_sl3d_bytes[4:6])[0]
     data = np.frombuffer(raw_sl3d_bytes[8:], dtype=np.uint8).reshape((n, n, n, 3)).astype(np.int64)
 

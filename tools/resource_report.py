@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Offline resource report for the portable Silver Lantern application.
 
 Resolves the offline portions of SL-020..SL-023 (docs/ISSUES.md in the audit branch):
@@ -285,13 +285,13 @@ def worst_chain(roots, graph, cut=frozenset()):
             cycles.append(f)
             return 0
         onpath.add(f)
-        best, best_callee = 0, None
+        best = 0
         for callee in graph["edges"].get(f, ()):
             if callee in cut or callee not in graph["funcs"]:
                 continue
             d = depth(callee)
             if d > best:
-                best, best_callee = d, callee
+                best = d
         onpath.discard(f)
         value = frame_of(f, graph) + best
         memo[f] = value
@@ -325,7 +325,7 @@ def worst_chain(roots, graph, cut=frozenset()):
     external_on_chain = set()
     chain_funcs = {fn for fn, _ in chain}
     for fn, _ in chain:
-        for caller, insn, owner in graph["indirect"]:
+        for caller, insn, _owner in graph["indirect"]:
             if caller == fn and fn not in seen:
                 indirect_on_chain.append((fn, insn))
         seen.add(fn)
@@ -344,15 +344,12 @@ def config_stats(roots, graph, cut=frozenset()) -> dict:
     code += sum(graph["rodata"].get(f, 0) for f in reach)
     modules = sorted({graph["funcs"][f]["obj"] for f in reach})
     module_rodata = sum(graph["module_rodata"].get(o, 0) for o in modules)
-    static = 0
-    for obj, group in MODULES.items():
-        if obj in modules:
-            static += OBJECT_SIZES[obj]["static"]
+    static = sum(OBJECT_SIZES[obj]["static"] for obj in MODULES if obj in modules)
     return {"functions": len(reach), "modules": modules,
             "code_function_bytes": code, "module_rodata_bytes": module_rodata,
             "code_bytes": code + module_rodata,
             "static_module_bytes": static,
-            "indirect_reached": sorted({f"{fn}: {insn}" for fn, insn, owner
+            "indirect_reached": sorted({f"{fn}: {insn}" for fn, insn, _owner
                                         in graph["indirect"]
                                         if fn in reach
                                         and graph["funcs"][fn]["group"] == "portable-runtime"}),

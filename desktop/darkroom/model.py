@@ -16,7 +16,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from . import paths
-from .exif import ExifInfo, read_exif
 from .profiles import FilmProfile
 
 BLEND_MODES = ("average", "add", "lighten", "darken", "weighted")
@@ -571,10 +570,3 @@ def new_project(profile: FilmProfile) -> Project:
     return p
 
 
-def refresh_exif(exposure: Exposure) -> None:
-    # SLN entries are read in place at import (their offsets come from the
-    # verified container index); only stand-alone CR2 files are re-read here.
-    if exposure.entry is not None or not exposure.path.is_file():
-        return
-    info: ExifInfo = read_exif(exposure.path)
-    exposure.exif = info.to_dict()

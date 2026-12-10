@@ -6,8 +6,8 @@
  *                    (IEC 61966-2-1), with an embedded sRGB ICC profile,
  *                    XMP, EXIF and a human-readable conversion record.
  *   SL_HIDPI_DNG     uncompressed 16-bit LinearRaw DNG 1.4: linear camera RGB
- *                    after as-shot white balance, with ColorMatrix1,
- *                    CalibrationIlluminant1, AsShotNeutral, AnalogBalance,
+ *                    with as-shot white balance recorded (AsShotNeutral), not
+ *                    applied, plus ColorMatrix1, CalibrationIlluminant1,
  *                    BaselineExposure, BlackLevel/WhiteLevel, EXIF and XMP.
  *
  * The header (IFD0, EXIF IFD, ICC/XMP/arrays) is written before the pixels, so
@@ -31,7 +31,7 @@ typedef struct {
     char captured_at[24];      /* "YYYY:MM:DD HH:MM:SS"; "" -> deterministic default */
     char source_name[160];     /* original CR2 file name; may be "" */
 
-    unsigned wb_r_q16;         /* applied as-shot white-balance gains */
+    unsigned wb_r_q16;         /* as-shot WB gains: applied for TIFF16, recorded for DNG */
     unsigned wb_g_q16;
     unsigned wb_b_q16;
 
@@ -55,8 +55,8 @@ sl_hidpi_writer_t *sl_hidpi_begin(const char *path, int width, int height,
  * (sRGB-encoded for TIFF16, linear for DNG). Returns 0 on success. */
 int sl_hidpi_row(sl_hidpi_writer_t *w, const uint16_t *rgb);
 
-/* Finish and close. Returns 1 only when every row was written and the file
- * closed cleanly. Does not free the writer. */
+/* Finish, close and free the writer (callers must drop their pointer).
+ * Returns 1 only when every row was written and the file closed cleanly. */
 int sl_hidpi_end(sl_hidpi_writer_t *w);
 
 /* Close and release without checking completeness. Safe on NULL. */

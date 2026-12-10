@@ -474,7 +474,7 @@ def main():
         print("SKIP: MAIN_FIRMWARE.bin not present (git-ignored)")
         return 2
     img = open(path, "rb").read()
-    fails = 0
+    fails = groups = 0
     for name, fn in (("F1", f1_path), ("F2", f2_keys), ("F3", f3_events), ("F4", f4_mode),
                      ("F5", f5_jump)):
         bad, note = fn(img)
@@ -482,6 +482,7 @@ def main():
         for b in bad:
             print("      " + b)
         fails += bool(bad)
+        groups += 1
 
     # Emulation checks need the conditional gates read by class_events().
 
@@ -492,6 +493,7 @@ def main():
         for b in bad:
             print("      " + b)
         fails += bool(bad)
+        groups += 1
 
     rejected = 0
     for what, a, w, must_fail in CONTROLS:
@@ -504,7 +506,7 @@ def main():
 
     ok = fails == 0 and rejected == len(CONTROLS)
     print("RESULT: %s (%d facts/emulation groups, %d/%d controls rejected)" %
-          ("PASS" if ok else "FAIL", 10, rejected, len(CONTROLS)))
+          ("PASS" if ok else "FAIL", groups, rejected, len(CONTROLS)))
     return 0 if ok else 1
 
 

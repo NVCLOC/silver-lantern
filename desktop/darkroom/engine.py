@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from . import paths
+from .preview import REGISTRATION_MAX_DIM
 
 ProgressFn = Callable[[float, str], None]
 
@@ -255,10 +256,6 @@ class Bridge:
                 pass
             return self.exe
 
-    @property
-    def build_log(self) -> list[str]:
-        return list(self._build_log)
-
     # ---- process helpers -------------------------------------------------
     def start(self, args: Sequence[str]) -> subprocess.Popen:
         self.ensure_built()
@@ -367,7 +364,7 @@ class Bridge:
         mask_out: str | Path | None = None,
         reg_cache: str | Path | None = None,
         reference: int = 0,
-        reg_max_dim: int = 640,
+        reg_max_dim: int = REGISTRATION_MAX_DIM,
         lut: str | Path | None = None,
         film_engine: str = "advanced",
         look: str = "neutral",

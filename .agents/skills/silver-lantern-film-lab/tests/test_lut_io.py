@@ -27,6 +27,30 @@ from film_lab.lut_io import (
     inspect_lut,
 )
 from film_lab.pipeline import LookSpec, sample_lut3d
+
+
+def test_cube_keywords_match_whole_and_sl3d_apply_validates(tmp_path):
+    body = "LUT_3D_SIZE 2\n" + "\n".join("0 0 0" for _ in range(8)) + "\n"
+    bad = tmp_path / "bad.cube"
+    bad.write_text("LUT_3D_SIZEX 2\n" + body, encoding="utf-8")
+    with pytest.raises(ValueError, match="expected 3 float values"):
+        read_cube(bad)
+    good, _ = encode_sl3d(CubeLUT.identity(2))
+    img = np.zeros((1, 1, 3), dtype=np.uint8)
+    for broken in (good[:-1], good[:4] + bytes([70, 0]) + good[6:]):
+        with pytest.raises(ValueError):
+            apply_sl3d_exact_c_behavior(img, broken)
+
+
+def test_trilinear_has_the_tetrahedral_guards():
+    log_lut = CubeLUT.identity(17)
+    log_lut.input_space = "S-Log3 / S-Gamut3.Cine"
+    for apply in (apply_lut_tetrahedral, apply_lut_trilinear):
+        with pytest.raises(ValueError):
+            apply(np.zeros((2, 3)), log_lut)          # log LUT on display sRGB
+        apply(np.zeros((2, 3)), log_lut, allow_space_mismatch=True)
+        with pytest.raises(ValueError, match="last dimension 3"):
+            apply(np.zeros((2, 4)), CubeLUT.identity(17))
 from film_lab.stocks import get_stock_look
 
 

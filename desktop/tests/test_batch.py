@@ -10,7 +10,7 @@ from pathlib import Path
 
 from desktop.darkroom import batch, naming, paths
 from desktop.darkroom.batch import (
-    BatchExposure, BatchJob, BatchRunner, BatchStore, CANCELLED, DONE, FAILED,
+    BatchExposure, BatchRunner, BatchStore, CANCELLED, DONE, FAILED,
     INTERRUPTED, QUEUED, RUNNING,
 )
 from desktop.darkroom.engine import Bridge
@@ -86,7 +86,7 @@ class PlanTests(unittest.TestCase):
 
     def test_all_jobs_are_validated_before_any_are_returned(self):
         exposures = _exposures(2, self.root)
-        with self.assertRaises(Exception):
+        with self.assertRaises(naming.NamingError):
             self._plan(exposures, naming_pattern="{unknown}")
 
     def test_sln_jobs_address_entries_and_container(self):
@@ -309,6 +309,26 @@ class QueueTests(unittest.TestCase):
         self.assertNotEqual(clone.id, job.id)
         self.assertNotEqual(clone.output, job.output)
         self.assertTrue(_wait(lambda: store.get(clone.id).status == DONE))
+
+    def test_close_saves_even_if_a_running_output_vanishes(self):
+        from unittest import mock
+        manager, runner, store = self._runner(FakeBatchBridge("ok"))
+        job = self._jobs()[0]
+        job.status = RUNNING
+        store.jobs.append(job)
+        runner._map["m1"] = job.id
+        out = Path(job.output)
+        real_stat = Path.stat
+
+        def stat(p, *a, **kw):   # output disappears between is_file() and stat()
+            if p == out:
+                raise FileNotFoundError(p)
+            return real_stat(p, *a, **kw)
+        with mock.patch.object(Path, "is_file", lambda p: p == out or real_stat(p).st_mode & 0o100000 != 0), \
+                mock.patch.object(Path, "stat", stat):
+            runner.close()
+        self.assertEqual(store.get(job.id).status, INTERRUPTED)
+        self.assertEqual(BatchStore(store.path).get(job.id).status, INTERRUPTED)
 
     def test_requeue_skips_outputs_claimed_by_queued_jobs(self):
         job = self._jobs()[0]

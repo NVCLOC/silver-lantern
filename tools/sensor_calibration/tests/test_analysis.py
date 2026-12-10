@@ -100,6 +100,13 @@ class MetricTests(unittest.TestCase):
         self.assertGreater(black["read_noise_estimate_dn"] or 0, 0.5)
         self.assertIn("R", black["per_channel"])
 
+    def test_masked_columns_are_a_measurement_too(self) -> None:
+        raw = make_raw(top_black=0)
+        raw[:, :6] = 128 + np.random.default_rng(3).normal(0, 1.5, size=(raw.shape[0], 6))
+        black = measure_black_level(raw, detect_masked_borders(raw))
+        self.assertEqual(black["source"], "masked columns")
+        self.assertEqual(black["status"], "measured")
+
     def test_black_level_negative_control_is_estimated(self) -> None:
         raw = make_raw(top_black=0)
         borders = detect_masked_borders(raw)

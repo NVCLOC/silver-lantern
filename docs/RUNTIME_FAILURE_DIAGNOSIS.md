@@ -12,8 +12,8 @@ Skeptic M3 review: `docs/SKEPTIC_REVIEW_M3.md` (conditional verdict; items 1–5
 | Runtime build (`payload/runtime/build.sh`) | **OK**, 1834 B (< 8192 B reserve) | size guard added |
 | Emulator (`tools/emu_boot.py`) | **Reproduces [EMU] claim**: 21 IO writes, DMA src=0xFFB58FD0 dst=0x1900 len=0xD5F0, jumped to clone r0=2, 0 pages stray RAM writes; clone vs ROM: all `bl` targets identical except the 2 intended changes | requires `item1_MAIN_FIRMWARE.bin` (not the decrypted FIR) |
 | Boot-flag address | **Confirmed [RE]**: `EnableBootDisk`/`DisableBootDisk` (0xFF9373C8/0xFF9374AC) compute r6=0xF8000004 and write 0xFFFFFFFF/0 | `tools/m3_bootflag*.py` |
-| usrInit integrity words | **Confirmed [RE]**: 0xFF810C0C=0xE1A03000, 0xFF810C18=0xE59F0040, 0xFF810C60=0xFF810A10 | `tools/chk_romwords.py` (on MAIN_FIRMWARE) |
-| Display shadow table addresses | **Confirmed [RE]**: 0x0001B7D8 and 0x0001BAC8 have ROM pool_refs (2 each); 0x00008B44 has 20 refs | `tools/m3_disp.py` |
+| usrInit integrity words | **Confirmed [RE]**: 0xFF810C0C=0xE1A03000, 0xFF810C18=0xE59F0040, 0xFF810C60=0xFF810A10 | `581b446:tools/chk_romwords.py` (on MAIN_FIRMWARE; one-off probe, removed) |
+| Display shadow table addresses | **Confirmed [RE]**: 0x0001B7D8 and 0x0001BAC8 have ROM pool_refs (2 each); 0x00008B44 has 20 refs | `2f64393^:tools/m3_disp.py` (removed one-off probe) |
 | Pool size | **Reconciled**: VxWorks pool = [0x2CE70, 0x180000) ≈ 1.39 MB (kernelInit args). Canon heap/image buffers = [0x200000, 0x800000) and 0x800000+ are separate | `tools/m3_mem*.py` |
 
 ## 2. Unresolved M2 findings — status
@@ -85,22 +85,23 @@ test (R-15 / SL_DRAW_BANDS=0). See `docs/SKEPTIC_REVIEW_M3.md`.
 
 ## 7. Compatibility validation strengthened
 
-- `tools/m3_checks.py` (new): automated offline checks — integrity words, boot-flag address, pool-size derivation, emulator reproducibility prerequisites. Run before any hardware test.
+- `tools/m3_checks.py` (removed in 2f64393; in git history): automated offline checks — integrity words, boot-flag address, pool-size derivation, emulator reproducibility prerequisites. Run before any hardware test.
 - `payload/runtime/build.sh`: image-size guard (≤ 8192 B) added.
 - `tools/emu_boot.py`: committed and documented to require `item1_MAIN_FIRMWARE.bin`.
 - Boot-flag address upgraded from [RE] (table) to [RE] (direct function disassembly).
 
 ## 8. Offline regression tests
 
-- `tools/m3_checks.py` — asserts ROM words, addresses, pool arithmetic, file presence. Exits non-zero on any failure.
+- `tools/m3_checks.py` (removed in 2f64393) — asserted ROM words, addresses, pool arithmetic, file presence. Exits non-zero on any failure.
 - Engine tests — 38 passed, 0 failed (unchanged; no engine work this milestone).
 - Emulator — reproduced [EMU] claim end-to-end.
 
 ## 9. Preserved artifacts
 
 - `artifacts/recovered_scratchpad/` (git-ignored) — firmware, keys, RE dumps, emulator, scans.
-- `tools/emu_boot.py`, `tools/m3_*.py`, `tools/chk_pkgs.py` — committed.
-- `docs/SKEPTIC_REVIEW_2026-11-30.md` — committed.
+- `tools/emu_boot.py` — committed. The one-off probes (`tools/m3_*.py`, `tools/chk_pkgs.py`,
+  `tools/chk_romwords.py`) and `docs/SKEPTIC_REVIEW_2026-11-30.md` were removed after their
+  findings were recorded here; they remain in git history.
 
 ## 9a. DRAW=0 isolation test result (2026-11-30, controlled hardware run)
 

@@ -202,7 +202,7 @@ def measure_black_level(raw: np.ndarray, borders: dict[str, Any]) -> dict[str, A
     row_mean_profile = dark.mean(axis=1)
     row_fpn = robust_sigma(row_mean_profile - np.median(row_mean_profile)) if row_mean_profile.size >= 2 else None
 
-    status = "measured" if source.startswith("masked") and row_indices.size >= 2 else "estimated"
+    status = "measured" if source.startswith("masked") else "estimated"
     return {
         "status": status,
         "source": source,
@@ -233,7 +233,7 @@ def measure_black_level(raw: np.ndarray, borders: dict[str, Any]) -> dict[str, A
     }
 
 
-def measure_cfa(raw: np.ndarray, crop: dict[str, int] | None) -> dict[str, Any]:
+def measure_cfa(raw: np.ndarray, crop: dict[str, int] | None, bits: int = 12) -> dict[str, Any]:
     """Report CFA block statistics and the model-constrained phase.
 
     A Bayer phase is a colour labelling, not a spatial frequency: every phase
@@ -259,7 +259,7 @@ def measure_cfa(raw: np.ndarray, crop: dict[str, int] | None) -> dict[str, Any]:
     p11 = float(region[1::2, 1::2].mean())
     g_mean = (p01 + p10) / 2.0
     imbalance = abs(p01 - p10) / g_mean if g_mean else None
-    clipped = bool(region.max() >= (2 ** 12) - 24)
+    clipped = bool(region.max() >= (2 ** bits) - 24)
     return {
         "status": "estimated",
         "pattern": CFA_PATTERN,
@@ -383,7 +383,7 @@ def measure_fpn_banding(raw: np.ndarray, crop: dict[str, int] | None) -> dict[st
 
 
 def _median_shift(arr: np.ndarray, dy: int, dx: int) -> np.ndarray:
-    """Median of arr at (dy,dx) offsets, NaN where the offset leaves the array."""
+    """arr shifted by (dy, dx): out[y, x] = arr[y + dy, x + dx], NaN where that leaves the array."""
     h, w = arr.shape
     out = np.full((h, w), np.nan, dtype=np.float32)
     ys0, ys1 = max(0, -dy), min(h, h - dy)
@@ -503,7 +503,7 @@ def analyze_frame(
         }
     borders = detect_masked_borders(samples)
     black = measure_black_level(samples, borders)
-    cfa = measure_cfa(samples, crop)
+    cfa = measure_cfa(samples, crop, meta.bits_per_sample or 12)
     clipping = measure_clipping(samples)
     fpn = measure_fpn_banding(samples, crop)
     sigma = black.get("read_noise_estimate_dn") or black.get("sigma_total_dn") or 1.0

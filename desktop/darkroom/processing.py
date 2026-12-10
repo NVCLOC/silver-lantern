@@ -27,7 +27,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
-from .capabilities import Availability, UnavailableError
+from .capabilities import Availability
 from .model import DESKTOP_MAX_EXPOSURES, SOURCE_SLN
 
 
@@ -66,17 +66,6 @@ class ProcessingModule(Protocol):
 
     def plan(self, request: ProcessingRequest) -> ProcessingPlan:
         ...
-
-
-class UnavailableModule:
-    def __init__(self, module_id: str, label: str, stage: Stage, reason: str):
-        self.id = module_id
-        self.label = label
-        self.stage = stage
-        self.availability = Availability.no(reason)
-
-    def plan(self, request: ProcessingRequest) -> ProcessingPlan:
-        raise UnavailableError(self.availability.reason)
 
 
 class SequenceModule:

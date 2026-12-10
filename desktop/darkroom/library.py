@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 from . import paths
 from .model import FilmSettings
@@ -318,9 +318,9 @@ def _cube_title(path: Path) -> str:
                 line = fh.readline()
                 if not line:
                     break
-                stripped = line.strip()
-                if stripped.upper().startswith("TITLE"):
-                    return stripped[len("TITLE"):].strip().strip('"')[:120]
+                parts = line.split(None, 1)   # the whole keyword, not a TITLE* prefix
+                if parts and parts[0].upper() == "TITLE":
+                    return (parts[1] if len(parts) > 1 else "").strip().strip('"')[:120]
     except OSError:
         pass
     return ""
@@ -430,13 +430,6 @@ class RecipeStore:
     def get(self, key: str) -> Recipe | None:
         for recipe in self.all():
             if recipe.key == key:
-                return recipe
-        return None
-
-    def find_name(self, name: str) -> Recipe | None:
-        wanted = str(name or "").strip().casefold()
-        for recipe in self.all():
-            if recipe.name.casefold() == wanted:
                 return recipe
         return None
 
@@ -604,7 +597,3 @@ def recipe_summary(recipe: Recipe) -> str:
     if recipe.lut is not None:
         bits.append("LUT")
     return " · ".join(bits)
-
-
-def recipe_ids(recipes: Iterable[Recipe]) -> list[str]:
-    return [r.key for r in recipes]

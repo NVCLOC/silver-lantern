@@ -19,14 +19,14 @@ from .colorspace import (
     srgb_to_lab,
     delta_e_ciede2000,
 )
-from .pipeline import LookSpec, apply_look
+from .pipeline import LookSpec
 from .lut_io import CubeLUT, apply_lut_tetrahedral
 from .charts import (
     COLORCHECKER_24_PATCHES,
     colorchecker_patch_array,
     generate_stress_sweep_image,
 )
-from .analyze import load_image_rgb_uint8, save_image_rgb_uint8
+from .analyze import load_image_rgb_uint8
 
 
 # Darkroom palette (charcoal matte paper aesthetic)
@@ -198,7 +198,7 @@ def render_color_chart_comparison(
     draw.text((pad, 16), f"{title} — Color Chart & Stress Sweep", fill=TEXT_MAIN, font=f_title)
     draw.text(
         (pad, 40),
-        "24-Patch ColorChecker (top-left: Original sRGB, bottom-right: Graded via 33^3 tetrahedral LUT)",
+        f"24-Patch ColorChecker (top-left: Original sRGB, bottom-right: Graded via {lut.size}^3 tetrahedral LUT)",
         fill=TEXT_MUTED,
         font=f_sub,
     )
@@ -422,7 +422,7 @@ def render_color_distribution_graph(
     rx0, ry0, rx1, ry1 = vx0 + v_size + 52, 72, w - 32, 72 + v_size
     rw, rh = rx1 - rx0, ry1 - ry0
     draw.rectangle([rx0, ry0, rx1, ry1], fill=PANEL_BG, outline=GRID_COLOR, width=1)
-    draw.text((rx0, ry0 - 20), "Chroma vs Luminance Profile (Solid: Graded, Dashed: Original)", fill=TEXT_MUTED, font=f_tiny)
+    draw.text((rx0, ry0 - 20), "Chroma vs Luminance Profile (Amber: Graded, Grey: Original)", fill=TEXT_MUTED, font=f_tiny)
 
     for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
         gx = int(round(rx0 + frac * rw))
@@ -510,7 +510,7 @@ def generate_visual_deliverables(
             grad_u8,
             vis_dir / f"compare_{p.stem}.jpg",
             title=f"{look.name} — {p.stem}",
-            right_label=f"{look.name} (33^3 Tetrahedral LUT)",
+            right_label=f"{look.name} ({lut33.size}^3 Tetrahedral LUT)",
         )
         deliverables["comparisons"].append(str(comp_path))
         contact_pairs.append((p.stem, orig_u8, grad_u8))

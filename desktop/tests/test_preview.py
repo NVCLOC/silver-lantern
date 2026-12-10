@@ -10,7 +10,6 @@ and compares the recipe preview numerically with the final rendered preview.
 from __future__ import annotations
 
 import math
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,16 +17,9 @@ from pathlib import Path
 from desktop.darkroom import paths
 from desktop.darkroom import preview as preview_mod
 from desktop.darkroom.engine import Bridge
+from desktop.tests import cr2_fixture as _fixture
 
 W, H = 640, 480
-
-
-def _fixture() -> Path | None:
-    env = os.environ.get("SL_TEST_CR2")
-    if env and Path(env).is_file():
-        return Path(env)
-    candidate = paths.repo_root() / "artifacts" / "fixtures" / "canonraw" / "IMG_8676.CR2"
-    return candidate if candidate.is_file() else None
 
 
 def _write_ppm(path: Path, w: int, h: int, data: bytes) -> None:

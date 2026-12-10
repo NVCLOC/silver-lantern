@@ -141,7 +141,7 @@ class _Tiff:
         if len(data) < 16 or data[0:2] != b"II":
             raise Cr2MetadataError("not a little-endian TIFF/CR2 file")
         self.ifd0 = self.u32(4)
-        self.raw_ifd = self.u32(12) if len(data) >= 16 else 0
+        self.raw_ifd = self.u32(12)
 
     def u16(self, off: int) -> int:
         return int.from_bytes(self.data[off:off + 2], "little")
@@ -241,14 +241,6 @@ def _first_int(t: _Tiff, entries: list[TiffEntry], tag: int, base: int = 0) -> i
     return vals[0] if vals else None
 
 
-def _first_long(t: _Tiff, entries: list[TiffEntry], tag: int, base: int = 0) -> int | None:
-    return _first_int(t, entries, tag, base)
-
-
-def _first_short(t: _Tiff, entries: list[TiffEntry], tag: int, base: int = 0) -> int | None:
-    return _first_int(t, entries, tag, base)
-
-
 def _first_ascii(t: _Tiff, entries: list[TiffEntry], tag: int, base: int = 0) -> str | None:
     e = t.get(entries, tag)
     if not e:
@@ -274,8 +266,6 @@ def _parse_ljpeg_header(data: bytes, offset: int, length: int) -> dict[str, int]
         if marker == 0xFF:
             i += 1
             continue
-        if i + 4 > end:
-            break
         seg_len = int.from_bytes(data[i + 2:i + 4], "big")
         if seg_len < 2 or i + 2 + seg_len > end:
             break
@@ -315,14 +305,14 @@ def parse_cr2_metadata(path: str | Path) -> Cr2Metadata:
 
     model = _first_ascii(t, ifd0, 0x0110) or ""
     make = _first_ascii(t, ifd0, 0x010F) or ""
-    orientation = _first_short(t, ifd0, 0x0112) or 1
+    orientation = _first_int(t, ifd0, 0x0112) or 1
 
     exif_entries: list[TiffEntry] = []
-    exif_ptr = _first_long(t, ifd0, 0x8769)
+    exif_ptr = _first_int(t, ifd0, 0x8769)
     if exif_ptr:
         exif_entries = t.entries(exif_ptr)
 
-    iso = _first_short(t, exif_entries, 0x8827)
+    iso = _first_int(t, exif_entries, 0x8827)
     datetime_original = _first_ascii(t, exif_entries, 0x9003)
     exposure_time = None
     f_number = None
@@ -332,11 +322,11 @@ def parse_cr2_metadata(path: str | Path) -> Cr2Metadata:
     e = t.get(exif_entries, 0x829D)
     if e:
         f_number = t.rational(e)
-    pixel_width = _first_long(t, exif_entries, 0xA002)
-    pixel_height = _first_long(t, exif_entries, 0xA003)
+    pixel_width = _first_int(t, exif_entries, 0xA002)
+    pixel_height = _first_int(t, exif_entries, 0xA003)
 
     maker_entries: list[TiffEntry] = []
-    maker_ptr = _first_long(t, exif_entries, 0x927C)
+    maker_ptr = _first_int(t, exif_entries, 0x927C)
     if maker_ptr:
         maker_entries = t.entries(maker_ptr)
     maker_base = maker_ptr or 0
@@ -378,13 +368,14 @@ def parse_cr2_metadata(path: str | Path) -> Cr2Metadata:
     raw_entries: list[TiffEntry] = []
     if t.raw_ifd:
         raw_entries = t.entries(t.raw_ifd)
-    raw_offset = _first_long(t, raw_entries, 0x0111)
-    raw_length = _first_long(t, raw_entries, 0x0117)
-    compression = _first_short(t, raw_entries, 0x0103)
+    raw_offset = _first_int(t, raw_entries, 0x0111)
+    raw_length = _first_int(t, raw_entries, 0x0117)
+    compression = _first_int(t, raw_entries, 0x0103)
     slices: list[int] = []
     e = t.get(raw_entries, 0xC640)
     if e:
         try:
+            # base=len(data): no maker-note-relative fallback; an out-of-file offset is an error.
             slices = t.shorts(e, len(data))
         except Cr2MetadataError:
             slices = []
@@ -392,13 +383,13 @@ def parse_cr2_metadata(path: str | Path) -> Cr2Metadata:
     ljpeg = None
     if raw_offset and raw_length:
         ljpeg = _parse_ljpeg_header(data, raw_offset, raw_length)
-    bits = ljpeg["bits"] if ljpeg else _first_short(t, raw_entries, 0x0102)
+    bits = ljpeg["bits"] if ljpeg else _first_int(t, raw_entries, 0x0102)
 
     raw_tags: dict[str, Any] = {}
     for e in raw_entries:
         if e.tag in (0xC61A, 0xC61D, 0xC61F, 0xC620):
             try:
-                raw_tags[f"0x{e.tag:04x}"] = t.longs(e) or t.shorts(e)
+                raw_tags[f"0x{e.tag:04x}"] = t.longs(e) if e.type in (4, 9) else t.shorts(e)
             except Cr2MetadataError:
                 pass
 

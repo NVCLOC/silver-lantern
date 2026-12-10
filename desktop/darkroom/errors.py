@@ -101,8 +101,3 @@ def explain(text: str) -> ErrorDetail:
         first or "The job failed.",
         "Open Details for the complete bridge output. Source files were not modified.",
     )
-
-
-def format_error(text: str) -> str:
-    detail = explain(text)
-    return f"{detail.summary}\n\n{detail.hint}"

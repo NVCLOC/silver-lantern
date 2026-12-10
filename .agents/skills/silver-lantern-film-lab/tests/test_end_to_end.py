@@ -103,6 +103,13 @@ def test_cli_stock_refine_convert_inspect_and_apply_end_to_end(tmp_path: Path):
     assert (v1_dir / "portra-400_33.cube").is_file()
     assert (Path(ref["output_dir"]) / "portra-400_33.cube").is_file()
 
+    # 5. refine from a flat folder holding only metadata.json: the export stays inside it
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    shutil.copy(v1_dir / "metadata.json", flat / "metadata.json")
+    ref_flat = _run_cli("refine", str(flat), "a little cooler", "--sizes", "17")
+    assert Path(ref_flat["output_dir"]).parent.parent == flat
+
 
 def test_film_recipe_parses_with_actual_silver_lantern_profile_io_c(tmp_path: Path):
     """Cross-verify exported `.film` recipes directly against untouched `engine/src/profile_io.c`."""

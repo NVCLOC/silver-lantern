@@ -90,9 +90,6 @@ class DevelopSpec:
             out.append(Path(str(self.preview_out) + ".part"))
         return out
 
-    def source_names(self) -> list[str]:
-        return [i.filename for i in self.inputs]
-
 
 def seed_for(settings: FilmSettings, inputs: Sequence[DevelopInput],
              fusion: str = "") -> int:
@@ -213,14 +210,9 @@ def _resolved(path: Path) -> str:
         return str(path).casefold()
 
 
-def validate_and_raise(spec: DevelopSpec, *, batch: bool = False) -> DevelopSpec:
-    validate(spec, batch=batch)
-    return spec
-
-
 def build_args(bridge: Bridge, spec: DevelopSpec) -> list[str]:
     """The exact bridge command for ``spec``; raises DevelopError if invalid."""
-    validate_and_raise(spec, batch=True)
+    validate(spec, batch=True)
     return bridge_args(bridge, spec)
 
 
@@ -322,7 +314,3 @@ def prepare_output_dir(path: Path) -> None:
 
 def with_output(spec: DevelopSpec, output: Path) -> DevelopSpec:
     return replace(spec, output=Path(output))
-
-
-def with_work_root(spec: DevelopSpec, work_root: Path) -> DevelopSpec:
-    return replace(spec, work_root=Path(work_root))

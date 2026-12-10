@@ -31,7 +31,10 @@ from simulator.model import (
     ItemKind,
     tone_strip,
 )
-from simulator.render import AMBER, CHARCOAL, CHARCOAL_2, RED_DIM, SILVER, SILVER_DIM, _footer_hint
+from simulator.render import (
+    AMBER, CHARCOAL, CHARCOAL_2, CHARCOAL_3, CHARCOAL_4, RED_DIM, SILVER, SILVER_DIM,
+    _clamp_text, _footer_hint, text_width,
+)
 
 
 # --- helpers ---
@@ -474,11 +477,13 @@ def test_live_view_footer_always_present():
     a = GuiApp()
     open_detail(a, 0, 0)
     imgs.append(render(a))
+    y0 = RENDER_HEIGHT - 30
     for img in imgs:
-        footer = img.crop((0, RENDER_HEIGHT - 30, RENDER_WIDTH, RENDER_HEIGHT))
-        fc = colors(footer)
-        assert CHARCOAL_2 in fc or CHARCOAL in fc
-        assert SILVER_DIM in fc or SILVER in fc or AMBER in fc
+        assert img.getpixel((0, y0)) == CHARCOAL_3              # separator line
+        assert img.getpixel((2, y0 + 2)) == CHARCOAL_2          # footer fill
+        assert img.getpixel((6, y0 + 5)) == CHARCOAL_4          # unfocused LV badge
+        badge = img.crop((10, y0 + 11, 24, y0 + 20))
+        assert SILVER_DIM in colors(badge)                      # "LV" text
 
 
 def test_live_view_unavailable_has_dim_styling_when_not_focused():
@@ -636,12 +641,18 @@ def test_footer_hint_does_not_overlap_lv():
     b = GuiApp(); open_tile(b, 0); cases.append(render(b))
     c = GuiApp(); open_detail(c, 0, 0); cases.append(render(c))
     d = GuiApp(); d.home_focus = 6; cases.append(render(d))
-    for img in cases:
-        assert img.size == (RENDER_WIDTH, RENDER_HEIGHT)
-        # Footer row: check there are no amber pixels drawn into the LV badge area
-        # except when focused.  More directly: render should not raise and be bounded.
-        footer = img.crop((0, RENDER_HEIGHT - 30, RENDER_WIDTH, RENDER_HEIGHT))
-        assert footer.size == (RENDER_WIDTH, 30)
+    y0 = RENDER_HEIGHT - 30
+    label_end = 28 + text_width("LV unavailable", 1)
+    for app_, img in zip((a, b, c, d), cases):
+        hint = _clamp_text(_footer_hint(app_), RENDER_WIDTH - 8 - (label_end + 8), scale=1)
+        hint_x = RENDER_WIDTH - 8 - text_width(hint, 1)
+        assert hint_x >= label_end + 8
+        # Nothing but footer fill between the LV label and the hint.
+        gap = {img.getpixel((x, y)) for x in range(label_end + 1, hint_x)
+               for y in range(y0 + 2, RENDER_HEIGHT - 1)}
+        assert gap == {CHARCOAL_2}, gap
+        hint_px = colors(img.crop((hint_x, y0 + 11, RENDER_WIDTH - 8, y0 + 20)))
+        assert SILVER_DIM in hint_px
 
 
 def test_host_only_items_identified_in_model():
@@ -659,6 +670,11 @@ def test_capability_reporting_reflects_actual_state():
     assert app.capabilities[CAP_LIVE_VIEW] is False
     assert app.capabilities[CAP_FUSION] is False
     assert app.live_view.supported is False
+    # The rows follow the capability state rather than a fixed string.
+    app.capabilities[CAP_FUSION] = True
+    app._screens = app._build_screens()
+    assert app.get_setting("system", "fusion_cap").display_value(app) == "Available"
+    assert app.get_setting("system", "live_view_cap").display_value(app) == "Unavailable"
 
 
 # --- Develop tone strip and dial-only footer wording ---

@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox
 
 from . import calibration as calibration_mod
 from . import develop
+from . import naming
 from . import paths
 from . import processing
 from .batch import RUNNING
@@ -74,7 +75,7 @@ class ExportJobsMixin:
                 f"exported: {exc}\n\nChoose a valid profile.json in the Film tab, or clear "
                 "the calibration.")
             return
-        ext = {"jpeg": ".jpg", "tiff": ".tif", "tiff16": ".tif", "dng": ".dng"}[s.format]
+        ext = "." + naming.extension_for_format(s.format)
         first = active[0]
         suffix = "_16bit" if high_precision else Path(s.profile).stem
         default = f"{first.path.stem}{suffix}{ext}"
@@ -90,8 +91,7 @@ class ExportJobsMixin:
             return
         out = Path(path)
         # The file must carry the suffix of the chosen format, not just any known one.
-        known = {"jpeg": (".jpg", ".jpeg"), "tiff": (".tif", ".tiff"),
-                 "tiff16": (".tif", ".tiff"), "dng": (".dng",)}[s.format]
+        known = {".jpg": (".jpg", ".jpeg"), ".tif": (".tif", ".tiff")}.get(ext, (ext,))
         if out.suffix.lower() not in known:
             out = out.with_suffix(ext)
         if out.exists() and not messagebox.askyesno("Overwrite", f"{out.name} already exists. Replace it?"):
@@ -248,6 +248,7 @@ class ExportJobsMixin:
 
         meta = self._job_meta.pop(job.id, {})
         kind = meta.get("kind") or job.kind
+        final_stage = "idle"   # shown once the queue drains
         self.progress["value"] = 100.0 if job.status == "done" else 0.0
         self.progress_label.configure(
             text="done" if job.status == "done" else job.status
@@ -357,7 +358,7 @@ class ExportJobsMixin:
                     if rss:
                         text += f", {rss / (1 << 20):.1f} MiB peak RSS"
                 self.status_var.set(text + ").")
-                self.stage_var.set("exported")
+                final_stage = "exported"
             elif job.status == "failed":
                 self.status_var.set(f"Develop failed: {job.error}")
                 hint = getattr(job, "error_hint", "")
@@ -367,7 +368,7 @@ class ExportJobsMixin:
                 resumable = meta.get("fusion") in ("denoise", "superres")
                 self.status_var.set("Develop cancelled — no output was written."
                                     + (" Finished bands are kept; exporting again resumes." if resumable else ""))
-                self.stage_var.set("cancelled")
+                final_stage = "cancelled"
         elif kind in ("sln-export", "sln-recover"):
             out = Path(meta.get("output", ""))
             if job.status == "done":
@@ -387,7 +388,7 @@ class ExportJobsMixin:
 
         self._set_busy(self.manager.busy())
         if not self.manager.busy():
-            self.stage_var.set("idle")
+            self.stage_var.set(final_stage)
             self._update_info()
 
     def _set_busy(self, busy: bool) -> None:

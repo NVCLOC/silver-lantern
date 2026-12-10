@@ -273,7 +273,7 @@ def write_build_info(stage: Path, args: argparse.Namespace) -> dict:
             "make": tool_version(["make", "--version"]),
             "uname": tool_version(["uname", "-a"]),
         },
-        "build_commands": [
+        "build_commands": ["(build skipped: existing engine binaries staged)"] if args.skip_build else [
             "make -C engine clean",
             f"make -C engine -j{args.jobs}",
             *(["(tests skipped)"] if args.skip_tests else ["make -C engine test"]),

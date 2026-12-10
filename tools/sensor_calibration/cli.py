@@ -73,7 +73,7 @@ def _report_skipped(skipped: list[dict[str, str]]) -> None:
 
 def _analyze(args: argparse.Namespace) -> int:
     files, scan_skipped = scan_dataset(
-        args.dataset_root, camera=args.camera, max_files=args.max_files
+        args.dataset_root, max_files=args.max_files
     )
     skipped: list[dict[str, str]] = list(scan_skipped)
     analyzed: list[dict] = []
@@ -93,7 +93,11 @@ def _analyze(args: argparse.Namespace) -> int:
                 {"file": str(path), "reason": f"camera model {meta.model!r} does not match {args.camera!r}"}
             )
             continue
-        digest = sha256_file(path)
+        try:
+            digest = sha256_file(path)
+        except OSError as exc:
+            skipped.append({"file": str(path), "reason": f"read: {exc}"})
+            continue
         if digest in seen_hashes:
             skipped.append({"file": str(path), "reason": "duplicate SHA-256 of an earlier frame"})
             continue
@@ -122,6 +126,9 @@ def _analyze(args: argparse.Namespace) -> int:
             slices=decoded.slices,
             reconstructed_slices=decoded.reconstructed_slices,
         )
+        if not frame["decoded"]["frame_matches_metadata"]:
+            skipped.append({"file": str(path), "reason": "decoded frame size does not match the CR2 metadata"})
+            continue
         analyzed.append(frame)
         backend_names.add(decoded.backend)
         backend_versions.add(decoded.backend_version)
@@ -183,8 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "calibrate":
         return _analyze(args)
-    parser.error(f"unknown command {args.command}")
-    return 2
+    parser.error(f"unknown command {args.command}")   # exits
 
 
 if __name__ == "__main__":

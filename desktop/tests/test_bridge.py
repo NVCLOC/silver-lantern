@@ -11,27 +11,7 @@ from pathlib import Path
 from desktop.darkroom import paths
 from desktop.darkroom.engine import Bridge, EngineError
 from desktop.darkroom.importers import IncompleteContainerError, SlnImporter
-
-
-def _fixture() -> Path | None:
-    env = os.environ.get("SL_TEST_CR2")
-    if env and Path(env).is_file():
-        return Path(env)
-    candidate = paths.repo_root() / "artifacts" / "fixtures" / "canonraw" / "IMG_8676.CR2"
-    return candidate if candidate.is_file() else None
-
-
-def _second_fixture() -> Path | None:
-    env = os.environ.get("SL_TEST_CR2_2")
-    if env and Path(env).is_file():
-        return Path(env)
-    first = _fixture()
-    if first is None:
-        return None
-    for candidate in sorted(first.parent.glob("*.CR2")):
-        if candidate != first:
-            return candidate
-    return None
+from desktop.tests import cr2_fixture as _fixture, second_cr2_fixture as _second_fixture
 
 
 def _ppm_size(path: Path) -> tuple[int, int]:

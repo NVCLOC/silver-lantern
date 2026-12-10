@@ -7,6 +7,11 @@ and educational diagrams / unavailable explanations being clipped or hidden.
 
 from __future__ import annotations
 
+import importlib
+
+import pytest
+from PIL import ImageChops
+
 from simulator import (
     RENDER_HEIGHT,
     RENDER_WIDTH,
@@ -16,13 +21,14 @@ from simulator import (
 )
 from simulator.model import ItemKind
 from simulator.render import (
-    AMBER_DIM,
     CYAN_DIM,
     GREEN_DIM,
     RED_DIM,
     _footer_hint,
     text_width,
 )
+
+render_mod = importlib.import_module("simulator.render")  # the package re-exports render()
 
 
 def _open_detail(app: GuiApp, tile_index: int, item_index: int) -> None:
@@ -36,6 +42,21 @@ def _open_detail(app: GuiApp, tile_index: int, item_index: int) -> None:
     screen.selected = item_index
     screen.clamp(app.VISIBLE_SETTINGS)
     app.handle_event("SET")
+
+
+def _drawn_text(app: GuiApp) -> list[tuple[int, str]]:
+    """(y, text) of every string the renderer draws for ``app``."""
+    drawn = []
+    real = render_mod.draw_text
+
+    def spy(img, x, y, text, *args, **kwargs):
+        drawn.append((y, text))
+        return real(img, x, y, text, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(render_mod, "draw_text", spy)
+        render(app)
+    return drawn
 
 
 def _all_detail_states():
@@ -113,20 +134,17 @@ def test_educational_diagrams_visible_above_footer():
     for app, tile_id, key in _all_detail_states():
         if key not in DIAGRAM_KEYS:
             continue
+        drawn = _drawn_text(app)
+        assert any(text.startswith("DIAGRAM:") for _, text in drawn), \
+            f"diagram label missing for {tile_id}.{key}"
         img = render(app)
-        # Diagram label is drawn in AMBER_DIM and diagram content sits above footer.
-        found_label = any(
-            img.getpixel((x, y)) == AMBER_DIM
-            for y in range(60, RENDER_HEIGHT - 30)
-            for x in range(8, 160)
-        )
-        assert found_label, f"diagram label missing for {tile_id}.{key}"
-        found_content = any(
-            img.getpixel((x, y)) not in {(28, 30, 34), (40, 43, 48), (54, 58, 64)}
-            for y in range(170, RENDER_HEIGHT - 30)
-            for x in range(8, 310)
-        )
-        assert found_content, f"diagram content missing for {tile_id}.{key}"
+        # The diagram's own pixels: what changes when the diagram is suppressed.
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(render_mod, "_DIAGRAM_KEYS", set())
+            bare = render(app)
+        box = ImageChops.difference(img.convert("RGB"), bare.convert("RGB")).getbbox()
+        assert box is not None, f"diagram content missing for {tile_id}.{key}"
+        assert box[3] <= RENDER_HEIGHT - 30, f"diagram reaches the footer for {tile_id}.{key}"
 
 
 def test_unavailable_explanations_fully_visible():
@@ -151,13 +169,11 @@ def test_unavailable_note_sections_visible():
         item = app.get_detail_item()
         if not item.is_available(app) or not item.help.unavailable:
             continue
-        img = render(app)
-        found = any(
-            img.getpixel((x, y)) in {AMBER_DIM, (156, 161, 168), (214, 216, 220)}
-            for y in range(150, RENDER_HEIGHT - 30)
-            for x in range(8, 312)
-        )
-        assert found, f"note/unavailable explanation missing for {tile_id}.{key}"
+        drawn = _drawn_text(app)
+        note_y = [y for y, text in drawn if text == "NOTE"]
+        assert note_y, f"NOTE section missing for {tile_id}.{key}"
+        below = [y for y, _ in drawn if note_y[0] < y < RENDER_HEIGHT - 30 - 8]
+        assert below, f"NOTE text not drawn above the footer for {tile_id}.{key}"
 
 
 # --- footer overflow / bounds ---

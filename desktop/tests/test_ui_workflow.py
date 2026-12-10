@@ -159,6 +159,20 @@ class WorkflowUiTests(unittest.TestCase):
         self.assertTrue(all(j.settings.mode == "single" for j in captured))
         self.assertTrue(all("--out" in j.args for j in captured))
 
+    def test_batch_preview_names_the_first_queued_file(self):
+        self._exposures(1)      # a single frame is developed with "blend" fusion
+        self.app.project.settings.fusion = "denoise"
+        captured = []
+        self.app.batch_runner.add = lambda jobs, start=True: captured.extend(jobs)
+        panel = self.app.batch_panel
+        panel.output_dir_var.set(str(self.media / "exports"))
+        panel.recipe_var.set("")
+        panel.pattern_var.set("{name}_{recipe}_{fusion}_{frames}_{total}")
+        panel.queue(per_frame=False)
+        panel._update_preview()
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(panel.preview_var.get(), "e.g. " + Path(captured[0].output).name)
+
     def test_queue_table_lists_a_persisted_job(self):
         exposures = self._exposures(2)
         self.app.batch_panel.output_dir_var.set(str(self.media / "exports"))

@@ -111,9 +111,9 @@ python tools/gui_screenshots.py
 
 ## Verification
 
-Executed in this worktree on 2026-11-30:
+Run:
 
-- `python -m pytest simulator/tests -q` — **44 passed**.
+- `python -m pytest simulator/tests -q` — all tests pass (counts change as tests are added).
 - `python tools/gui_screenshots.py` — **23 screenshots generated** using the
   actual implemented renderer.
 

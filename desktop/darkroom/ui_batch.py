@@ -17,7 +17,7 @@ from .batch import (
     BatchExposure, BatchJob, CANCELLED, DONE, FAILED, INTERRUPTED,
     QUEUED, RUNNING, queue_context,
 )
-from .model import FilmSettings
+from .model import DESKTOP_MAX_EXPOSURES, FilmSettings
 
 FORMAT_LABELS = {
     "jpeg": "JPEG",
@@ -389,7 +389,7 @@ class BatchPanel(ttk.Frame):
         self.recipe_box.configure(values=values)
         if self.recipe_var.get() not in self._recipe_keys:
             self.recipe_var.set(values[0])
-        self._recipe_changed(initial=True)
+        self._recipe_changed()
 
     def _settings_for_batch(self) -> FilmSettings | None:
         key = self._recipe_keys.get(self.recipe_var.get(), "")
@@ -404,7 +404,7 @@ class BatchPanel(ttk.Frame):
         settings.format = label
         return settings.validate()
 
-    def _recipe_changed(self, initial: bool = False) -> None:
+    def _recipe_changed(self) -> None:
         settings = self._settings_for_batch()
         if settings is not None:
             self.format_var.set(FORMAT_LABELS.get(settings.format, "JPEG"))
@@ -418,19 +418,14 @@ class BatchPanel(ttk.Frame):
         settings = self._settings_for_batch()
         if settings is None:
             return
-        first = exposures[0]
+        # The first job of "Queue current sequence", named exactly as plan_jobs names it.
+        size = DESKTOP_MAX_EXPOSURES
+        chunk = [BatchExposure.from_exposure(e) for e in exposures[:size]]
         try:
-            context = naming.NamingContext.from_values(
-                name=Path(first.filename).stem or "sequence",
-                sequence=self.app.project.name,
-                recipe=self.recipe_var.get() or "Current-settings",
-                profile=Path(settings.profile).stem,
-                format=naming.extension_for_format(settings.format),
-                captured_at=str((first.exif or {}).get("captured_at") or ""),
-                index=1, total=max(1, len(exposures)), frames=len(exposures),
-                fusion=settings.fusion, camera=str((first.exif or {}).get("model") or ""),
-                iso=(first.exif or {}).get("iso"),
-            )
+            context = batch.naming_context(
+                chunk, sequence_name=self.app.project.name,
+                recipe_name=self.recipe_var.get() or "Current settings", settings=settings,
+                index=1, total=-(-len(exposures) // size))
             name = naming.render_filename(self.pattern_var.get(), context)
             self.preview_var.set(f"e.g. {name}")
         except naming.NamingError as exc:

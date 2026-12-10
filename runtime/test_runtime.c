@@ -817,8 +817,35 @@ static void test_keys(void) {
     sl_simpf_key(&sim, 0xA6, 0x00);                  /* SET opens the focused tile */
     CHECK(sl_rt_step(&rt) == SL_OK && rt.gui->screen == SL_GUI_SCREEN_TILE && lcd_shows_model());
     sl_simpf_key(&sim, 0xB0, 0x01);                  /* control: an unrelayed code does nothing */
-    CHECK(sim.keyq_len == 4 && sl_rt_step(&rt) == SL_OK && rt.gui->screen == SL_GUI_SCREEN_TILE);
+    CHECK(sim.keyq_len == 0 && sl_rt_step(&rt) == SL_OK && rt.gui->screen == SL_GUI_SCREEN_TILE);
     sl_rt_shutdown(&rt);
+}
+
+/* The simulator's key queue and file errors report what happened (N-078). */
+static void test_sim_platform(const char *root) {
+    char store[1100];
+    SlInputEvent ev;
+    unsigned char b[4] = {1, 2, 3, 4};
+    size_t n;
+    sl_file_t fd;
+    new_sim(NULL, NULL, 0);
+    for (int i = 0; i <= SIM_KEYQ; i++) {            /* a drained queue takes new keys */
+        sl_simpf_key(&sim, 0xA6, 0x00);
+        CHECK(pf.poll_input_event(pf.ctx, &ev, NULL) == SL_OK && ev == SL_INPUT_SET);
+    }
+    snprintf(store, sizeof(store), "%s/simpf_missing", root);
+    new_sim(store, NULL, 0);
+    CHECK(pf.file_open(pf.ctx, "NEW.BIN", SL_FILE_CREATE_EXCL) == SL_ERR_IO);   /* no dir: not EXISTS */
+    CHECK(pf.file_remove(pf.ctx, "NEW.BIN") == SL_ERR_NOT_FOUND);
+    fresh_dir(root, "simpf/SUB/X");
+    snprintf(store, sizeof(store), "%s/simpf", root);
+    new_sim(store, NULL, 0);
+    CHECK(pf.file_remove(pf.ctx, "SUB") == SL_ERR_IO);                        /* non-empty dir: not NOT_FOUND */
+    fd = pf.file_open(pf.ctx, "W.BIN", SL_FILE_WRITE);
+    CHECK(fd >= 0 && pf.file_write(pf.ctx, fd, b, 4, &n) == SL_OK && n == 4);
+    CHECK(fd >= 0 && pf.file_read_at(pf.ctx, fd, 0, b, 4, &n) == SL_ERR_IO);  /* write-only stream */
+    CHECK(fd >= 0 && ftell(sim.files[fd]) == 4);                               /* position restored */
+    if (fd >= 0) pf.file_close(pf.ctx, fd);
 }
 
 /* ---- genuine CR2 RAW jobs (SL_TEST_CR2) ---- */
@@ -1037,6 +1064,7 @@ int main(int argc, char **argv) {
     test_nr_output(root);
     test_nr_memory(root);
     test_keys();
+    test_sim_platform(root);
     if (cr2 && *cr2) test_cr2(root, cr2);
     else printf("SL_TEST_CR2 not set: genuine RAW job tests skipped\n");
     printf("test_runtime: %d passed, %d failed\n", g_pass, g_fail);

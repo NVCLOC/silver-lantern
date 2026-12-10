@@ -15,7 +15,7 @@ Control pages carry no check digits, so OCR noise there is not rejected per fram
 compares the image with the reading shared by >= 99 % of control frames (majority_control) and
 the dropped minority readings are listed. Below 99 % all readings are kept (finish then fails).
 
-usage: bootcap_recover.py DEC VIDEO OUT --ffmpeg X --ffprobe X [--missing LIST] [--text TXT]...
+usage: bootcap_recover.py DEC VIDEO OUT [--ffmpeg X --ffprobe X] [--missing LIST] [--text TXT]...
        [--expect-crc HEX]
 """
 import argparse, collections, hashlib, json, os, subprocess, sys
@@ -75,7 +75,7 @@ def majority_control(control, share=0.99, log=print):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dec"); ap.add_argument("video"); ap.add_argument("out")
-    ap.add_argument("--ffmpeg"); ap.add_argument("--ffprobe")
+    ap.add_argument("--ffmpeg", default="ffmpeg"); ap.add_argument("--ffprobe", default="ffprobe")
     ap.add_argument("--expect-crc", type=lambda s: int(s, 16))
     ap.add_argument("--missing", help="page list to recover (default OUT.missing)")
     ap.add_argument("--text", action="append", default=[],

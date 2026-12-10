@@ -9,7 +9,6 @@ from PIL import Image
 
 from .colorspace import (
     srgb_to_linear,
-    linear_luma,
     srgb_to_lab,
     linear_srgb_to_oklab,
     oklab_to_oklch,

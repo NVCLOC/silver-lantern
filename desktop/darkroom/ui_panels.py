@@ -10,12 +10,11 @@ from . import paths
 from . import processing
 from .theme import BG, DANGER, FG, MUTED, OK
 from .model import (
-    BLEND_MODES, DESKTOP_MAX_EXPOSURES, FILM_ENGINES, FORMATS, FUSIONS,
+    BLEND_MODES, DESKTOP_MAX_EXPOSURES, FILM_ENGINES, FUSIONS,
     HDR_TONEMAPS, LOOKS, MODE_SEQUENCE, MODE_SINGLE, OUTPUT_DEVELOP,
-    OUTPUT_SLN, SLN_MAX_EXPOSURES, SR_SCALES, desktop_outputs,
+    OUTPUT_SLN, SLN_MAX_EXPOSURES, SR_SCALES,
 )
-from .ui_batch import BatchPanel, FORMAT_LABELS
-from .ui_library import LibraryPanel
+from .ui_batch import FORMAT_LABELS
 
 
 def build_right_panel(app: Any, parent: ttk.Frame, film_sliders: Any) -> None:
@@ -61,23 +60,8 @@ def build_right_panel(app: Any, parent: ttk.Frame, film_sliders: Any) -> None:
     app._scale_vars: dict[str, tk.DoubleVar] = {}
     app._scale_value_vars: dict[str, tk.StringVar] = {}
     row = 2
-    for key, label, lo, hi, step in film_sliders:
-        ttk.Label(film, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=(6, 0))
-        row += 1
-        line = ttk.Frame(film)
-        line.grid(row=row, column=0, sticky="ew")
-        line.columnconfigure(0, weight=1)
-        var = tk.DoubleVar(value=0.0)
-        value_var = tk.StringVar(value="0.00")
-        scale = ttk.Scale(line, from_=lo, to=hi, orient=tk.HORIZONTAL, variable=var,
-                          command=lambda v, k=key: app._on_scale(k, v))
-        scale.grid(row=0, column=0, sticky="ew")
-        ttk.Label(line, textvariable=value_var, style="Muted.TLabel", width=7,
-                  anchor=tk.E).grid(row=0, column=1, padx=(6, 0))
-        app._scale_vars[key] = var
-        app._scale_value_vars[key] = value_var
-        setattr(app, f"_scale_{key}", scale)
-        row += 1
+    for key, label, lo, hi in film_sliders:
+        row = app._add_slider(film, row, key, label, lo, hi)
 
     reset = ttk.Button(film, text="Reset to profile", command=app._apply_profile)
     reset.grid(row=row, column=0, sticky="w", pady=(10, 0))
@@ -179,6 +163,7 @@ def build_right_panel(app: Any, parent: ttk.Frame, film_sliders: Any) -> None:
         text="blend: the engine's linear-light exposure compositor (no registration). "
              "denoise: sub-pixel registration + robust multi-frame merge. "
              "superres: registration + super-resolution (desktop only). "
+             "hdr: registration + bracketed HDR reconstruction, then tone mapping. "
              "The preview follows the selected fusion on reduced-resolution proxies; "
              "cached transforms and local-motion masks keep it aligned without touching originals.",
         style="Muted.TLabel", wraplength=300, justify=tk.LEFT,
@@ -305,7 +290,7 @@ def build_advanced_tab(app: Any, parent: ttk.Frame, advanced_sliders: Any) -> No
     app.hdr_white_var = tk.DoubleVar(value=app.project.settings.hdr_white)
     app.hdr_white_value = tk.StringVar(value=f"{app.project.settings.hdr_white:.2f}")
     app.hdr_white_scale = ttk.Scale(
-        line, from_=0.25, to=16.0, orient=tk.HORIZONTAL, variable=app.hdr_white_var,
+        line, from_=0.25, to=64.0, orient=tk.HORIZONTAL, variable=app.hdr_white_var,
         command=lambda v: app._on_hdr_white(v))
     app.hdr_white_scale.grid(row=0, column=0, sticky="ew")
     ttk.Label(line, textvariable=app.hdr_white_value, style="Muted.TLabel", width=7,
@@ -331,7 +316,7 @@ def build_advanced_tab(app: Any, parent: ttk.Frame, advanced_sliders: Any) -> No
     ttk.Label(inner, text="Advanced film response", style="Accent.TLabel").grid(
         row=row, column=0, sticky="w", pady=(14, 0))
     row += 1
-    for key, label, lo, hi, _step in advanced_sliders:
+    for key, label, lo, hi in advanced_sliders:
         row = app._add_slider(inner, row, key, label, lo, hi)
     reset = ttk.Button(inner, text="Reset film controls to profile",
                        command=app._apply_profile)

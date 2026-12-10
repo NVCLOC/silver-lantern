@@ -11,7 +11,6 @@ explicitly a pipeline/numerical test, not a genuine HDR bracket claim.
 from __future__ import annotations
 
 import hashlib
-import os
 import struct
 import tempfile
 import unittest
@@ -21,19 +20,12 @@ from desktop.darkroom import paths
 from desktop.darkroom.engine import Bridge, EngineError
 from desktop.darkroom.model import FilmSettings
 from desktop.darkroom.profiles import NEUTRAL_VALUES
+from desktop.tests import cr2_fixture as _fixture
 
 try:  # optional independent numeric reader
     import numpy as np
 except ImportError:  # pragma: no cover
     np = None
-
-
-def _fixture() -> Path | None:
-    env = os.environ.get("SL_TEST_CR2")
-    if env and Path(env).is_file():
-        return Path(env)
-    candidate = paths.repo_root() / "artifacts" / "fixtures" / "canonraw" / "IMG_8676.CR2"
-    return candidate if candidate.is_file() else None
 
 
 def _readers_available() -> bool:

@@ -53,7 +53,7 @@ void  sl_text_render(int x, int y, int w, int h);  /* client: called on every (r
 Build (any arm-none-eabi-gcc; WSL works):
 
 ```
-wsl -e payload/text/build.sh       # -> build/text/sl_text.bin, linked at 0x904A00
+wsl -e bash payload/text/build.sh  # -> build/text/sl_text.bin, linked at 0x904A00
 python tools/sl_text_fir.py <30d00106.fir> <30d00106 decrypted> build/text/sl_text.bin <out>/30D00107.FIR
 python tools/test_sl_text_fir.py <30d00106.fir> <30d00106 decrypted> build/text/sl_text.bin
 ```

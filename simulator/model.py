@@ -254,6 +254,9 @@ class GuiApp:
 
     def _build_screens(self) -> dict[str, TileScreen]:
         fusion_na = "Fusion unavailable: planned objective, not implemented"
+
+        def cap(name: str) -> str:
+            return "Available" if self.capabilities[name] else "Unavailable"
         return {
             "emulsion": TileScreen(
                 tile_id="emulsion",
@@ -576,7 +579,7 @@ class GuiApp:
                         ),
                     ),
                     SettingItem(
-                        "live_view_cap", "Live View", ItemKind.INFO, "Unavailable",
+                        "live_view_cap", "Live View", ItemKind.INFO, cap(CAP_LIVE_VIEW),
                         description="Capability status",
                         help=_h(
                             "Reports whether genuine sensor Live View is available.",
@@ -587,7 +590,7 @@ class GuiApp:
                         ),
                     ),
                     SettingItem(
-                        "fusion_cap", "Fusion", ItemKind.INFO, "Unavailable",
+                        "fusion_cap", "Fusion", ItemKind.INFO, cap(CAP_FUSION),
                         description="Capability status",
                         help=_h(
                             "Reports whether Fusion multi-frame features are available.",

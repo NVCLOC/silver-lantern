@@ -521,7 +521,7 @@ def view_session(rom, built):
     assert f.card == originals and not f.fio_open, "VIEW changed the card"
 
 
-def themed_view_session(rom, built, capture=None):
+def themed_view_session(rom, built):
     """Exercise the staged menu theme, color VIEW, and Canon palette replacement."""
     f = Fixture(rom, built)
     m = f.m
@@ -581,8 +581,6 @@ def themed_view_session(rom, built, capture=None):
     assert decode(panel, PANEL_ROW + 27 + 48 + 31, x + 6 + 40, 11, paper=0x11, ink=0x88) == "Unavailable"
     assert decode(panel, PANEL_ROW + 180, x + 8, 14, paper=0x11, ink=0x55) == "LV unavailable"
     assert decode(panel, PANEL_ROW + 180, x + 176, 19, paper=0x11, ink=0x44) == "Dial move  SET open"
-    if capture:
-        capture("Home", panel, theme)
     # SET opens Emulsion: page title, its options in the spec's mixed-case labels.
     f.send(CMD_SET)
     f.step()
@@ -590,8 +588,6 @@ def themed_view_session(rom, built, capture=None):
     assert decode(panel, PANEL_ROW + 8, x + 296 - 8 - 48, 8, paper=0x11, ink=0x44) == "Emulsion"
     assert decode(panel, PANEL_ROW + 51, x + 13, 10, paper=0x22, ink=0x66) == "Film stock"
     assert decode(panel, PANEL_ROW + 59, x + 13, 26, paper=0x22, ink=0x55) == "Color and tone of the JPEG"
-    if capture:
-        capture("Emulsion", panel, theme)
     f.send(CMD_INFO)
 
     palette = bytearray(bytes((255, 0, 128, 128, 255, 255, 128, 128)) + theme[8:])

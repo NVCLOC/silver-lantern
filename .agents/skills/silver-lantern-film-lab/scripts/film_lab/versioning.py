@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, Optional, Tuple, Any
 import json
-import numpy as np
 
-from .pipeline import LookSpec, sample_lut3d, apply_look
+from .pipeline import LookSpec, sample_lut3d
 from .lut_io import CubeLUT, write_cube, write_sl3d, inspect_lut, SL3DQuantizationReport
 from .recipe import write_film_recipe, build_metadata_sidecar, write_metadata_sidecar
 

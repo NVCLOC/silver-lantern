@@ -22,7 +22,6 @@ ACCENT = "#e0a84a"
 ACCENT_DARK = "#5a4320"
 DANGER = "#d06a5a"
 OK = "#8fbf7f"
-INFO = "#8fb4d0"
 
 FONT = "Segoe UI"
 MONO = "Consolas"

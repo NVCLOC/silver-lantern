@@ -228,15 +228,6 @@ def getter(img, addr):
     return None
 
 
-def main_fw(fir):
-    doff = struct.unpack_from("<I", fir, 0x28)[0]
-    for i in range(struct.unpack_from("<I", fir, doff + 4)[0]):
-        t, o, sz = struct.unpack_from("<3I", fir, doff + 0x18 + i * 0x28)
-        if t == 3:
-            return fir[doff + o:doff + o + sz]
-    return b""
-
-
 def integrity(fir):
     """The FIR's two checksums: header word 0x20 = ~bytesum of the file without 0x20..0x23;
     data word = ~bytesum of the data block (checked by the flasher, R12)."""

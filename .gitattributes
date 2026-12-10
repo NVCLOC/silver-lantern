@@ -1,5 +1,6 @@
-# Every text file is LF in the index and in every checkout (Windows, WSL, Linux), so a
-# clean checkout builds and hashes the same everywhere without a CRLF workaround (SL-037).
+# Text files are LF in the index and in every checkout (Windows, WSL, Linux), so a clean
+# checkout builds and hashes the same everywhere without a CRLF workaround (SL-037).
+# Exception: the recorded host-alpha release bytes below are kept exactly as committed.
 * text=auto eol=lf
 # Recorded host-alpha release bytes are hashed as committed; never convert them.
 release/host/** -text

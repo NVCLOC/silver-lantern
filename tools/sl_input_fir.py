@@ -38,7 +38,7 @@ import hashlib, struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cfw_fir import LOAD, u32, load, finish, selfcheck
 import sl_text_fir as T
-from sl_text_fir import CB_POOL, CANON_CB, SL_BASE, WIN, CTX, USER, FONT_H, FULL, FORBIDDEN
+from sl_text_fir import CB_POOL, SL_BASE, WIN, CTX, USER, FONT_H, FULL, FORBIDDEN
 
 KEY_POOL, CANON_KEY = 0x80156C, 0x805D7C       # MPU key callback literal (SIO3 ISR) [RE]
 MSG7_JT = 0x806280                             # message-task jump table, case 7 [RE]

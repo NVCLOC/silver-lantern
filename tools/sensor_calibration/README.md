@@ -64,6 +64,11 @@ The scanner accepts only CR2 files whose `Model` contains `Canon EOS 30D` by
 default (`--camera` overrides this). It de-duplicates identical files by
 SHA-256 and records every skipped file with a reason.
 
+Other options: `--max-files N` stops after the first N CR2 files found (sorted
+by path); `--strict` exits non-zero when any candidate file was skipped or
+failed; `--quiet` suppresses the stdout summary (the output files are still
+written).
+
 ### Outputs
 
 | File | Contents |

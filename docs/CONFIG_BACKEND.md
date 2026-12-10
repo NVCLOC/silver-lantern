@@ -171,7 +171,8 @@ fallback, both corrupt/missing defaults, interrupted-save with temp left behind,
 sequence recovery after newest slot corruption, and allocation ownership (caller-provided
 buffers/structs, no heap ownership transfer).
 
-Commands run (WSL, worktree `config-backend-recovery`):
+Commands run (WSL, in the `config-backend-recovery` worktree, since merged and removed; the paths
+below are historical, run the same commands from the repository's `engine/` today):
 
 ```sh
 cd /mnt/c/Users/Ari/.t3/worktrees/silver-lantern/config-backend-recovery/engine

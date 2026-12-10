@@ -28,13 +28,13 @@ def sha256_file(path: Path) -> str:
 def scan_dataset(
     roots: Iterable[str | Path],
     *,
-    camera: str = "Canon EOS 30D",
     max_files: int | None = None,
 ) -> tuple[list[Path], list[dict[str, Any]]]:
     """Find CR2 files under explicit, user-supplied dataset roots.
 
-    Roots are never guessed from the filesystem.  Symlinks are not followed.
-    Files are de-duplicated by SHA-256 after a metadata pass done by the caller.
+    Roots are never guessed from the filesystem.  Symlinked files are skipped
+    and files are de-duplicated by resolved path here; the caller filters by
+    camera model and de-duplicates by SHA-256 after its metadata pass.
     """
     files: list[Path] = []
     skipped: list[dict[str, Any]] = []
@@ -49,13 +49,13 @@ def scan_dataset(
             key=lambda p: str(p).lower(),
         )
         for path in candidates:
+            if max_files is not None and len(files) >= max_files:
+                return files, skipped
             real = path.resolve()
             if real in seen:
                 continue
             seen.add(real)
             files.append(path)
-            if max_files is not None and len(files) >= max_files:
-                return files, skipped
     return files, skipped
 
 
@@ -129,7 +129,7 @@ def aggregate_defects(
 ) -> dict[str, Any]:
     """Intersect per-frame defect candidates by sensor coordinate."""
     n = len(frames)
-    required = max(2, int(math.ceil(min_fraction * n))) if n >= 2 else 1
+    required = max(2, int(math.ceil(min_fraction * n)))   # one frame alone confirms nothing
     counts: Counter[tuple[str, int, int]] = Counter()
     scores: dict[tuple[str, int, int], float] = {}
     for frame in frames:
@@ -267,7 +267,7 @@ def _cfa_summary(frames: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _required_captures(frames: list[dict[str, Any]], iso_summary: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _required_captures(iso_summary: list[dict[str, Any]]) -> list[dict[str, Any]]:
     present = {item["iso"] for item in iso_summary}
     missing = [iso for iso in STANDARD_ISOS if iso not in present]
     out: list[dict[str, Any]] = []
@@ -357,6 +357,8 @@ def build_profile(
     cfa = _cfa_summary(frames)
     active = _active_area_summary(frames)
     defects = aggregate_defects(frames)
+    black_sources = ", ".join(sorted({f["black_level"].get("source", "unknown") for f in frames}))
+    black_measured = all(f["black_level"].get("status") == "measured" for f in frames)
     models = sorted({f["metadata"].get("model", "") for f in frames})
     sensor_widths = sorted({f["metadata"].get("sensor_width") for f in frames if f["metadata"].get("sensor_width")})
     sensor_heights = sorted({f["metadata"].get("sensor_height") for f in frames if f["metadata"].get("sensor_height")})
@@ -373,7 +375,8 @@ def build_profile(
         "measurements": {
             "black_level": {
                 "per_iso": iso_summary,
-                "status": "measured from masked border rows" if frames else "unavailable",
+                "status": ((("measured from " if black_measured else "estimated from ") + black_sources)
+                           if frames else "unavailable"),
                 "limits": (
                     "Masked rows are present in normal frames but are not a dedicated "
                     "dark calibration. ISO groups with one frame have low confidence."
@@ -399,7 +402,7 @@ def build_profile(
             },
             "defects": defects,
         },
-        "required_captures": _required_captures(frames, iso_summary),
+        "required_captures": _required_captures(iso_summary),
         "provenance": {
             "native_library_sha256": native_library_sha256,
             "input_hashes": [

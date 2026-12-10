@@ -146,7 +146,7 @@ class ModelTests(unittest.TestCase):
         s = FilmSettings(push_pull=99, quality=999, grain_intensity=-4, mode="bogus",
                          blend="bogus", weight=2)
         s = s.validate()
-        self.assertLessEqual(s.push_pull, 3.0)
+        self.assertEqual(s.push_pull, 3.0)
         self.assertEqual(s.quality, 100)
         self.assertEqual(s.grain_intensity, 0.0)
         self.assertEqual(s.mode, MODE_SEQUENCE)
@@ -388,8 +388,10 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(processing.plan_for(self._req(1, "cr2", "blend")).steps, ())
         steps = processing.plan_for(self._req(2, "cr2", "denoise")).steps
         self.assertEqual([s.stage.value for s in steps], ["align", "denoise"])
-        processing.plan_for(self._req(CAMERA_MAX_EXPOSURES + 1, "cr2", "denoise"))  # no 8 cap
-        processing.plan_for(self._req(DESKTOP_MAX_EXPOSURES, "cr2", "superres"))
+        steps = processing.plan_for(self._req(CAMERA_MAX_EXPOSURES + 1, "cr2", "denoise")).steps
+        self.assertEqual([s.stage.value for s in steps], ["align", "denoise"])   # no 8 cap
+        steps = processing.plan_for(self._req(DESKTOP_MAX_EXPOSURES, "cr2", "superres")).steps
+        self.assertEqual([s.stage.value for s in steps], ["align", "fuse"])
         steps = processing.plan_for(self._req(SLN_MAX_EXPOSURES, "sln", "superres")).steps
         self.assertEqual([s.stage.value for s in steps], ["align", "fuse"])
         for source in ("cr2", "sln"):
@@ -422,13 +424,13 @@ class CalibrationTests(unittest.TestCase):
     }
 
     def test_profile_to_bridge_arguments(self):
-        args = calibration.bridge_args(self.PROFILE, [1600, 1600])
+        args = calibration.bridge_options(self.PROFILE, [1600, 1600])
         self.assertEqual(args, ["--cal-black", "129", "--cal-defects", "100,200;7,9"])
         # mixed or unmeasured ISO: no black override, defects still apply
-        self.assertEqual(calibration.bridge_args(self.PROFILE, [100, 1600]),
+        self.assertEqual(calibration.bridge_options(self.PROFILE, [100, 1600]),
                          ["--cal-defects", "100,200;7,9"])
-        self.assertEqual(calibration.bridge_args(self.PROFILE, [400])[0], "--cal-defects")
-        self.assertEqual(calibration.bridge_args(None, [100]), [])
+        self.assertEqual(calibration.bridge_options(self.PROFILE, [400])[0], "--cal-defects")
+        self.assertEqual(calibration.bridge_options(None, [100]), [])
         self.assertEqual(calibration.identity([]), "")
         self.assertNotEqual(calibration.identity(args), calibration.identity(args[:2]))
 
@@ -445,7 +447,7 @@ class CalibrationTests(unittest.TestCase):
             many = dict(self.PROFILE, measurements={"defects": {"points": [
                 {"x": i, "y": 0} for i in range(calibration.MAX_DEFECTS + 1)]}})
             with self.assertRaises(calibration.CalibrationError):
-                calibration.bridge_args(many, [100])
+                calibration.bridge_options(many, [100])
             good = Path(td) / "profile.json"
             good.write_text(json.dumps(self.PROFILE))
             self.assertEqual(calibration.load(good)["schema"], self.PROFILE["schema"])

@@ -792,6 +792,7 @@ static void accept_caps(void) {
     /* A gated item cannot be changed, and says so. */
     {
         sl_gui_item_t *item;
+        sl_gui_tile_screen_t *sc;
         int value;
         expect(press(0xAA, 1) == 1, "navigate to the Fusion tile");
         (void)sl_cx_iterate(&g_cx);
@@ -799,10 +800,12 @@ static void accept_caps(void) {
         (void)sl_cx_iterate(&g_cx);
         expect(g_cx.rt.gui->screen == SL_GUI_SCREEN_TILE && g_cx.rt.gui->active_tile == 1,
                "the Fusion tile is open");
-        item = &g_cx.rt.gui->screens[1].items[0];
-        expect(item->key && strcmp(item->key, "fusion_mode") == 0 &&
+        sc = sl_gui_get_active_screen_mut(g_cx.rt.gui);
+        item = sl_gui_find_item_mut(g_cx.rt.gui, "fusion", "fusion_mode");
+        expect(sc && item && item == &sc->items[sc->selected] &&
                    !sl_gui_item_is_available(g_cx.rt.gui, item),
                "its first item is the gated Fusion mode");
+        if (!item) return;   /* catalog lost the item: the failure is recorded */
         value = item->value_index;
         expect(press(0xA6, 0) == 1, "SET on the gated item is delivered to SL");
         (void)sl_cx_iterate(&g_cx);
@@ -1066,6 +1069,6 @@ int main(void) {
 
     printf("results\n");
     printf("  checks: %u, failures: %d\n", g_checks, g_fail);
-    printf(g_fail ? "ACCEPT FAILED\n" : "ACCEPT OK\n");
+    fputs(g_fail ? "ACCEPT FAILED\n" : "ACCEPT OK\n", stdout);
     return g_fail ? 1 : 0;
 }

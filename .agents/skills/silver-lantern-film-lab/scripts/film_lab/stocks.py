@@ -15,6 +15,12 @@ from .pipeline import (
 )
 
 
+def _mentions(text: str, words) -> bool:
+    """True when a keyword starts a word: "red" no longer hits "textured",
+    while "lift" still covers "lifted"."""
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w), text) for w in words)
+
+
 def _slugify(text: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return s[:48] or "custom-look"
@@ -911,7 +917,7 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
     mood_notes: List[str] = []
 
     # --- Monochrome / Black & White ---
-    if any(k in low for k in ("black-and-white", "black and white", "b&w", "bw", "monochrome", "noir", "silver gelatin")):
+    if _mentions(low, ("black-and-white", "black and white", "b&w", "bw", "monochrome", "noir", "silver gelatin")):
         look.monochrome.enabled = True
         look.monochrome.channel_weights = (0.29, 0.59, 0.12)
         look.tone.contrast = 1.18
@@ -919,20 +925,20 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
         look.spatial.grain_intensity = 0.26
         look.spatial.grain_size = 1.22
         mood_notes.append("expressive panchromatic monochrome")
-        if any(k in low for k in ("vintage", "sepia", "warm", "classic", "antique")):
+        if _mentions(low, ("vintage", "sepia", "warm", "classic", "antique")):
             look.monochrome.toning_strength = 0.35
             look.monochrome.shadow_tone_ab = (0.003, 0.006)
             look.monochrome.highlight_tone_ab = (0.004, 0.012)
             look.tone.black_lift = 0.016
             mood_notes.append("warm silver-gelatin print patina")
-        elif any(k in low for k in ("cool", "selenium", "cold", "industrial")):
+        elif _mentions(low, ("cool", "selenium", "cold", "industrial")):
             look.monochrome.toning_strength = 0.28
             look.monochrome.shadow_tone_ab = (0.001, -0.007)
             look.monochrome.highlight_tone_ab = (0.000, -0.002)
             mood_notes.append("cool selenium-toned shadows")
 
     # --- Era / Aesthetic Archetypes ---
-    if any(k in low for k in ("1970", "70s", "seventies", "faded", "retro", "vintage", "nostalgic")):
+    if _mentions(low, ("1970", "70s", "seventies", "faded", "retro", "vintage", "nostalgic")):
         look.tone.black_lift = max(look.tone.black_lift, 0.032 if "faded" in low or "70" in low else 0.020)
         look.tone.white_ceiling = min(look.tone.white_ceiling, 0.962 if "faded" in low or "70" in low else 0.980)
         look.tone.highlight_rolloff = max(look.tone.highlight_rolloff, 0.65)
@@ -950,7 +956,7 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
         look.spatial.grain_size = max(look.spatial.grain_size, 1.18)
         mood_notes.append("soft-faded analog print latitude")
 
-    if any(k in low for k in ("summer", "golden", "sunlit", "sunny", "sunset")):
+    if _mentions(low, ("summer", "golden", "sunlit", "sunny", "sunset")):
         look.wb_gains = (look.wb_gains[0] * 1.05, look.wb_gains[1] * 1.01, look.wb_gains[2] * 0.94)
         look.selective.hue_shift_deg["yellow"] = look.selective.hue_shift_deg.get("yellow", 0.0) - 8.0
         look.selective.hue_saturation["yellow"] = look.selective.hue_saturation.get("yellow", 1.0) * 1.08
@@ -961,8 +967,8 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
         look.recommended_wb_kelvin = 5800
         mood_notes.append("sun-drenched golden-hour warmth")
 
-    if any(k in low for k in ("tungsten", "night", "nocturnal", "neon", "streetlights", "cinematic")):
-        if any(k in low for k in ("tungsten", "night", "nocturnal", "neon")):
+    if _mentions(low, ("tungsten", "night", "nocturnal", "neon", "streetlights", "cinematic")):
+        if _mentions(low, ("tungsten", "night", "nocturnal", "neon")):
             look.wb_gains = (look.wb_gains[0] * 0.90, look.wb_gains[1] * 0.99, look.wb_gains[2] * 1.13)
             look.split_tone.shadow_ab = (
                 look.split_tone.shadow_ab[0] - 0.010,
@@ -992,7 +998,7 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
             )
             mood_notes.append("cinematic shadow-highlight color separation")
 
-    if any(k in low for k in ("industrial", "bleach", "brutalist", "concrete", "gritty", "steel")):
+    if _mentions(low, ("industrial", "bleach", "brutalist", "concrete", "gritty", "steel")):
         look.tone.contrast = max(look.tone.contrast, 1.16)
         look.selective.global_saturation *= 0.68
         look.split_tone.shadow_ab = (
@@ -1020,7 +1026,7 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
             look.split_tone.highlight_ab[1] + 0.014,
         )
         mood_notes.append("warm, sunlit highlights")
-    if any(k in low for k in ("cold", "cool", "icy", "winter", "frosty")) and "cool shadows" not in low and "cooler shadows" not in low:
+    if _mentions(low, ("cold", "cool", "icy", "winter", "frosty")) and "cool shadows" not in low and "cooler shadows" not in low:
         look.wb_gains = (look.wb_gains[0] * 0.94, look.wb_gains[1] * 0.995, look.wb_gains[2] * 1.07)
         look.split_tone.shadow_ab = (
             look.split_tone.shadow_ab[0] - 0.005,
@@ -1028,7 +1034,7 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
         )
         look.recommended_wb_kelvin = 4600
         mood_notes.append("cool atmospheric cast")
-    if any(k in low for k in ("cool shadows", "cooler shadows", "cold shadows", "blue shadows", "teal shadows")):
+    if _mentions(low, ("cool shadows", "cooler shadows", "cold shadows", "blue shadows", "teal shadows")):
         look.split_tone.shadow_ab = (
             look.split_tone.shadow_ab[0] - 0.007,
             look.split_tone.shadow_ab[1] - 0.014,
@@ -1036,41 +1042,41 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
         mood_notes.append("cool-toned shadow separation")
 
     # --- Contrast & Shadows / Highlights ---
-    if any(k in low for k in ("high-contrast", "high contrast", "punchy", "dramatic", "crisp")):
+    if _mentions(low, ("high-contrast", "high contrast", "punchy", "dramatic", "crisp")):
         look.tone.contrast = max(look.tone.contrast, 1.24)
         look.tone.shadow_toe = min(look.tone.shadow_toe, -0.06)
         mood_notes.append("bold, sculptural contrast")
-    elif any(k in low for k in ("low-contrast", "low contrast", "gentle", "subtle", "pastel", "airy")):
+    elif _mentions(low, ("low-contrast", "low contrast", "gentle", "subtle", "pastel", "airy")):
         look.tone.contrast = min(look.tone.contrast, 0.90)
         look.tone.shadow_toe = max(look.tone.shadow_toe, 0.16)
         mood_notes.append("delicate, open tonal contrast")
 
-    if any(k in low for k in ("soft shadows", "lifted shadows", "open shadows", "matte")):
+    if _mentions(low, ("soft shadows", "lifted shadows", "open shadows", "matte")):
         look.tone.black_lift = max(look.tone.black_lift, 0.026)
         look.tone.shadow_toe = max(look.tone.shadow_toe, 0.22)
         mood_notes.append("soft, lifted shadow toe")
 
-    if any(k in low for k in ("soft highlights", "creamy highlights", "filmic highlights")):
+    if _mentions(low, ("soft highlights", "creamy highlights", "filmic highlights")):
         look.tone.highlight_rolloff = max(look.tone.highlight_rolloff, 0.75)
 
     # --- Saturation & Selective Colors ---
-    if any(k in low for k in ("desaturated", "muted", "understated", "subdued")) and "muted greens" not in low:
+    if _mentions(low, ("desaturated", "muted", "understated", "subdued")) and "muted greens" not in low:
         look.selective.global_saturation *= 0.72 if "desaturated" in low else 0.85
         mood_notes.append("restrained, quiet saturation")
-    elif any(k in low for k in ("vivid", "vibrant", "saturated", "rich color", "colorful")):
+    elif _mentions(low, ("vivid", "vibrant", "saturated", "rich color", "colorful")):
         look.selective.global_saturation *= 1.18
         look.selective.vibrance += 0.08
         mood_notes.append("lush, rich color density")
 
-    if any(k in low for k in ("muted green", "subdued green", "olive green", "earthy green")):
+    if _mentions(low, ("muted green", "subdued green", "olive green", "earthy green")):
         look.selective.hue_saturation["green"] = look.selective.hue_saturation.get("green", 1.0) * 0.68
         look.selective.hue_shift_deg["green"] = look.selective.hue_shift_deg.get("green", 0.0) - 8.0
         look.selective.hue_lightness["green"] = look.selective.hue_lightness.get("green", 0.0) - 0.012
         mood_notes.append("subdued, earthy foliage greens")
 
-    if any(k in low for k in ("rich red", "deep red", "crimson")):
+    if _mentions(low, ("rich red", "deep red", "crimson")):
         look.selective.hue_saturation["red"] = look.selective.hue_saturation.get("red", 1.0) * 1.16
-    if any(k in low for k in ("muted blue", "desaturated blue", "slate blue")):
+    if _mentions(low, ("muted blue", "desaturated blue", "slate blue")):
         look.selective.hue_saturation["blue"] = look.selective.hue_saturation.get("blue", 1.0) * 0.75
 
     if mood_notes:
@@ -1083,11 +1089,11 @@ def look_from_description(description: str, name: Optional[str] = None) -> LookS
 # ---------------------------------------------------------------------------
 
 def _magnitude_scale(low: str) -> float:
-    if any(w in low for w in ("tiny", "slightly", "subtle", "touch", "hint", "barely")):
+    if _mentions(low, ("tiny", "slightly", "subtle", "touch", "hint", "barely")):
         return 0.55
-    if any(w in low for w in ("a little", "little", "bit", "gently", "softly")):
+    if _mentions(low, ("a little", "little", "bit", "gently", "softly")):
         return 0.75
-    if any(w in low for w in ("much", "significantly", "strong", "heavily", "lot", "dramatically")):
+    if _mentions(low, ("much", "significantly", "strong", "heavily", "lot", "dramatically")):
         return 1.65
     return 1.0
 
@@ -1131,13 +1137,13 @@ def refine_look_nl(look: LookSpec, instruction: str) -> Tuple[LookSpec, List[str
     ) and not ("without affecting the highlights" in low or "without affecting highlights" in low)
 
     # 1. Shadow-only warmth/coolness ("make the shadows cooler without affecting the highlights")
-    if shadows_only and any(w in low for w in ("cooler", "cool", "colder", "bluer", "cyan", "teal")):
-        da = -0.006 * scale if any(w in low for w in ("cyan", "teal", "green")) else -0.0025 * scale
+    if shadows_only and _mentions(low, ("cooler", "cool", "colder", "bluer", "cyan", "teal")):
+        da = -0.006 * scale if _mentions(low, ("cyan", "teal", "green")) else -0.0025 * scale
         db = -0.015 * scale
         sa, sb = updated.split_tone.shadow_ab
         updated.split_tone.shadow_ab = (sa + da, sb + db)
         changes.append(f"Shifted shadow split-tone cooler (OKLab dA={da:+.4f}, dB={db:+.4f}) while leaving highlights untouched.")
-    elif shadows_only and any(w in low for w in ("warmer", "warm", "amber", "golden", "brown")):
+    elif shadows_only and _mentions(low, ("warmer", "warm", "amber", "golden", "brown")):
         da = 0.0035 * scale
         db = 0.014 * scale
         sa, sb = updated.split_tone.shadow_ab
@@ -1145,27 +1151,27 @@ def refine_look_nl(look: LookSpec, instruction: str) -> Tuple[LookSpec, List[str
         changes.append(f"Warmed shadow split-tone (OKLab dA={da:+.4f}, dB={db:+.4f}) while leaving highlights untouched.")
 
     # 2. Highlight-only warmth/coolness/rolloff
-    if highlights_only and any(w in low for w in ("warmer", "warm", "creamier", "golden")):
+    if highlights_only and _mentions(low, ("warmer", "warm", "creamier", "golden")):
         ha, hb = updated.split_tone.highlight_ab
         updated.split_tone.highlight_ab = (ha + 0.003 * scale, hb + 0.010 * scale)
         changes.append("Warmed highlight roll-off toward creamy ivory.")
-    elif highlights_only and any(w in low for w in ("cooler", "cool", "crisper", "cleaner")):
+    elif highlights_only and _mentions(low, ("cooler", "cool", "crisper", "cleaner")):
         ha, hb = updated.split_tone.highlight_ab
         updated.split_tone.highlight_ab = (ha - 0.002 * scale, hb - 0.009 * scale)
         changes.append("Cooled highlight tint for cleaner whites.")
-    if highlights_only and any(w in low for w in ("softer", "soft", "rolloff", "roll-off", "compress", "protect", "less harsh")):
+    if highlights_only and _mentions(low, ("softer", "soft", "rolloff", "roll-off", "compress", "protect", "less harsh")):
         updated.tone.highlight_rolloff = float(min(0.95, updated.tone.highlight_rolloff + 0.14 * scale))
         changes.append(f"Increased filmic highlight shoulder roll-off to {updated.tone.highlight_rolloff:.2f}.")
 
     # 3. Shadow lift / depth ("keep everything except the shadows" + lift/soften/deepen)
-    if any(w in low for w in ("shadow", "black", "matte", "fade")):
-        if any(w in low for w in ("lift", "softer", "open", "lighter", "matte", "more faded", "fade")):
+    if _mentions(low, ("shadow", "black", "matte", "fade")):
+        if _mentions(low, ("lift", "softer", "open", "lighter", "matte", "more faded", "fade")):
             updated.tone.black_lift = float(min(0.10, updated.tone.black_lift + 0.012 * scale))
             updated.tone.shadow_toe = float(min(0.50, updated.tone.shadow_toe + 0.09 * scale))
             changes.append(
                 f"Opened shadows (black_lift={updated.tone.black_lift:.3f}, shadow_toe={updated.tone.shadow_toe:.2f})."
             )
-        elif any(w in low for w in ("deeper", "deepen", "darker", "crush", "richer", "less faded", "tighter")):
+        elif _mentions(low, ("deeper", "deepen", "darker", "crush", "richer", "less faded", "tighter")):
             updated.tone.black_lift = float(max(0.0, updated.tone.black_lift - 0.012 * scale))
             updated.tone.shadow_toe = float(max(-0.30, updated.tone.shadow_toe - 0.10 * scale))
             changes.append(
@@ -1174,13 +1180,13 @@ def refine_look_nl(look: LookSpec, instruction: str) -> Tuple[LookSpec, List[str
 
     # 4. Global temperature ("a little warmer" / "cooler") when NOT restricted to shadows/highlights
     if not shadows_only and not highlights_only:
-        if any(w in low for w in ("warmer", "warm up", "more warm", "golden")):
+        if _mentions(low, ("warmer", "warm up", "more warm", "golden")):
             r, g, b = updated.wb_gains
             updated.wb_gains = (r * (1.0 + 0.032 * scale), g, b * (1.0 - 0.032 * scale))
             ma, mb = updated.split_tone.midtone_ab
             updated.split_tone.midtone_ab = (ma + 0.0015 * scale, mb + 0.005 * scale)
             changes.append("Warmed overall white balance and midtone warmth.")
-        elif any(w in low for w in ("cooler", "cool down", "colder", "bluer")):
+        elif _mentions(low, ("cooler", "cool down", "colder", "bluer")):
             r, g, b = updated.wb_gains
             updated.wb_gains = (r * (1.0 - 0.032 * scale), g, b * (1.0 + 0.035 * scale))
             ma, mb = updated.split_tone.midtone_ab
@@ -1211,45 +1217,45 @@ def refine_look_nl(look: LookSpec, instruction: str) -> Tuple[LookSpec, List[str
         ("cyan", ("cyan", "cyans", "aqua", "teal")),
         ("magenta", ("magenta", "magentas", "purple", "purples")),
     ):
-        if any(k in low for k in keywords):
-            if any(w in low for w in ("subdued", "muted", "less", "desaturate", "tame", "calm", "quieter", "soft")):
+        if _mentions(low, keywords):
+            if _mentions(low, ("subdued", "muted", "less", "desaturate", "tame", "calm", "quieter", "soft")):
                 cur = updated.selective.hue_saturation.get(hue_name, 1.0)
                 updated.selective.hue_saturation[hue_name] = float(max(0.35, cur * (1.0 - 0.18 * scale)))
                 if hue_name == "green":
                     updated.selective.hue_shift_deg["green"] = updated.selective.hue_shift_deg.get("green", 0.0) - 4.0 * scale
                 changes.append(f"Subdued {hue_name} saturation to {updated.selective.hue_saturation[hue_name]:.2f}x.")
-            elif any(w in low for w in ("more", "richer", "vivid", "vibrant", "pop", "punch", "boost", "deeper")):
+            elif _mentions(low, ("more", "richer", "vivid", "vibrant", "pop", "punch", "boost", "deeper")):
                 cur = updated.selective.hue_saturation.get(hue_name, 1.0)
                 updated.selective.hue_saturation[hue_name] = float(min(1.55, cur * (1.0 + 0.16 * scale)))
                 changes.append(f"Boosted {hue_name} saturation to {updated.selective.hue_saturation[hue_name]:.2f}x.")
 
     # 7. Contrast & global saturation / exposure
-    if any(w in low for w in ("more contrast", "punchier", "higher contrast", "crisper", "snappier")):
+    if _mentions(low, ("more contrast", "punchier", "higher contrast", "crisper", "snappier")):
         updated.tone.contrast = float(min(1.55, updated.tone.contrast + 0.10 * scale))
         changes.append(f"Increased midtone contrast to {updated.tone.contrast:.2f}.")
-    elif any(w in low for w in ("less contrast", "softer contrast", "flatter", "gentler")):
+    elif _mentions(low, ("less contrast", "softer contrast", "flatter", "gentler")):
         updated.tone.contrast = float(max(0.70, updated.tone.contrast - 0.10 * scale))
         changes.append(f"Reduced midtone contrast to {updated.tone.contrast:.2f}.")
 
-    if any(w in low for w in ("more saturated", "more vibrant", "more color", "richer color")):
+    if _mentions(low, ("more saturated", "more vibrant", "more color", "richer color")):
         updated.selective.global_saturation = float(min(1.50, updated.selective.global_saturation * (1.0 + 0.10 * scale)))
         changes.append(f"Increased global saturation to {updated.selective.global_saturation:.2f}.")
-    elif any(w in low for w in ("less saturated", "more muted", "desaturate", "less color")) and not any(
+    elif _mentions(low, ("less saturated", "more muted", "desaturate", "less color")) and not any(
         k in low for k in ("green", "blue", "red", "yellow", "orange", "cyan", "magenta")
     ):
         updated.selective.global_saturation = float(max(0.30, updated.selective.global_saturation * (1.0 - 0.12 * scale)))
         changes.append(f"Reduced global saturation to {updated.selective.global_saturation:.2f}.")
 
-    if any(w in low for w in ("brighter", "lighter", "overexpose", "pull up")):
+    if _mentions(low, ("brighter", "lighter", "overexpose", "pull up")):
         updated.tone.exposure_ev = float(min(1.5, updated.tone.exposure_ev + 0.20 * scale))
         changes.append(f"Raised exposure bias to {updated.tone.exposure_ev:+.2f} EV.")
-    elif any(w in low for w in ("darker", "moodier", "underexpose", "pull down")):
+    elif _mentions(low, ("darker", "moodier", "underexpose", "pull down")):
         updated.tone.exposure_ev = float(max(-1.5, updated.tone.exposure_ev - 0.20 * scale))
         changes.append(f"Lowered exposure bias to {updated.tone.exposure_ev:+.2f} EV.")
 
     if not changes:
         changes.append(
-            f"Recorded qualitative note '{instruction}' (no automatic parameter delta matched; apply explicit parameter flags to adjust)."
+            f"Recorded qualitative note '{instruction}' (no automatic parameter delta matched; rephrase with words such as warmer, cooler, softer or more contrast)."
         )
 
     updated.change_summary = f"v{updated.version} (from v{look.version}): {instruction} — " + " ".join(changes)

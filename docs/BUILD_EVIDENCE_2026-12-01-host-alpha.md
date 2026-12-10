@@ -29,7 +29,7 @@ completed host alpha and latest integrated master changes.
 | Engine core tests | `SL_TEST_CR2=../artifacts/fixtures/canonraw/IMG_9955.CR2 SL_TEST_CR2_14BIT=../artifacts/fixtures/canonraw/IMG_9955.CR2 make -C engine test` (runs `tests/run`, `test_jpeg_stream`, `test_film_stream`, `test_film_jpeg`) | `197 + 654 + 317 + 154 = 1322 passed, 0 failed` |
 | Engine config tests | `make -C engine config-test` | `110 passed, 0 failed` |
 | GUI tests | `make -C gui clean && make -j4 test` | `279 passed, 0 failed` |
-| Runtime tests (positive + negative controls + ARM externals) | `bash runtime/test.sh` with temp CRLF-sed workaround (see note) and `SL_TEST_CR2` set | `194 checks, 0 failed`; 18 negative controls rejected; ARM build externals clean |
+| Runtime tests (positive + negative controls + ARM externals) | `bash runtime/test.sh` (historical; removed in 6c6d2a8, now `make -C runtime test`) with temp CRLF-sed workaround (see note) and `SL_TEST_CR2` set | `194 checks, 0 failed`; 18 negative controls rejected; ARM build externals clean |
 
 **Runtime note:** `runtime/test.sh` failed initially with `FAIL control 'no unwind on init failure': sed did not apply` because `runtime/sl_runtime.c` has CRLF line endings in the dirty working tree and the script's `sed` pattern did not match `\r`. Verification reran the script from a temp copy with the mutant application made CRLF-tolerant (`sed ... | tr -d '\r' > $T/m.c`) and with `SL_TEST_CR2` set; the full script then passed. The source file was not modified.
 

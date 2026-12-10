@@ -57,7 +57,7 @@ def _defects(profile: dict[str, Any]) -> list[tuple[int, int]]:
     return out
 
 
-def bridge_args(profile: dict[str, Any] | None, isos: Iterable[int | None]) -> list[str]:
+def bridge_options(profile: dict[str, Any] | None, isos: Iterable[int | None]) -> list[str]:
     """Bridge options for sources with these ISO values ([] without a profile)."""
     if not profile:
         return []

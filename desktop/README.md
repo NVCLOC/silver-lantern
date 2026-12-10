@@ -141,7 +141,8 @@ does.
   - Linux: `$XDG_STATE_HOME/silver-lantern/darkroom/` (or
     `~/.local/state/silver-lantern/darkroom/`)
 - Preview caches and resumable jobs live in the user data directory. The native
-  build defaults to the ignored `desktop/build` directory. Override with `SL_DARKROOM_HOME` and `SL_DARKROOM_BUILD`.
+  build defaults to the ignored `desktop/build` directory. Override with `SL_DARKROOM_HOME`,
+  `SL_DARKROOM_BUILD`, or `SL_DARKROOM_BRIDGE` (path to a prebuilt bridge executable).
 - Recipes, managed LUT copies and the persistent batch queue also live under
   `library/` and `batch/` in the user data directory. Batch output defaults to
   `exports/`; originals are never written beside automatically.
@@ -156,6 +157,9 @@ desktop/
   darkroom/            Python desktop application (Tkinter)
     app.py             entry point, TkDND root
     ui.py              window, drag-drop, exposure list, settings, progress
+    ui_panels.py       film / sequence / advanced panel builders
+    ui_preview.py      preview scheduling and before/after canvas
+    ui_export.py       export actions and background job events
     ui_library.py      recipe / LUT library window
     ui_batch.py        persistent development-queue dock and details
     library.py         recipe schema/store, managed LUT library
@@ -172,8 +176,19 @@ desktop/
     jobs.py            single-worker job queue, progress, per-job cancellation
     exif.py            read-only TIFF/EXIF inspection
     profiles.py        engine .film catalog
+    calibration.py     sensor calibration profile -> bridge arguments
+    capabilities.py    availability records shared by importers and processing
+    paths.py           data, cache, build and bridge locations (env overrides)
   native/
-    bridge.c           CLI: import, recovery, output policy, previews and export
+    bridge.c           CLI entry and dispatch: import, recovery, cache, SLN export
+    bridge_common.c    shared option parsing, film/calibration/LUT state, source checks
+    bridge_develop.c   8-bit and 16-bit RAW development commands
+    bridge_preview.c   preview, multi-frame sequence and HDR commands
+    bridge_util.c/h    .part output staging and atomic commit helpers
+    bridge_internal.h  declarations shared by the bridge_*.c files
+    cr2_frame.c/h      slice-correct CR2 sensor frame
+    seq_common.c/h     helpers shared by the sequence and HDR adapters
+    sr_gpu.c/h         optional Vulkan super-resolution backend adapter
     preview_reg.c/h    registered proxy preview, cached transforms, motion masks, HDR
     sequence.c/h       registration, storage-backed fusion and resumable export
     hdr_seq.c/h        exposure-normalized HDR reconstruction for CR2/SLN
@@ -182,6 +197,8 @@ desktop/
     hidpi_dev.c/h      16-bit Q16 linear RAW reconstruction (experimental)
     hidpi_writer.c/h   16-bit sRGB TIFF / linear DNG writer (experimental)
     test_hidpi.c       host tests for the 16-bit path
+    test_sequence.c    host tests for the sequence adapters
+    test_cr2_frame.c   host tests for slice-correct CR2 frames
     test_hdr_seq.c     host tests for EXIF, HDR sequence and HDR preview
     msvc_compat.h      MSVC-only include shim for the unmodified engine
   vendor/tkinterdnd2/  TkDND runtime (TkDND permissive / wrapper MIT), win-x64/arm64 and linux-x64/arm64

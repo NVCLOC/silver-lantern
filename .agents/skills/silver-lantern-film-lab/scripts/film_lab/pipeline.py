@@ -19,7 +19,6 @@ from .colorspace import (
     SRGB_SPEC,
     srgb_to_linear,
     linear_to_srgb,
-    linear_luma,
     linear_srgb_to_oklab,
     oklab_to_linear_srgb,
     oklab_to_oklch,
