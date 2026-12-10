@@ -226,7 +226,7 @@ int sl_fx_parse(sl_fx_params_t *p, const char *text) {
         else if (!strcmp(key, "toe"))      { if (read_nums(rest,v,1)) return -1; p->toe = (fx_t)(v[0]*(double)FX_ONE+0.5); }
         else if (!strcmp(key, "shoulder")) { if (read_nums(rest,v,1)) return -1; p->shoulder = (fx_t)(v[0]*(double)FX_ONE+0.5); }
         else if (!strcmp(key, "saturation")) { if (read_nums(rest,v,1)) return -1; p->saturation = (fx_t)(v[0]*(double)FX_ONE+0.5); }
-        else if (!strcmp(key, "hue_shift")) { if (read_nums(rest,v,1)) return -1; p->hue_shift = (fx_t)(v[0]*(double)FX_ONE+0.5); }
+        else if (!strcmp(key, "hue_shift")) { if (read_nums(rest,v,1)) return -1; p->hue_shift = (fx_t)(v[0]*(double)FX_ONE + (v[0]<0?-0.5:0.5)); }
         else if (!strcmp(key, "shadow_tint")) { if (read_nums(rest,v,3)) return -1; for (k=0;k<3;k++) p->shadow_tint[k] = (fx_t)(v[k]*(double)FX_ONE+0.5); }
         else if (!strcmp(key, "shadow_strength")) { if (read_nums(rest,v,1)) return -1; p->shadow_strength = (fx_t)(v[0]*(double)FX_ONE+0.5); }
         else if (!strcmp(key, "highlight_tint")) { if (read_nums(rest,v,3)) return -1; for (k=0;k<3;k++) p->highlight_tint[k] = (fx_t)(v[k]*(double)FX_ONE+0.5); }

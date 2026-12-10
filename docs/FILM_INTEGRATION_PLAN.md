@@ -109,7 +109,7 @@ bounded sink; it must not own film/profile policy or grow alias surface.
 
 - Preserved artifact inventory: `be9d71f:docs/integration_provenance/README.md`.
 - JPEG ownership contract: `photography/jpeg-reliability:c97dbe2` commit message and
-  `engine/src/jpeg.h`, `engine/src/jpeg.c`, `engine/tests/JPEG_STREAM_FINDINGS.md`.
+  `engine/src/jpeg.h`, `engine/src/jpeg.c`, `581b446:engine/tests/JPEG_STREAM_FINDINGS.md` (removed; resolved findings).
 - Diffs inspected: `photography/engine` vs preserved `film.c`, `profile_io.c`,
   `denoise.c`, `denoise.h`, `grain.c`, `expo.h`; preserved `jpeg.c/jpeg.h` inspected
   in full. `cli.c` claimed by provenance README but absent from preserved tree.

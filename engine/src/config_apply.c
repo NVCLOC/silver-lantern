@@ -7,7 +7,6 @@
 #include "simulator.h"
 #include "preview.h"
 
-static int cfg_clampi(int v, int lo, int hi) { if (v < lo) return lo; if (v > hi) return hi; return v; }
 
 void sl_config_apply_sim(const sl_config_t *c, sl_simulator_t *s, int profile_count) {
     if (!c || !s) return;
@@ -39,7 +38,7 @@ void sl_config_apply_preview_opts(const sl_config_t *c, sl_preview_opts_t *o) {
     o->show_exposure = c->show_exposure ? 1 : 0;
     o->show_profile = c->show_profile ? 1 : 0;
     o->blend_intensity = c->blend_intensity;
-    o->downscale_mode = cfg_clampi((int)c->downscale_mode, 0, 2);
+    o->downscale_mode = iclamp((int)c->downscale_mode, 0, 2);
 }
 
 void sl_config_from_preview_opts(sl_config_t *c, const sl_preview_opts_t *o) {
@@ -48,5 +47,5 @@ void sl_config_from_preview_opts(sl_config_t *c, const sl_preview_opts_t *o) {
     c->show_exposure = o->show_exposure ? 1 : 0;
     c->show_profile = o->show_profile ? 1 : 0;
     c->blend_intensity = o->blend_intensity;
-    c->downscale_mode = cfg_clampi(o->downscale_mode, 0, 2);
+    c->downscale_mode = iclamp(o->downscale_mode, 0, 2);
 }

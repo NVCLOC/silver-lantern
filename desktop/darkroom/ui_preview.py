@@ -41,6 +41,22 @@ class PreviewMixin:
             pass
 
     # ------------------------------------------------------------ preview
+    def _cancel_preview_work(self) -> None:
+        """Drop pending preview timers and the in-flight preview job (e.g. on a reset)."""
+        for attr in ("_preview_after", "_resize_after"):
+            after_id = getattr(self, attr, None)
+            if after_id:
+                try:
+                    self.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+        if self._preview_inflight and self._preview_job_id:
+            self.manager.cancel(self._preview_job_id)
+        self._preview_inflight = False
+        self._preview_job_id = None
+        self._pending_inspect = None
+
     def _schedule_preview(self) -> None:
         if self._preview_after:
             try:
@@ -270,11 +286,13 @@ class PreviewMixin:
             self.compare_check.configure(state=tk.NORMAL if self._preview_has_before else tk.DISABLED)
             return
         self.compare_check.configure(state=tk.NORMAL)
-        split = max(0, min(w, int(round(w * self._preview_split))))
+        split = max(0, min(w, self._preview_before_photo.width(),
+                          int(round(w * self._preview_split))))
         if split > 0:
-            cropped = tk.PhotoImage(width=split, height=h)
+            bh = min(h, self._preview_before_photo.height())
+            cropped = tk.PhotoImage(width=split, height=bh)
             self.root.tk.call(str(cropped), "copy", str(self._preview_before_photo),
-                              "-from", 0, 0, split, h, "-to", 0, 0)
+                              "-from", 0, 0, split, bh, "-to", 0, 0)
             self._preview_before_crop = cropped
             self._preview_before_item = self.canvas.create_image(x, y, anchor=tk.NW,
                                                                  image=cropped)

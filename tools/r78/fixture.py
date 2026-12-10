@@ -1,14 +1,4 @@
-#!/usr/bin/env python3
-"""Exercise the offline R-78 interactive menu (Q6) against EOS 30D 1.0.6 MAIN_FIRMWARE.
-
-Usage (WSL): python3 tools/r78_check.py /path/to/item1_MAIN_FIRMWARE.bin
-Builds the offline native R-78 image via payload/r78/build.sh and verifies it in Unicorn.
-The GUI state is produced by Canon's own code: the half-height setter 0xFF92921C(1) that
-GUI init calls at 0xFF8250B4, then GUI init 0xFF92EDD4, which builds the 720x240 front
-surface (0xFF925E7C, display device 0xFFA11C90) and the 720x480 back context (0xFF925F88).
-Only allocators, semaphores and display-register helpers are stubbed. GPLv2.
-Part of Silver Lantern.
-"""
+"""Shared fixture for the offline R-78 scenarios: ROM image, Unicorn harness, payload build."""
 import argparse
 import ctypes
 import hashlib

@@ -396,7 +396,7 @@ def main():
     hdr_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "..", "runtime", "sl_30d_memmap.h")
     if not os.path.exists(rom_path):
         print("SKIP: MAIN_FIRMWARE.bin not present (git-ignored)")
-        return 0
+        return 2
     img = open(rom_path, "rb").read()
     header = open(hdr_path).read()
     fails = 0

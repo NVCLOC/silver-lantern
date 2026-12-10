@@ -92,11 +92,16 @@ def build_one(script_rel, bin_name, elf_name, out_dir, src_override=None, su_nam
     e = open(os.path.join(out_dir, elf_name), "rb").read()
     su = {}
     if su_name is not None:
-        for line in open(os.path.join(out_dir, su_name), encoding="utf-8"):
+        su_path = os.path.join(out_dir, su_name)
+        if not os.path.exists(su_path) or os.path.getsize(su_path) == 0:
+            raise RuntimeError("missing stack-usage report %s" % su_name)
+        for line in open(su_path, encoding="utf-8"):
             parts = line.strip().split("\t")
             if len(parts) == 3:
                 fn = parts[0].rsplit(":", 1)[-1].split(".")[0]
                 su[fn] = (int(parts[1]), parts[2])
+        if not su:
+            raise RuntimeError("no parseable entries in stack-usage report %s" % su_name)
     return {
         "bin": b,
         "elf": e,

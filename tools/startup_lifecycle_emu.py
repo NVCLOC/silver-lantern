@@ -370,8 +370,9 @@ def evaluate(img, payload, syms, res, verbose=True, load=LOAD_BASE, create_rc=CA
               "first CreateTask = %r" % ((trace[0] if trace else None),))
     res.check("sl-task", len(trace) >= 2 and trace[1] == want[1],
               "second CreateTask = %r" % ((trace[1] if len(trace) > 1 else None),))
-    res.check("sl-below-shooting", 25 < 30 <= 32,
-              "SL 30 runs after Startup 25, GUI 24, shooting 21/19")
+    res.check("sl-below-shooting", len(trace) >= 2 and trace[0][1] < trace[1][1] <= 32,
+              "SL priority %s runs after Startup %s" % (
+                  trace[1][1] if len(trace) > 1 else "?", trace[0][1] if trace else "?"))
     res.check("payload-no-rom-write", not m.rom_writes,
               "%d writes to ROM/flash" % len(m.rom_writes))
     res.check("createtask-accepts-sl", sl != 0 and createtask_accepts(img, 30, sl),
@@ -485,7 +486,7 @@ def main():
     for p in (args.rom, args.payload, args.symbols):
         if not os.path.exists(p):
             print("SKIP: %s not present" % p)
-            return 0
+            return 2
     img = open(args.rom, "rb").read()
     payload = open(args.payload, "rb").read()
     syms = read_syms(args.symbols)
@@ -536,10 +537,11 @@ def main():
     for item in pending:
         name, mi, mp, load, note = item[:5]
         harness = item[5] if len(item) > 5 else {}
-        if mi is None or mp is None:
-            print("WARN %-27s pattern not found; control skipped" % name)
-            continue
         total += 1
+        if mi is None or mp is None:
+            # An anchor that no longer matches must fail the run, not shrink its total.
+            print("ctl %-28s NOT RUN (anchor missing)  %s" % (name, note))
+            continue
         rej, fails = control(mi, mp, syms, load=load, **harness)
         print("ctl %-28s %s  %s" % (name, "rejected" if rej else "ACCEPTED", note))
         if rej:

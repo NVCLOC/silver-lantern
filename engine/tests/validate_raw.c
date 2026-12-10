@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     int nprof = 0;
     FILE *report;
     char report_path[1024];
-    int i, r;
+    int i, r, failures = 0;
 
     if (argc < 4) {
         fprintf(stderr, "usage: %s <output_dir> <profile_dir> <cr2> [cr2...]\n", argv[0]);
@@ -177,6 +177,7 @@ int main(int argc, char **argv) {
         if (sl_cr2_parse_metadata(cr2, &meta) != 0) {
             printf("  FAIL: parse metadata\n");
             fprintf(report, "  FAIL: parse metadata\n");
+            failures++;
             continue;
         }
         printf("  meta: %dx%d ljpeg=%ux%u comps=%d bits=%d\n", meta.width, meta.height, (unsigned)meta.ljpeg.width, (unsigned)meta.ljpeg.height, meta.ljpeg.components, meta.ljpeg.bits);
@@ -196,6 +197,7 @@ int main(int argc, char **argv) {
             file_size_bytes(out_jpg, &sz);
             printf("  nofilm: rc=%d time_ms=%.1f peak_rss_kb=%ld size=%ld\n", rc, t1-t0, rss1, sz);
             fprintf(report, "  nofilm: rc=%d time_ms=%.1f peak_rss_kb=%ld size=%ld\n", rc, t1-t0, rss1, sz);
+            if (rc != 0) failures++;
         }
 
         for (i = 0; i < nprof; i++) {
@@ -209,6 +211,7 @@ int main(int argc, char **argv) {
             if (sl_profile_load_file(&prof, profiles[i].path) != 0) {
                 printf("  %s: FAIL load\n", profiles[i].name);
                 fprintf(report, "  %s: FAIL load\n", profiles[i].name);
+                failures++;
                 continue;
             }
             sl_film_compile(&film, &prof);
@@ -223,7 +226,7 @@ int main(int argc, char **argv) {
             file_size_bytes(out_jpg, &sz);
             printf("  %-14s pixel:   rc=%d time_ms=%7.1f peak_rss_kb=%7ld size=%8ld\n", profiles[i].name, rc, t1-t0, rss1, sz);
             fprintf(report, "  %s pixel: rc=%d time_ms=%.1f peak_rss_kb=%ld size=%ld\n", profiles[i].name, rc, t1-t0, rss1, sz);
-            if (rc != 0) { fprintf(report, "    ERROR pixel\n"); }
+            if (rc != 0) { fprintf(report, "    ERROR pixel\n"); failures++; }
 
             /* Spatial film + JPEG (streaming) */
             snprintf(out_sp, sizeof(out_sp), "%s/%s__%s__spatial.jpg", raw_dir, stem, profiles[i].name);
@@ -261,11 +264,13 @@ int main(int argc, char **argv) {
             sz = 0; file_size_bytes(out_sp, &sz);
             printf("  %-14s spatial: rc=%d time_ms=%7.1f peak_rss_kb=%7ld size=%8ld\n", profiles[i].name, rc, t1-t0, rss1, sz);
             fprintf(report, "  %s spatial: rc=%d time_ms=%.1f peak_rss_kb=%ld size=%ld\n", profiles[i].name, rc, t1-t0, rss1, sz);
+            if (rc != 0) failures++;
         }
         fprintf(report, "\n");
     }
 
     fclose(report);
     printf("\nreport: %s\n", report_path);
-    return 0;
+    if (failures) printf("%d failure(s)\n", failures);
+    return failures ? 1 : 0;
 }

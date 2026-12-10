@@ -310,6 +310,19 @@ class QueueTests(unittest.TestCase):
         self.assertNotEqual(clone.output, job.output)
         self.assertTrue(_wait(lambda: store.get(clone.id).status == DONE))
 
+    def test_requeue_skips_outputs_claimed_by_queued_jobs(self):
+        job = self._jobs()[0]
+        job.status = DONE
+        claimed = Path(job.output)
+        self.assertFalse(claimed.exists())
+        clone = job.copy_for_requeue(self.bridge, taken=[claimed])
+        self.assertNotEqual(Path(clone.output), claimed)
+        self.assertEqual(Path(clone.output).name, f"{claimed.stem}-2{claimed.suffix}")
+        store = BatchStore(self.root / "claims.json")
+        queued = self._jobs()[0]
+        store.add([queued])
+        self.assertEqual(store.claimed_outputs(), [Path(queued.output)])
+
     def test_corrupt_queue_is_quarantined_not_destroyed(self):
         path = self.root / "queue.json"
         path.write_text("{not json", encoding="utf-8")

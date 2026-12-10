@@ -112,8 +112,8 @@ typedef struct {
 enum {
     Q7_DONE = 0,
     Q7_E_LOCK = 0x101,    /* Canon refused or could not prove the card session */
-    Q7_E_HEAP = 0x102,    /* Canon heap below the reserve, or no contiguous block */
-    Q7_E_LOAD = 0x103,    /* ENGINE.BIN missing, short, long, or not this build's pair */
+    Q7_E_HEAP = 0x102,    /* reserved: heap shortfalls currently report Q7_E_LOCK */
+    Q7_E_LOAD = 0x103,    /* reserved: engine load failures currently report Q7_E_LOCK */
     Q7_E_ROM = 0x104,     /* a Canon entry point the module calls did not fingerprint */
     Q7_E_INPUT = 0x105,   /* fewer newest CR2s in the newest DCIM folder than frames */
     Q7_E_NAME = 0x106,    /* A:/SL/Snnnn_00..99.JPG all exist */
@@ -183,7 +183,7 @@ typedef struct {
     volatile uint8_t lv_probe;   /* Live View page: 1 arms the one-shot E1 probe; the resident runs
                                   * Q7_OP_DEVELOP once with it set when sensor cleaning starts */
     volatile uint8_t opts[9];
-    volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP or Q7_ACT_VIEW (module-owned) */
+    volatile uint8_t dev_act;    /* Q7_ACT_DEVELOP, Q7_ACT_VIEW or Q8_ACT_LAB (module-owned) */
     volatile uint8_t diag_flags; /* Q7D_UNSAVED (module-owned) */
 } q7_ui_state;
 typedef char q7_ui_state_size[sizeof(q7_ui_state) == 96u ? 1 : -1];

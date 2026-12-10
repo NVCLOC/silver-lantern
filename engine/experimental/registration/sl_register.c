@@ -660,7 +660,8 @@ int sl_reg_estimate(const uint8_t *ref, int ref_stride,
         int radius, maxr, bd = 0;
         int64_t best;
 
-        maxr = (min32(pl.lw[k], pl.lh[k]) - 8) / 2;
+        /* search_level needs border = |offset| + radius + 2 and >= 8 px inside */
+        maxr = (min32(pl.lw[k], pl.lh[k]) - 8) / 2 - 2;
         if (maxr < 1) maxr = 1;
         if (k == pl.levels - 1) {
             radius = prm.search;
@@ -680,6 +681,8 @@ int sl_reg_estimate(const uint8_t *ref, int ref_stride,
             }
         } else {
             int px = fx_round(dxq * 2), py = fx_round(dyq * 2);
+            maxr -= max32(iabs32(px), iabs32(py));
+            if (maxr < 1) maxr = 1;
             radius = prm.refine_search;
             if (radius > maxr) radius = maxr;
             best = search_level(refp[k], pl.lw[k], srcp[k], pl.lw[k],

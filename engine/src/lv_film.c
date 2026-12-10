@@ -1,5 +1,6 @@
 /* lv_film.c - Live View film simulation on YUV 4:2:2 (see lv_film.h). GPLv2. */
 #include "lv_film.h"
+#include "fixed.h"
 
 #define BAND_SHIFT (SL_LVF_BANDS == 32 ? 4 : SL_LVF_BANDS == 16 ? 5 : 6) /* (Y0 + Y1) is 0..510 */
 typedef char lvf_band_check[(512 >> BAND_SHIFT) == SL_LVF_BANDS ? 1 : -1];
@@ -46,7 +47,6 @@ static void rgb2yuv_d(const uint8_t c[3], uint32_t flags, double yuv[3]) {
 }
 
 static int iround(double x) { return x < 0 ? -(int)(0.5 - x) : (int)(x + 0.5); }
-static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 void sl_lvf_yuv_to_rgb(int y, int u, int v, uint32_t flags, int rgb[3]) {
     double d[3];
@@ -87,12 +87,12 @@ int sl_lvf_fit(sl_lvf_t *t, sl_lvf_render_fn render, void *ctx, uint32_t flags, 
         unsigned n = 256u - base < SL_LVF_BATCH ? 256u - base : SL_LVF_BATCH;
         for (unsigned i = 0; i < n; ++i) {
             yuv2rgb_d(base + i, 128, 128, flags, d);
-            in[i * 3] = in[i * 3 + 1] = in[i * 3 + 2] = (uint8_t)clampi(iround(d[1]), 0, 255);
+            in[i * 3] = in[i * 3 + 1] = in[i * 3 + 2] = (uint8_t)iclamp(iround(d[1]), 0, 255);
         }
         render(ctx, in, out, n);
         for (unsigned i = 0; i < n; ++i) {
             rgb2yuv_d(out + i * 3u, flags, d);
-            t->tone[base + i] = (uint8_t)clampi(iround(d[0]), 0, 255);
+            t->tone[base + i] = (uint8_t)iclamp(iround(d[0]), 0, 255);
         }
     }
 
@@ -110,7 +110,7 @@ int sl_lvf_fit(sl_lvf_t *t, sl_lvf_render_fn render, void *ctx, uint32_t flags, 
             for (int i = 0; i < SL_LVF_GRID; ++i) {
                 uint8_t *p = in + (j * SL_LVF_GRID + i) * 3;
                 yuv2rgb_d(yc, grid_code(i), grid_code(j), flags, d);
-                for (int k = 0; k < 3; ++k) p[k] = (uint8_t)clampi(iround(d[k]), 0, 255);
+                for (int k = 0; k < 3; ++k) p[k] = (uint8_t)iclamp(iround(d[k]), 0, 255);
             }
         render(ctx, in, out, SL_LVF_BATCH);
         for (int j = 0; j < SL_LVF_GRID; ++j)
@@ -122,9 +122,9 @@ int sl_lvf_fit(sl_lvf_t *t, sl_lvf_render_fn render, void *ctx, uint32_t flags, 
                 yo[0] += yc - yi[0];
                 yo[1] += grid_code(i) - yi[1];
                 yo[2] += grid_code(j) - yi[2];
-                t->dy[b][j][i] = (int8_t)clampi(iround(yo[0] - tc), -127, 127);
-                t->uv[b][j][i] = (uint32_t)clampi(iround(yo[1]), 0, 255) |
-                                 (uint32_t)clampi(iround(yo[2]), 0, 255) << 16;
+                t->dy[b][j][i] = (int8_t)iclamp(iround(yo[0] - tc), -127, 127);
+                t->uv[b][j][i] = (uint32_t)iclamp(iround(yo[1]), 0, 255) |
+                                 (uint32_t)iclamp(iround(yo[2]), 0, 255) << 16;
             }
     }
     return 0;

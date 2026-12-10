@@ -236,6 +236,7 @@ class Bridge:
                 raise EngineError("\n".join(log) or "cannot build the engine bridge")
             proc = subprocess.run(
                 cmd, cwd=str(paths.repo_root()), text=True,
+                encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
             output = proc.stdout or ""
@@ -320,8 +321,8 @@ class Bridge:
     def profile_info(self, profile_path: str | Path) -> dict:
         return self.collect(["profile", str(profile_path)])
 
-    def thumb(self, source: str | Path, out: str | Path, max_w: int, max_h: int) -> dict:
-        return self.collect(["thumb", str(source), str(out), str(max_w), str(max_h)])
+    def thumb_args(self, source: str | Path, out: str | Path, max_w: int, max_h: int) -> list[str]:
+        return ["thumb", str(source), str(out), str(max_w), str(max_h)]
 
     def policy(self, n: int) -> dict:
         return self.collect(["policy", str(int(n))])

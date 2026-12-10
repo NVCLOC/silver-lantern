@@ -1,0 +1,13 @@
+# Host test and verification dependencies (not needed to build the camera payloads).
+# Install with: python3 -m pip install -r requirements-test.txt
+pytest>=8
+numpy>=1.24
+Pillow>=10
+tifffile>=2023.7
+
+# Optional: read EXIF tags back from exported TIFF/DNG (desktop/tests/test_hidpi.py skips
+# the check when it is absent).
+exifread>=3
+
+# Optional: tools/q8_base_tone.py fits a base-tone curve with scipy.
+scipy>=1.10

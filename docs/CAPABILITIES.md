@@ -1,6 +1,6 @@
-# Silver Lantern v0.1.0-alpha — Capability Matrix
+# Silver Lantern v0.2.0-alpha — Capability Matrix
 
-This document defines what the **v0.1.0-alpha host-only release** can and cannot do.
+This document defines what the **v0.2.0-alpha host-only release** can and cannot do.
 It is a capability boundary, not a roadmap promise.
 
 ## Evidence tags

@@ -25,14 +25,13 @@ static long peak_rss_kb(void) {
 
 int main(int argc, char **argv) {
     int W=640, H=480;
-    sl_image *img, *out, *a, *b;
+    sl_image *img, *a, *b;
     sl_profile_t p; sl_film_t f;
     double t0,t1;
     sl_color_init();
     if (sl_profile_load_file(&p,"profiles/portra400.film")!=0) { fprintf(stderr,"profile missing\n"); return 1; }
     sl_film_compile(&f,&p);
     img=sl_image_new(W,H);
-    out=sl_image_new(320,240);
     a=sl_image_new(W,H); b=sl_image_new(W,H);
     for (int i=0;i<W*H*3;i++){ img->data[i]=(uint8_t)(i%256); a->data[i]=(uint8_t)(i%256); b->data[i]=(uint8_t)((i+37)%256);}
     printf("image %dx%d\n", W,H);
@@ -50,8 +49,6 @@ int main(int argc, char **argv) {
     t1=now_ms();
     printf("[HOST] film render tiled(16): %.2f ms\n", t1-t0);
     sl_image_free(c);
-
-    (void)out;
 
     /* ME composite full-res */
     {
@@ -75,6 +72,6 @@ int main(int argc, char **argv) {
         printf("[HOST] downscale area x100: %.2f ms\n", (t1-t0));
         sl_image_free(d);
     }
-    sl_image_free(img); sl_image_free(out); sl_image_free(a); sl_image_free(b);
+    sl_image_free(img); sl_image_free(a); sl_image_free(b);
     return 0;
 }

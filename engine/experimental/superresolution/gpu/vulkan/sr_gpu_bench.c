@@ -40,7 +40,7 @@ static double now_s(void) {
 }
 
 typedef struct {
-    int width, height, frames, iterations, reps, quick;
+    int width, height, frames, frames_set, iterations, reps, quick;
     int scale_arg;
     int tile_w, tile_h;
     int gpus[8];
@@ -91,6 +91,7 @@ static int parse(int argc, char **argv, opts *o) {
             if (sscanf(argv[++i], "%dx%d", &o->width, &o->height) != 2) return -1;
         } else if (strcmp(a, "--frames") == 0 && i + 1 < argc) {
             o->frames = atoi(argv[++i]);
+            o->frames_set = 1;
         } else if (strcmp(a, "--scale") == 0 && i + 1 < argc) {
             double s = atof(argv[++i]);
             o->scale_arg = s == 1.0 ? 1 : s == 1.5 ? 15 : s == 2.0 ? 2
@@ -207,8 +208,7 @@ static int run_config(opts *bo, FILE *rep) {
     int k, r, rc = 0;
     int scale = bo->scale_arg;
     sl_sr_scale sc = scale_of(scale);
-    int nfr = (scale == 3 && !bo->quick) ? (bo->frames < 18 ? 18 : bo->frames)
-                                         : bo->frames;
+    int nfr = bo->frames;   /* main() applies the 3x default */
 
     memset(frames, 0, sizeof(frames));
     memset(confs, 0, sizeof(confs));
@@ -287,20 +287,13 @@ static int run_config(opts *bo, FILE *rep) {
     if (!bo->cpu_only) {
         int gi;
         int ngpu = bo->ngpus;
-        int auto_probe[8];
         if (ngpu == 0) {
-            /* Probe device indices until one is refused. */
-            int idx, n = 0;
+            /* Every supported device, not just those before the first refusal. */
+            sr_vk_device devs[8];
             char why[192];
-            for (idx = 0; idx < 8; idx++) {
-                sl_sr_opts probe = o;
-                (void)probe;
-                if (!sr_vk_init(idx, why, sizeof(why))) break;
-                auto_probe[n++] = idx;
-            }
-            ngpu = n;
-            for (gi = 0; gi < n; gi++) bo->gpus[gi] = auto_probe[gi];
-            /* sr_vk_init was called for probing; a real run re-inits below. */
+            int k, n = sr_vk_enumerate(devs, 8, why, sizeof(why));
+            for (k = 0; k < n && k < 8; k++)
+                if (devs[k].supported) bo->gpus[ngpu++] = devs[k].index;
         }
         if (ngpu == 0) {
             printf("Vulkan: no supported device; CPU continues\n");
@@ -439,6 +432,8 @@ int main(int argc, char **argv) {
 
     prc = parse(argc, argv, &bo);
     if (prc != 0) return prc > 0 ? 0 : 2;
+    /* 3x uses 18 frames unless --frames is given; the report prints the count used */
+    if (bo.scale_arg == 3 && !bo.quick && !bo.frames_set && bo.frames < 18) bo.frames = 18;
     if (bo.report) {
         rep = fopen(bo.report, "wb");
         if (!rep) { fprintf(stderr, "cannot write %s\n", bo.report); return 2; }

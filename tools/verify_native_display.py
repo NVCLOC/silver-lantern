@@ -1119,21 +1119,27 @@ def emu_check_color_resolve_and_encoding(img):
 
 
 def check_no_skip_on_missing_dep(img):
-    """Static/behavioral guard: script must not silently skip emu checks."""
-    # Behavioral: require_unicorn raises CheckFailure on missing dep.
-    # We can't uninstall unicorn here, but we can assert the function exists
-    # and that emu tests call it (by source inspection of this file).
-    src_path = os.path.abspath(__file__)
-    src = open(src_path, 'r', encoding='utf-8').read()
-    bad = "[SK" + "IP] unicorn unavailable"
-    if bad in src:
-        raise CheckFailure("script contains SKIP-on-missing-unicorn path")
-    if 'return\n\n    # Positive' in src:
-        raise CheckFailure("suspicious early return in emu path")
-    # Ensure require_unicorn is used.
-    if src.count('require_unicorn()') < 5:
-        raise CheckFailure("require_unicorn() not used enough; emu checks may skip")
-    print(f"  [OK] no SKIP-on-missing-unicorn paths; require_unicorn used {src.count('require_unicorn()')} times")
+    """Behavioral guard: the dependency gate fails closed and is used by the emu checks."""
+    import builtins
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "unicorn" or name.startswith("unicorn."):
+            raise ImportError("blocked by the negative control")
+        return real_import(name, *args, **kwargs)
+
+    try:
+        builtins.__import__ = blocked
+        try:
+            require_unicorn()
+        except CheckFailure:
+            pass
+        else:
+            raise CheckFailure("require_unicorn() did not fail without unicorn")
+    finally:
+        builtins.__import__ = real_import
+    require_unicorn()          # positive control: the dependency is installed here
+    print("  [OK] dependency gate fails closed without unicorn and passes with it")
 
 
 def main():

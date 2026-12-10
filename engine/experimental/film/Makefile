@@ -53,4 +53,4 @@ cross:
 clean:
 	rm -f test_fx test_fx_asan slfx bench_fx *.o
 
-.PHONY: all test bench cross clean
+.PHONY: all test bench cross clean asan

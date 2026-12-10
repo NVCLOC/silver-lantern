@@ -450,6 +450,10 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
             messagebox.showerror("Session", f"Could not save the session file: {exc}")
 
     def _reset_project(self, settings: FilmSettings | None = None) -> None:
+        self._cancel_preview_work()
+        self._preview_before_photo = None
+        self._preview_after_photo = None
+        self._preview_has_before = False
         self.project = new_project(self.catalog.first())
         if settings is not None:
             self.project.settings = settings
@@ -529,6 +533,13 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         if not target:
             return
         out = Path(target)
+        if out.suffix.lower() != ".sln":
+            out = out.with_suffix(".sln")
+        if str(out.resolve()).casefold() == str(exc.path.resolve()).casefold():
+            messagebox.showerror("Incomplete SLN container",
+                                 "The recovered container cannot replace the damaged file. "
+                                 "Choose a different name.")
+            return
         job = self.manager.submit("sln-recover", f"Recovering {exc.path.name}",
                                   self.bridge.sln_recover_args(exc.path, out),
                                   cleanup=[Path(str(out) + ".part")])
@@ -736,8 +747,13 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         if not path:
             return []
         cached = getattr(self, "_cal_profile", None)
-        if not cached or cached[0] != path:
-            cached = (path, calibration_mod.load(path))
+        try:
+            stamp = Path(path).stat()
+            key = (path, stamp.st_mtime_ns, stamp.st_size)
+        except OSError:
+            key = (path, None, None)
+        if not cached or cached[0] != key:
+            cached = (key, calibration_mod.load(path))
             self._cal_profile = cached
         return calibration_mod.bridge_args(cached[1], [(e.exif or {}).get("iso") for e in exposures])
 
@@ -1000,11 +1016,17 @@ class DarkroomApp(LibraryMixin, PreviewMixin, ExportJobsMixin):
         if not cache.is_file():
             return
         try:
-            if not thumb.is_file() or thumb.stat().st_mtime < cache.stat().st_mtime:
-                self.bridge.thumb(cache, thumb, 84, 56)
-        except engine_mod.EngineError:
+            fresh = thumb.is_file() and thumb.stat().st_mtime >= cache.stat().st_mtime
+        except OSError:
             return
-        self._load_thumb(e, thumb)
+        if fresh:
+            self._load_thumb(e, thumb)
+            return
+        # the bridge runs on the job thread; _handle_job loads the result
+        job = self.manager.submit("thumb", f"Thumbnail {e.filename}",
+                                  self.bridge.thumb_args(cache, thumb, 84, 56))
+        self._job_meta[job.id] = {"kind": "thumb", "fingerprint": e.fingerprint,
+                                  "thumb": str(thumb)}
 
     def _load_thumb(self, e: Exposure, thumb: Path) -> None:
         try:

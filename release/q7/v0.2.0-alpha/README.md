@@ -13,4 +13,4 @@
 1. Prerequisite: EOS 30D 1.0.6 with bootflag enabled (Q2).
 2. Flash `dist/silver-lantern-v0.2.0-alpha-eos30d/sl_q7_fat16.img` to your CF card using Win32 Disk Imager (Windows) or `dd if=sl_q7_fat16.img of=/dev/sdX bs=1M status=progress && sync` (Linux).
 3. Verify card read-back matches `sl_q7_fat16.img` SHA-256.
-4. Insert CF card into EOS 30D and power on. Press `MENU` -> `DELETE` (or `JUMP`) to open Silver Lantern.
+4. Insert CF card into EOS 30D and power on. Press `MENU` -> `DELETE` to open Silver Lantern.

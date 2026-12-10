@@ -160,7 +160,9 @@ static int cache_load(const char *path, sl_image **proxies, int n,
         if (sscanf(line, "%15s %d %d %lf %lf %lf %lf %lf %d %d %d %d %llu %d",
                    tag, &used, &isref, &tx, &ty, &theta, &cx, &cy,
                    &conf, &motion, &textured, &inliers, &hash, &ntiles) != 14 ||
-            strcmp(tag, "frame") != 0 || ntiles < 0 || ntiles > SL_REG_MAX_TILES) {
+            strcmp(tag, "frame") != 0 || ntiles < 0 || ntiles > SL_REG_MAX_TILES ||
+            !isfinite(tx) || !isfinite(ty) || !isfinite(theta) ||
+            !isfinite(cx) || !isfinite(cy)) {
             goto bad;
         }
         out->frames[i].used = used ? 1 : 0;

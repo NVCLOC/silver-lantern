@@ -246,8 +246,12 @@ static int cmd_unpack(int argc, char **argv) {
             rc = 1;
             break;
         }
-        if (path_exists(out))
-            snprintf(out, sizeof out, "%s/%04u_%s", argv[3], i, name);
+        if (path_exists(out) &&
+            snprintf(out, sizeof out, "%s/%04u_%s", argv[3], i, name) >= (int)sizeof out) {
+            fprintf(stderr, "sln: output path too long\n");
+            rc = 1;
+            break;
+        }
         if (snprintf(side, sizeof side, "%s.meta.txt", out) >= (int)sizeof side) {
             fprintf(stderr, "sln: sidecar path too long\n");
             rc = 1;

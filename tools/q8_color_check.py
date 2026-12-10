@@ -7,7 +7,7 @@ EOS 30D CR2s and measures, on 432x288 box-downscaled renders in CIELAB (D65):
                      Picture Style of the same exposure): mean CIEDE2000, L* p1/p50/p99,
                      L* spread and mean chroma ratio must be within tolerance.
   C2 not flat      : the zero-index preset (what an untouched Q7c menu developed) must not
-                     be what the menu now starts with -> checked by tools/q8_ui_check;
+                     be what the menu now starts with -> checked by tools/q8_lab_check;
                      here STD must have Canon-like black (p1) and spread.
   C3 stocks reach  : all 14 stock renders are byte-distinct and every colour stock differs
      the renderer    from STD by a perceptible mean dE00 >= 1.0; B&W stocks have chroma ~0.

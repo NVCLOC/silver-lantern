@@ -5,7 +5,7 @@
 #include <string.h>
 
 static uint16_t u16le(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-static uint32_t u32le(const uint8_t *p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)); }
+static uint32_t u32le(const uint8_t *p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24)); }
 
 static int file_read_at(void *f, unsigned offset, void *buf, size_t size) {
     if (fseek((FILE *)f, (long)offset, SEEK_SET) != 0) return 0;

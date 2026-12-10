@@ -312,6 +312,23 @@ def evaluate_paired_images(
     }
 
 
+def match_pair_size(original_srgb: np.ndarray, graded_srgb: np.ndarray) -> np.ndarray:
+    """Return the graded image clipped to [0,1], resized to the original's size if the aspect ratios match within 3%."""
+    orig_shape = np.shape(original_srgb)
+    grad = np.clip(np.asarray(graded_srgb, dtype=np.float64), 0.0, 1.0)
+    if orig_shape == grad.shape:
+        return grad
+    ar_o = orig_shape[1] / max(orig_shape[0], 1)
+    ar_g = grad.shape[1] / max(grad.shape[0], 1)
+    if abs(ar_o - ar_g) / max(ar_o, 1e-6) > 0.03:
+        raise ValueError(
+            f"Before/after images have incompatible aspect ratios: {orig_shape[:2]} vs {grad.shape[:2]}"
+        )
+    im_g = Image.fromarray(np.rint(grad * 255.0).astype(np.uint8))
+    im_g = im_g.resize((orig_shape[1], orig_shape[0]), Image.Resampling.LANCZOS)
+    return np.asarray(im_g, dtype=np.float64) / 255.0
+
+
 def align_and_sample_pair(
     original_srgb: np.ndarray,
     graded_srgb: np.ndarray,
@@ -321,19 +338,7 @@ def align_and_sample_pair(
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
     """Verify registration, filter clipped pixels and spatial-edit outliers, and return stratified samples."""
     orig = np.clip(np.asarray(original_srgb, dtype=np.float64), 0.0, 1.0)
-    grad = np.clip(np.asarray(graded_srgb, dtype=np.float64), 0.0, 1.0)
-
-    if orig.shape != grad.shape:
-        # Resize graded to match original if aspect ratios match within 2%
-        ar_o = orig.shape[1] / max(orig.shape[0], 1)
-        ar_g = grad.shape[1] / max(grad.shape[0], 1)
-        if abs(ar_o - ar_g) / max(ar_o, 1e-6) > 0.03:
-            raise ValueError(
-                f"Before/after images have incompatible aspect ratios: {orig.shape[:2]} vs {grad.shape[:2]}"
-            )
-        im_g = Image.fromarray(np.rint(grad * 255.0).astype(np.uint8))
-        im_g = im_g.resize((orig.shape[1], orig.shape[0]), Image.Resampling.LANCZOS)
-        grad = np.asarray(im_g, dtype=np.float64) / 255.0
+    grad = match_pair_size(orig, graded_srgb)
 
     # Check structural alignment using both luminance correlation and signed gradient correlation
     # (catches flipped/shifted symmetrical grids while staying robust to monotonic grading)

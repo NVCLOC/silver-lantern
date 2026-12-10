@@ -20,6 +20,6 @@ cross:
 	@echo "sequence policy ARM build OK"
 
 clean:
-	rm -f test_seq_policy
+	rm -f test_seq_policy test_seq_policy.exe *.o
 
 .PHONY: test cross clean

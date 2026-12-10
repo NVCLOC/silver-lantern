@@ -95,6 +95,20 @@ class WorkflowUiTests(unittest.TestCase):
         return [str(tk.splitlist(tk.call("after", "info", a))[0])
                 for a in tk.splitlist(tk.call("after", "info"))]
 
+    def test_thumbnail_is_built_by_a_manager_job_not_the_tk_thread(self):
+        e = self._exposures(1)[0]
+        cache, thumb, _ = self.app._cache_paths(e)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(b"P6\n1 1\n255\n\x00\x00\x00")
+        self.app.bridge = Bridge(self.media / "unused-bridge")
+        with mock.patch.object(self.app.manager, "submit",
+                               return_value=mock.Mock(id="t1")) as submit:
+            self.app._make_thumb(e)
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args[0][0], "thumb")
+        self.assertEqual(submit.call_args[0][2][:3], ["thumb", str(cache), str(thumb)])
+        self.assertEqual(self.app._job_meta["t1"]["kind"], "thumb")
+
     def test_direct_save_cancels_the_debounced_save(self):
         # An orphaned debounce timer outlives close() and fires on a destroyed
         # root ("invalid command name ..._save_settings").
@@ -203,6 +217,39 @@ class WorkflowUiTests(unittest.TestCase):
                 self.assertEqual(len(submitted), 1)
                 out = Path(submitted[0][submitted[0].index("--out") + 1])
                 self.assertEqual(out.suffix.lower(), expected)
+
+    def test_recovery_refuses_the_damaged_source_and_forces_sln(self):
+        from desktop.darkroom import ui as ui_module
+        from desktop.darkroom.importers import IncompleteContainerError
+        src = self.media / "torn.sln"
+        src.write_bytes(b"x")
+        exc = IncompleteContainerError(src, 3)
+        self.app.bridge = Bridge(self.media / "unused-bridge")
+        for answer, refused, expected in ((src, True, None),
+                                          (self.media / "fixed.bin", False, "fixed.sln")):
+            with self.subTest(answer=answer.name), \
+                    mock.patch.object(ui_module.messagebox, "askyesno", return_value=True), \
+                    mock.patch.object(ui_module.filedialog, "asksaveasfilename",
+                                      return_value=str(answer)), \
+                    mock.patch.object(ui_module.messagebox, "showerror") as showerror, \
+                    mock.patch.object(self.app.manager, "submit",
+                                      return_value=mock.Mock(id="r1")) as submit:
+                self.app._offer_recovery(exc)
+                self.assertEqual(showerror.called, refused)
+                self.assertEqual(submit.called, not refused)
+                if expected:
+                    self.assertEqual(Path(self.app._job_meta["r1"]["output"]).name, expected)
+
+    def test_export_validates_the_plan_like_the_queue(self):
+        self._exposures(2)
+        s = self.app.project.settings
+        s.format = "dng"
+        s.lut = str(self.media / "look.cube")
+        Path(s.lut).write_text("LUT_3D_SIZE 2\n")
+        submitted, _, showerror = self._export(self.media / "out.dng")
+        showerror.assert_called_once()
+        self.assertIn("LUT", showerror.call_args[0][1])
+        self.assertEqual(submitted, [])
 
     def test_export_refuses_a_calibration_that_cannot_load(self):
         self._exposures(2)

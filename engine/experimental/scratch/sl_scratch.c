@@ -254,8 +254,8 @@ int sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg,
     c->cfg = *cfg;
     c->cfg.layers = layers;
     c->tile_bytes = tile_bytes;
-    c->tiles_x = (cfg->image_w + cfg->tile_w - 1) / cfg->tile_w;
-    c->tiles_y = (cfg->image_h + cfg->tile_h - 1) / cfg->tile_h;
+    c->tiles_x = (int)(((int64_t)cfg->image_w + cfg->tile_w - 1) / cfg->tile_w);
+    c->tiles_y = (int)(((int64_t)cfg->image_h + cfg->tile_h - 1) / cfg->tile_h);
     if (c->tiles_x <= 0 || c->tiles_y <= 0) goto invalid;
     if (c->tiles_x > 65535 || c->tiles_y > 65535) goto invalid;
     if ((int64_t)c->tiles_x * c->tiles_y > (int64_t)(1 << 20)) goto invalid;
@@ -282,7 +282,6 @@ int sl_scratch_open(sl_store *store, const sl_scratch_cfg *cfg,
         uint64_t q = (uint64_t)budget / (uint64_t)tile_bytes;
         frames = q > (uint64_t)c->total_tiles ? c->total_tiles : (int)q;
     }
-    if (frames > c->total_tiles) frames = c->total_tiles;
     while (frames > 0 &&
            base + (size_t)frames * (sizeof(sl_frame) + tile_bytes) >
                cfg->ram_budget_bytes)

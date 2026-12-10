@@ -12,4 +12,7 @@ print(f"data: crc {dcrc:08x} items {items} structsz {ssz:x} hdr+dir {hdsz:x} dir
 for i in range(items):
     t,o,sz=struct.unpack_from("<3I",d,doff+0x18+i*0x28); name=d[doff+0x18+i*0x28+12:doff+0x18+i*0x28+0x28].split(b"\0")[0].decode()
     print(f" item {i} type {t:08x} off {o+doff:08x} size {sz:08x} {name}")
-    open(f"{out}/item{i}_{name or 'noname'}.bin","wb").write(d[doff+o:doff+o+sz])
+    blob=d[doff+o:doff+o+sz]
+    if len(blob)!=sz:
+        raise SystemExit(f"item {i} truncated: {len(blob)} of {sz} bytes")
+    open(f"{out}/item{i}_{name or 'noname'}.bin","wb").write(blob)

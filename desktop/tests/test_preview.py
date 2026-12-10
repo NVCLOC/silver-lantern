@@ -410,7 +410,7 @@ class RealRawPreviewTests(unittest.TestCase):
 
 
 def _percentile_abs(a: bytes, b: bytes, percentile: float) -> int:
-    diffs = sorted(abs(x - y) for x, y in zip(a[::3], b[::3]))
+    diffs = sorted(abs(x - y) for x, y in zip(a, b))
     if not diffs:
         return 0
     index = min(len(diffs) - 1, int(len(diffs) * percentile / 100.0))

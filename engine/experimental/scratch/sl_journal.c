@@ -240,7 +240,8 @@ int sl_job_read_output(sl_job *j, int tile, void *buf, size_t cap,
                        uint32_t *crc) {
     uint64_t off, size;
     int st;
-    if (!j || !buf || tile < 0 || tile >= j->n_tiles ||
+    /* tiles render in order, so [0, done) are the finished ones */
+    if (!j || !buf || tile < 0 || tile >= j->done ||
         cap < j->tile_bytes)
         return SL_SCR_EINVAL;
     st = j->store->file_size(j->store->ctx, j->out_name, &size);

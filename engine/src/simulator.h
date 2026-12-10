@@ -17,7 +17,6 @@
 #define SL_SIM_ITEM_COUNT 8
 
 typedef struct {
-    int screen;          /* 0 = live view, 1 = menu */
     int profile_index;
     int profile_count;
     sl_blend_t me_mode;

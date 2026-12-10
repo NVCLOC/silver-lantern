@@ -320,6 +320,8 @@ static int write_ifd(FILE *f, ifd_entry_t *e, int n, uint32_t next) {
 
 /* ------------------------------------------------------------- ICC profile */
 
+/* ICC v2 textDescriptionType: ASCII string, then the (empty) Unicode and ScriptCode
+ * tails. The tag size includes both, so readers see a complete 'desc' element. */
 static void icc_text_desc(unsigned char *p, const char *s) {
     size_t len = strlen(s) + 1;
     memset(p, 0, 4);
@@ -350,10 +352,11 @@ static void icc_trc(unsigned char *p) {
     memset(p + 4, 0, 4);
     put32be(p + 8, 1024u);
     for (i = 0; i < 1024; i++) {
-        double lin = (double)i / 1023.0;
-        double enc = (lin <= 0.0031308) ? lin * 12.92
-                                       : 1.055 * pow(lin, 1.0 / 2.4) - 0.055;
-        long v = (long)(enc * 65535.0 + 0.5);
+        /* TRC maps a device code to linear light, so it is the sRGB decode curve. */
+        double enc = (double)i / 1023.0;
+        double lin = (enc <= 0.04045) ? enc / 12.92
+                                      : pow((enc + 0.055) / 1.055, 2.4);
+        long v = (long)(lin * 65535.0 + 0.5);
         if (v < 0) v = 0;
         if (v > 65535) v = 65535;
         put16be(p + 12 + 2 * i, (unsigned)v);
@@ -369,7 +372,7 @@ static unsigned char *build_icc(size_t *out_len) {
     static const double rxyz[3] = {0.4360747, 0.2225045, 0.0139322};
     static const double gxyz[3] = {0.3850649, 0.7168786, 0.0971045};
     static const double bxyz[3] = {0.1430804, 0.0606169, 0.7141733};
-    const size_t desc_size = align4(12 + sizeof(desc));
+    const size_t desc_size = align4(12 + sizeof(desc) + 78);  /* ASCII + Unicode/ScriptCode tail */
     const size_t cprt_size = align4(8 + sizeof(cprt));
     const size_t xyz_size = 20;
     const size_t trc_size = 12 + 2048;
@@ -392,7 +395,7 @@ static unsigned char *build_icc(size_t *out_len) {
     memcpy(p + 12, "mntr", 4);
     memcpy(p + 16, "RGB ", 4);
     memcpy(p + 20, "XYZ ", 4);
-    put16be(p + 24, 2025u); p[26] = 1; p[27] = 1;  /* fixed date: reproducible */
+    put16be(p + 24, 2025u); put16be(p + 26, 1u); put16be(p + 28, 1u);  /* fixed date */
     memcpy(p + 36, "acsp", 4);
     put_s15f16(p + 68, 0.9642);                /* D50 PCS illuminant */
     put_s15f16(p + 72, 1.0);

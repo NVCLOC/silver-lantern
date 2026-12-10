@@ -216,13 +216,17 @@ class LutLibrary:
     def find(self, sha256: str = "", filename: str = "") -> LutAsset | None:
         wanted_sha = str(sha256 or "").lower()
         wanted_name = Path(filename).name.casefold() if filename else ""
-        for asset in self.list():
-            if wanted_sha and asset.sha256 == wanted_sha:
-                return asset
-            if wanted_name and (asset.filename.casefold() == wanted_name
-                                or Path(asset.filename).stem.casefold()
-                                == Path(wanted_name).stem.casefold()):
-                return asset
+        assets = self.list()
+        if wanted_sha:                      # a checksum match always wins over a stale name
+            for asset in assets:
+                if asset.sha256 == wanted_sha:
+                    return asset
+        if wanted_name:
+            for asset in assets:
+                if (asset.filename.casefold() == wanted_name
+                        or Path(asset.filename).stem.casefold()
+                        == Path(wanted_name).stem.casefold()):
+                    return asset
         return None
 
     def contains(self, path: str | Path) -> bool:

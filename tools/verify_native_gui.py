@@ -692,7 +692,7 @@ def main():
         "item1_MAIN_FIRMWARE.bin")
     if not os.path.exists(path):
         print("SKIP: MAIN_FIRMWARE.bin not present (git-ignored local artifact)")
-        return 0
+        return 2
     img = open(path, "rb").read()
     if len(img) < 0x300000:
         print("FAIL: image too small to be the 30D MAIN_FIRMWARE")

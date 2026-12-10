@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
     } else {
         printf("cr2.measured=0\n");
     }
-    if (sl_simpf_open_files(&sim) != 0) printf("error=files_left_open\n");
-    return 0;
+    int files_left = sl_simpf_open_files(&sim);
+    if (files_left != 0) printf("error=files_left_open\n");
+    return files_left != 0;
 }

@@ -4,7 +4,7 @@
 
 ## Core Operating Rules
 
-- **Shell**: Run Linux commands (`build.sh`, `make`, `tools/*`, any POSIX script) through **WSL Bash** (`wsl bash -lc ...`). Do not execute Bash syntax directly in Windows PowerShell.
+- **Shell**: Run Linux commands (`payload/*/build.sh`, `make`, `tools/*`, any POSIX script) through **WSL Bash** (`wsl bash -lc ...`). Do not execute Bash syntax directly in Windows PowerShell.
 - **Branches & worktrees**: Work on `master` in `C:/Users/Ari/.t3/projects/silver-lantern` or a short-lived worktree/branch; merge and remove temporary worktrees before finishing.
 - **EOS 30D hardware input model**: Use physical controls only (rear Quick Control Dial, SET, MENU, top Main Dial, existing buttons). UP/DOWN are logical navigation events, not physical buttons.
 - **Verification & evidence**: Use `[SRC] [HOST] [EMU] [EXEC] [FEAT] [PHOTO] [RE] [DOC]`. Host/emulator success is never evidence of camera compatibility. Stop for explicit authorization before irreversible or persistent hardware changes (e.g., bootflag/flash writes).

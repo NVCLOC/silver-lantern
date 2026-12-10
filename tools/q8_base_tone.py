@@ -1,5 +1,8 @@
 """Generate payload/q7/base_tone.inc: the Q8 EOS 30D base rendering table.
 
+Requires numpy and scipy (see requirements-test.txt); this is a design-time generator, not
+part of the camera build, and `--check` re-derives the table against the committed include.
+
 The table maps the developer's white-balanced, colour-matrixed linear value (Q16 [0,1],
 indexed by lin * 4095 >> 16, with 1.0 = raw Q8_RAW_WHITE above black) to an sRGB code
 in 8.8 fixed point (0..65280), so the stock tone can be composed without 8-bit steps.

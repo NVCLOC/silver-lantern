@@ -13,7 +13,7 @@
 
 ## Project-wide operating rules
 
-- **Shell**: run Linux commands (`build.sh`, `make`, `tools/*`, any POSIX script) through
+- **Shell**: run Linux commands (`payload/*/build.sh`, `make`, `tools/*`, any POSIX script) through
   WSL Bash. Do not execute Bash syntax directly in Windows PowerShell.
 - **Branches and worktrees**:
   - Worktrees have been consolidated to `master` in `C:/Users/Ari/.t3/projects/silver-lantern`.
@@ -84,7 +84,7 @@ records the result (pass / fail / deferred as a risk in `RISK_REGISTER.md`):
   behaviour under test is absent (for example, a payload with the target address wrong, or
   a feature disabled). A test without a demonstrated failing control is not counted as
   evidence.
-- **Reproducible builds**: builds are scripted (`build.sh` / tools in `tools/`, run via
+- **Reproducible builds**: builds are scripted (`payload/*/build.sh` / tools in `tools/`, run via
   WSL Bash) and the output hash and toolchain version are recorded in `VERIFICATION.md`
   with each milestone claim, so another person can rebuild and compare.
 
@@ -96,7 +96,7 @@ carry the highest tag whose evidence exists.
 
 ## Milestones that require a self-review pass before proceeding
 
-- M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding). ← **now**
+- M0: Phase 0/1 feasibility evidence (firmware RE, loader plan, Live View finding).
 - M1: Diagnostic payload design, before it is handed to the user for a physical test.
 - M2: First `[EXEC]` claim on real hardware.
 - M3: First `[FEAT]`/`[PHOTO]` claim.

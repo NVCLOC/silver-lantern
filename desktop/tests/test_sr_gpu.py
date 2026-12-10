@@ -48,17 +48,18 @@ def _tiff_rgb(path: Path) -> tuple[int, int, bytes]:
 
 
 def _compare(a: bytes, b: bytes) -> tuple[int, float]:
+    """-> (worst absolute difference, mean squared error), both in 8-bit codes."""
     if len(a) != len(b):
         raise AssertionError("different image sizes")
-    total = 0
+    sq = 0
     worst = 0
     for x, y in zip(a, b):
         d = abs(x - y)
-        total += d
+        sq += d * d
         if d > worst:
             worst = d
-    mean = total / len(a) if a else 0.0
-    return worst, mean
+    mse = sq / len(a) if a else 0.0
+    return worst, mse
 
 
 class DevelopArgumentTests(unittest.TestCase):
@@ -166,8 +167,8 @@ class SrGpuIntegrationTests(unittest.TestCase):
         aw, ah, auto_px = _tiff_rgb(self.root / "auto.tif")
         self.assertEqual((cw, ch), (aw, ah))
         if auto["sr_backend"]["used"] == "vulkan":
-            worst, mean = _compare(cpu_px, auto_px)
-            psnr = 999.0 if mean == 0 else 10.0 * math.log10(255.0 * 255.0 / mean)
+            worst, mse = _compare(cpu_px, auto_px)
+            psnr = 999.0 if mse == 0 else 10.0 * math.log10(255.0 * 255.0 / mse)
             self.assertLessEqual(worst, 2, f"CPU/GPU max difference {worst} codes")
             self.assertGreaterEqual(psnr, 40.0, f"CPU/GPU agreement {psnr:.2f} dB")
 

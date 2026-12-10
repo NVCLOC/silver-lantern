@@ -1,6 +1,7 @@
 /* cr2_frame.c - see cr2_frame.h. GPLv2. Part of Silver Lantern. */
 #include "cr2_frame.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,7 @@ int sl_cr2f_align_crop(int stored_w, int stored_h, int x, int y, int w, int h,
                        int *ox, int *oy, int *ow, int *oh) {
     int x1, y1;
     if (w <= 0 || h <= 0) return -1;
+    if (x > INT_MAX - w || y > INT_MAX - h) return -1;   /* x+w / y+h must not wrap */
     x1 = x + w;
     y1 = y + h;
     if (x < 0) x = 0;

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import threading
 import time
@@ -34,6 +35,7 @@ from .model import (
 )
 
 QUEUE_SCHEMA = "silver-lantern/batch-queue"
+log = logging.getLogger(__name__)
 QUEUE_VERSION = 1
 
 QUEUED = "queued"
@@ -313,7 +315,8 @@ class BatchJob:
         self.output = str(spec.output)
         self.cleanup = [str(p) for p in spec.cleanup()]
 
-    def copy_for_requeue(self, bridge: Bridge, output: Path | None = None) -> "BatchJob":
+    def copy_for_requeue(self, bridge: Bridge, output: Path | None = None,
+                         taken: Iterable[Path | str] = ()) -> "BatchJob":
         clone = copy.deepcopy(self)
         clone.id = uuid.uuid4().hex[:12]
         clone.created = time.time()
@@ -333,8 +336,8 @@ class BatchJob:
         spec = clone.spec()
         spec = replace(spec, work_root=Path(clone.work_root))
         chosen = Path(output) if output is not None else Path(clone.output)
-        if not clone.overwrite and chosen.exists():
-            chosen = naming.unique_path(chosen)
+        if not clone.overwrite:
+            chosen = naming.unique_path(chosen, taken)
         spec = develop.with_output(spec, chosen)
         clone.args = [str(a) for a in develop.build_args(bridge, spec)]
         clone.output = str(chosen)
@@ -580,10 +583,17 @@ class BatchStore:
 
     # ---- queries ---------------------------------------------------------
     def get(self, job_id: str) -> BatchJob | None:
-        for job in self.jobs:
-            if job.id == job_id:
-                return job
+        with self._lock:
+            for job in self.jobs:
+                if job.id == job_id:
+                    return job
         return None
+
+    def claimed_outputs(self) -> list[Path]:
+        """Outputs that queued, running or interrupted jobs will still write."""
+        with self._lock:
+            return [Path(j.output) for j in self.jobs
+                    if j.output and j.status in (QUEUED, RUNNING, INTERRUPTED)]
 
     def add(self, jobs: Iterable[BatchJob]) -> list[BatchJob]:
         added = list(jobs)
@@ -612,25 +622,30 @@ class BatchStore:
 
     def counts(self) -> dict[str, int]:
         out = {status: 0 for status in STATUSES}
-        for job in self.jobs:
+        with self._lock:
+            jobs = list(self.jobs)
+        for job in jobs:
             out[job.status] = out.get(job.status, 0) + 1
         return out
 
     def overall_progress(self) -> float:
-        if not self.jobs:
+        with self._lock:
+            jobs = list(self.jobs)
+        if not jobs:
             return 0.0
         total = 0.0
-        for job in self.jobs:
+        for job in jobs:
             if job.status == DONE:
                 total += 1.0
             elif job.status == RUNNING:
                 total += max(0.0, min(1.0, job.progress))
             elif job.status in (FAILED, CANCELLED, INTERRUPTED):
                 total += max(0.0, min(1.0, job.progress))
-        return total / len(self.jobs)
+        return total / len(jobs)
 
     def pending(self) -> list[BatchJob]:
-        return [j for j in self.jobs if j.status in (QUEUED, INTERRUPTED)]
+        with self._lock:
+            return [j for j in self.jobs if j.status in (QUEUED, INTERRUPTED)]
 
 
 class BatchRunner:
@@ -726,7 +741,7 @@ class BatchRunner:
         if job.status == QUEUED and self._manager_id(job.id) is not None:
             raise QueueError("this job is already queued")
         if job.status == DONE:
-            clone = job.copy_for_requeue(self.bridge)
+            clone = job.copy_for_requeue(self.bridge, taken=self.store.claimed_outputs())
             self.store.add([clone])
             self.resume([clone.id])
             return clone
@@ -847,8 +862,12 @@ class BatchRunner:
                 continue
             if job.status == RUNNING:
                 out = Path(job.output) if job.output else None
-                if out is not None and out.is_file() and out.stat().st_size > 0:
-                    mtime = out.stat().st_mtime
+                try:   # the output can vanish while we close; the queue must still save
+                    st = out.stat() if out is not None and out.is_file() else None
+                except OSError:
+                    st = None
+                if st is not None and st.st_size > 0:
+                    mtime = st.st_mtime
                     if not job.output_existed_at_start or (job.started or 0) <= mtime + 1:
                         job.status = DONE
                         job.progress = 1.0
@@ -936,7 +955,7 @@ class BatchRunner:
             try:
                 self.on_change()
             except Exception:
-                pass
+                log.exception("queue change callback failed")
 
 
 def queue_context(job: BatchJob) -> dict:

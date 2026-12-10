@@ -78,6 +78,11 @@ class DevelopTests(unittest.TestCase):
         with self.assertRaises(develop.DevelopError):
             develop.validate(sln_spec, batch=True)
 
+    def test_high_precision_plans_are_checked_too(self):
+        for fmt in ("tiff16", "dng"):
+            with self.subTest(format=fmt), self.assertRaises(develop.DevelopError):
+                develop.validate(self._spec(1, fmt=fmt, fusion="hdr"))
+
     def test_output_cannot_alias_a_source(self):
         source = self.inputs[0].path
         spec = develop.DevelopSpec(

@@ -747,6 +747,11 @@ def framebuffer_and_rom_guards(rom, built):
 
 def stack_headroom_audit(rom, built):
     """Check static .su frame bounds and verify observed dynamic watermarks."""
+    if not all(STACK_PEAKS.values()):
+        # --only: measure the watermarks here instead of depending on scenario order.
+        f = Fixture(rom, built)
+        f.install()                 # steps sl_task
+        f.redraw(f.open())          # sends a command (observer) and draws a frame
     _, _, _, su, _ = built
     assert su["draw_panel"][0] <= 32, f"draw_panel frame {su['draw_panel'][0]} B > 32 B"
     assert su["draw_panel_body"][0] <= 104, f"draw_panel_body frame {su['draw_panel_body'][0]} B > 104 B"

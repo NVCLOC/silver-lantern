@@ -103,21 +103,6 @@ class ExportJobsMixin:
             except Exception as exc:
                 messagebox.showerror("Film profile", str(exc))
                 return
-        self._pending_inspect = None
-        if self._preview_after:
-            try:
-                self.root.after_cancel(self._preview_after)
-            except tk.TclError:
-                pass
-            self._preview_after = None
-        if self._resize_after:
-            try:
-                self.root.after_cancel(self._resize_after)
-            except tk.TclError:
-                pass
-            self._resize_after = None
-        if self._preview_inflight and self._preview_job_id:
-            self.manager.cancel(self._preview_job_id)
         job_id = uuid.uuid4().hex[:12]
         preview_out: Path | None = (
             None if (high_precision and s.format == "dng")
@@ -143,6 +128,13 @@ class ExportJobsMixin:
             reference=reference,
             calibration_args=tuple(calibration),
         )
+        # The queue validates in build_args; Export must refuse the same plans.
+        try:
+            develop.validate(spec)
+        except develop.DevelopError as exc:
+            messagebox.showerror("Develop & Export", str(exc))
+            return
+        self._cancel_preview_work()
         args = develop.bridge_args(self.bridge, spec)
         job = self.manager.submit(
             "develop", f"Developing {len(active)} exposure(s)", args, cleanup=spec.cleanup(),
@@ -189,6 +181,9 @@ class ExportJobsMixin:
 
     def _open_container(self, path: Path) -> None:
         """Replace the session with the container's entries, keeping the film settings."""
+        if self.manager.busy():
+            self.status_var.set("Finish or cancel the running job before opening another container.")
+            return
         if self.project.exposures:
             self._reset_project(settings=self.project.settings)
         self.import_paths([path])
@@ -258,7 +253,11 @@ class ExportJobsMixin:
             text="done" if job.status == "done" else job.status
         )
 
-        if kind == "cache":
+        if kind == "thumb":
+            e = self.project.get(meta.get("fingerprint", ""))
+            if job.status == "done" and e is not None:
+                self._load_thumb(e, Path(meta.get("thumb", "")))
+        elif kind == "cache":
             self._queued_cache.discard(meta.get("fingerprint", ""))
             e = self.project.get(meta.get("fingerprint", ""))
             if job.status == "done" and e is not None:

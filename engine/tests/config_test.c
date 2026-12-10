@@ -50,7 +50,9 @@ static int cfg_eq(const sl_config_t *a, const sl_config_t *b) {
 
 static void write_bytes(const char *path, const void *buf, size_t len) {
     FILE *f = fopen(path, "wb");
-    if (f) { fwrite(buf, 1, len, f); fclose(f); }
+    int ok = f && fwrite(buf, 1, len, f) == len;
+    if (f && fclose(f) != 0) ok = 0;
+    CHECK(ok, "fixture write");
 }
 
 static int read_cfg_file(const char *path, sl_config_t *out, sl_config_report_t *rep) {
@@ -488,15 +490,31 @@ static void test_dual_slot_sequence(void) {
     CHECK(d.me_frames == 1 || d.me_frames == 2 || d.me_frames == 3, "recovered from valid slot");
     CHECK(rep.defaults_used == 0, "no defaults on slot recovery");
 
+    /* sequence wrap: slot 0 holds 0xFFFFFFFF, the next save wraps to 0 in slot 1 and must win */
+    cleanup_base(base);
+    {
+        uint8_t buf[SL_CONFIG_MAX_BYTES];
+        int n;
+        sl_config_defaults(&c); c.me_frames = 1; c.sequence = 0xFFFFFFFFu;
+        n = sl_config_serialize(&c, buf, sizeof buf);
+        CHECK(n > 0, "serialize wrap slot");
+        if (n > 0) write_bytes(s0, buf, (size_t)n);
+        sl_config_defaults(&c); c.me_frames = 2;
+        CHECK(sl_config_save_file(&c, base, bak) == SL_CFG_OK, "save across sequence wrap");
+        memset(&d, 0, sizeof d);
+        CHECK(sl_config_load_file(&d, base, bak, &rep) == SL_CFG_OK, "load after wrap");
+        CHECK(d.me_frames == 2 && d.sequence == 0u, "wrapped sequence is newest");
+    }
+
     cleanup_base(base);
 }
 
-static void test_allocation_ownership(void) {
+static void test_caller_owned_buffers(void) {
     sl_config_t c, d;
     uint8_t buf[SL_CONFIG_MAX_BYTES];
     sl_config_report_t rep;
     int n;
-    printf("allocation-ownership\n");
+    printf("caller-owned-buffers\n");
     /* APIs use caller-provided buffers/structs; no heap ownership transfer. */
     sl_config_defaults(&c);
     c.profile_index = 2;
@@ -524,7 +542,7 @@ int main(void) {
     test_both_corrupt();
     test_interrupted_save_dual_slot();
     test_dual_slot_sequence();
-    test_allocation_ownership();
+    test_caller_owned_buffers();
     printf("== %d passed, %d failed ==\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

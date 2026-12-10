@@ -75,9 +75,9 @@ def reconstruct_slices(
     total_width = n_first * first_width + last_width
     needed = total_width * height
     flat = samples.reshape(-1)
-    if flat.size < needed:
+    if flat.size != needed:
         raise DecodeError(
-            f"decoded stream has {flat.size} samples, need {needed} for slices {slices}"
+            f"decoded stream has {flat.size} samples, need exactly {needed} for slices {slices}"
         )
     out = np.empty((height, total_width), dtype=samples.dtype)
     pos = 0
@@ -222,14 +222,19 @@ class _DcrawBackend:
             tokens.append(data[start:pos])
         if len(tokens) < 4 or tokens[0] != b"P5":
             raise DecodeError(f"malformed PGM from dcraw for {path}")
-        pos += 1  # single whitespace byte after maxval
+        pos += 1  # single whitespace byte after maxval (CRLF counts as one separator)
+        if data[pos - 1:pos] == b"\r" and data[pos:pos + 1] == b"\n":
+            pos += 1
         width = int(tokens[1])
         height = int(tokens[2])
         maxval = int(tokens[3])
-        if maxval <= 255:
-            array = np.frombuffer(data, dtype=np.uint8, count=width * height, offset=pos)
-        else:
-            array = np.frombuffer(data, dtype=">u2", count=width * height, offset=pos)
+        try:
+            if maxval <= 255:
+                array = np.frombuffer(data, dtype=np.uint8, count=width * height, offset=pos)
+            else:
+                array = np.frombuffer(data, dtype=">u2", count=width * height, offset=pos)
+        except ValueError as exc:
+            raise DecodeError(f"truncated PGM from dcraw for {path}: {exc}")
         if array.size != width * height:
             raise DecodeError(f"truncated PGM from dcraw for {path}")
         return array.reshape(height, width).astype(np.uint16, copy=True)
@@ -297,6 +302,12 @@ def decode_raw(
                 expected_width=expected_width,
             )
             reconstructed = True
+        elif expected_height is not None and expected_width is not None:
+            if samples.shape != (expected_height, expected_width):
+                raise DecodeError(
+                    f"{type(backend).__name__} returned {samples.shape}, "
+                    f"expected {(expected_height, expected_width)}"
+                )
     elif expected_height is not None and expected_width is not None:
         if samples.shape != (expected_height, expected_width):
             raise DecodeError(

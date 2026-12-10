@@ -25,8 +25,6 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-#else
-#include <time.h>
 #endif
 
 #include "spirv/sr_stage_a_spv.h"
@@ -73,7 +71,6 @@ typedef struct {
     size_t allocated_bytes;
     size_t peak_device_bytes;
     size_t device_heap_bytes;
-    size_t budget_bytes;
     unsigned driver_version;
     unsigned api_version;
     unsigned long long transfer_bytes;
@@ -181,7 +178,11 @@ static void vk_destroy_buffer(sr_vk_buffer *b) {
     if (b->buf && g.dev) sl_vk.vkDestroyBuffer(g.dev, b->buf, NULL);
     if (b->mem && g.dev) sl_vk.vkFreeMemory(g.dev, b->mem, NULL);
     if (b->size <= g.allocated_bytes) g.allocated_bytes -= (size_t)b->size;
-    else g.allocated_bytes = 0;
+    else {
+        fprintf(stderr, "sr_vk: device accounting underflow (%zu < %zu); resetting\n",
+                g.allocated_bytes, (size_t)b->size);
+        g.allocated_bytes = 0;
+    }
     memset(b, 0, sizeof(*b));
 }
 
@@ -228,8 +229,8 @@ static int vk_create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, int hos
         vk_destroy_buffer(b);
         return vk_fail(why, cap,
                        "GPU memory budget is %zu bytes; this tile needs %zu bytes "
-                       "(projected peak %zu bytes); use a larger --vram-budget-mb "
-                       "or the CPU backend",
+                       "(projected peak %zu bytes); raise the VRAM budget "
+                       "(sl_sr_opts.vram_budget; desktop --vram-budget-mb) or the CPU backend",
                        s_budget_bytes, (size_t)req.size,
                        (g.allocated_bytes + (size_t)req.size));
     }
@@ -443,7 +444,6 @@ static int vk_init_device(int device_index, char *why, size_t cap) {
              sr_vk_device_type_name((int)g.props.deviceType));
     g.driver_version = g.props.driverVersion;
     g.api_version = g.props.apiVersion;
-    g.budget_bytes = s_budget_bytes;
 
     {
         VkQueueFamilyProperties *qp = NULL;
@@ -452,12 +452,11 @@ static int vk_init_device(int device_index, char *why, size_t cap) {
         sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &nn, NULL);
         if (nn) {
             qp = (VkQueueFamilyProperties *)malloc((size_t)nn * sizeof(*qp));
-            if (qp) {
-                sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &nn, qp);
-                for (q = 0; q < nn; q++)
-                    if (qp[q].queueFlags & VK_QUEUE_COMPUTE_BIT) compute_families++;
-                free(qp);
-            }
+            if (!qp) return vk_fail(why, cap, "out of memory enumerating queues");
+            sl_vk.vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &nn, qp);
+            for (q = 0; q < nn; q++)
+                if (qp[q].queueFlags & VK_QUEUE_COMPUTE_BIT) compute_families++;
+            free(qp);
         }
         if (!vk_check_limits(&g.props, compute_families, why, cap)) return 0;
     }
@@ -610,8 +609,6 @@ static int vk_init_device(int device_index, char *why, size_t cap) {
     return 1;
 }
 
-int sr_vk_available(void) { return 1; }
-
 int sr_vk_init(int device_index, char *why, size_t why_cap) {
     if (g.inited) {
         if (device_index < 0 || device_index == g.device_index) return 1;
@@ -624,8 +621,6 @@ int sr_vk_init(int device_index, char *why, size_t why_cap) {
     }
     return 1;
 }
-
-const char *sr_vk_device_name(void) { return g.inited ? g.device_name : NULL; }
 
 void sr_vk_get_counters(sr_vk_counters *out) {
     if (!out) return;
@@ -703,7 +698,7 @@ int sr_vk_enumerate(sr_vk_device *out, int cap, char *why, size_t why_cap) {
             vk_fail(why, why_cap, "vkEnumeratePhysicalDevices failed (%d)", rc);
         else
             vk_fail(why, why_cap, "no Vulkan physical devices");
-        return 0;
+        return rc != VK_SUCCESS ? -1 : 0;
     }
     devs = (VkPhysicalDevice *)malloc((size_t)ndev * sizeof(*devs));
     if (!devs) {
@@ -763,7 +758,6 @@ int sr_vk_enumerate(sr_vk_device *out, int cap, char *why, size_t why_cap) {
 
 void sr_vk_set_budget(size_t bytes) {
     s_budget_bytes = bytes ? bytes : 256u * 1024u * 1024u;
-    g.budget_bytes = s_budget_bytes;
 }
 
 static void vk_barrier(VkCommandBuffer cmd) {
@@ -865,6 +859,8 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         d->inv0[0] = (float)f->ia;
         d->inv0[1] = (float)f->ib;
         d->inv0[2] = (float)f->itx;
+        /* + half a pixel diagonal (sqrt(2)/2, rounded up): sample centres sit
+         * at +0.5 on both axes, so the candidate window must cover that offset */
         d->inv0[3] = (float)((double)support / job->scale * frob + 0.708);
         d->inv1[0] = (float)f->ic;
         d->inv1[1] = (float)f->id;
@@ -921,8 +917,8 @@ int sr_vk_process_tile(const sr_vk_job *job, uint8_t *tile_rgb,
         projected += stage_bytes > g.staging.size ? (size_t)stage_bytes - g.staging.size : 0;
         if (projected > s_budget_bytes)
             TILE_FAIL("GPU memory budget is %zu bytes; this tile's projected peak "
-                      "is %zu bytes (output tile %dx%d); use a larger "
-                      "--vram-budget-mb or the CPU backend",
+                      "is %zu bytes (output tile %dx%d); raise the VRAM budget "
+                      "(sl_sr_opts.vram_budget; desktop --vram-budget-mb) or the CPU backend",
                       s_budget_bytes, projected, job->tw, job->th);
     }
 

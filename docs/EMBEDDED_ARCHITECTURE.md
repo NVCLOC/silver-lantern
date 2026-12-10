@@ -219,13 +219,17 @@ asserts it). Each line is an integration point with its evidence and the open ri
 
 `docs/PHOTOGRAPHY_FREEZE.sha256` (37 files) freezes the film, colour, grain, JPEG and RAW
 modules, `sl_cr2src`, the streaming NR stage and the 13 `.film` profiles; the gate hashes each
-with CRLF folded to LF. Re-frozen twice, each with a recorded rationale: on
+with CRLF folded to LF. Re-frozen three times, each with a recorded rationale: on
 `integration/alpha-architecture-d41c` the accepted imaging consolidation `9fed738` (planar JPEG
 band, streaming NR, film stream) changed `film.c/.h`, `jpeg.c` and `sl_cr2src.h` and added
 `sl_denoise_stream.c/.h`; on `integration/product-dep-closure-6728` the R-41 fix adds
 `#if !defined(SL_ENGINE_NO_HOST_IO)` around the JPEG encoder's FILE/heap output branches and the
 LJ92 file-bitstream refill, with no other change to either file (arithmetic, tables, band
-layout and emitted bytes are untouched, and the desktop engine compiles the unguarded code). `python3 tools/arm_alpha_build.py --refreeze-photography` records a re-freeze; it must be
+layout and emitted bytes are untouched, and the desktop engine compiles the unguarded code); and
+in nitpick round 1 (2026-12-10) two host-path correctness fixes: `cr2_decode.c` gives each
+dcraw run its own temp file, removes it when dcraw fails and checks raw buffer sizes before
+`malloc` (N-008, N-009), and `cr2_meta.c` widens the top byte before `<< 24` (N-014, signed-shift
+UB). `ALPHA_CHART.JPG`/`ALPHA_30D_LCD.PPM` and every payload image are byte-identical. `python3 tools/arm_alpha_build.py --refreeze-photography` records a re-freeze; it must be
 committed with its rationale and never used to silence a failure.
 
 ## 8. Acceptance gates

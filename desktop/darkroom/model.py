@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import zlib
 from dataclasses import dataclass, field, replace
@@ -318,6 +319,8 @@ def _clamp(v: float, lo: float, hi: float) -> float:
         f = float(v)
     except (TypeError, ValueError):
         f = lo
+    if not math.isfinite(f):        # NaN would otherwise clamp to hi
+        f = lo
     return max(lo, min(hi, f))
 
 
@@ -448,8 +451,9 @@ class Project:
                 raise ValueError("a session develops one SLN container; start a new sequence")
         for i, existing in enumerate(self.exposures):
             if existing.key == e.key:
-                e.rejected, e.status, e.cache_path, e.thumb_path = (
-                    existing.rejected, existing.status, existing.cache_path, existing.thumb_path)
+                if existing.fingerprint == e.fingerprint:
+                    e.rejected, e.status, e.cache_path, e.thumb_path = (
+                        existing.rejected, existing.status, existing.cache_path, existing.thumb_path)
                 self.exposures[i] = e
                 return e
         self.exposures.append(e)

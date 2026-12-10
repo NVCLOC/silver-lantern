@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import queue
 import subprocess
 import threading
@@ -21,6 +22,8 @@ from typing import Callable, Sequence
 
 from .engine import Bridge, EngineError
 from .errors import explain
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -247,7 +250,22 @@ class JobManager:
                         log.append(line)
                     if job.cancelled:
                         break
-            rc = proc.wait()
+            if job.cancelled:
+                # the bridge may ignore SIGTERM; never block the worker on it
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                try:
+                    rc = proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    rc = proc.wait()
+            else:
+                rc = proc.wait()
         except (OSError, EngineError) as exc:
             error = str(exc)
             if proc is not None:
@@ -309,7 +327,7 @@ class JobManager:
             try:
                 self.on_event(copy.copy(job))
             except Exception:
-                pass
+                log.exception("job event callback failed")
 
 
 class _Sentinel:

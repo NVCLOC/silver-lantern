@@ -7,7 +7,7 @@ from pathlib import Path
 
 from desktop.darkroom import paths
 from desktop.darkroom.library import (
-    LibraryError, LutLibrary, Recipe, RecipeStore, RECIPE_SCHEMA,
+    LibraryError, LutLibrary, LutRef, Recipe, RecipeStore, RECIPE_SCHEMA,
 )
 from desktop.darkroom.model import FilmSettings
 from desktop.darkroom.profiles import ProfileCatalog
@@ -142,6 +142,19 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(first.path, second.path)
         self.assertEqual(len(self.luts.list()), 1)
         self.assertTrue(second.sha256)
+
+    def test_checksum_match_wins_over_a_stale_filename(self):
+        # Regression (N-002): find() returned the first name match, so a recipe whose
+        # recorded filename still matched an older LUT got a false checksum warning.
+        old = self.luts.import_file(_cube(self.root / "a.cube", title="Old"))
+        new = self.luts.import_file(_cube(self.root / "b.cube", title="New"))
+        self.assertNotEqual(old.sha256, new.sha256)
+        found = self.luts.find(new.sha256, "a.cube")
+        self.assertEqual(found.path, new.path)
+        resolved, warning = self.luts.resolve_ref(
+            LutRef(name="New", filename="a.cube", sha256=new.sha256, title="New"))
+        self.assertEqual(resolved, new.path)
+        self.assertEqual(warning, "")
 
     def test_non_srgb_cube_declarations_are_refused_at_import(self):
         # Same rule as engine sl_cube.c: a declared input or output space must be sRGB.

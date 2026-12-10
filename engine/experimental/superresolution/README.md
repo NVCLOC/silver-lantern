@@ -81,8 +81,9 @@ memory.
    noise amplification and ringing while preserving strong gradients.
 5. **Encode.** Linear values are clamped and encoded through `sl_linear_to_srgb8()`.
 
-`iterations=0`, `lambda=0` or `relaxation=0` disable the corresponding stage, which is how the
-negative controls isolate their contributions. Bicubic is never applied as a final sharpening
+`iterations=0` or `lambda=0` disable the corresponding stage, which is how the
+negative controls isolate their contributions (`relaxation` is clamped to 0.05..1.5, so it
+cannot disable back-projection). Bicubic is never applied as a final sharpening
 pass.
 
 ## Scales and 3x

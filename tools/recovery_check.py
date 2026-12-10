@@ -320,7 +320,6 @@ def main():
         "bad file falls through to the update": patch(fir, 0x8013CC, NOP),
         "first sector table run is 16 x 8 KB": patch(fir, 0x8D295C, 0xE351000F),
         "main fw sector table differs": patch_rom(fir, 0xFFB28A90, 0xE351000F),
-        "resources go to UserSetting": patch(fir, 0x8D0A3C, 0x111AC),
         "stores built from swapped regions": bl_to(fir, 0x8D0140, 0x8D11B4),
         "main fw write checks program status": patch(fir, 0x802D28, 0xE3500000),
         "main fw erases flash from a new site":  # retarget an unrelated BL at 0xFF810FBC

@@ -83,6 +83,15 @@ def test_paired_misaligned_negative_control():
     assert any("Low edge correlation" in w for w in res.warnings)
 
 
+def test_paired_fit_accepts_after_image_at_another_resolution():
+    """Regression: a same-aspect after-image at another size is resized for evaluation, not rejected."""
+    orig = _make_rich_test_scene(60, 80)
+    graded = apply_look(orig, LookSpec(name="g", slug="g", tone=ToneCurveSpec(contrast=1.10)))
+    graded_2x = np.repeat(np.repeat(graded, 2, axis=0), 2, axis=1)
+    res = fit_paired_look(orig, graded_2x, max_rounds=1, max_samples=400)
+    assert res.metrics["mean_delta_e00"] < 5.0
+
+
 def test_unpaired_reference_generalizes_without_naive_histogram_transfer():
     """Unpaired fitting extracts bounded look traits without turning unrelated photos monochromatic blue."""
     # Reference photo dominated by blue sky (subject bias) with soft matte blacks

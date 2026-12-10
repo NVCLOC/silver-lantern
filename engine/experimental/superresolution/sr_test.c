@@ -618,8 +618,24 @@ static void test_streaming_reader(void) {
     free(conf);
 }
 
+/* Two high-pass samples (1.0 and 0.25): an even count must take their mean. */
+static void test_noise_median(void) {
+    sl_image *img = make_constant(4, 3, 0, 0, 0);
+    sl_sr_frame fr;
+    float s;
+    printf("noise estimate median\n");
+    if (!img) { CHECK(0, "noise image alloc"); return; }
+    memset(img->data + (1 * 4 + 1) * 3, 255, 3);
+    memset(&fr, 0, sizeof fr);
+    fr.image = img;
+    s = sl_sr_frame_noise(&fr) * 0.6744898f * 1.118034f;
+    CHECK(fabsf(s - 0.625f) < 1e-3f, "even-count median averages the middle pair");
+    sl_image_free(img);
+}
+
 int main(void) {
     printf("== super-resolution experimental tests ==\n");
+    test_noise_median();
     test_sizes_and_gating();
     test_transforms();
     test_constant_and_ramp();

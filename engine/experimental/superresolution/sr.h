@@ -101,7 +101,7 @@ typedef struct {
     float lambda;               /* edge-preserving smoothness, 0..1; 0 disables */
     float psf_sigma;            /* sensor PSF std in low-resolution pixels, 0..2 */
     float kernel_sigma;         /* stage-A splat kernel std in HR pixels; 0 => auto */
-    float relaxation;           /* back-projection step, 0.05..1.5; 0 => 0.7 */
+    float relaxation;           /* back-projection step, clamped to 0.05..1.5 */
     int allow_3x;               /* must be 1 for SL_SR_3X_EXPERIMENTAL */
     int backend;                /* sl_sr_backend; default CPU */
     int gpu_index;              /* Vulkan physical device, <0 => auto (discrete first) */
@@ -121,7 +121,8 @@ typedef struct {
     int iterations;
     size_t output_bytes;        /* out_w * out_h * 3 */
     size_t peak_working_bytes;  /* peak host allocation, excludes output */
-    unsigned long long samples; /* low-resolution samples examined/supplied */
+    unsigned long long samples; /* CPU: samples projecting into tiles; Vulkan:
+                                   extracted source rectangles (not comparable) */
     double seconds;             /* CPU time spent in sl_sr_reconstruct */
     double wall_seconds;        /* end-to-end wall time, including GPU waits */
     char backend[16];           /* "cpu" or "vulkan" actually used */
@@ -166,7 +167,8 @@ int sl_sr_tile_plan(int lw, int lh, int nframes, sl_sr_scale scale,
 
 /* Robust linear-light noise sigma of one frame (the estimate used when
  * noise_sigma <= 0). Callers that reconstruct in bands estimate once and pass
- * the value in noise_sigma. Returns a value > 0, or -1 on a read failure. */
+ * the value in noise_sigma. Returns a value > 0, or -1 on a read or
+ * allocation failure. */
 float sl_sr_frame_noise(const sl_sr_frame *frame);
 
 /* Reconstruct and deliver tiles.  Returns 0 on success, -1 on invalid input or
@@ -176,7 +178,8 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
                       sl_sr_stats *stats);
 
 /* Convenience wrapper that assembles the tiles into one image.  The returned
- * image is allocated with sl_image_new(); free it with sl_image_free(). */
+ * image is allocated with sl_image_new(); free it with sl_image_free().  It is
+ * always full size: with an out_y0/out_y1 band, rows outside the band are 0. */
 sl_image *sl_sr_reconstruct_image(const sl_sr_frame *frames, int nframes,
                                   sl_sr_scale scale, const sl_sr_opts *opts,
                                   sl_sr_stats *stats);

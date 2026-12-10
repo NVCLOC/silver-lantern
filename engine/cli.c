@@ -27,7 +27,7 @@ static int do_film(int argc, char **argv) {
     if (argc >= 6 && strcmp(argv[5], "--denoise") == 0) sl_denoise_apply(img, &p);
     sl_film_compile(&f, &p);
     sl_film_render_image(&f, img, 0x5177a1u);
-    if (sl_image_write_ppm(img, argv[4]) != 0) { fprintf(stderr, "write failed\n"); return 1; }
+    if (sl_image_write_ppm(img, argv[4]) != 0) { fprintf(stderr, "write failed\n"); sl_image_free(img); return 1; }
     printf("film '%s' -> %s (%dx%d)\n", p.name, argv[4], img->w, img->h);
     sl_image_free(img);
     return 0;
@@ -58,6 +58,10 @@ static int composite(const char *out, sl_blend_t mode, int nin, char **ins) {
             if (im && im != first) sl_image_free(im); sl_image_free(first); free(acc); return 1;
         }
         buf = (fx_t *)malloc(sizeof(fx_t) * 3 * n);
+        if (!buf) {
+            fprintf(stderr, "out of memory\n");
+            if (im != first) sl_image_free(im); sl_image_free(first); free(acc); return 1;
+        }
         for (px = 0; px < 3 * n; px++) buf[px] = sl_srgb8_to_linear(im->data[px]);
         sl_expo_add_frame(&e, buf);
         free(buf);
@@ -65,8 +69,15 @@ static int composite(const char *out, sl_blend_t mode, int nin, char **ins) {
     }
     sl_expo_finalize(&e);
     res = sl_image_new(first->w, first->h);
+    if (!res) {
+        fprintf(stderr, "out of memory\n");
+        sl_image_free(first); free(acc); return 1;
+    }
     for (px = 0; px < 3 * n; px++) res->data[px] = sl_linear_to_srgb8(acc[px]);
-    sl_image_write_ppm(res, out);
+    if (sl_image_write_ppm(res, out) != 0) {
+        fprintf(stderr, "write failed %s\n", out);
+        sl_image_free(first); sl_image_free(res); free(acc); return 1;
+    }
     printf("composite %d frames -> %s\n", nin, out);
     sl_image_free(first); sl_image_free(res); free(acc);
     return 0;

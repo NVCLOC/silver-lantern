@@ -371,12 +371,7 @@ def _draw_tile_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp) 
         draw_text(img, x1 - 6 - vw, y0 + 4, val, value_color, scale=1)
 
         note = item.unavailable_reason(app) if not available else item.description
-        if not available:
-            note_color = RED_DIM
-        elif item.host_only:
-            note_color = SILVER_DIM
-        else:
-            note_color = SILVER_DIM
+        note_color = RED_DIM if not available else SILVER_DIM
         note = _clamp_text(note, RENDER_WIDTH - 36, scale=1)
         draw_text(img, x0 + 14, y0 + 15, note, note_color, scale=1)
         y += row_h
@@ -461,13 +456,6 @@ def _draw_detail_screen(draw: ImageDraw.ImageDraw, img: Image.Image, app: GuiApp
         sections.append(("WHY UNAVAILABLE", reason, RED_DIM, RED_DIM, True))
     elif h.unavailable:
         sections.append(("NOTE", h.unavailable, SILVER_DIM, AMBER_DIM, True))
-
-    # Reserve space for diagram and required tail sections (unavailable/note).
-    required_tail = 0
-    for label, text, color, lcolor, required in sections:
-        if required and label != "WHAT":
-            required_tail += _section_height(text, max_w, line_h)
-    required_tail += diagram_h
 
     available_h = bottom_limit - y
     # If content doesn't fit, shrink optional sections by tightening spacing and

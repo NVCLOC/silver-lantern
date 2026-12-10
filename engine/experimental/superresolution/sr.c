@@ -314,10 +314,10 @@ static float sr_estimate_noise(const sl_sr_frame *fr, float gain, sr_mem *mem) {
     size_t row_bytes = (size_t)w * 3;
     while ((size_t)stride * (size_t)stride * want < total) stride++;
     vals = (float *)sr_alloc(mem, (want ? want : 1) * sizeof(float));
-    if (!vals) return 0.01f;
+    if (!vals) return -1.0f;
     if (!fr->image) {
         rows = (uint8_t *)sr_alloc(mem, 3 * row_bytes);
-        if (!rows) { sr_free(mem, vals, (want ? want : 1) * sizeof(float)); return 0.01f; }
+        if (!rows) { sr_free(mem, vals, (want ? want : 1) * sizeof(float)); return -1.0f; }
     }
     for (y = 1; y + 1 < h; y += stride) {
         const uint8_t *ru, *rc, *rd;
@@ -363,8 +363,8 @@ static float sr_estimate_noise(const sl_sr_frame *fr, float gain, sr_mem *mem) {
     }
     qsort(vals, n, sizeof(float), cmp_float);
     k = n / 2;
-    if ((n & 1) && k + 1 < n) sigma = 0.5f * (vals[k] + vals[k + 1]);
-    else sigma = vals[k];
+    if (n & 1) sigma = vals[k];
+    else sigma = 0.5f * (vals[k - 1] + vals[k]);
     sigma = sigma / (0.6744898f * 1.118034f);
     if (sigma < 1e-4f) sigma = 1e-4f;
     sr_free(mem, vals, (want ? want : 1) * sizeof(float));
@@ -577,13 +577,15 @@ static int sr_process_tile(sr_ctx *c, int tx, int ty, int tw, int th,
      * Vulkan path consumes exactly these buffers, so extraction, confidence
      * handling and the streaming-reader contract stay shared. */
     for (k = 0; k < c->nframes; k++) {
-        memset(&srcs[k], 0, sizeof(sr_src));
         int er = sr_src_extract(c, &c->frames[k], &srcs[k], px0, py0, px1, py1);
         if (er == 0) c->used[k] = 1;
         else if (er == -2) { ok = 0; goto done; }
     }
 
 #if defined(SL_SR_ENABLE_VULKAN)
+    if (c->use_vk && !srcs[0].active && !c->vk_reason[0])
+        snprintf(c->vk_reason, sizeof(c->vk_reason),
+                 "frame 0 does not cover some tiles; the CPU path completed them");
     if (c->use_vk && srcs[0].active) {
         sr_vk_job job;
         sr_vk_result vr;
@@ -983,7 +985,6 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
          * produces aliasing that the metrics score as false detail. */
         c.kernel_sigma = 0.70f;
     }
-    if (c.kernel_sigma > 1.40f) c.kernel_sigma = 1.40f;
     if (o.kernel_sigma > 0.0f) c.kernel_sigma = o.kernel_sigma;
     if (c.kernel_sigma < 0.15f) c.kernel_sigma = 0.15f;
     if (c.kernel_sigma > 3.0f) c.kernel_sigma = 3.0f;
@@ -1009,7 +1010,7 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
     if (o.backend != SL_SR_BACKEND_CPU) {
         char why[192];
         why[0] = '\0';
-        if (o.vram_budget > 0) sr_vk_set_budget(o.vram_budget);
+        sr_vk_set_budget(o.vram_budget);   /* 0 restores the default each run */
         if (sr_vk_init(o.gpu_index, why, sizeof(why))) c.use_vk = 1;
         else snprintf(c.vk_reason, sizeof(c.vk_reason), "%s", why);
     }
@@ -1078,16 +1079,16 @@ int sl_sr_reconstruct(const sl_sr_frame *frames, int nframes, sl_sr_scale scale,
 #if defined(SL_SR_ENABLE_VULKAN)
         memset(&vk1, 0, sizeof(vk1));
         sr_vk_get_counters(&vk1);
-        stats->device_budget_bytes = vk1.budget_bytes;
-        if (vk1.device_name)
-            snprintf(stats->device, sizeof(stats->device), "%s", vk1.device_name);
-        if (vk1.device_type)
-            snprintf(stats->device_type, sizeof(stats->device_type), "%s",
-                     vk1.device_type);
-        stats->device_driver_version = vk1.driver_version;
-        stats->device_api_version = vk1.api_version;
-        stats->device_heap_bytes = vk1.device_heap_bytes;
-        if (c.use_vk) {
+        if (c.use_vk) {   /* a CPU run must not report the last GPU run's device */
+            stats->device_budget_bytes = vk1.budget_bytes;
+            if (vk1.device_name)
+                snprintf(stats->device, sizeof(stats->device), "%s", vk1.device_name);
+            if (vk1.device_type)
+                snprintf(stats->device_type, sizeof(stats->device_type), "%s",
+                         vk1.device_type);
+            stats->device_driver_version = vk1.driver_version;
+            stats->device_api_version = vk1.api_version;
+            stats->device_heap_bytes = vk1.device_heap_bytes;
             stats->device_peak_bytes = vk1.peak_device_bytes;
             stats->transfer_bytes = vk1.transfer_bytes >= vk0.transfer_bytes
                                         ? vk1.transfer_bytes - vk0.transfer_bytes

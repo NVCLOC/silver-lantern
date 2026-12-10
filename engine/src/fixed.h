@@ -19,10 +19,10 @@ typedef int32_t  fx_t;    /* Q16.16 signed */
 static inline fx_t fx_from_int(int32_t v)      { return v << FX_SHIFT; }
 static inline int32_t fx_to_int(fx_t v)        { return v >> FX_SHIFT; }
 static inline int32_t fx_round(fx_t v)         { return (v + FX_HALF) >> FX_SHIFT; }
-static inline fx_t fx_from_num_den(int32_t n, int32_t d) { return (fx_t)(((int64_t)n << FX_SHIFT) / d); }
+static inline fx_t fx_from_num_den(int32_t n, int32_t d) { return (fx_t)(((int64_t)n * FX_ONE) / d); }
 
 static inline fx_t fx_mul(fx_t a, fx_t b)      { return (fx_t)(((int64_t)a * b) >> FX_SHIFT); }
-static inline fx_t fx_div(fx_t a, fx_t b)      { return b ? (fx_t)(((int64_t)a << FX_SHIFT) / b) : 0; }
+static inline fx_t fx_div(fx_t a, fx_t b)      { return b ? (fx_t)(((int64_t)a * FX_ONE) / b) : 0; }
 
 static inline int32_t iclamp(int32_t v, int32_t lo, int32_t hi) {
     return v < lo ? lo : (v > hi ? hi : v);

@@ -1,11 +1,8 @@
 /* preview.c — see preview.h. GPLv2. Part of Silver Lantern. */
 #include "preview.h"
 #include "color.h"
-#include "platform.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <math.h>
 
 /* ---------- tiny 5x7 font (ASCII 32..127) ---------- */
 static const uint8_t font5x7[96][7] = {

@@ -472,7 +472,7 @@ def main():
         "item1_MAIN_FIRMWARE.bin")
     if not os.path.exists(path):
         print("SKIP: MAIN_FIRMWARE.bin not present (git-ignored)")
-        return 0
+        return 2
     img = open(path, "rb").read()
     fails = 0
     for name, fn in (("F1", f1_path), ("F2", f2_keys), ("F3", f3_events), ("F4", f4_mode),

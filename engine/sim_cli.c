@@ -70,6 +70,7 @@ static void do_render(const char *outpath) {
     sl_image *out;
     int n = 1, i, rc;
     int pidx = sl_sim_profile_index(&SIM);
+    if (NPROF == 0) { fprintf(stderr, "no profiles loaded\n"); return; }
     if (pidx >= NPROF) pidx = 0;
     if (!BASE) { fprintf(stderr, "no base image loaded (load <ppm>)\n"); return; }
     if (sl_sim_me_frames(&SIM) > 1 && SECOND) {

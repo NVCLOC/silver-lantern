@@ -39,7 +39,7 @@ static int read_file(const char *p, uint8_t **out, long *n) {
     if (!f) return 0;
     fseek(f, 0, SEEK_END); *n = ftell(f); fseek(f, 0, SEEK_SET);
     *out = (uint8_t *)malloc((size_t)*n);
-    if (!*out || fread(*out, 1, (size_t)*n, f) != (size_t)*n) { free(*out); fclose(f); return 0; }
+    if (!*out || fread(*out, 1, (size_t)*n, f) != (size_t)*n) { free(*out); *out = NULL; fclose(f); return 0; }
     fclose(f);
     return 1;
 }

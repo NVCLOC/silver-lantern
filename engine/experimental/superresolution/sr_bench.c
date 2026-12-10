@@ -383,12 +383,6 @@ int main(int argc, char **argv) {
         }
     }
     sl_color_init();
-#if defined(__unix__) || defined(__APPLE__)
-    {
-        struct rusage ru;
-        getrusage(RUSAGE_SELF, &ru);
-    }
-#endif
     if (bo.scale_arg) {
         scales[0] = bo.scale_arg;
         nscales = 1;

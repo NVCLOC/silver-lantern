@@ -64,6 +64,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _report_skipped(skipped: list[dict[str, str]]) -> None:
+    """Print each skipped candidate. Scan records carry 'root', analysis records 'file'."""
+    for item in skipped:
+        where = item.get("file") or item.get("root") or "?"
+        print(f"skipped: {where}: {item['reason']}", file=sys.stderr)
+
+
 def _analyze(args: argparse.Namespace) -> int:
     files, scan_skipped = scan_dataset(
         args.dataset_root, camera=args.camera, max_files=args.max_files
@@ -166,8 +173,7 @@ def _analyze(args: argparse.Namespace) -> int:
         print(json.dumps(profile["measurements"]["white_level"], indent=2))
 
     if args.strict and skipped:
-        for item in skipped:
-            print(f"skipped: {item['file']}: {item['reason']}", file=sys.stderr)
+        _report_skipped(skipped)
         return 1
     return 0
 

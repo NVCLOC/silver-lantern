@@ -10,21 +10,24 @@ coexistence policy, validated by executing Canon's 1.0.6 startup code offline. I
 `docs/NORMAL_STARTUP_ALPHA.md`.
 
 ## Status
-`[SRC]` only. **Not built into a FIR, not run on hardware.** Addresses in
-`stubs_30d_106.h` are `[RE]` (firmware-derived) and **unverified on hardware**.
+`[SRC]` only. **Not run on hardware.** Addresses in `stubs_30d_106.h` are `[RE]`
+(firmware-derived) and **unverified on hardware**.
 
 ## Hard rules baked in
-- Refuses to proceed unless ModelID==`0x80000234` and version=="1.0.6" (anti-brick gate,
-  the 350D bootflag pattern).
-- Never calls `EnableBootDisk`/any NVRAM writer.
+- The identity check is a read-only fingerprint of four 1.0.6 instruction words (not a
+  ModelID read); a mismatch only changes the LED pattern.
+- Never calls `EnableBootDisk`/any NVRAM writer and writes nothing persistent.
+- The only hardware register touched is the CF access-lamp data bit at `0xC02200A0`.
+- The payload never returns to Canon: it loops in its LED pattern until the camera is
+  powered off, so a power cycle restores stock.
 - FIO logging is behind `SL_ENABLE_FIO_LOG`, which intentionally fails to compile until
   the 30D `FIO_*` stub addresses are pinned on hardware.
-- Returns to Canon firmware on success; the camera stays a normal DSLR.
 
-## Build (once the loader + toolchain target is finalized)
-This compiles to ARM but is **not** linked into a bootable image here, because the 30D
-cache-patch site / flasher load base are not yet pinned (HARDWARE_MAP §5). The loader is
-adapted from ML `platform/40d` (cache_hack) and the 5Dc `init.c` template.
+## Build
+`payload/build.sh` builds `diag.c` for ARM and, when `OFFICIAL_DEC`/`K1`/`K2` are set,
+packages it into a flashable FIR with `tools/fir_build.py`; `payload/*/build.sh` builds the
+other payload images. The FIR contains Canon-derived header/encryption material and is
+written to `$OUT` (default `/tmp/sl_build`), never to the repo.
 
 ## Delivery path (planned, needs user's supervised camera)
 See `../docs/PHYSICAL_VALIDATION.md`. First run is a signed, volatile FIR that executes

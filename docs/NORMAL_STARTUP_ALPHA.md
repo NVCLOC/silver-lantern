@@ -52,7 +52,8 @@ Result: 14/14 checks and 7/7 negative controls. This says the startup lifecycle 
 
 Sources in the existing record: `docs/NORMAL_BOOT_FEASIBILITY.md` (routes A-D and the B-R
 blockers), `docs/CF_STARTUP_LOADING.md` (no card-only route; `EnableBootDisk` is a whole-block
-erase/program), `docs/CACHE_HOOK_DESIGN.md` and `docs/SKEPTIC_REVIEW_RESIDENT.md` (cache-fake
+erase/program), `docs/CACHE_HOOK_DESIGN.md` and `docs/SKEPTIC_REVIEW_RESIDENT.md` (removed from the
+tree; findings kept in this record) (cache-fake
 plausibility and the unverified lockdown/install gap), `docs/VOLATILE_COEXISTENCE.md` (MPU
 session), `docs/PLATFORM_ADAPTER_30D.md` and `runtime/README.md` (the adapter is updater-only;
 no normal-context display/input/storage).

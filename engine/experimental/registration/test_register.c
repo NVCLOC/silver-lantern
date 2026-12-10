@@ -516,6 +516,18 @@ static void test_bounds(void) {
         CHECK(err < 0.60, "bounded resolution translation error < 0.60 px");
         CHECK(arena < bytes, "bounded arena is smaller");
     }
+    {
+        /* deep pyramid on a small frame: the search border must stay inside */
+        img_t sref = make_scene(64, 48, 777u), ssrc = warp_image(&sref, 7.0, -4.2, 0.0);
+        sl_reg_params q;
+        sl_reg_result r3;
+        sl_reg_params_default(&q);
+        q.levels = 6; q.search = 32; q.refine_search = 16;
+        CHECK(run_reg(&sref, &ssrc, &q, &r3, NULL, 0, NULL, NULL) == 0,
+              "small frame with deep pyramid searches inside the border");
+        img_free(&sref);
+        img_free(&ssrc);
+    }
     img_free(&ref);
     img_free(&src);
 }

@@ -1334,7 +1334,7 @@ def flow_release(args):
 def flow_controls(args):
     """Every gate must reject a mutant that lacks the property it checks."""
     limits = json.loads(BUDGET_FILE.read_text())
-    elf_path = ARM_DIR / args.build / "sl_alpha.elf"
+    elf_path = ARM_DIR / args.build_dir / "sl_alpha.elf"
     host_path = ARM_DIR / args.host_build_dir / "sl_alpha_host"
     rejected = 0
     total = 0
@@ -1369,7 +1369,7 @@ def flow_controls(args):
         return gate.failures > 0
 
     def determinism():
-        ctrl = args.build + "_ctrl"
+        ctrl = args.build_dir + "_ctrl"
         shutil.rmtree(ARM_DIR / ctrl, ignore_errors=True)
         ctrl_elf = build(args, ctrl, extra=["CFLAGS=-O1 -std=c99 -Wall -Wextra -Wno-unused-parameter"])
         return sha256_file(ctrl_elf) != sha256_file(elf_path)
@@ -1420,7 +1420,7 @@ def flow_controls(args):
 
     def closure_profile():
         """The product profile must be load-bearing: without it the FILE modes come back."""
-        ctrl = args.build + "_noprofile"
+        ctrl = args.build_dir + "_noprofile"
         shutil.rmtree(ARM_DIR / ctrl, ignore_errors=True)
         build(args, ctrl, extra=["PRODUCT_DEFINES="])
         gate = Gate()
@@ -1543,7 +1543,12 @@ def parse_args():
                    help="fail the release run if the tracked inputs have uncommitted changes")
     p.add_argument("--refreeze-photography", action="store_true",
                    help="explicitly re-record docs/PHOTOGRAPHY_FREEZE.sha256")
-    return p.parse_args()
+    args = p.parse_args()
+    # Build directories are deleted with rmtree: keep them strictly inside arm_alpha/.
+    for d in (args.build, args.build_dir, args.host_build_dir):
+        if ARM_DIR.resolve() not in (ARM_DIR / d).resolve().parents:
+            p.error(f"build directory must be inside arm_alpha/: {d!r}")
+    return args
 
 
 def main():

@@ -40,8 +40,10 @@ void sl_seq_store_close(sl_seq_store_t *s) {
 }
 
 int sl_seq_store_put_row(sl_seq_store_t *s, int frame, int y, const void *row) {
-    int idx = sl_scratch_index(s->c, frame, 0, y / s->rows);
+    int idx;
     uint8_t *px = NULL;
+    if (frame < 0 || y < 0 || y >= s->h) return -1;
+    idx = sl_scratch_index(s->c, frame, 0, y / s->rows);
     if (idx < 0 || sl_scratch_tile(s->c, idx, SL_TILE_WRITE, &px) != SL_SCR_OK) return -1;
     memcpy(px + (size_t)(y % s->rows) * s->row_bytes, row, s->row_bytes);
     return sl_scratch_release(s->c, idx) == SL_SCR_OK ? 0 : -1;
@@ -50,7 +52,7 @@ int sl_seq_store_put_row(sl_seq_store_t *s, int frame, int y, const void *row) {
 int sl_seq_store_get(sl_seq_store_t *s, int frame, int y, int x0, int count, void *dst) {
     int idx;
     uint8_t *px = NULL;
-    if (y < 0 || y >= s->h || x0 < 0 || count < 0 || x0 + count > s->w) return -1;
+    if (y < 0 || y >= s->h || x0 < 0 || count < 0 || x0 > s->w || count > s->w - x0) return -1;
     idx = sl_scratch_index(s->c, frame, 0, y / s->rows);
     if (idx < 0 || sl_scratch_tile(s->c, idx, SL_TILE_READ, &px) != SL_SCR_OK) {
         s->io_error = 1;

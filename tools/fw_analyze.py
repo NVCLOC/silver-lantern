@@ -22,10 +22,11 @@ class FW:
             i+=1
         return out
     def ldr_refs(s,pooladdr, window=4096):
-        # find LDR Rx,[PC,#imm] that load pooladdr
+        # find LDR Rx,[PC,#imm] that load pooladdr, on either side of the literal pool
         out=[]
-        start=max(s.base,pooladdr-window); 
-        for a in range(start,pooladdr,4):
+        start=max(s.base,pooladdr-window)
+        end=min(s.base+len(s.d),pooladdr+window)
+        for a in range(start,end,4):
             w=s.u32(a)
             if (w & 0x0F7F0000)==0x051F0000:  # LDR Rd,[PC,#+-imm]
                 imm=w&0xFFF; up=(w>>23)&1
@@ -40,14 +41,14 @@ class FW:
         out=[]
         for o in range(0,len(s.d)-3,4):
             w=struct.unpack_from("<I",s.d,o)[0]
-            if (w&0x0E000000)==0x0A000000:
+            if (w&0x0F000000)==0x0B000000:   # BL only, not a plain B
                 off=w&0xFFFFFF
                 if off&0x800000: off-=0x1000000
                 a=s.base+o
                 if a+8+off*4==target: out.append(a)
         return out
     def func_start(s,a,maxback=0x2000):
-        for x in range(a,a-maxback,-4):
+        for x in range(a,max(s.base,a-maxback),-4):
             w=s.u32(x)
             if (w&0xFFFF0000)==0xE92D0000: return x   # STMFD SP!,{..}
         return None

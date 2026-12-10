@@ -88,7 +88,7 @@ The Windows/Linux Digital Darkroom supports read-only CR2 and SLN inputs, regist
 
 ### Reported full-resolution GPU benchmark
 
-Complete desktop export using two copies of a genuine 3504 x 2334 CR2, including decoding, registration, reconstruction and TIFF encoding:
+Complete desktop export using two copies of a genuine 3504 x 2334 CR2 (actual sensor crop; 3504 x 2336 is nominal), including decoding, registration, reconstruction and TIFF encoding:
 
 | Scale | CPU | RTX 4060 | Radeon iGPU |
 | --- | ---: | ---: | ---: |

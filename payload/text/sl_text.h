@@ -17,7 +17,8 @@
 void sl_text_line(int line, const char *s);
 
 /* Small formatters for building lines in a caller buffer. Each returns the new end and
- * NUL-terminates. The caller sizes the buffer (SL_TEXT_COLS + 1 is always enough). */
+ * NUL-terminates. The caller sizes the buffer; SL_TEXT_COLS + 1 covers a line only when the
+ * formatters are not chained with wider literals (sl_hex writes up to `digits` + 3 bytes). */
 char *sl_str(char *p, const char *s);
 char *sl_hex(char *p, unsigned v, int digits);
 

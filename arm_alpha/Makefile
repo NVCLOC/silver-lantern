@@ -81,13 +81,16 @@ $(BUILD) $(HOSTBUILD):
 	mkdir -p $@
 
 $(BUILD)/%.o: %.c $(DEP) | $(BUILD)
-	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -MMD -MP -c -o $@ $<
 
 # JPEG 4:2:2 added code to the shared implementation. Keep the alpha text ceiling.
 $(BUILD)/jpeg.o: ARM_CFLAGS += -Os
 
 $(HOSTBUILD)/%.o: %.c $(DEP) | $(HOSTBUILD)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+	$(CC) $(CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -MMD -MP -c -o $@ $<
+
+# Header dependencies (engine headers are not in $(DEP)); -MMD does not change any object.
+-include $(wildcard $(BUILD)/*.d $(HOSTBUILD)/*.d $(ACCEPTBUILD)/*.d $(ACCEPTHOST)/*.d)
 
 arm: $(BUILD)/sl_alpha.elf
 
@@ -141,10 +144,10 @@ $(ACCEPTHOST) $(ACCEPTBUILD):
 	mkdir -p $@
 
 $(ACCEPTHOST)/accept_minimal.o: accept_minimal.c $(DEP) | $(ACCEPTHOST)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+	$(CC) $(CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -MMD -MP -c -o $@ $<
 
 $(ACCEPTBUILD)/accept_minimal.o: accept_minimal.c $(DEP) | $(ACCEPTBUILD)
-	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -MMD -MP -c -o $@ $<
 
 $(ACCEPTHOST)/accept_minimal: $(ACCEPT_OBJ) $(HOST_LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ -lm

@@ -427,11 +427,21 @@ def verify_job_composition(facts: dict, slack: int = 64) -> list:
 # report
 # --------------------------------------------------------------------------------------
 
-MODULES = alpha.link_groups()
-OBJECT_SIZES = {obj: section_sizes(BUILD / obj) for obj in MODULES if (BUILD / obj).is_file()}
+MODULES: dict = {}
+OBJECT_SIZES: dict = {}
+
+
+def prepare() -> None:
+    """Resolve link groups and object sizes. Runs from main(), never at import."""
+    global MODULES, OBJECT_SIZES
+    if MODULES:
+        return
+    MODULES = alpha.link_groups()
+    OBJECT_SIZES = {obj: section_sizes(BUILD / obj) for obj in MODULES if (BUILD / obj).is_file()}
 
 
 def group_totals() -> dict:
+    prepare()
     totals = {}
     for obj, group in MODULES.items():
         if obj not in OBJECT_SIZES:
@@ -467,6 +477,7 @@ def main() -> int:
     args = ap.parse_args()
 
     build_all(args.no_build)
+    prepare()
     if not (BUILD / "sl_alpha.elf").is_file():
         raise ReportError("arm_alpha/build/sl_alpha.elf missing; run make -C arm_alpha arm")
     if not (ANALYSIS_BUILD / "sl_alpha.elf").is_file():

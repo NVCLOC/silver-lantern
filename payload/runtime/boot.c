@@ -6,8 +6,8 @@
  *   image's RAM [0x17E000,0x180000) so VxWorks never allocates it; (2) kernelInit's
  *   root routine = sl_root, which calls Canon's usrRoot unchanged and, when it
  *   returns (Canon app started), creates our task.
- * Every ROM word we rely on is checked first; on any mismatch we never start the
- * firmware and just signal on the CF lamp (still volatile: power-cycle = stock).
+ * The ROM words the integrity gate covers are verified before use; on any mismatch we never
+ * start the firmware and just signal on the CF lamp (still volatile: power-cycle = stock).
  * SL_NATIVE_ENTRY (route B, payload/autoload) runs with the loader's caches on: the clone is
  * cleaned to memory before it is executed and usrInit gets the ROM's start type (R-63), and a
  * refusal holds the lamp on instead of blinking it from an uncalibrated loop. Without it (the

@@ -1,7 +1,6 @@
 /* denoise.c — see denoise.h. GPLv2. Part of Silver Lantern. */
 #include "denoise.h"
 #include "image.h"
-#include "color.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -154,7 +153,6 @@ void sl_denoise_fpn(sl_image *img, fx_t strength) {
     /* estimate per-column mean for each channel, subtract deviation */
     for (ch = 0; ch < 3; ch++) {
         int colmean[4096]; /* enough for up to 4096 width */
-        int k;
         if (w > 4096) return;
         for (x = 0; x < w; x++) {
             long s = 0;
@@ -179,7 +177,6 @@ void sl_denoise_fpn(sl_image *img, fx_t strength) {
                 }
             }
         }
-        (void)k;
     }
 }
 
@@ -225,13 +222,13 @@ void sl_denoise_sharpen(sl_image *img, fx_t amount, int edge) {
     for (y = 1; y < h-1; y++) {
         for (x = 1; x < w-1; x++) {
             for (ch = 0; ch < 3; ch++) {
-                int idx = (y*w+x)*3+ch;
+                int base = (y*w+x)*3, idx = base+ch;
                 int c = src[idx];
                 int lap = 4*c - src[idx-3] - src[idx+3] - src[idx-w*3] - src[idx+w*3];
                 /* edge gate: only sharpen where neighbour luma close */
                 {
-                    int cl = (src[idx]*77 + src[idx+1]*150 + src[idx+2]*29) >> 8;
-                    int nl = (src[idx-w*3]*77 + src[idx-w*3+1]*150 + src[idx-w*3+2]*29) >> 8;
+                    int cl = (src[base]*77 + src[base+1]*150 + src[base+2]*29) >> 8;
+                    int nl = (src[base-w*3]*77 + src[base-w*3+1]*150 + src[base-w*3+2]*29) >> 8;
                     if (abs(nl - cl) <= edge) {
                         int v = c + (int)(lap * amount / (FX_ONE * 4));
                         if (v < 0) v = 0;

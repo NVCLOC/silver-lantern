@@ -22,6 +22,9 @@ static int g_pass = 0, g_fail = 0;
     if (cond) { g_pass++; } \
     else { g_fail++; printf("  FAIL: %s  (%s:%d)\n", msg, __FILE__, __LINE__); } \
 } while (0)
+/* A check that could not run here: counted apart, never as a pass. */
+static int g_skip = 0;
+#define SKIP(msg) do { g_skip++; printf("  SKIP: %s\n", msg); } while (0)
 
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && st.st_size > 0; }
 static long file_size(const char *p) { struct stat st; return stat(p, &st) == 0 ? (long)st.st_size : -1; }
@@ -110,6 +113,14 @@ static double psnr_rgb(const uint8_t *a, const uint8_t *b, int n) {
     mse /= n;
     if (mse <= 0) return 999.0;
     return 10.0 * log10((255.0*255.0) / mse);
+}
+
+/* Largest per-channel difference of the image means (JPEG keeps each block's DC). */
+static double chan_mean_diff(const uint8_t *a, const uint8_t *b, int n) {
+    double s[3] = {0, 0, 0}, m = 0;
+    for (int i = 0; i < n; i++) s[i % 3] += (double)a[i] - (double)b[i];
+    for (int c = 0; c < 3; c++) { double d = fabs(s[c] / (n / 3)); if (d > m) m = d; }
+    return m;
 }
 
 static double max_abs_err(const uint8_t *a, const uint8_t *b, int n) {
@@ -263,7 +274,9 @@ static void test_patterns(void) {
         uint8_t *dec=NULL; int dw=0,dh=0;
         if (decode_jpeg_to_rgb("/tmp/sl_jpeg_hf.jpg",&dec,&dw,&dh)) {
             CHECK(dw==w&&dh==h,"hf dims");
-            CHECK(max_abs_err(rgb,dec,w*h*3) <= 255.0, "hf err bound");
+            double md = chan_mean_diff(rgb,dec,w*h*3);
+            if (!(md < 2.0)) printf("    hf channel mean drift %.2f\n", md);
+            CHECK(md < 2.0, "hf channel means preserved");
             free(dec);
         } else CHECK(0,"hf decode");
         unlink("/tmp/sl_jpeg_hf.jpg"); free(rgb);
@@ -414,7 +427,7 @@ static void test_writer_failures_and_cleanup(void) {
             CHECK(ok == 0, "/dev/full end reports failure");
             sl_jpeg_free(e);
         } else {
-            CHECK(1, "begin /dev/full returned NULL (env-dependent)");
+            SKIP("begin /dev/full returned NULL (env-dependent)");
         }
     }
 
@@ -684,8 +697,7 @@ static void test_injected_writer_failures(void) {
     printf("injected writer failures\n");
     char so[256], src[256];
     if (!ensure_fail_shim(so, sizeof(so), src, sizeof(src))) {
-        printf("    skip: could not compile LD_PRELOAD shim\n");
-        CHECK(1, "shim compile skipped (env)");
+        SKIP("could not compile LD_PRELOAD shim: injected writer failures");
         return;
     }
     char self[512];
@@ -715,8 +727,10 @@ static void test_allocation_failures(void) {
     /* begin with absurdly large dimensions should fail cleanly */
     CHECK(sl_jpeg_begin("/tmp/sl_alloc.jpg", INT_MAX, 16, 80, NULL) == NULL, "huge width rejected");
     sl_jpeg_encoder_t *e2 = sl_jpeg_begin("/tmp/sl_alloc.jpg", 16, INT_MAX, 80, NULL);
-    if (e2) { sl_jpeg_free(e2); CHECK(1, "large height small band accepted"); }
-    else { CHECK(1, "large height rejected (acceptable)"); }
+    /* Intended: rejected, the SOF height field is 16-bit. jpeg.c still accepts it (N-016,
+     * camera-linked and frozen), so that outcome is reported as a known issue, not a pass. */
+    if (e2) { sl_jpeg_free(e2); SKIP("height INT_MAX accepted (known issue N-016)"); }
+    else CHECK(e2 == NULL, "height beyond the 16-bit SOF field rejected");
 
     /* one-shot with bad args */
     uint8_t rgb[16*16*3]; memset(rgb, 0, sizeof(rgb));
@@ -942,7 +956,7 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
         rmdir(tmp);
         unlink(jpg);
     } else {
-        CHECK(1, "open-fail sentinel skipped (no shim)");
+        SKIP("open-fail sentinel (no shim)");
     }
 
     /* decode failure: stream returns error */
@@ -958,7 +972,7 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
         CHECK(access(tmp, F_OK) != 0, "decode-fail temp cleaned up");
         unlink(jpg);
     } else {
-        CHECK(1, "decode-fail sentinel skipped (no shim)");
+        SKIP("decode-fail sentinel (no shim)");
     }
 
     /* write failure: fwrite fails */
@@ -973,7 +987,7 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
         CHECK(access(tmp, F_OK) != 0, "write-fail temp cleaned up");
         unlink(jpg);
     } else {
-        CHECK(1, "write-fail sentinel skipped (no shim)");
+        SKIP("write-fail sentinel (no shim)");
     }
 
     /* write failure: fflush fails */
@@ -986,7 +1000,7 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
         CHECK(check_sentinel(jpg), "sentinel preserved on fflush failure");
         unlink(jpg);
     } else {
-        CHECK(1, "fflush-fail sentinel skipped (no shim)");
+        SKIP("fflush-fail sentinel (no shim)");
     }
 
     /* write failure: fclose fails */
@@ -999,12 +1013,12 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
         CHECK(check_sentinel(jpg), "sentinel preserved on fclose failure");
         unlink(jpg);
     } else {
-        CHECK(1, "fclose-fail sentinel skipped (no shim)");
+        SKIP("fclose-fail sentinel (no shim)");
     }
 
     /* allocation failure: inject malloc failures; any failing run must preserve sentinel */
     if (have_shim) {
-        int alloc_failures_seen = 0;
+        int alloc_failures_seen = 0, broken = 0;
         for (int nfail = 1; nfail <= 40; nfail++) {
             const char *jpg = "/tmp/sl_sentinel_alloc.jpg";
             char env[256];
@@ -1016,7 +1030,7 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
             if (st != 0) {
                 alloc_failures_seen++;
                 if (!check_sentinel(jpg)) {
-                    CHECK(0, "sentinel preserved on allocation failure");
+                    broken++;
                     printf("    alloc failure at N=%d broke sentinel\n", nfail);
                 }
             }
@@ -1025,9 +1039,9 @@ static void test_raw_develop_to_jpeg_preserves_sentinel(void) {
             unlink(jpg);
         }
         CHECK(alloc_failures_seen > 0, "allocation failure injection observed");
-        if (alloc_failures_seen > 0) CHECK(1, "sentinel preserved across allocation failures");
+        CHECK(alloc_failures_seen > 0 && broken == 0, "sentinel preserved across allocation failures");
     } else {
-        CHECK(1, "alloc-fail sentinel skipped (no shim)");
+        SKIP("alloc-fail sentinel (no shim)");
     }
 }
 
@@ -1199,5 +1213,6 @@ int main(int argc, char **argv) {
     test_memory_consumption_by_height();
     test_sink_h2v1();
     printf("\n== %d passed, %d failed ==\n", g_pass, g_fail);
+    if (g_skip) printf("== %d skipped ==\n", g_skip);
     return g_fail ? 1 : 0;
 }

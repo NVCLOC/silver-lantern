@@ -39,6 +39,18 @@ static int g_pass = 0, g_fail = 0;
     else { g_fail++; printf("  FAIL: %s  (%s:%d)\n", msg, __FILE__, __LINE__); } \
 } while (0)
 
+/* Pixel snapshot for "the filter changed the image" checks. */
+static uint8_t *img_copy(const sl_image *im) {
+    uint8_t *c = (uint8_t *)malloc((size_t)im->w * im->h * 3);
+    if (c) memcpy(c, im->data, (size_t)im->w * im->h * 3);
+    return c;
+}
+static int img_changed(const sl_image *im, uint8_t *snap) {
+    int changed = snap && memcmp(im->data, snap, (size_t)im->w * im->h * 3) != 0;
+    free(snap);
+    return changed;
+}
+
 static int approx(int a, int b, int tol) { return abs(a - b) <= tol; }
 
 /* ---- fixed point ---- */
@@ -301,6 +313,12 @@ static void test_cr2_shell_quoting(void) {
     if (f) fclose(f);
     remove(marker);
     CHECK(sl_cr2_decode_file("a\nb.CR2", &img) != 0 && img == NULL, "newline in path rejected");
+    /* A failed dcraw run must not leave its temp file (the shell redirect creates it). */
+#define SL_TMP "\"${TMPDIR:-${TEMP:-${TMP:-/tmp}}}\""
+    if (system("rm -f " SL_TMP "/_sl_cr2.ppm") != 0) printf("  note: could not clear legacy temp\n");
+    CHECK(sl_cr2_decode_file("tests/_no_such_file.CR2", &img) != 0 && img == NULL, "missing CR2 fails");
+    CHECK(system("ls " SL_TMP "/_sl_cr2* >/dev/null 2>&1") != 0, "failed decode removes its temp file");
+#undef SL_TMP
     sl_image_free(img);
 }
 
@@ -371,8 +389,11 @@ static void test_preview(void) {
     /* consistency: preview apply film uses shared pipeline */
     sl_profile_defaults(&p);
     sl_film_compile(&film, &p);
-    sl_preview_apply_film(dst, &film, 7u);
-    CHECK(dst->data[0] <= 255, "film applied");
+    {
+        uint8_t *snap = img_copy(dst);
+        sl_preview_apply_film(dst, &film, 7u);
+        CHECK(img_changed(dst, snap), "film applied");
+    }
     sl_preview_draw_histogram(dst, f1);
     sl_preview_draw_exposure(dst, 400, 1000, 28, 5500);
     sl_preview_draw_profile(dst, "Neutral");
@@ -405,8 +426,11 @@ static void test_simulator(void) {
     sl_sim_handle_input(&s, INPUT_MENU);
     CHECK(sl_sim_menu_open(&s) == 0, "sim menu close");
     img = sl_image_new(320, 240);
-    sl_sim_render_status(img, &s);
-    CHECK(img->data[0] <= 255, "sim render status");
+    {
+        uint8_t *snap = img_copy(img);
+        sl_sim_render_status(img, &s);
+        CHECK(img_changed(img, snap), "sim render status");
+    }
     sl_image_free(img);
 }
 
@@ -442,6 +466,10 @@ static void test_tile(void) {
         free(ins);
     }
     sl_image_free(a); sl_image_free(b); sl_image_free(m1); sl_image_free(m2);
+    /* RAM budget -> rows: free_ram / (w * bpp), clamped to [1, 256] */
+    CHECK(sl_tile_height_for_ram(100, 3000, 3) == 10, "tile height is the row count");
+    CHECK(sl_tile_height_for_ram(100, 1, 3) == 1, "tile height at least 1");
+    CHECK(sl_tile_height_for_ram(100, (size_t)1 << 30, 3) == 256, "tile height capped at 256");
 }
 
 /* ---- downscale quality (smoke) ---- */
@@ -467,20 +495,24 @@ static void test_denoise_ex(void) {
     printf("denoise ex\n");
     for (i = 0; i < 16*16*3; i++) img->data[i] = (uint8_t)(100 + (i % 40));
     sl_profile_defaults(&p);
-    sl_denoise_fpn(img, FX_HALF);
-    CHECK(img->data[0] <= 255, "fpn ok");
+    { uint8_t *snap = img_copy(img); sl_denoise_fpn(img, FX_HALF); CHECK(img_changed(img, snap), "fpn ok"); }
     /* banding */
     for (i = 0; i < 16*16*3; i++) img->data[i] = (uint8_t)(100 + (i % 40));
-    sl_denoise_banding(img, FX_HALF);
-    CHECK(img->data[0] <= 255, "banding ok");
+    { uint8_t *snap = img_copy(img); sl_denoise_banding(img, FX_HALF); CHECK(img_changed(img, snap), "banding ok"); }
     /* sharpen */
     for (i = 0; i < 16*16*3; i++) img->data[i] = (uint8_t)(100 + (i % 40));
+    { uint8_t *snap = img_copy(img); sl_denoise_sharpen(img, FX_HALF, 24); CHECK(img_changed(img, snap), "sharpen ok"); }
+    /* sharpen gates every channel on the pixel's own luma: rows alternate between two
+     * colours of equal luma (100), so the gate is open everywhere and G changes too. */
+    for (i = 0; i < 16*16; i++) {
+        static const uint8_t ca[3] = {100, 100, 100}, cb[3] = {255, 0, 206};
+        memcpy(img->data + 3*i, ((i / 16) & 1) ? cb : ca, 3);
+    }
     sl_denoise_sharpen(img, FX_HALF, 24);
-    CHECK(img->data[0] <= 255, "sharpen ok");
+    CHECK(img->data[(2*16+5)*3+1] != 100, "sharpen G gated on own-pixel luma");
     /* apply_ex */
     for (i = 0; i < 16*16*3; i++) img->data[i] = (uint8_t)(100 + (i % 40));
-    sl_denoise_apply_ex(img, &p, 800);
-    CHECK(img->data[0] <= 255, "apply_ex ok");
+    { uint8_t *snap = img_copy(img); sl_denoise_apply_ex(img, &p, 800); CHECK(img_changed(img, snap), "apply_ex ok"); }
     sl_image_free(img);
 }
 
@@ -534,12 +566,8 @@ static void test_preview_final_consistency(void) {
         sl_image *frames[1];
         sl_preview_downscale_area(src, ref);
         frames[0] = ref;
-        /* ref already downscaled; composite in-place via a copy */
-        {
-            sl_image *tmp = sl_image_clone(ref);
-            sl_preview_composite(ref, frames, 1, SL_BLEND_AVG, FX_ONE);
-            sl_image_free(tmp);
-        }
+        /* ref already downscaled; composite in place */
+        sl_preview_composite(ref, frames, 1, SL_BLEND_AVG, FX_ONE);
         sl_film_render_image(&f, ref, 777u);
     }
     /* preview path performs downscale internally */
@@ -626,6 +654,7 @@ static void test_align(void) {
         }
     }
     CHECK(sl_align_translation(b, a, 4, &dx, &dy) == 0, "align ok");
+    CHECK(sl_align_translation(b, a, 16, &dx, &dy) == -1, "align rejects empty overlap");
     CHECK(dx == 2 && dy == -1, "align recovers shift");
     sl_image_free(a); sl_image_free(b);
 }
@@ -696,32 +725,31 @@ static void test_lj92_entropy(void) {
 
     /* real EOS 30D CR2 entropy stream */
     const char *path = getenv("SL_TEST_CR2");
-    if (!path) path = "../artifacts/research/mfilm/ml-dev/films/sample/SAMPLE.CR2";
-    FILE *f = fopen(path, "rb");
+    FILE *f = path ? fopen(path, "rb") : NULL;
     if (f) {
         fclose(f);
         sl_cr2_meta_t m;
         if (sl_cr2_parse_metadata(path, &m) == 0) {
             f = fopen(path, "rb");
-            fseek(f, 0, SEEK_END);
-            (void)0;
-            fseek(f, (long)m.raw_offset, SEEK_SET);
             unsigned char *buf = (unsigned char *)malloc(m.raw_length);
-            size_t rd = fread(buf, 1, m.raw_length, f);
-            fclose(f);
+            size_t rd = 0;
+            if (f && buf && fseek(f, (long)m.raw_offset, SEEK_SET) == 0)
+                rd = fread(buf, 1, m.raw_length, f);
+            if (f) fclose(f);
             if (rd == m.raw_length) {
                 sl_lj92_decoder_t dec;
                 if (sl_lj92_decoder_init(&dec, buf, m.raw_length) == 0) {
                     size_t total = (size_t)dec.header.width * dec.header.height * dec.header.components;
                     uint16_t *out = (uint16_t *)malloc(total * sizeof(uint16_t));
                     size_t ndiff = 0;
-                    int rc = sl_lj92_decode_all(&dec, out, total, &ndiff);
+                    CHECK(out != NULL, "cr2 entropy output alloc");
+                    int rc = out ? sl_lj92_decode_all(&dec, out, total, &ndiff) : -1;
                     CHECK(rc == 0, "cr2 entropy decode ok");
                     CHECK(ndiff == total, "cr2 entropy sample count");
                     /* reconstructed samples must respect the declared precision */
                     {
                         int inrange = 1;
-                        for (size_t i = 0; i < total; i++)
+                        for (size_t i = 0; out && i < total; i++)
                             if (out[i] >= (uint16_t)(1u << dec.header.bits)) { inrange = 0; break; }
                         CHECK(inrange, "cr2 reconstructed samples in precision range");
                     }
@@ -737,7 +765,7 @@ static void test_lj92_entropy(void) {
             CHECK(0, "cr2 meta parse");
         }
     } else {
-        printf("  (skipped: no CR2 at %s)\n", path);
+        printf("  (skipped: SL_TEST_CR2 not set or unreadable)\n");
     }
 }
 
@@ -882,13 +910,16 @@ static void test_lj92_incremental_parse(void) {
             unsigned char m[12] = {0xFF,0xD8, 0xFF,0xE1, 0x00,0x10, 0,0,0,0, 0xFF,0xD9};
             CHECK(sl_lj92_parse_buffer(m, sizeof m, &h) != 0, "seg extends beyond fails");
         }
-        /* missing SOS */
+        /* missing SOS: a stream that parses at the 64-byte minimum, then its SOS marker
+         * turned into APP0, so only the missing SOS can make it fail */
         {
-            unsigned char m[20];
-            size_t n = build_min_lj92(m, sizeof m, 1, 1, 1);
-            /* corrupt SOS marker to APP0 */
-            if (n > 10) { m[n-6] = 0xFF; m[n-5] = 0xE0; }
-            CHECK(sl_lj92_parse_buffer(m, n, &h) != 0, "missing SOS fails");
+            unsigned char m[64];
+            size_t n = build_min_lj92(m, sizeof m, 1, 1, 1), i;
+            memset(m + n, 0, sizeof m - n);
+            CHECK(sl_lj92_parse_buffer(m, sizeof m, &h) == 0, "padded minimal stream parses");
+            for (i = 2; i + 1 < n; i++) if (m[i] == 0xFF && m[i + 1] == 0xDA) { m[i + 1] = 0xE0; break; }
+            CHECK(i + 1 < n, "SOS marker found");
+            CHECK(sl_lj92_parse_buffer(m, sizeof m, &h) != 0, "missing SOS fails");
         }
         /* missing SOF3 */
         {
@@ -980,7 +1011,7 @@ static void test_lj92_incremental_parse(void) {
                 rc = sl_lj92_decoder_init_file(&dec, "/tmp/sl_lj92_big_sos.jpg", 0, (unsigned)p, 4096);
                 CHECK(rc != 0, "oversized SOS decoder_init_file rejected");
                 CHECK(sl_lj92_peak_memory() <= SL_LJ92_SCAN_BUF, "oversized SOS init no dyn alloc");
-                sl_lj92_decoder_close(&dec);
+                if (rc == 0) sl_lj92_decoder_close(&dec);
             }
         }
     }
@@ -1093,8 +1124,6 @@ static int raw_dev_count_cb(int row, const unsigned char *rgb, int width, void *
 static void test_raw_dev(void) {
     const char *path = getenv("SL_TEST_CR2");
     sl_image *img = NULL;
-    uint16_t *raw = NULL;
-    int w = 0, h = 0;
     printf("raw dev\n");
     /* black-level correction smoke */
     {
@@ -1186,7 +1215,6 @@ static void test_raw_dev(void) {
     } else {
         printf("  (CR2 fixture skipped: SL_TEST_CR2 not set)\n");
     }
-    (void)raw; (void)w; (void)h;
 }
 
 /* ---- JPEG encoder ---- */
@@ -1199,7 +1227,8 @@ static void test_jpeg(void) {
         size_t peak_before = sl_jpeg_peak_memory();
         int ok = sl_jpeg_write("/tmp/sl_test.jpg", rgb, w * 3, w, h, 75, NULL);
         CHECK(ok == 1, "jpeg write ok");
-        CHECK(sl_jpeg_peak_memory() > peak_before || sl_jpeg_peak_memory() > 0, "jpeg peak memory");
+        /* high-water mark: must at least cover this encoder's 16-row luma band */
+        CHECK(sl_jpeg_peak_memory() >= peak_before && sl_jpeg_peak_memory() >= (size_t)16 * w, "jpeg peak memory");
         /* check magic */
         FILE *f = fopen("/tmp/sl_test.jpg", "rb");
         CHECK(f != NULL, "jpeg file exists");
@@ -1295,8 +1324,8 @@ static void test_bounded_raw_input(void) {
         { int rows = 0; CHECK(sl_cr2_decode_raw_stream("/tmp/sl_trunc.cr2", raw_count_cb, &rows) != 0, "truncated CR2 fails"); }
     }
 
-    if (!path) { printf("  (CR2 fixture skipped: SL_TEST_CR2 not set)\n"); return; }
-    {
+    if (!path) printf("  (CR2 fixture skipped: SL_TEST_CR2 not set)\n");
+    else {
         sl_cr2_meta_t m;
         uint16_t *ref = NULL; int w = 0, h = 0;
         size_t total, bufs[] = {4096, 8192, 16384, 65536, 131072, 0};
@@ -1305,13 +1334,9 @@ static void test_bounded_raw_input(void) {
         if (sl_cr2_decode_raw(path, &ref, &w, &h) != 0) { CHECK(0, "bounded: ref decode"); return; }
         total = (size_t)w * h;
         for (i = 0; bufs[i] != 0; i++) {
-            uint16_t *out = (uint16_t *)malloc(total * sizeof(uint16_t));
             int tw = 0, th = 0; uint16_t *dec2 = NULL;
             size_t old = sl_cr2_get_input_buf_size();
-            if (!out) { CHECK(0, "bounded: alloc"); continue; }
             sl_cr2_set_input_buf_size(bufs[i]);
-            /* stream decode into buffer */
-            memset(out, 0, total * sizeof(uint16_t));
             {
                 /* use raw decode which uses configured buffer */
                 if (sl_cr2_decode_raw(path, &dec2, &tw, &th) == 0 && dec2) {
@@ -1323,7 +1348,6 @@ static void test_bounded_raw_input(void) {
                 }
             }
             sl_cr2_set_input_buf_size(old);
-            free(out);
         }
         /* truncated real file */
         {
@@ -1482,7 +1506,7 @@ static void test_lj92_restart_and_stuffing_boundaries(void) {
      * Entropy bytes (hand-constructed, verified below):
      *   0x7F  - row0: bit 0 + 7 padding 1s = 0111_1111
      *   0xFF 0xD0 - RST0 restart marker (byte-aligned after padding)
-     *   0xC0  - row1: bits 1,1 + 6 padding 1s = 1100_0000
+     *   0xC0  - row1: bits 1,1 + 6 padding 0s = 1100_0000
      * ------------------------------------------------------------------ */
     {
         static const unsigned char entropy[] = { 0x7F, 0xFF, 0xD0, 0xC0 };

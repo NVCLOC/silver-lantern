@@ -91,10 +91,6 @@ typedef struct {
     double transfer_seconds;    /* measured host-side staging copies */
 } sr_vk_counters;
 
-/* True when this build contains the Vulkan backend.  Runtime support is
- * checked by sr_vk_init. */
-int sr_vk_available(void);
-
 /* Enumerate physical devices without creating one.  This is the capability
  * probe: it loads the runtime, creates a temporary instance, and reports each
  * device (including why an unusable one fails the backend limits).  Returns
@@ -117,8 +113,6 @@ const char *sr_vk_last_error(void);
  * writes a human-readable reason.  A previous successful context is kept when
  * the request matches it. */
 int sr_vk_init(int device_index, char *why, size_t why_cap);
-
-const char *sr_vk_device_name(void);
 
 /* Reconstruct and encode one tile.  Returns 0 on success, -1 if the backend
  * refused or failed this tile (the caller should continue on the CPU). */

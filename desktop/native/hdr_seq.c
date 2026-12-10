@@ -542,8 +542,11 @@ int hdr_seq_run(const hdr_seq_job_t *job, hdr_seq_report_t *rep,
         hdr_fail(err, errcap, "cannot create HDR work directory under %s", job->work_root);
         goto done;
     }
-    snprintf(work_dir, sizeof work_dir, "%s/hdr-%lu-%lu",
-             job->work_root, hdr_getpid(), ++g_hdr_seq_counter);
+    if (snprintf(work_dir, sizeof work_dir, "%s/hdr-%lu-%lu",
+                 job->work_root, hdr_getpid(), ++g_hdr_seq_counter) >= (int)sizeof work_dir) {
+        hdr_fail(err, errcap, "HDR work directory path is too long");
+        goto done;
+    }
     if (hdr_mkdir(work_dir) != 0 && errno != EEXIST) {
         hdr_fail(err, errcap, "cannot create transient HDR directory");
         goto done;

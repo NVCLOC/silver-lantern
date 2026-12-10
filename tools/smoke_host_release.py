@@ -141,8 +141,7 @@ def check_cli(stage: Path) -> None:
     assert_true("usage" in p.stdout.lower(), "sl usage missing")
 
     p = run([str(slsim), "--help"])
-    # slsim may exit 0 or 2 for help; accept either as long as it runs
-    assert_true(p.returncode in (0, 1, 2), f"slsim --help unexpected exit {p.returncode}: {p.stdout}")
+    assert_true(p.returncode in (0, 2), f"slsim --help unexpected exit {p.returncode}: {p.stdout}")
 
     profiles = sorted((stage / "share" / "silver-lantern" / "profiles").glob("*.film"))
     assert_true(profiles, "no film profiles packaged")

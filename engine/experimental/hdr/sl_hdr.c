@@ -368,11 +368,9 @@ static void sample_bilinear(const hdr_ctx *c, int bw, int bh,
     double fx, fy;
     int ch;
 
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
     if (x0 > bw - 2) x0 = bw - 2;
     if (y0 > bh - 2) y0 = bh - 2;
-    if (x0 < 0) x0 = 0;
+    if (x0 < 0) x0 = 0;   /* last, so bw/bh < 2 also clamp to 0 */
     if (y0 < 0) y0 = 0;
     fx = bx - (double)x0;
     fy = by - (double)y0;

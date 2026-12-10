@@ -4,6 +4,9 @@
  * addresses. The platform workstream implements them against the camera; this
  * workstream provides host-side test doubles (platform_host).
  *
+ * Naming exception: the contract types (Frame, InputEvent, ExposureInfo, ...) predate the
+ * sl_*_t convention and keep their PascalCase names; renaming them is not worth the churn.
+ *
  * GPLv2. Part of Silver Lantern.
  */
 #ifndef SL_PLATFORM_H

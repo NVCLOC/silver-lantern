@@ -6,6 +6,7 @@
  * GPLv2. Part of Silver Lantern.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -157,6 +158,9 @@ static void test_cache_config(const char *dir) {
     cfg = mkcfg(65536, 0xC0DE0001, 1);
     cfg.channels = 9;
     CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject channels");
+    cfg = mkcfg(65536, 0xC0DE0001, 1);
+    cfg.image_w = INT_MAX;
+    CHECK(sl_scratch_open(&st, &cfg, &c) == SL_SCR_EINVAL, "reject INT_MAX width");
 
     c = open_cache(&st, 4096, 0xC0DE0001, 1);
     if (c) {
@@ -852,12 +856,14 @@ static void test_journal_resume_geometry(const char *dir) {
           "geometry job opens");
     CHECK(job && sl_job_total(job) == NTILES && sl_job_done(job) == 0,
           "job reports geometry");
-    CHECK(sl_job_read_output(job, 0, src, TILE_BYTES, NULL) == SL_SCR_OK,
-          "preallocated output is readable");
-    CHECK(sl_job_read_output(job, NTILES, src, TILE_BYTES, NULL) == SL_SCR_EINVAL,
-          "output bound checked");
+    CHECK(sl_job_read_output(job, 0, src, TILE_BYTES, NULL) == SL_SCR_EINVAL,
+          "unfinished output tile rejected");
     CHECK(sl_job_run(job, NULL) == SL_SCR_OK, "geometry job completes");
     CHECK(sl_job_done(job) == NTILES, "geometry job done");
+    CHECK(sl_job_read_output(job, 0, src, TILE_BYTES, NULL) == SL_SCR_OK,
+          "finished output tile readable");
+    CHECK(sl_job_read_output(job, NTILES, src, TILE_BYTES, NULL) == SL_SCR_EINVAL,
+          "output bound checked");
     sl_job_discard(job);
     sl_scratch_close(c, 1);
     free(src);

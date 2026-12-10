@@ -172,11 +172,13 @@ static int cmd_render(int argc, char **argv) {
     if (develop_only) {
         if (sl_image_write_ppm(img, out) != 0) {
             fprintf(stderr, "cannot write %s\n", out);
+            sl_lut3d_free(lut);
             sl_image_free(img);
             return 1;
         }
         printf("slfx: %s -> %s (developed, %dx%d)\n", in, out, img->w, img->h);
         if (stats) print_stats(img);
+        sl_lut3d_free(lut);
         sl_image_free(img);
         return 0;
     }
@@ -185,7 +187,7 @@ static int cmd_render(int argc, char **argv) {
     if (tile > 0) {
         int x, y;
         sl_image *src = sl_image_clone(img);
-        if (!src) { sl_image_free(img); return 1; }
+        if (!src) { sl_lut3d_free(lut); sl_image_free(img); return 1; }
         for (y = 0; y < img->h && !rc; y += tile)
             for (x = 0; x < img->w && !rc; x += tile)
                 rc = sl_fx_render_rect(&f, src, img, seed, x, y,

@@ -16,8 +16,8 @@
 #include "expo.h"
 #include "fixed.h"
 
-/* Recommended tile height for a given free-RAM budget (bytes) and image width.
- * Returns at least 1 and at most h. */
+/* Recommended tile height (rows) for a free-RAM budget (bytes), image width and bytes per
+ * pixel: free_ram / (w * bytes_per_pixel), clamped to [1, 256]. */
 int sl_tile_height_for_ram(int w, size_t free_ram, int bytes_per_pixel);
 
 /* Apply the per-pixel film stage to img in horizontal tiles. The spatial

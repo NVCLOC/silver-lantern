@@ -104,7 +104,6 @@ sr_eval_ref *sr_eval_scene_new(int w, int h, uint32_t seed) {
             }
         }
     }
-    (void)seed;
     return ref;
 }
 
@@ -164,6 +163,16 @@ int sr_eval_capture(const sr_eval_ref *ref, sl_sr_scale scale, int nframes,
                     float noise_sigma, uint32_t seed, sl_image **frames,
                     sl_sr_transform *transforms, uint8_t **confs);
 
+static int capture_fail(sl_image **frames, uint8_t **confs, int n) {
+    int k;
+    for (k = 0; k < n; k++) {
+        sl_image_free(frames[k]);
+        frames[k] = NULL;
+        if (confs) { free(confs[k]); confs[k] = NULL; }
+    }
+    return -1;
+}
+
 static int capture_impl(const sr_eval_ref *ref, sl_sr_scale scale, int nframes,
                         float noise_sigma, uint32_t seed, sl_image **frames,
                         sl_sr_transform *transforms, uint8_t **confs,
@@ -205,10 +214,10 @@ static int capture_impl(const sr_eval_ref *ref, sl_sr_scale scale, int nframes,
         }
         transforms[k] = t;
         frames[k] = sl_image_new(lw, lh);
-        if (!frames[k]) return -1;
+        if (!frames[k]) return capture_fail(frames, confs, k);
         if (confs) {
             confs[k] = (uint8_t *)malloc((size_t)lw * (size_t)lh);
-            if (!confs[k]) return -1;
+            if (!confs[k]) return capture_fail(frames, confs, k + 1);
             memset(confs[k], 255, (size_t)lw * (size_t)lh);
         }
         for (y = 0; y < lh; y++) {

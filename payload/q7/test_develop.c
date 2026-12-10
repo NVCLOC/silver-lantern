@@ -190,7 +190,7 @@ static void dump_display(unsigned step) {
 
 /* Exercise the same INFO/QCD handlers used on the camera. */
 static void lab_select(unsigned target) {
-    static const unsigned mask[] = {0x0Fu, 0x30u, 0xC0u};
+    static const unsigned mask[] = {0x0Fu, 0x30u, 0xC0u, 0x00u};
     for (unsigned count = 0; count < Q8_LAB_FIELDS; ++count) {
         unsigned field = g_lab->field;
         for (unsigned k = 0; k < Q7_STOCKS + 1u && ((g_lab->selection ^ target) & mask[field]); ++k)

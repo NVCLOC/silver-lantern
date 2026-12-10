@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <math.h>
 
 #include "sl_fx.h"
 #include "../../src/color.h"
@@ -31,6 +30,7 @@ static void fill(sl_image *img, int seed) {
 
 static sl_image *run(const sl_fx_t *f, const sl_image *src, int tile) {
     sl_image *dst = sl_image_new(src->w, src->h);
+    if (!dst) return NULL;
     if (tile <= 0) {
         sl_fx_render_rect(f, src, dst, 0x5177A1u, 0, 0, src->w, src->h);
     } else {
@@ -80,6 +80,7 @@ int main(void) {
         t1 = now_ms();
         b = run(&f, src, 64);
         t2 = now_ms();
+        if (!a || !b) { sl_image_free(a); sl_image_free(b); sl_image_free(src); return 1; }
         same = memcmp(a->data, b->data, (size_t)src->w * src->h * 3u) == 0;
         snprintf(label, sizeof label, "%dx%d", src->w, src->h);
         printf("%-11s %10.1f %10.1f %10.2f %10s\n", label, t1 - t0, t2 - t1,

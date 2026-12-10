@@ -7,7 +7,6 @@ actual implemented renderer.
 
 from __future__ import annotations
 
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -56,10 +55,6 @@ def open_detail(app: GuiApp, tile_index: int, item_index: int) -> None:
 
 def colors(img):
     return set(img.get_flattened_data())
-
-
-def color_counts(img):
-    return Counter(img.get_flattened_data())
 
 
 # --- navigation ---

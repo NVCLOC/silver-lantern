@@ -26,19 +26,12 @@
 #include "color.h"
 #include "image.h"
 #include "film.h"
-#include "grain.h"
-#include "expo.h"
 #include "denoise.h"
 #include "profile_io.h"
 #include "platform.h"
 #include "platform_host.h"
-#include "preview.h"
-#include "simulator.h"
 #include "raw_dev.h"
-#include "cr2_decode.h"
-#include "cr2_meta.h"
 #include "jpeg.h"
-#include "jpeg_encode.h"
 #include "config.h"
 
 /* ---- host fs helpers ---- */
@@ -154,14 +147,6 @@ static const sl_gui_item_t *gui_item(const sl_gui_app_t *app, const char *tile, 
     return sl_gui_find_item(app, tile, key);
 }
 
-static int gui_choice_idx(const sl_gui_app_t *app, const char *tile, const char *key, int def) {
-    const sl_gui_item_t *it = gui_item(app, tile, key);
-    if (!it || it->kind != SL_GUI_ITEM_CHOICE) return def;
-    if (it->value_index < 0) return 0;
-    if (it->value_index >= it->option_count) return it->option_count > 0 ? it->option_count - 1 : def;
-    return it->value_index;
-}
-
 static int gui_toggle(const sl_gui_app_t *app, const char *tile, const char *key, int def) {
     const sl_gui_item_t *it = gui_item(app, tile, key);
     if (!it || it->kind != SL_GUI_ITEM_TOGGLE) return def;
@@ -187,7 +172,6 @@ typedef struct {
     int nr_strength_pct;        /* 0..100 */
     int chroma_nr;              /* 0/1 */
     int hot_pixel;              /* 0/1 */
-    int multi_frame;            /* 0=off,2,4,8,16 */
     int show_zebras;            /* 0/1 */
     int highlight_tone;         /* 0/1 */
     const char *wb_name;
@@ -221,7 +205,7 @@ static int parse_ev_milli(const char *s) {
 
 static void ha_build_effective(ha_effective_t *eff, const sl_gui_app_t *gui, const ha_catalog_t *cat) {
     const char *profile_name;
-    const char *grain_s, *pp_s, *ev_s, *nr_s, *merge_s, *wb_s, *con_s, *sat_s, *tc_s;
+    const char *grain_s, *pp_s, *ev_s, *nr_s, *wb_s, *con_s, *sat_s, *tc_s;
     int pidx;
     sl_config_t cfg;
     const sl_profile_t *base;
@@ -234,7 +218,6 @@ static void ha_build_effective(ha_effective_t *eff, const sl_gui_app_t *gui, con
     pp_s = gui_choice_str(gui, "emulsion", "push_pull");
     ev_s = gui_choice_str(gui, "exposure", "ev_comp");
     nr_s = gui_choice_str(gui, "low_light", "nr_strength");
-    merge_s = gui_choice_str(gui, "low_light", "multi_frame");
     wb_s = gui_choice_str(gui, "develop", "white_balance");
     con_s = gui_choice_str(gui, "develop", "contrast");
     sat_s = gui_choice_str(gui, "develop", "saturation");
@@ -271,8 +254,6 @@ static void ha_build_effective(ha_effective_t *eff, const sl_gui_app_t *gui, con
     else if (ieq(nr_s, "High")) cfg.nr_strength = fx_from_num_den(80, 100);
     else cfg.nr_strength = fx_from_num_den(50, 100);
 
-    if (ieq(merge_s, "Off")) eff->multi_frame = 0;
-    else eff->multi_frame = atoi(merge_s);
 
     if (ieq(wb_s, "Daylight")) cfg.wb_preset = 0;
     else if (ieq(wb_s, "Cloudy")) cfg.wb_preset = 1;
@@ -827,14 +808,14 @@ static const char *arg_get(int argc, char **argv, const char *key) {
     return NULL;
 }
 
-static void apply_config_to_gui(sl_gui_app_t *gui, const sl_config_t *cfg, const ha_catalog_t *cat) {
+static void apply_config_to_gui(sl_gui_app_t *gui, const sl_config_t *cfg) {
     sl_gui_item_t *it;
     if (!gui || !cfg) return;
     if (cfg->profile_name[0]) {
         it = sl_gui_find_item_mut(gui, "emulsion", "profile");
         if (it && it->kind == SL_GUI_ITEM_CHOICE) {
             int i; for (i = 0; i < it->option_count; i++)
-                if (it->options[i] && ieq(it->options[i], cfg->profile_name)) { it->value_index = i; break; }
+                if (it->options[i] && ieq_loose(it->options[i], cfg->profile_name)) { it->value_index = i; break; }
         }
     }
     it = sl_gui_find_item_mut(gui, "emulsion", "grain");
@@ -865,7 +846,6 @@ static void apply_config_to_gui(sl_gui_app_t *gui, const sl_config_t *cfg, const
     if (it) it->value_index = clampi((int)cfg->saturation_step + 2, 0, it->option_count - 1);
     it = sl_gui_find_item_mut(gui, "develop", "tone_curve");
     if (it) it->value_index = clampi((int)cfg->tone_curve, 0, it->option_count - 1);
-    (void)cat;
 }
 
 static int cmd_render(const char *cr2, const char *out_dir, const char *profiles_dir, const char *config_path) {
@@ -887,7 +867,7 @@ static int cmd_render(const char *cr2, const char *out_dir, const char *profiles
         int rc = sl_config_load_file(&cfg, config_path, NULL, &rep);
         if (rc == SL_CFG_OK) printf("config loaded: %s\n", config_path);
         else printf("config load: %s (using defaults)\n", sl_config_strerror(rc));
-        apply_config_to_gui(&gui, &cfg, &cat);
+        apply_config_to_gui(&gui, &cfg);
     }
 
     print_capabilities(&gui);
@@ -895,7 +875,7 @@ static int cmd_render(const char *cr2, const char *out_dir, const char *profiles
 
     sync_config_from_gui(&cfg, &gui, &cat);
     snprintf(path, sizeof(path), "%s/render.cfg", out_dir);
-    sl_config_save_file(&cfg, path, NULL);
+    if (sl_config_save_file(&cfg, path, NULL) != SL_CFG_OK) { printf("FAIL: config save\n"); ok = 0; }
 
     snprintf(path, sizeof(path), "%s/gui", out_dir);
     if (cmd_gui_dump(path) != 0) ok = 0;

@@ -2,9 +2,11 @@
 #include "cr2_decode.h"
 #include "cr2_meta.h"
 #include "lj92.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static size_t g_input_buf_size = SL_LJ92_DEFAULT_INPUT_BUF;
 
@@ -38,15 +40,19 @@ static const char *sl_tmp_dir(void) {
 }
 
 int sl_cr2_decode_file(const char *path, sl_image **out) {
+    static unsigned seq;
     char cmd[1024], tmp[512];
     const char *dir;
     sl_image *img;
     if (!path || !out) return -1;
     dir = sl_tmp_dir();
     if (shell_unsafe(path) || shell_unsafe(dir)) return -1;
-    if (snprintf(tmp, sizeof(tmp), "%s/_sl_cr2.ppm", dir) >= (int)sizeof(tmp)) return -1;
+    /* Per-call name: time, this call's stack address (differs per thread/process) and a
+     * counter. No pid call, because this file also builds with MSVC and freestanding. */
+    if (snprintf(tmp, sizeof(tmp), "%s/_sl_cr2_%lx_%lx_%u.ppm", dir, (unsigned long)time(NULL),
+                 (unsigned long)(uintptr_t)&img, seq++) >= (int)sizeof(tmp)) return -1;
     if (snprintf(cmd, sizeof(cmd), "dcraw -w -c '%s' > '%s' 2>/dev/null", path, tmp) >= (int)sizeof(cmd)) return -1;
-    if (system(cmd) != 0) return -1;
+    if (system(cmd) != 0) { remove(tmp); return -1; }
     img = sl_image_read_ppm(tmp);
     remove(tmp);
     if (!img) return -1;
@@ -128,6 +134,9 @@ int sl_cr2_decode_raw_tiled(const char *path, int tile_h, sl_cr2_tile_cb cb, voi
     ctx.tile_h = tile_h;
     ctx.tile_rows = 0;
     ctx.y0 = 0;
+    if (ctx.width <= 0 || (size_t)tile_h > SIZE_MAX / sizeof(uint16_t) / (size_t)ctx.width) {
+        sl_lj92_decoder_close(&dec); return -1;
+    }
     ctx.buf = (uint16_t *)malloc((size_t)tile_h * (size_t)ctx.width * sizeof(uint16_t));
     if (!ctx.buf) { sl_lj92_decoder_close(&dec); return -1; }
     rc = sl_lj92_decode_stream(&dec, sl_cr2_tile_accumulate, &ctx, &ndiff);
@@ -149,6 +158,11 @@ int sl_cr2_decode_raw(const char *path, uint16_t **out, int *w, int *h) {
     if (sl_cr2_parse_metadata(path, &m) != 0) return -1;
     if (sl_cr2_validate_meta(&m) != 0) return -1;
     if (sl_lj92_decoder_init_file(&dec, path, m.raw_offset, m.raw_length, g_input_buf_size) != 0) return -1;
+    if (dec.header.width <= 0 || dec.header.height <= 0 || dec.header.components <= 0 ||
+        (size_t)dec.header.height > SIZE_MAX / sizeof(uint16_t) / (size_t)dec.header.width /
+                                    (size_t)dec.header.components) {
+        sl_lj92_decoder_close(&dec); return -1;
+    }
     total = (size_t)dec.header.width * (size_t)dec.header.height * (size_t)dec.header.components;
     samples = (uint16_t *)malloc(total * sizeof(uint16_t));
     if (!samples) { sl_lj92_decoder_close(&dec); return -1; }

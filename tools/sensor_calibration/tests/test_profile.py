@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -98,6 +100,21 @@ class ProfileTests(unittest.TestCase):
         frames[0]["metadata"]["model"] = "Canon EOS 5D"
         profile = build_profile(frames, {"roots": ["/explicit"]})
         self.assertEqual(profile["camera"]["model"], "Canon EOS 5D")
+
+
+class StrictSkipReportTests(unittest.TestCase):
+    def test_root_skip_is_reported_without_a_file_key(self) -> None:
+        # Regression (N-003): --strict raised KeyError when a dataset root was skipped,
+        # because scan records carry "root" and analysis records carry "file".
+        from tools.sensor_calibration.cli import _report_skipped
+
+        skipped = [{"root": "/missing", "reason": "not a directory"},
+                   {"file": "/a.CR2", "reason": "decode: bad"}]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            _report_skipped(skipped)
+        self.assertIn("skipped: /missing: not a directory", err.getvalue())
+        self.assertIn("skipped: /a.CR2: decode: bad", err.getvalue())
 
 
 if __name__ == "__main__":

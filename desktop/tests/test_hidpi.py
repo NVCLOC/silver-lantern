@@ -146,12 +146,13 @@ class HighPrecisionExportTests(unittest.TestCase):
                 icc = page.tags[34675].value
 
             self.assertGreater(len(icc), 1000)
-            if ImageCms is not None:
-                profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
-                self.assertIn("sRGB", ImageCms.getProfileDescription(profile))
-                transform = ImageCms.buildTransform(
-                    profile, ImageCms.createProfile("sRGB"), "RGB", "RGB")
-                self.assertIsNotNone(transform)
+            if ImageCms is None:
+                self.skipTest("Pillow ImageCms is not available")
+            profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            self.assertIn("sRGB", ImageCms.getProfileDescription(profile))
+            transform = ImageCms.buildTransform(
+                profile, ImageCms.createProfile("sRGB"), "RGB", "RGB")
+            self.assertIsNotNone(transform)
 
             report_dng, dng_path = self._export(root, "out.dng", "dng")
             self.assertEqual(report_dng["encoding"], "linear")
@@ -180,17 +181,18 @@ class HighPrecisionExportTests(unittest.TestCase):
                 self.assertGreater(len(np.unique(dng)), 256)
             self.assertFalse(list(root.glob("*.part")))
 
-            if exifread is not None:
-                for path in (tif_path, dng_path):
-                    with path.open("rb") as f:
-                        tags = exifread.process_file(f, details=False)
-                    self.assertEqual(str(tags["EXIF ExposureTime"]), "1/125")
-                    self.assertEqual(str(tags["EXIF FNumber"]), "8")
-                    self.assertEqual(str(tags["EXIF ISOSpeedRatings"]), "200")
-                    self.assertEqual(str(tags["EXIF DateTimeOriginal"]),
-                                     "2026:11:30 12:00:00")
-                    self.assertEqual(str(tags["Image Make"]), "Canon")
-                    self.assertEqual(str(tags["Image Model"]), "Canon EOS 30D")
+            if exifread is None:
+                self.skipTest("exifread is not installed")
+            for path in (tif_path, dng_path):
+                with path.open("rb") as f:
+                    tags = exifread.process_file(f, details=False)
+                self.assertEqual(str(tags["EXIF ExposureTime"]), "1/125")
+                self.assertEqual(str(tags["EXIF FNumber"]), "8")
+                self.assertEqual(str(tags["EXIF ISOSpeedRatings"]), "200")
+                self.assertEqual(str(tags["EXIF DateTimeOriginal"]),
+                                 "2026:11:30 12:00:00")
+                self.assertEqual(str(tags["Image Make"]), "Canon")
+                self.assertEqual(str(tags["Image Model"]), "Canon EOS 30D")
 
     def test_numerical_accuracy_against_engine_8bit(self):
         with tempfile.TemporaryDirectory() as td:
@@ -248,7 +250,7 @@ class HighPrecisionExportTests(unittest.TestCase):
 
             second = _second_fixture()
             if second is None:
-                return
+                self.skipTest("a second CR2 fixture is needed for the multi-frame memory check")
             report2, _ = self._export(root, "mem2.tif", "tiff16",
                                       sources=[self.fixture, second])
             expected = 3 * report2["width"] * report2["height"] * 4

@@ -722,7 +722,8 @@ int sln_validate(const char *path, sln_index_t *out) {
     if (read_header(f, &h) != 0) { fclose(f); return SLN_INVALID; }
 
     if (h.flags & SLN_FLAG_COMPLETE) {
-        if (h.index_offset > UINT64_MAX - h.index_length - SLN_TRAILER_SIZE) {
+        if (h.index_length > UINT64_MAX - SLN_TRAILER_SIZE ||
+            h.index_offset > UINT64_MAX - SLN_TRAILER_SIZE - h.index_length) {
             fclose(f);
             return SLN_INVALID;
         }
@@ -757,8 +758,15 @@ static int find_entry(const sln_index_t *idx, uint32_t index, uint32_t *slot) {
     for (i = 0; i < idx->count; i++) {
         if (idx->entries[i].index == index) { *slot = i; return 0; }
     }
-    (void)slot;
     return -1;
+}
+
+/* rename() does not replace an existing target on Windows */
+static int replace_file(const char *src, const char *dst) {
+#ifdef _WIN32
+    remove(dst);
+#endif
+    return rename(src, dst);
 }
 
 int sln_extract(const char *path, uint32_t index, const char *out_cr2,
@@ -784,7 +792,8 @@ int sln_extract(const char *path, uint32_t index, const char *out_cr2,
         fclose(f);
         return SLN_INVALID;
     }
-    if (h.index_offset > UINT64_MAX - h.index_length - SLN_TRAILER_SIZE) {
+    if (h.index_length > UINT64_MAX - SLN_TRAILER_SIZE ||
+        h.index_offset > UINT64_MAX - SLN_TRAILER_SIZE - h.index_length) {
         fclose(f);
         return SLN_INVALID;
     }
@@ -849,13 +858,14 @@ int sln_extract(const char *path, uint32_t index, const char *out_cr2,
     }
     fclose(f);
 
-    if (out_cr2 && rename(tmp_cr2, out_cr2) != 0) {
+    if (out_cr2 && replace_file(tmp_cr2, out_cr2) != 0) {
         remove(tmp_cr2);
         if (tmp_meta[0]) remove(tmp_meta);
         return SLN_IO;
     }
-    if (out_meta && rename(tmp_meta, out_meta) != 0) {
+    if (out_meta && replace_file(tmp_meta, out_meta) != 0) {
         remove(tmp_meta);
+        if (out_cr2) remove(out_cr2);   /* roll back: no half-extracted pair */
         return SLN_IO;
     }
     rc = SLN_OK;
@@ -880,7 +890,8 @@ int sln_read_metadata(const char *path, uint32_t index, char *buf, size_t cap) {
         fclose(f);
         return SLN_INVALID;
     }
-    if (h.index_offset > UINT64_MAX - h.index_length - SLN_TRAILER_SIZE) {
+    if (h.index_length > UINT64_MAX - SLN_TRAILER_SIZE ||
+        h.index_offset > UINT64_MAX - SLN_TRAILER_SIZE - h.index_length) {
         fclose(f);
         return SLN_INVALID;
     }

@@ -159,7 +159,8 @@ class _Tiff:
         for i in range(n):
             e = offset + 2 + 12 * i
             if e + 12 > len(self.data):
-                break
+                raise Cr2MetadataError(
+                    f"truncated IFD at {offset}: entry {i} of {n} runs past the file")
             tag = self.u16(e)
             typ = self.u16(e + 2)
             count = self.u32(e + 4)

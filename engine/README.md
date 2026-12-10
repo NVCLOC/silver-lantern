@@ -16,17 +16,25 @@ behaviour (see `../VERIFICATION.md`).
 - `src/denoise.[ch]` — hot-pixel, chroma/luma NR, edge-preserving (Phase 6).
 - `src/profile_io.[ch]` — CF-loadable `.film` text profiles (no runtime FPU needed).
 - `src/image.[ch]` — host PPM I/O (camera replaces with Canon FIO_*/YUV buffers).
+- `src/preview.[ch]`, `src/simulator.[ch]`, `src/lv_film.[ch]` — preview/LiveView paths.
+- `src/tile.[ch]`, `src/align.[ch]`, `src/calib.[ch]`, `src/lut3d.[ch]` — tiling, frame
+  alignment, calibration, 3D LUTs.
+- `src/cr2_meta.[ch]`, `src/lj92.[ch]`, `src/cr2_decode.[ch]`, `src/raw_dev.[ch]` — CR2 metadata,
+  lossless-JPEG decode, RAW develop (`cr2_decode`/`raw_dev` are host-only).
+- `src/jpeg.[ch]`, `src/film_jpeg.[ch]` — bounded streaming JPEG encoder + film adapter.
+- `src/config*.[ch]`, `src/platform*.[ch]` — settings model/persistence and platform shims.
 - `experimental/sln/` — experimental host `.SLN` lossless multi-exposure container
   (complete CR2 bytes + capture metadata, per-exposure checksums, indexed extraction,
   incomplete-container recovery). Not part of the camera runtime.
 - `profiles/*.film` — 13 film-inspired profiles (uncalibrated approximations).
-- `cli.c` — host driver (`sl film|expo|merge`).
-- `tests/run.c` — assert-based test suite (38 checks).
+- `cli.c` — host driver (`sl film|expo|merge`); `sim_cli.c` — `slsim`; `bench.c` — `bench`.
+- `tests/*.c` — assert-based test suites run by `make test` (counts are printed per run).
 
 ## Build / test
 ```
 make test     # build + run the suite (needs cc + libm)
-make          # build the `sl` CLI and the test runner
+make          # build the `sl` CLI, the test runner and `slsim`
+make bench    # build the host benchmark
 make cross    # compile every engine source for ARM (armv5te soft-float)
 ```
 

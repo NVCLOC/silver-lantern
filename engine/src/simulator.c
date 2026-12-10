@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static int clamp_int(int v, int lo, int hi) { if (v < lo) return lo; if (v > hi) return hi; return v; }
 
 void sl_sim_init(sl_simulator_t *s, int profile_count) {
     if (!s) return;
@@ -32,11 +31,11 @@ static void adjust(sl_simulator_t *s, int delta) {
         s->me_mode = (sl_blend_t)m;
         break;
     }
-    case 2: s->me_frames = clamp_int(s->me_frames + delta, 1, 9); break;
-    case 3: s->extended_iso_stops = clamp_int(s->extended_iso_stops + delta, 0, 3); break;
+    case 2: s->me_frames = iclamp(s->me_frames + delta, 1, 9); break;
+    case 3: s->extended_iso_stops = iclamp(s->extended_iso_stops + delta, 0, 3); break;
     case 4: s->nr_strength = fx_clamp01(s->nr_strength + fx_mul(fx_from_int(delta), fx_from_num_den(1,8))); break;
     case 5: s->raw_preserve = delta > 0 ? 1 : (delta < 0 ? 0 : s->raw_preserve); break;
-    case 6: s->output_quality = clamp_int(s->output_quality + delta, 0, 2); break;
+    case 6: s->output_quality = iclamp(s->output_quality + delta, 0, 2); break;
     case 7: s->show_histogram = delta >= 0 ? 1 : 0; break;
     default: break;
     }

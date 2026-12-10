@@ -15,6 +15,14 @@ from the operator's own files at runtime. GPLv2. Part of Silver Lantern.
 import struct, sys
 
 def build(official_dec, payload, k1, k2, version=b"1.0.6"):
+    if len(official_dec) < 0x30:
+        raise ValueError("template FIR is shorter than the 0x30-byte header")
+    if struct.unpack_from("<I", official_dec, 0x24)[0] != 0x30:
+        raise ValueError("template FIR does not carry the 0x30 header marker at 0x24")
+    if not payload:
+        raise ValueError("empty payload")
+    if not k1 or not k2:
+        raise ValueError("empty FIR key file")
     header = bytearray(official_dec[:0x30])          # ModelID @0x00, 0x24=0x30, etc.
     header[0x10:0x20] = (version + b"\0" * 16)[:16]  # version string @0x10
     data_off = 0x30 + len(payload)                   # flasher = our payload; empty data section

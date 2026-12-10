@@ -123,9 +123,8 @@ int sl_config_validate(sl_config_t *c);
 /* ---- Serialization / parsing ---- */
 
 /* Serialize *c into buf (little-endian, checksummed). Returns bytes written, or
- * negative SL_CFG_ERR_*. If buf is NULL or cap is too small, returns the required
- * size as a positive value when possible? No: returns SL_CFG_ERR_INVALID_ARG/TOO_LARGE.
- * Use sl_config_serialized_size() for sizing. */
+ * negative SL_CFG_ERR_*: SL_CFG_ERR_INVALID_ARG for a NULL buf, SL_CFG_ERR_TOO_LARGE
+ * when cap is too small. Use sl_config_serialized_size() for sizing. */
 int sl_config_serialize(const sl_config_t *c, uint8_t *buf, size_t cap);
 
 /* Return serialized size for current version, or 0 on invalid arg. */

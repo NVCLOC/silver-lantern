@@ -116,7 +116,8 @@ class SettingItem:
 
     def shown_value(self, app: "GuiApp") -> object:
         """The uncommitted draft while this row is open for editing, else the saved value."""
-        if app.screen == Screen.DETAIL and app.detail_key == self.key:
+        if (app.screen == Screen.DETAIL and app.detail_key == self.key
+                and app.get_detail_item() is self):
             return app.draft
         return self.value
 
@@ -139,7 +140,7 @@ class SettingItem:
 
     def perform_action(self, app: "GuiApp") -> str:
         if self.key == "about":
-            app.status = "Silver Lantern host simulator"
+            return "Silver Lantern host simulator"
         if self.key == "tone_strip":
             return f"Tone strip at Contrast {app.get_setting('develop', 'contrast').value}"
         return f"{self.label}"

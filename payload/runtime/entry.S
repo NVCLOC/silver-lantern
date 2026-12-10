@@ -1,5 +1,5 @@
 /* entry.S — Silver Lantern runtime boot. Loaded by the FIR updater at 0x00800000,
- * linked at SL_RESV_BASE (0x00170000). Steps:
+ * linked at SL_RESV_BASE (0x0017E000). Steps:
  *  1. Canon's own warm-reset block, transcribed from ROM 0xFF81017C..0xFF810244:
  *     caches/MPU off, drain+invalidate, TCM regions, SVC + IRQ/FIQ off, mask all
  *     interrupt sources (0xC0200000), peripheral clock reset.

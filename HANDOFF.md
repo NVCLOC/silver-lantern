@@ -560,7 +560,7 @@ WSL commands just run:
 ```sh
 make -BC gui/offline all build/test_ui
 gui/offline/build/test_ui
-python3 gui/offline/simulator.py --events jump --png /tmp/f427-home.png
+python3 gui/offline/camera_sim.py --events jump --png /tmp/f427-home.png
 python3 -c 'import tkinter as t; from PIL import ImageTk; w=t.Tk(); w.withdraw(); print(w.tk.call("info","patchlevel")); w.destroy()'
 ```
 

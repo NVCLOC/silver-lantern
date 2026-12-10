@@ -9,7 +9,12 @@ surface (0xFF925E7C, display device 0xFFA11C90) and the 720x480 back context (0x
 Only allocators, semaphores and display-register helpers are stubbed. GPLv2.
 Part of Silver Lantern.
 """
+import argparse
+import hashlib
+import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)

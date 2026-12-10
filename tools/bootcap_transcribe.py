@@ -18,19 +18,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bootcap_decode as D
 
 
+def _parts(line):
+    return re.findall(r"\[[^\]]+\]|.", line)
+
+
 def expand(line):
-    parts = re.findall(r"\[[^\]]+\]|.", line)
+    parts = _parts(line)
     return ["".join(c) for c in itertools.product(*[p[1:-1] if p.startswith("[") else p for p in parts])]
 
 
 def resolve(block, limit=20000):
     """-> (number of combinations, list of valid 3-line readings, or None if over `limit`)."""
-    cands = [expand(l) for l in block]
     n = 1
-    for c in cands:
-        n *= len(c)
-    if n > limit:
-        return n, None
+    for line in block:                    # count first: never expand an oversized block
+        for part in _parts(line):
+            n *= len(part[1:-1]) if part.startswith("[") else 1
+            if n > limit:
+                return n, None
+    cands = [expand(l) for l in block]
     ok = []
     for combo in itertools.product(*cands):
         try:

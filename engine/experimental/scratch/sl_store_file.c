@@ -152,7 +152,10 @@ static int file_list(void *ctx, int index, char *name, size_t cap) {
     intptr_t h;
     int seen = 0;
     if (index < 0) return SL_SCR_EINVAL;
-    if (snprintf(pattern, sizeof(pattern), "%s/*", fs->root) <= 0) return SL_SCR_EINVAL;
+    {
+        int n = snprintf(pattern, sizeof(pattern), "%s/*", fs->root);
+        if (n <= 0 || (size_t)n >= sizeof(pattern)) return SL_SCR_EINVAL;
+    }
     h = _findfirst(pattern, &fd);
     if (h == -1) return errno == ENOENT ? 0 : SL_SCR_EIO;
     do {
@@ -184,8 +187,10 @@ static int file_list(void *ctx, int index, char *name, size_t cap) {
         struct stat stbuf;
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
             continue;
-        if (snprintf(path, sizeof(path), "%s/%s", fs->root, e->d_name) <= 0)
-            continue;
+        {
+            int n = snprintf(path, sizeof(path), "%s/%s", fs->root, e->d_name);
+            if (n <= 0 || (size_t)n >= sizeof(path)) { closedir(d); return SL_SCR_EINVAL; }
+        }
         if (stat(path, &stbuf) != 0 || !S_ISREG(stbuf.st_mode)) continue;
         if (seen == index) {
             if (name && cap > 0) {

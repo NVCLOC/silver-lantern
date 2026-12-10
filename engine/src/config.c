@@ -39,7 +39,6 @@ static fx_t rd_fx(const uint8_t *b) { return (fx_t)rd_i32(b); }
 
 /* ---- bounds / defaults ---- */
 
-static int clampi(int v, int lo, int hi) { if (v < lo) return lo; if (v > hi) return hi; return v; }
 
 void sl_config_defaults(sl_config_t *c) {
     if (!c) return;
@@ -141,31 +140,31 @@ int sl_config_validate(sl_config_t *c) {
 
     clamped += validate_recipe(&c->custom_recipe);
 
-    v = clampi((int)c->me_mode, 0, 4); if (v != c->me_mode) { c->me_mode = v; clamped++; }
-    v = clampi((int)c->me_frames, 1, 9); if (v != c->me_frames) { c->me_frames = v; clamped++; }
+    v = iclamp((int)c->me_mode, 0, 4); if (v != c->me_mode) { c->me_mode = v; clamped++; }
+    v = iclamp((int)c->me_frames, 1, 9); if (v != c->me_frames) { c->me_frames = v; clamped++; }
     if (c->blend_intensity < 0) { c->blend_intensity = 0; clamped++; }
     else if (c->blend_intensity > FX_ONE) { c->blend_intensity = FX_ONE; clamped++; }
 
-    v = clampi((int)c->extended_iso_stops, 0, 3); if (v != c->extended_iso_stops) { c->extended_iso_stops = v; clamped++; }
+    v = iclamp((int)c->extended_iso_stops, 0, 3); if (v != c->extended_iso_stops) { c->extended_iso_stops = v; clamped++; }
     if (c->nr_strength < 0) { c->nr_strength = 0; clamped++; }
     else if (c->nr_strength > FX_ONE) { c->nr_strength = FX_ONE; clamped++; }
     v = c->raw_preserve ? 1 : 0; if (v != c->raw_preserve) { c->raw_preserve = v; clamped++; }
-    v = clampi((int)c->output_quality, 0, 2); if (v != c->output_quality) { c->output_quality = v; clamped++; }
+    v = iclamp((int)c->output_quality, 0, 2); if (v != c->output_quality) { c->output_quality = v; clamped++; }
 
     v = c->show_histogram ? 1 : 0; if (v != c->show_histogram) { c->show_histogram = v; clamped++; }
     v = c->show_exposure ? 1 : 0; if (v != c->show_exposure) { c->show_exposure = v; clamped++; }
     v = c->show_profile ? 1 : 0; if (v != c->show_profile) { c->show_profile = v; clamped++; }
-    v = clampi((int)c->downscale_mode, 0, 2); if (v != c->downscale_mode) { c->downscale_mode = v; clamped++; }
+    v = iclamp((int)c->downscale_mode, 0, 2); if (v != c->downscale_mode) { c->downscale_mode = v; clamped++; }
 
-    v = clampi((int)c->ev_comp_milli, -3000, 3000); if (v != c->ev_comp_milli) { c->ev_comp_milli = v; clamped++; }
-    v = clampi((int)c->grain_level, 0, 3); if (v != c->grain_level) { c->grain_level = v; clamped++; }
+    v = iclamp((int)c->ev_comp_milli, -3000, 3000); if (v != c->ev_comp_milli) { c->ev_comp_milli = v; clamped++; }
+    v = iclamp((int)c->grain_level, 0, 3); if (v != c->grain_level) { c->grain_level = v; clamped++; }
     v = c->halation ? 1 : 0; if (v != c->halation) { c->halation = v; clamped++; }
     v = c->bloom ? 1 : 0; if (v != c->bloom) { c->bloom = v; clamped++; }
-    v = clampi((int)c->push_pull_ev, -2, 2); if (v != c->push_pull_ev) { c->push_pull_ev = v; clamped++; }
-    v = clampi((int)c->wb_preset, 0, 5); if (v != c->wb_preset) { c->wb_preset = v; clamped++; }
-    v = clampi((int)c->contrast_step, -2, 2); if (v != c->contrast_step) { c->contrast_step = v; clamped++; }
-    v = clampi((int)c->saturation_step, -2, 2); if (v != c->saturation_step) { c->saturation_step = v; clamped++; }
-    v = clampi((int)c->tone_curve, 0, 3); if (v != c->tone_curve) { c->tone_curve = v; clamped++; }
+    v = iclamp((int)c->push_pull_ev, -2, 2); if (v != c->push_pull_ev) { c->push_pull_ev = v; clamped++; }
+    v = iclamp((int)c->wb_preset, 0, 5); if (v != c->wb_preset) { c->wb_preset = v; clamped++; }
+    v = iclamp((int)c->contrast_step, -2, 2); if (v != c->contrast_step) { c->contrast_step = v; clamped++; }
+    v = iclamp((int)c->saturation_step, -2, 2); if (v != c->saturation_step) { c->saturation_step = v; clamped++; }
+    v = iclamp((int)c->tone_curve, 0, 3); if (v != c->tone_curve) { c->tone_curve = v; clamped++; }
     v = c->highlight_tone ? 1 : 0; if (v != c->highlight_tone) { c->highlight_tone = v; clamped++; }
     v = c->zebra ? 1 : 0; if (v != c->zebra) { c->zebra = v; clamped++; }
     v = c->chroma_nr ? 1 : 0; if (v != c->chroma_nr) { c->chroma_nr = v; clamped++; }
@@ -521,16 +520,16 @@ void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t 
     if (!cfg) { sl_config_defaults(&dc); cfg = &dc; }
 
     {
-        int gl = clampi((int)cfg->grain_level, 0, 3);
+        int gl = iclamp((int)cfg->grain_level, 0, 3);
         out->grain_intensity = grain_vals[gl];
     }
     out->halation_intensity = cfg->halation ? fx_from_num_den(35,100) : 0;
     out->bloom = cfg->bloom ? fx_from_num_den(25,100) : 0;
-    out->push_pull = fx_from_int(clampi((int)cfg->push_pull_ev, -2, 2));
+    out->push_pull = fx_from_int(iclamp((int)cfg->push_pull_ev, -2, 2));
 
     {
-        int cs = clampi((int)cfg->contrast_step, -2, 2);
-        int ss = clampi((int)cfg->saturation_step, -2, 2);
+        int cs = iclamp((int)cfg->contrast_step, -2, 2);
+        int ss = iclamp((int)cfg->saturation_step, -2, 2);
         fx_t cscale = fx_from_num_den(100 + cs * 12, 100);
         fx_t sscale = fx_from_num_den(100 + ss * 15, 100);
         out->contrast = fx_mul(out->contrast, cscale);
@@ -541,7 +540,7 @@ void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t 
         out->highlight_soft = fx_clamp01(out->highlight_soft + fx_from_num_den(20,100));
     }
     if (cfg->ev_comp_milli != 0) {
-        out->push_pull += fx_from_num_den(clampi((int)cfg->ev_comp_milli, -3000, 3000), 1000);
+        out->push_pull += fx_from_num_den(iclamp((int)cfg->ev_comp_milli, -3000, 3000), 1000);
     }
 
     /* NR: config nr_strength drives luma/chroma NR, chroma_nr toggles chroma */
@@ -549,8 +548,8 @@ void sl_config_build_effective_profile(const sl_config_t *c, const sl_profile_t 
     out->luma_nr = sl_config_luma_nr(cfg);
     if (out->luma_nr < 0) out->luma_nr = 0;
 
-    apply_wb_preset_profile(out, clampi((int)cfg->wb_preset, 0, 5));
-    apply_tone_curve_profile(out, clampi((int)cfg->tone_curve, 0, 3));
+    apply_wb_preset_profile(out, iclamp((int)cfg->wb_preset, 0, 5));
+    apply_tone_curve_profile(out, iclamp((int)cfg->tone_curve, 0, 3));
 
     validate_recipe(out);
 }

@@ -30,12 +30,16 @@ CARDS = {"R1_repair_ramexec": "repair_ramexec/repair_ramexec.bin",
 
 
 def classify(rb: bytes, img: bytes, payload: bytes) -> str:
+    # Verify first: a read-back equal to the reference is still wrong when the
+    # reference no longer carries the payload it is supposed to.
+    bad = ac._fail(ac.verify_image(rb, payload))
+    if bad:
+        return "VERIFY_FAILED: " + ", ".join(c[0] for c in bad)
     if hashlib.sha256(rb).digest() == hashlib.sha256(img).digest():
         return "IDENTICAL"
     if rb[:BOOT] != img[:BOOT]:
         return "BOOT_REGION_DIFFERS"
-    bad = ac._fail(ac.verify_image(rb, payload))
-    return "FS_ONLY" if not bad else "VERIFY_FAILED: " + ", ".join(c[0] for c in bad)
+    return "FS_ONLY"
 
 
 def _flip(b, off, mask=0x01):

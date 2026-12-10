@@ -176,16 +176,15 @@ def validate(spec: DevelopSpec, *, batch: bool = False) -> None:
                 "The experimental 16-bit export supports linear-light blending and HDR "
                 "reconstruction. Choose blend or HDR, or JPEG / 8-bit TIFF for registered "
                 "denoise or super-resolution.")
-    else:
-        if spec.profile_path is None or not Path(spec.profile_path).is_file():
-            raise DevelopError("the film profile is missing; choose another profile")
-        try:
-            processing.plan_for(processing.ProcessingRequest(
-                exposures=tuple(i.path for i in spec.inputs),
-                settings={"source": spec.source_kind, "fusion": spec.fusion},
-            ))
-        except (ValueError, UnavailableError) as exc:
-            raise DevelopError(str(exc))
+    elif spec.profile_path is None or not Path(spec.profile_path).is_file():
+        raise DevelopError("the film profile is missing; choose another profile")
+    try:
+        processing.plan_for(processing.ProcessingRequest(
+            exposures=tuple(i.path for i in spec.inputs),
+            settings={"source": spec.source_kind, "fusion": spec.fusion},
+        ))
+    except (ValueError, UnavailableError) as exc:
+        raise DevelopError(str(exc))
     if spec.fusion == "hdr":
         message = exposures_error(spec.settings.exposures, n)
         if message:

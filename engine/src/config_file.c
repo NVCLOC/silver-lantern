@@ -11,7 +11,6 @@
 #include "config.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -19,8 +18,6 @@
 #include <windows.h>
 #else
 #include <unistd.h>
-#include <fcntl.h>
-#include <errno.h>
 #endif
 
 static int host_fsync(FILE *f) {
@@ -117,8 +114,8 @@ static void read_slot(const char *path, slot_read_t *out) {
 static int pick_best_slot(const slot_read_t *s0, const slot_read_t *s1, const slot_read_t **best) {
     *best = NULL;
     if (s0->valid && s1->valid) {
-        /* higher sequence wins; on tie prefer s1 as most recently attempted */
-        if (s1->cfg.sequence >= s0->cfg.sequence) *best = s1;
+        /* newer sequence wins, wrap-aware (serial-number order); on tie prefer s1 */
+        if ((int32_t)(s1->cfg.sequence - s0->cfg.sequence) >= 0) *best = s1;
         else *best = s0;
         return 1;
     }

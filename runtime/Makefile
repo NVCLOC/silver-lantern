@@ -50,7 +50,10 @@ all: $(HOST)/test_runtime $(HOST)/test_30d $(HOST)/test_cf $(HOST)/test_input_30
      $(HOST)/test_gui_d30
 
 $(HOST)/%.o: %.c | $(HOST)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(CPPFLAGS) -MMD -MP -c -o $@ $<
+
+# Header dependencies of every object directory (host, ARM, interleave builds).
+-include $(wildcard build/*/*.d)
 
 $(HOST)/test_runtime: test_runtime.c $(H_OBJ)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DPROFILE_DIR='"$(abspath ../engine/profiles)"' -o $@ $^ -lm
@@ -142,7 +145,7 @@ $(IL):
 	mkdir -p $@
 
 $(IL)/%.o: %.c | $(IL)
-	$(CC) $(IL_FLAGS) $(CPPFLAGS) -c -o $@ $<
+	$(CC) $(IL_FLAGS) $(CPPFLAGS) -MMD -MP -c -o $@ $<
 
 $(IL)/test_cx_interleave: test_cx_interleave.c $(IL_OBJ)
 	$(CC) $(IL_FLAGS) $(CPPFLAGS) -o $@ $^ -lm
@@ -152,7 +155,9 @@ interleave: $(IL)/test_cx_interleave
 
 interleave-opt:
 	set -e; for o in -O0 -O2 -O3 -Os; do \
-	  $(MAKE) --no-print-directory interleave IL=build/interleave$$o IL_OPT=$$o | tail -2; done
+	  out=$$($(MAKE) --no-print-directory interleave IL=build/interleave$$o IL_OPT=$$o 2>&1) \
+	    || { echo "$$out"; echo "interleave-opt $$o FAILED"; exit 1; }; \
+	  echo "$$out" | tail -2; done
 
 interleave-controls: $(IL)/test_cx_interleave
 	IL=$(IL) bash controls_interleave.sh
@@ -218,7 +223,7 @@ $(HOST)/test_integrated: | $(GUI)/sl_gui_coexist.h $(GUI)/sl_gui_display.h sl_30
 $(HOST)/test_lifecycle: | sl_30d.h sl_30d_emu.h sl_cf_emu.h sl_coexist.h $(GUI)/sl_gui_display.h
 
 $(ARM)/%.o: %.c | $(ARM)
-	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) -c -o $@ $<
+	$(CROSS)gcc $(ARM_FLAGS) $(CPPFLAGS) -MMD -MP -c -o $@ $<
 
 $(ARM)/libslruntime.a: $(A_OBJ)
 	rm -f $@ && $(CROSS)ar rcs $@ $^
@@ -234,10 +239,14 @@ LIBC_OK := ^(sl_|mem(cpy|set|move)$$|str(len|cmp)$$|v?snprintf$$|__aeabi_|$$)
 # libc-free and stack-bounded, even though the emulated services (sl_30d_emu.c, sl_cf_emu.c) are
 # host-only.
 arm: $(ARM)/libslruntime.a $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o
+	@for f in $(addprefix $(ARM)/,$(STACK_SU:=.su)); do \
+	  [ -s "$$f" ] || { echo "  stack gate FAILED: missing or empty $$f"; exit 1; }; done
 	@cat $(addprefix $(ARM)/,$(STACK_SU:=.su)) \
 	  | sort -t'	' -k2 -n -r | awk -F'\t' -v lim=$(STACK_LIMIT) \
 	  '$$1 ~ /:sl_gui_render_ppm$$/ { next } ++n<=5 { print "  stack", $$2, $$1 } $$2+0 > lim { bad=1; print "  OVER LIMIT", $$2, $$1 } END { if (bad) exit 1; print "stack budget OK (<=", lim, "bytes per frame)" }'
-	@bad=$$($(CROSS)nm -u $(ARM)/sl_runtime.o $(ARM)/sl_coexist.o $(ARM)/sl_cr2src.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o | awk 'NF==2 {print $$2}' | sort -u | grep -vE '$(LIBC_OK)' || true); \
+	@syms=$$($(CROSS)nm -u $(ARM)/sl_runtime.o $(ARM)/sl_coexist.o $(ARM)/sl_cr2src.o $(ARM)/sl_30d.o $(ARM)/sl_fio.o $(ARM)/sl_store.o) \
+	  || { echo "  libc gate FAILED: nm error"; exit 1; }; \
+	  bad=$$(echo "$$syms" | awk 'NF==2 {print $$2}' | sort -u | grep -vE '$(LIBC_OK)' || true); \
 	  if [ -n "$$bad" ]; then echo "  libc gate FAILED: $$bad"; exit 1; fi; echo "libc gate OK (runtime and adapters: contract only, no file I/O or allocator)"
 	@$(CROSS)size -t $(ARM)/libslruntime.a | tail -1 | awk '{ print "libslruntime.a text", $$1, "data", $$2, "bss", $$3 }'
 	@sha256sum $(ARM)/libslruntime.a $(ARM)/sl_30d.o

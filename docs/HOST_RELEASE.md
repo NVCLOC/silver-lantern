@@ -1,4 +1,4 @@
-# Host Release Pipeline (v0.1.0-alpha)
+# Host Release Pipeline (v0.2.0-alpha)
 
 This document describes the reproducible **host-only** build and release pipeline
 for Silver Lantern.
@@ -49,7 +49,7 @@ The build script:
 Run automated smoke tests against a staged release:
 
 ```bash
-python3 tools/smoke_host_release.py dist/silver-lantern-v0.1.0-alpha-host-linux-x86_64
+python3 tools/smoke_host_release.py dist/silver-lantern-v0.2.0-alpha-host-linux-x86_64
 ```
 
 Smoke tests verify:
@@ -80,5 +80,5 @@ Smoke tests are **host-only**. They do not validate camera behavior.
 - [ ] `python3 tools/smoke_host_release.py <stage>` passed.
 - [ ] `docs/CAPABILITIES.md` distinguishes working host features from unverified camera features.
 - [ ] No Canon firmware/decrypted/private fixtures included.
-- [ ] `release/host/v0.1.0-alpha/MANIFEST.json` and `SHA256SUMS` updated.
+- [ ] `release/host/v0.2.0-alpha/MANIFEST.json` and `SHA256SUMS` updated.
 - [ ] Changes committed and pushed (if requested).

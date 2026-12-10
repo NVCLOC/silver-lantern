@@ -305,7 +305,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--skip-build", action="store_true", help="Use existing engine binaries; still stages and hashes.")
     p.add_argument("--skip-tests", action="store_true", help="Build but skip make test (not recommended for release).")
     p.add_argument("--no-release-copy", action="store_true", help="Do not copy manifest files into release/host/v<version>/.")
-    return p.parse_args()
+    args = p.parse_args()
+    # The version becomes one directory component and is rm -rf'd when staging.
+    if (not args.version or args.version in (".", "..")
+            or Path(args.version).name != args.version
+            or "/" in args.version or "\\" in args.version):
+        p.error(f"--version must be a single path component: {args.version!r}")
+    return args
 
 
 def main() -> int:

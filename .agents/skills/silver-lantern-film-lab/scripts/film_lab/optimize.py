@@ -38,6 +38,7 @@ from .analyze import (
     aggregate_reference_analyses,
     align_and_sample_pair,
     evaluate_paired_images,
+    match_pair_size,
 )
 
 try:
@@ -78,7 +79,7 @@ class OptimizationResult:
 
 _HUE_ORDER = ("red", "orange", "yellow", "green", "cyan", "blue", "magenta")
 
-# Parameter layout (31 bounded, physically interpretable parameters):
+# Parameter layout (34 bounded, physically interpretable parameters):
 #  0: exposure_ev           [-1.5, +1.5]
 #  1: contrast              [0.65, 1.55]
 #  2: black_lift            [0.00, 0.10]
@@ -274,6 +275,7 @@ def fit_paired_look(
     seed: int = 42,
 ) -> OptimizationResult:
     """Fit a regularized continuous photographic LookSpec from a paired before/after image."""
+    graded_srgb = match_pair_size(original_srgb, graded_srgb)
     orig_samp, grad_samp, reg_diag = align_and_sample_pair(
         original_srgb, graded_srgb, max_samples=max_samples, seed=seed
     )

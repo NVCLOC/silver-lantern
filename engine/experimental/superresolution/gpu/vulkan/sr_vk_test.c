@@ -253,8 +253,29 @@ int main(int argc, char **argv) {
                   "over-budget refusal names the memory limit");
         if (budget && cpu) CHECK(max_abs_diff(cpu, budget) == 0,
                                  "over-budget run matches the CPU reference");
+        sl_image_free(budget);
+        /* vram_budget 0 must restore the default on the next run by itself */
         o.vram_budget = 0;
-        sr_vk_set_budget(0);
+        budget = sl_sr_reconstruct_image(sf, NFR, SL_SR_2X, &o, &st_budget);
+        if (gpu_was_used)
+            CHECK(strcmp(st_budget.backend, "vulkan") == 0,
+                  "vram_budget 0 restores the default budget");
+        sl_image_free(budget);
+        /* a tile frame 0 does not cover runs on the CPU and says so */
+        if (gpu_was_used) {
+            sl_sr_frame moved[NFR];
+            memcpy(moved, sf, sizeof moved);
+            moved[0].to_ref.tx += 100000.0;
+            budget = sl_sr_reconstruct_image(moved, NFR, SL_SR_2X, &o, &st_budget);
+            CHECK(strstr(st_budget.backend_reason, "frame 0") != NULL,
+                  "CPU fallback for uncovered frame 0 is recorded");
+            sl_image_free(budget);
+        }
+        /* a CPU run after a GPU run reports no device */
+        o.backend = SL_SR_BACKEND_CPU;
+        budget = sl_sr_reconstruct_image(sf, NFR, SL_SR_2X, &o, &st_budget);
+        CHECK(st_budget.device[0] == '\0' && st_budget.device_heap_bytes == 0,
+              "CPU run reports no GPU device metadata");
         sl_image_free(budget);
     }
 

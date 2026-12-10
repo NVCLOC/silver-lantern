@@ -745,6 +745,8 @@ static void test_parse_and_looks(void) {
           "halation radius clamps to the blur budget");
     CHECK(sl_fx_parse(&p, "is_bw 1\n") == 0 && p.is_bw == 1, "is_bw parsed");
     CHECK(sl_fx_parse(&p, "is_bw 0\n") == 0 && p.is_bw == 0, "is_bw resets");
+    CHECK(sl_fx_parse(&p, "hue_shift -0.25\n") == 0 && p.hue_shift == -FX_ONE / 4,
+          "negative hue_shift rounds symmetrically");
 
     /* look presets change the image and stay deterministic */
     for (i = SL_FX_LOOK_NEUTRAL + 1; i <= SL_FX_LOOK_PRESS_MONO; i++) {

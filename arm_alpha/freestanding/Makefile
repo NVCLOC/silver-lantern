@@ -67,7 +67,7 @@ $(BUILD)/start.o: start.S | $(BUILD)
 	$(CROSS)gcc $(ARM_CFLAGS) -c -o $@ $<
 
 $(BUILD)/%.o: %.c $(DEP) ft_support.h | $(BUILD)
-	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -c -o $@ $<
+	$(CROSS)gcc $(ARM_CFLAGS) $(CPPFLAGS) -frandom-seed=$(@F) -MMD -MP -c -o $@ $<
 
 $(BUILD)/sl_rt_ft.elf: $(ARM_OBJ)
 	$(CROSS)gcc $(ARM_CFLAGS) $(ARM_LDFLAGS) -o $@ $(ARM_OBJ) -lgcc
@@ -76,7 +76,10 @@ $(BUILD)/sl_rt_ft.elf: $(ARM_OBJ)
 host: $(HOSTBUILD)/sl_rt_ft_host
 
 $(HOSTBUILD)/%.o: %.c $(DEP) ft_support.h | $(HOSTBUILD)
-	$(CC) $(HOST_CFLAGS) $(CPPFLAGS) -c -o $@ $<
+	$(CC) $(HOST_CFLAGS) $(CPPFLAGS) -MMD -MP -c -o $@ $<
+
+# Header dependencies beyond $(DEP); -MMD does not change any object.
+-include $(wildcard $(BUILD)/*.d $(HOSTBUILD)/*.d)
 
 $(HOSTBUILD)/sl_rt_ft_host: $(HOST_OBJ)
 	$(CC) $(HOST_CFLAGS) -no-pie -o $@ $(HOST_OBJ) -lm

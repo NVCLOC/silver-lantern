@@ -216,12 +216,12 @@ def main():
             new_dcim = sorted(set(after_dcim) - set(before_dcim))
             if expect_status == Q7_DONE:
                 # Q8.2: DEVELOP LATEST also copies its JPEG into DCIM for Canon playback.
+                assert len(new_files) == 1, f"{name}: expected 1 new JPEG, got {new_files}"
                 assert len(new_dcim) == 1 and new_dcim[0].endswith(".JPG"), f"{name}: DCIM copy {new_dcim}"
                 assert after_dcim[new_dcim[0]] == after_sl[new_files[0]], f"{name}: DCIM copy differs"
             elif expect_status != Q7_E_LOST:
                 assert not new_dcim, f"{name}: DCIM written by a failed job: {new_dcim}"
             if expect_status == Q7_DONE:
-                assert len(new_files) == 1, f"{name}: expected 1 new JPEG, got {new_files}"
                 out = card / "SL" / new_files[0]
                 expected_name = f"S{info['output'][:4]}_{info['output'][4:]}.JPG"
                 assert out.name == expected_name, (out.name, expected_name)

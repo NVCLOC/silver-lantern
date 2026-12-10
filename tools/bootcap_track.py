@@ -235,6 +235,10 @@ def main():
     ap.add_argument("--no-probe-check", action="store_true")
     ap.add_argument("--no-correct", action="store_true")
     a = ap.parse_args()
+    if a.seg <= 0:
+        ap.error("--seg must be > 0 (a non-positive step never advances the segment loop)")
+    if a.jobs < 1:
+        ap.error("--jobs must be >= 1")
 
     pr = subprocess.run([a.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
                          "stream=width,height:format=duration", "-of", "json", a.video],
