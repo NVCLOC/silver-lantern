@@ -283,13 +283,6 @@ static THUMB int guest_window_matches(uintptr_t node, uintptr_t owned, uint32_t 
 }
 
 static THUMB_NI int stock_allows_panel(void) {
-    /* E1: Canon's sensor cleaning turns the display off (0xFF81CD00 -> 0xFF8496F4 sets
-     * [0x8E78] through 0xFFA14C14), so the Canon screen checks below refuse for the whole
-     * cleaning. While the probe is armed and MainCtrl's GUI lock holds, they are skipped:
-     * card_lock() still needs capture idle and the recorder parked, the trigger runs only
-     * in a step that found the guest live and not powering off, card_session_held()
-     * re-checks both before every card call, and no panel opens with the display off. */
-    if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) return 1;
     unsigned irq = lock_irq();
     uintptr_t head = WORD(GUI_WINDOW_HEAD), bg = WORD(GUI_WINDOW_TAIL);
     unsigned hh = WORD(GUI_HALF_HEIGHT), mode = WORD(GUI_MODE);
@@ -635,12 +628,19 @@ static THUMB_NI int recorder_parked_locked(uintptr_t flag, uintptr_t q) {
     return 0;
 }
 
+/* A closed-panel probe can acquire the card in cleaning mode. Never relax
+ * the guards used to publish a window, repaint or accept a command. */
+static THUMB_NI int card_context_ok(void) {
+    if (S.ui.lv_probe & WORD(GUI_LOCK_FLAG)) return 1;
+    return stock_allows_panel();
+}
+
 static THUMB_NI int card_lock(void) {
     if (S.cf_locked) return 0;
     unsigned irq = lock_irq();
     uintptr_t flag = WORD(RECORD_CF_FLAG), q = WORD(RECORD_CF_QUEUE);
     uint8_t gen = BYTE(CF_PROTECT_GEN);
-    int pre = stock_allows_panel() && capture_idle() &&
+    int pre = card_context_ok() && capture_idle() &&
               recorder_parked_locked(flag, q) && (WORD(flag + 8u) & 1u) != 0u;
     unlock_irq(irq);
     if (!pre) return 0;
@@ -650,7 +650,7 @@ static THUMB_NI int card_lock(void) {
     irq = lock_irq();
     int same = BYTE(CF_PROTECT_GEN) == gen;
     int ok = same && WORD(RECORD_CF_FLAG) == flag && WORD(RECORD_CF_QUEUE) == q &&
-             stock_allows_panel() && capture_idle() &&
+             card_context_ok() && capture_idle() &&
              (WORD(flag + 8u) & 1u) == 0u && recorder_parked_locked(flag, q);
     if (ok) S.cf_locked = 1;
     unlock_irq(irq);
@@ -959,7 +959,7 @@ static THUMB_NI int sl_r78_30d_step(void) {
          * when Canon's own sensor cleaning has started. Only the cleaning dialog's OK requests
          * GUI mode 0x13, which sets MainCtrl's GUI-lock flag (docs/LIVE_VIEW_PLAN_30D.md).
          * The module's develop entry disarms lv_probe, then runs the probe instead of a develop.
-         * stock_allows_panel() lets the card lock past Canon's screen checks while the probe
+         * card_context_ok() lets the card lock past Canon's screen checks while the probe
          * is due; a refused module load or card lock leaves it armed for the next tick. */
 #ifdef SL_LV_DIAG
         /* While the cleaning lock holds, the CF lamp blinks S.diag times every 3.2 s:

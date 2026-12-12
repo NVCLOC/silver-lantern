@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EOS 30D · Virtual sensor replay</title>
+<style>
+:root{color-scheme:light dark;--edge:var(--border,#83868f55);--soft:var(--muted-foreground,#858993)}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:760px;font:14px/1.45 var(--font-sans,system-ui);color:var(--foreground,CanvasText)}
+nav,footer,section{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{margin:4px 0 10px;gap:4px}
+button{background:none;border:1px solid var(--edge);color:inherit;font:inherit;border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover,button[aria-pressed=true]{background:var(--secondary,#8883)}
+button[aria-pressed=true]{font-weight:600}
+small{color:var(--soft);margin-left:auto;font-size:12px}
+main{width:100%;position:relative;aspect-ratio:704/480;overflow:hidden;border-radius:var(--radius,10px)}
+img{display:block;width:100%;aspect-ratio:704/480}
+#results,#lamp{position:absolute;inset:0;overflow:auto;display:grid;align-content:start}
+#results div{display:grid;grid-template-columns:auto 1fr 1.35fr;gap:10px;border-bottom:1px solid var(--edge);padding:7px 4px}
+#lamp{align-content:space-evenly;gap:8px}
+#lamp label{display:flex;align-items:center;gap:8px}
+#lamp label::before{content:"";width:10px;height:10px;background:var(--muted,#8884);border-radius:50%}
+#lamp label.on::before,i.on{background:var(--destructive,#e75c46)}
+#lamp article{display:flex;gap:2px;margin-top:6px}
+i{flex:1;background:var(--edge);border-radius:2px;height:16px}
+i.current{outline:1px solid var(--foreground,currentColor)}
+b{color:var(--success,#389670)}
+footer{margin:10px 0}
+#play{width:78px}
+input{min-width:40px;flex:1;accent-color:var(--primary,#d3895f)}
+output{font:13px var(--font-mono,monospace);font-variant-numeric:tabular-nums}
+section{font-size:13px;color:var(--soft);padding:6px 0}
+[hidden]{display:none!important}
+@media(max-width:550px){button{padding:6px 7px;font-size:13px}small{width:100%;margin:2px 0}#results div{font-size:12px;gap:6px;padding:7px 2px}}
+</style>
+<nav aria-label="Replay views">
+<button aria-pressed="true">LCD</button><button>Sensor</button><button>SL menu</button><button>Tests</button><button>CF lamp</button>
+<small>EOS 30D &nbsp; / &nbsp; Simulated sensor</small>
+</nav>
+<main>
+<img id="screen" alt="Virtual LCD showing a wind farm at sunset">
+<div id="results" hidden></div><div id="lamp" hidden></div>
+</main>
+<footer>
+<button id="play">Pause</button>
+<input aria-label="LCD frame" type="range" min="0" value="0" step="1">
+<output></output>
+</footer>
+<section></section>
+<script>
+const run = /*CAPTURE*/null;
+const buttons = document.querySelectorAll("nav button"), screenImg = document.querySelector("img");
+const play = document.querySelector("#play"), slider = document.querySelector("input");
+const count = run.frames.length, results = document.querySelector("#results");
+let view = 0, index = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+slider.max = count - 1;
+for (const test of run.cases) {
+  const row = document.createElement("div");
+  for (const label of ["✓",test.name,test.outcome]) {
+    const span = document.createElement(label === "✓" ? "b" : "span");
+    span.textContent = label;
+    row.append(span);
+  }
+  results.append(row);
+}
+const lamp = document.querySelector("#lamp"), traces = run.cases.at(-1).lamp;
+const labels = ["Capture busy", "Card lock refused", "Module load failed", "Module ran"];
+const rows = traces.map((samples, n) => {
+  const row = document.createElement("div"), label = document.createElement("label");
+  const bars = document.createElement("article");
+  label.textContent = (n+1) + " · " + labels[n];
+  for (const sample of samples) {
+    const bar = document.createElement("i");
+    if (sample) bar.className = "on";
+    bars.append(bar);
+  }
+  row.append(label,bars);
+  lamp.append(row);
+  return {label,bars};
+});
+let tick = 0;
+setInterval(() => {
+  if (view !== 4 || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  rows.forEach(({label,bars},n) => {
+    label.classList.toggle("on", Boolean(traces[n][tick]));
+    bars.children[(tick+31)%32].classList.remove("current");
+    bars.children[tick].classList.add("current");
+  });
+  tick = (tick+1)%32;
+}, 100);
+const captions = [
+  "QEMU replay · 704 × 240 · Both probe frames match the LCD",
+  "Simulated RGGB input · First frame before colour conversion",
+  "Silver Lantern · Captured from the emulated overlay after arming the probe",
+  run.cases.length + " scenarios passed · The old sender reproduces the race as expected",
+  "Virtual CF lamp · Each row spans 3.2 seconds of guest time · 100 ms per sample"
+];
+function paint() {
+  screenImg.src = [run.frames[index],run.mosaic,run.menu][view] || run.frames[0];
+  slider.value = index;
+  document.querySelector("output").textContent = String(index+1).padStart(2,"0") + " / " + count;
+  play.textContent = playing ? "Pause" : "Play";
+}
+function change(which) {
+  view = which;
+  buttons.forEach((b,i) => b.setAttribute("aria-pressed",i===view));
+  document.querySelector("footer").hidden = view !== 0;
+  document.querySelector("section").textContent = captions[view];
+  results.hidden = view !== 3;
+  lamp.hidden = view !== 4;
+  screenImg.hidden = view >= 3;
+  screenImg.alt = ["Wind farm at sunset", "Raw sensor mosaic", "Live View test menu"][view] || "";
+  paint();
+}
+buttons.forEach((b,i) => b.onclick = () => change(i));
+play.onclick = () => { playing = !playing; paint(); };
+slider.oninput = () => { playing = false; index = Number(slider.value); paint(); };
+change(0);
+setInterval(() => {
+  if (!view && playing && !document.hidden) { index = (index+1)%count; paint(); }
+}, 1000/12);
+</script>
+</html>

@@ -1,7 +1,8 @@
 # Live View and the full-colour image plane on the EOS 30D: research scaffold
 
-**Evidence:** `[RE]` addresses from the 1.0.6 ROM (`tools/lv_scan.py`). Nothing here has run on a
-camera. Host or emulator success is not evidence of camera behaviour (AGENTS.md).
+The addresses come from the pinned 1.0.6 ROM (`[RE]`). E1 and E1b reached manual cleaning
+on one body without a record. [The offline runner](EMULATOR_30D.md) exercises the revised probe
+with synthetic frames (`[EMU]`). Physical Live View remains unverified.
 
 ## Goal
 
@@ -50,7 +51,7 @@ camera. Host or emulator success is not evidence of camera behaviour (AGENTS.md)
 ## S4 trace: from the MPU to the engine (2026-12-07, `[RE]`)
 
 Traced by disassembling the 1.0.6 ROM (function starts; `lv_scan.py` lists the string loads
-inside them). Nothing here has run.
+inside them). See the 2026-12-12 additions in [RESEARCH](../RESEARCH.md) for executed paths.
 
 | Step | Address | What the code does |
 |---|---|---|
@@ -67,7 +68,7 @@ no such path that we know of, and the 30D's key route ends in an empty stub. Syn
 `0x83` would start the readout engine with the mirror down and the shutter closed: a black
 frame at best. Live View on the 30D therefore needs a source for the mechanical state.
 
-**Sensor cleaning as the mechanical source (`[RE]`, not run).** The 30D's own manual sensor
+**Sensor cleaning as a candidate mechanical source (`[RE]`).** The 30D's own manual sensor
 cleaning is the only Canon path that raises the mirror and opens the shutter outside an
 exposure. The main CPU only asks; the MPU moves the mirror and shutter. Traced in the 1.0.6 ROM
 (RESEARCH §4an):
@@ -85,60 +86,34 @@ cleaning dialog. Whether the sensor, the TG and the readout clocks run in that s
 whether MainCtrl accepts act `0x83` there, are unknown. Only the camera can answer, which is
 what E1 is for.
 
-### E1: the Live View probe (implemented, `[SRC]` `[EMU]`; the first camera run loaded nothing)
+### E1 diagnostic and version 2 record (2026-12-12, `[SRC]` `[EMU]`)
 
-E1 needs its M1 self-review in VERIFICATION.md (recorded) and the owner present. Nothing writes
-the bootflag or flash (M4 untouched); a battery pull recovers.
+E1 and E1b showed an armed menu, mirror rise and a dark LCD, with no observed CF lamp
+activity or `LVPRB` file. The `[0x8E78]` theory was withdrawn in the E1c verification
+entry. The physical lamp diagnostic has no confirmed result. The virtual lamp and
+cleaning sequences are documented in [the emulator guide](EMULATOR_30D.md).
 
-- **Arm.** The Live View page has a third row, **Live View test** (`LV TEST`). SET toggles
-  `Off`/`Armed` (resident byte `q7_ui_state.lv_probe`). Starting a Develop job disarms it.
-- **Trigger.** With no Silver Lantern panel open, the resident tick runs the module's develop
-  entry once when `lv_probe == 1` and `[0x1CA4] == 1`, and only when the card can be locked.
-  The first camera run (2026-12-08) showed `ARMED`, then the mirror rose and the LCD went off,
-  and no record appeared: cleaning turns the display off (`0xFF81CD00` → `0xFF8496F4` sets
-  `[0x8E78]`), and the card lock then still required Canon's screen to be up. Since E1b, while
-  the probe is armed and `[0x1CA4]` is set, the lock skips Canon's screen checks (GUI mode,
-  window, display and suspension flags) and keeps the card-safety ones: recorder parked,
-  capture idle, the card not taken, the guest live and not powering off. No panel can open
-  then, because the display is off. A refused lock leaves the probe armed for the next tick.
-  The module disarms `lv_probe` before any check can fail, so a refused or failed probe never
-  runs again.
-- **Probe** (`payload/q7/lvprobe.c`). Checks 12 ROM words first. Snapshots 16 Canon words, waits
-  1.5 s for the MPU and snapshots again. If the lock dropped or Live View is already busy, it
-  records `NOT_CLEANING` and posts nothing. Otherwise it calls Canon's `IFControl(0x83, {1, 0,
-  0x60, 0}, 5)`: mode 1, Tv code `0x60` (1/30 s, index 3). `p[1]` and `p[3]` only reach two
-  halfwords that `LiveviewImage` does not copy. It waits up to 10 s for MainCtrl's state:
-  `0x400` → `LIVE`, `8` → `START_FAILED`, else `NO_START`. When `LIVE`, it waits 1 s, then
-  dumps 1 MiB from the buffer at `[0xFFA4]`, read through the uncached alias, only if that
-  address is 32-byte aligned and inside `[1 MiB, 31 MiB]`. If Live View stopped or the
-  buffer moved during the dump, it sets the `STALE` flag (`0x100`) in the result. Then it posts
-  `IFControl(0x84, {0}, 2)` (act `0x84` ignores its data) and waits up to 2 s for the stop.
-  The stop is skipped only after a refused start (state 8). MainCtrl's queue is FIFO, so a
-  start still queued after the 10 s wait is handled before the stop. If MainCtrl refuses
-  such a late start, the stop takes Canon's own idle-stop path. The stop handler
-  `0xFF822100` stops state `0x400` and cancels a deferred `0x200`. With nothing running, act
-  `0x84` rewrites MainCtrl's state (`0xFF824134`), which is why a refused start gets no stop.
-  Every card call follows a session check. After a loss, no further card call is made, not
-  even the close, and the stop is still posted.
-- **Record** `A:/SL/LVPRBnn.BIN` (first free of 00–99, append-only). It holds `q8_lvp_head`
-  (`payload/q7/lvprobe.h`) as it stood while live, then the dump, then the final header after
-  the stop. The snapshots are: MainCtrl state, GUI mode, lock, lock count, busy, LCD, the
-  `0xFF98` parameter block, the memory-suite handle, and `LiveviewImage`'s copy.
+The one-shot probe requires the armed menu setting and Canon's lock. The screen exception
+applies only to card acquisition. Recorder, capture and session checks remain in force.
+After 1.5 s of settling it refuses existing live/deferred state. It preallocates both
+messages, posts type 4 act `0x83` with bytes `04 01 00 60 00` and waits up to 10 s.
+It observes the LCD for up to one second, checking the table, base, geometry, address
+and latch before and after each copy. Only the modeled RAM window is eligible. The
+20 ms polls check the lock, session, capture, half-shutter and the most recent command.
 
-**Owner procedure** (one attempt per session; a fully charged battery, since Canon refuses
-cleaning on a low one; lens attached with the cap off, pointed at a lit scene; mirror and
-shutter cycles counted):
+Act `0x84` with bytes `01 00` follows a posted start even if deferred, except after a
+known refusal (state 8). The probe waits up to 2 s while live/deferred state is visible.
+The pending state and the displayed plane are observations without a hardware acknowledgement.
+Late dispatch, missed input and loss of power are residual risks (R-103). The module makes
+no further file calls once it detects loss of the CF session.
 
-1. JUMP → Live View → dial to **Live View test** → SET until it shows **Armed** → JUMP to close.
-2. MENU → **Sensor cleaning** → OK, as Canon's manual describes. Canon raises the mirror.
-3. Wait 30 s (the probe takes at most about 20 s). Do not press the shutter button.
-4. Turn the camera off. Canon lowers the mirror and ends the cleaning.
-5. Read `A:/SL/LVPRBnn.BIN` from the card and send it for analysis. If no file exists, the
-   probe did not run (resident not stepping during cleaning, or card access refused), and that
-   is itself a result.
-
-Evidence ladder: a header with `LIVE` and a non-constant dump is `[EXEC]` for the readout. A
-displayed live picture is `[FEAT]`. Until then Live View stays **not working** (R-07).
+The record at `A:/SL/LVPRBnn.BIN` now starts with **one** 292-byte little-endian header
+(`payload/q7/lvprobe.h`). Version 1 used two headers. Version 2 stores 0, 1 or 2 complete
+259,200-byte planes in observation order after the header. `buffer` is the first slot
+address, `dumped` counts plane bytes, and `live[9]` is the allocation base. Result 4
+requires two different valid slots. Result 5 covers a running state with too few slots.
+A constant image can still alternate slots. Only analysis of the image data can establish
+that it responds to a changing scene. The virtual runner checks motion independently.
 
 ## Film preview on the live picture (`[SRC]` `[HOST]` `[EMU]`)
 

@@ -1,5 +1,13 @@
 # HARDWARE_MAP — Canon EOS 30D (DIGIC II)
 
+## Live View observation points (2026-12-12, `[RE]` `[EMU]`)
+
+The 1.0.6 LiveviewImage task builds a base and two slot pointers at `0x1B648`,
+`0x1B64C` and `0x1B650`. The LCD request holds the address at `0x1BAEC` and
+dimensions at `0x1BAF8/0x1BAFC`. State `0x400` at `0x27160` can occur with no frame.
+These are RAM observations. Actual LCD scanout and pixel packing remain unverified.
+See the [ROM trace](RESEARCH.md) and [virtual hardware boundaries](docs/EMULATOR_30D.md).
+
 ## Physical observations update (2026-12-03)
 
 See [Q1-Q6b physical verification](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md).

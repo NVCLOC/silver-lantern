@@ -153,7 +153,7 @@ Progress counts DONE milestones only. Each row has one vote; OPEN, BLOCKED and P
 | ID | Milestone / acceptance condition | Status | Evidence / dependency |
 |---|---|---|---|
 | L01 | Existing evidence of Live View-related ROM routines documented | DONE | [RE] reported research; not an operational feed |
-| L02 | Feasibility, hardware limits and manufacturer-supported operating conditions reviewed | OPEN | L01/P09 |
+| L02 | Feasibility, hardware limits and manufacturer-supported operating conditions reviewed | OPEN | L01/P09. [Virtual 30D](docs/EMULATOR_30D.md) covers cleaning and synthetic readout [EMU]. Physical sensor power, timing and exit remain open. |
 | L03 | Real sensor preview demonstrated within validated operating constraints | BLOCKED | L02/P10 |
 | L04 | Preview controls and capability-gated shortcut integrated | BLOCKED | L03/U05/U07 |
 | L05 | Stable photographic preview and exit verified | BLOCKED | L03/L04 |

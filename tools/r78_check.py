@@ -214,7 +214,7 @@ def main():
              ("lvprobe", "    if (WORD(MAIN_STATE) != ST_FAILED) {",
               "    if (WORD(MAIN_STATE) & (ST_LIVE | ST_DEFERRED)) {")),
             ("lv_probe_close_after_loss", lv_probe_session,
-             ("lvprobe", "if (held(f, ctx) && svc->close(f->fd) != 0)", "if (svc->close(f->fd) != 0)")),
+             ("lvprobe", "if (f.fd >= 0 && held(&f, ctx) && svc->close(f.fd) != 0)", "if (f.fd >= 0 && svc->close(f.fd) != 0)")),
             ("lv_probe_create_after_loss", lv_probe_session,
              ("lvprobe", "        if (held(f, ctx)) f->fd = svc->create(path, 0x1A4);",
               "        f->fd = svc->create(path, 0x1A4);")),

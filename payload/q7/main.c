@@ -684,8 +684,8 @@ static void thumb_row(void *ctx, int y, const uint8_t *rgb, int width, int heigh
     }
 }
 
-static void *alloc_workspace(const q7_services *svc, size_t total, uint8_t **bounce_out,
-                             void **arena_out) {
+void *q7_alloc_workspace(const q7_services *svc, size_t total, uint8_t **bounce_out,
+                         void **arena_out) {
     uintptr_t heap = 0;
     if (svc->heap) {
         heap = WORD(svc->heap);
@@ -754,7 +754,7 @@ static void save_diag(q7_io *io) {
     text[n++] = '\r';
     text[n++] = '\n';
     void *arena = NULL;
-    void *raw = alloc_workspace(io->svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
+    void *raw = q7_alloc_workspace(io->svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
     if (!raw) return;
     char name[13] = "Q7DIAG00.TXT";
     unsigned slot = 0;
@@ -797,7 +797,7 @@ static int load_cube(q7_io *io, void **storage) {
             rc = Q8_E_CUBE;
         } else {
             void *data = NULL;
-            *storage = alloc_workspace(io->svc, bytes - sizeof header, NULL, &data);
+            *storage = q7_alloc_workspace(io->svc, bytes - sizeof header, NULL, &data);
             if (!*storage) rc = Q7_E_ARENA;
             else if ((rc = read_exact(io, fd, data, bytes - sizeof header)) == Q7_DONE)
                 sl_lut3d_prepare_rows(&g_cube, data, n);
@@ -844,7 +844,7 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
     if (!arena_bytes) return SL_ERR_UNSUPPORTED;
     size_t total_alloc = arena_bytes + Q7_BOUNCE_BYTES + 96u;
     void *arena_ptr = NULL;
-    void *raw_ws = alloc_workspace(svc, total_alloc, &io->bounce, &arena_ptr);
+    void *raw_ws = q7_alloc_workspace(svc, total_alloc, &io->bounce, &arena_ptr);
     if (!raw_ws) return Q7_E_ARENA;
 
     int out_created = 0;
@@ -855,7 +855,7 @@ static int develop_job(q7_ctx *ctx, q7_io *io) {
         rc = load_cube(io, &cube);
         if (rc != Q7_DONE) goto cleanup;
     }
-    thumb_storage = alloc_workspace(svc, Q8_PV_RGB, NULL, &thumb_data);
+    thumb_storage = q7_alloc_workspace(svc, Q8_PV_RGB, NULL, &thumb_data);
     io->th_rgb = thumb_data;
     for (unsigned i = 0; i < io->frames; ++i) {
         if (join_path(io->path, sizeof io->path, svc->root, "DCIM",
@@ -1022,7 +1022,7 @@ static __attribute__((noinline)) int view_job(q7_ctx *ctx, q7_io *io) {
     bcd_name(name, want, "THM");
     if (join_path(io->path, sizeof io->path, io->svc->root, "SL", name, NULL) != 0) return Q7_E_VIEW;
     void *arena = NULL;
-    void *raw = alloc_workspace(io->svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
+    void *raw = q7_alloc_workspace(io->svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
     if (!raw) return Q7_E_ARENA;
     q7_thumb_out = 0;
     view_has_color = 0;
@@ -1177,7 +1177,7 @@ static void lab_restore_palette(q7_io *io, int programmed) {
 static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     const q7_services *svc = io->svc;
     void *arena = NULL;
-    void *raw = alloc_workspace(svc, sizeof(q8_preview) + 64u + Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
+    void *raw = q7_alloc_workspace(svc, sizeof(q8_preview) + 64u + Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
     if (!raw) return Q7_E_ARENA;
     q8_preview *pv = (q8_preview *)(((uintptr_t)arena + 7u) & ~(uintptr_t)7u);
     int rc = Q7_DONE, programmed = 0;
@@ -1229,7 +1229,7 @@ static int lab_preview(q7_ctx *ctx, q7_io *io, unsigned *selection_out) {
     uint8_t *plane = NULL;
     if (svc->image && q8_lab.full) {
         void *data = NULL;
-        plane_raw = alloc_workspace(svc, Q8_PLANE_BYTES + 32u, NULL, &data);
+        plane_raw = q7_alloc_workspace(svc, Q8_PLANE_BYTES + 32u, NULL, &data);
         if (plane_raw) plane = (uint8_t *)(((uintptr_t)data + 31u) & ~(uintptr_t)31u);
     }
     if (!plane) q8_lab.full = 0;
@@ -1355,7 +1355,7 @@ static int export_dcim(q7_io *io) {
     if (e) return Q8_E_DCF; /* appeared since the scan: never overwrite */
 
     void *arena = NULL;
-    void *raw = alloc_workspace(svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
+    void *raw = q7_alloc_workspace(svc, Q7_BOUNCE_BYTES + 96u, &io->bounce, &arena);
     if (!raw) return Q7_E_ARENA;
     int rc = Q7_DONE, in = -1, out = -1;
     uint32_t want = 0, got = 0, copied = 0;

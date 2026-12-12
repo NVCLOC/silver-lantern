@@ -13,21 +13,12 @@ def _lvp_head(data):
 
 
 def lv_probe_session(rom, built):
-    """E1 (docs/LIVE_VIEW_PLAN_30D.md): "Live View test" on the Live View page arms
-    q7_ui_state.lv_probe. With no panel, the resident runs the module's develop entry once
-    when MainCtrl's GUI-lock flag [0x1CA4] is set (Canon's sensor-cleaning OK is its only
-    requester). The cleaning turns the display off: the real 0xFF8496F4 (DisableTurnOnDisplay,
-    called by 0xFF81CD00 while [0x1CA4] is set) sets [0x8E78], which blocked the first camera
-    run's card lock while it was gated on Canon's screen state. The module posts Canon's
-    own act 0x83 through the real IFControl, then act 0x84, recording A:/SL/LVPRB00.BIN.
-    MainCtrl's answer is a MODEL here (a FIFO of acts: 0x83 gives state 0x400 and a buffer at
-    [0xFFA4], 0x84 gives state 2). Canon's act handlers, the memory suite, the MPU and the
-    sensor are not run, so this is [EMU] evidence of the probe's control flow only, never of
-    Live View on the camera. Modes: "live"; "cancelled" (the lock drops during the 1.5 s
-    settle: no act); "delayed" (MainCtrl handles the start only when the stop arrives: the stop
-    is still posted, after it); "refused" (state 8: no stop); "lost", "stat_lost" and
-    "write_lost" (Canon takes the card at the create, during the free-name stat, or with a
-    failed write: no further card call, the stop is still posted)."""
+    """Exercise the real resident and module with a FIFO model of MainCtrl.
+    The separate system QEMU run executes the ROM act handlers and pass loop.
+    This fixture stresses cancellation, dispatch delays and CF ownership.
+    """
+    stride, size = 1080, 1080 * 240
+    a, b = LV_BUF + stride, LV_BUF + stride + 0x98670
     for mode in ("live", "cancelled", "delayed", "refused", "lost", "stat_lost", "write_lost"):
         f = Fixture(rom, built)
         m = f.m
@@ -38,7 +29,7 @@ def lv_probe_session(rom, built):
         m.wr(0xDFA8, 5)
         assert m.call(0xFFB17E84, (heap, heap + 0x180000)) == 0
         baseline = m.rd(heap + 0x20)
-        pattern = bytes((i * 7 + (i >> 9)) & 0xFF for i in range(0x100000))
+        pattern = bytes(range(256)) * 4096
         # The fixture already maps cached RAM to 32 MiB; Canon's frames sit at LV_BUF and,
         # as on DIGIC II, read the same through the uncached alias the probe uses.
         m.u.mem_write(LV_BUF, pattern)
@@ -53,6 +44,14 @@ def lv_probe_session(rom, built):
                 else:
                     m.wr(MAIN_STATE, 0x400)
                     m.wr(LV_PARAM + 12, LV_BUF)
+                    m.wr(0xFFAC, 0x125000)
+                    m.wr(0x265AC, LV_BUF)
+                    m.wr(0x1B648, LV_BUF)
+                    m.wr(0x1B64C, a)
+                    m.wr(0x1B650, b)
+                    m.wr(0x1BAF8, 704)
+                    m.wr(0x1BAFC, 240)
+                    m.wr(0x8D68, 1)
             elif cls == 0x84 and m.rd(MAIN_STATE) & 0x600:
                 m.wr(MAIN_STATE, 2)
 
@@ -73,7 +72,9 @@ def lv_probe_session(rom, built):
             if not 0x200000 <= f.sleep_lr < 0x400000:
                 return True                  # q7_check's cooperative yield inside the job
             delays.append(ticks)
-            if mode == "cancelled" and ticks == 150:
+            if m.rd(MAIN_STATE) == 0x400:
+                m.wr(0x1BAEC, b if m.rd(0x1BAEC) == a else a)
+            if mode == "cancelled" and ticks == 2:
                 m.wr(LV_LOCK, 0)             # owner cancels the cleaning during the settle
             return True
 
@@ -83,6 +84,7 @@ def lv_probe_session(rom, built):
             f.card_lost = True
 
         def on_create(path):
+            assert m.rd(MAIN_STATE) != 0x400, "file opened while Live View running"
             if mode == "lost":
                 lose()
 
@@ -144,14 +146,12 @@ def lv_probe_session(rom, built):
         assert not f.card_log and not posts and m.u.mem_read(lv_probe, 1) == b"\x01", \
             "the armed probe ran without Canon's sensor-cleaning lock"
 
-        # Canon's sensor-cleaning OK: GUI mode 0x13 sets the lock and 0xFF81CD00 turns the
-        # display off (the real 0xFF8496F4 sets [0x8E78]; the LCD went dark on the camera).
-        m.wr(GUI_MODE, 0x13)
+        # Cleaning OK requests 0x13 then IDLE. Display power inhibition occurs
+        # later, during the start act, not while the dialog establishes the lock.
+        m.wr(GUI_MODE, 0)
         m.wr(LV_LOCK, 1)
-        m.call(0xFF8496F4)                   # [DISPPOW] DisableTurnOnDisplay
-        m.call(0xFF8497E4)                   # RequestTurnOffDisplay
         m.wr(0x8D68, 0)
-        assert m.rd(0x8E78) == 1, "DisableTurnOnDisplay did not set [0x8E78]"
+        m.wr(0x5C74, 1)  # additional stress: panel checks must not gate CF access
         f.step()
         assert m.u.mem_read(lv_probe, 1) == b"\x00", "the probe stayed armed"
         code = m.rd(s + S_DEV_CODE)
@@ -165,15 +165,15 @@ def lv_probe_session(rom, built):
             assert m.rd(MAIN_STATE) == 2, f"{mode}: Live View left running"
         if mode == "live":
             assert code == 0, f"probe returned {code:#x}"
-            assert len(data) == 2 * LVP_HEAD + 0x100000, f"record is {len(data)} B"
-            first, final = _lvp_head(data), _lvp_head(data[-LVP_HEAD:])
-            assert data[LVP_HEAD:LVP_HEAD + 0x100000] == pattern, "dump is not Canon's buffer"
-            assert first["after"] == (0,) * 16 and final["after"][0] == 2, "stop not recorded"
-            for h in (first, final):
-                assert (h["magic"], h["version"], h["result"]) == (LVP_MAGIC, 1, LVP_LIVE), h
-                assert (h["buffer"], h["dumped"]) == (LV_BUF, 0x100000), h
-                assert h["settled"][2] == 1 and h["live"][0] == 0x400 and h["live"][9] == LV_BUF
-            assert delays[:1] == [150] and 100 in delays, f"probe waits {delays}"
+            assert len(data) == LVP_HEAD + 2 * size, f"record is {len(data)} B"
+            h = _lvp_head(data)
+            expected = b"".join(pattern[x - LV_BUF:x - LV_BUF + size] for x in (a, b))
+            assert data[LVP_HEAD:] == expected, "dump is not the two complete LCD slots"
+            assert h["after"][0] == 2, "stop not recorded"
+            assert (h["magic"], h["version"], h["result"]) == (LVP_MAGIC, 2, LVP_LIVE), h
+            assert (h["buffer"], h["dumped"]) == (a, 2 * size), h
+            assert h["settled"][2] == 1 and h["live"][0] == 0x400 and h["live"][9] == LV_BUF
+            assert delays == [2] * 125, f"probe waits {delays}"
         elif mode in ("lost", "stat_lost", "write_lost"):
             last = {"lost": "creat", "stat_lost": "stat", "write_lost": "write"}[mode]
             assert code == 0x108, f"{mode}: lost session returned {code:#x}"
@@ -185,13 +185,13 @@ def lv_probe_session(rom, built):
             f.fds.clear()
         else:
             assert code == 0, f"probe returned {code:#x}"
-            assert len(data) == 2 * LVP_HEAD, f"record is {len(data)} B"
+            assert len(data) == LVP_HEAD, f"record is {len(data)} B"
             h = _lvp_head(data[-LVP_HEAD:])
             assert h["magic"] == LVP_MAGIC and h["dumped"] == 0, h
             if mode == "cancelled":
                 assert h["result"] == LVP_NOT_CLEANING, h
                 assert h["before"][2] == 1 and h["settled"][2] == 0, "lock snapshots wrong"
-            elif mode == "delayed":                 # start still queued after the 3 s wait
+            elif mode == "delayed":                 # start still queued after the 10 s wait
                 assert h["result"] == 2 and h["after"][0] == 2, h
             else:                                   # refused: no stop for a refused start
                 assert acts == [start], f"refused start was stopped {posts}"

@@ -1,5 +1,45 @@
 ﻿# RESEARCH â€” prior art, reuse, and the Live View question
 
+## Virtual 30D and the E1 probe (2026-12-12, `[RE]` `[EMU]`)
+
+Sources are the locally captured 64 KiB loader and the verified 1.0.6 MAIN_FIRMWARE.
+`tools/eos30d/boot.py` runs the loader at `0xFFFF0000`. Stage 2 uses `0x107C74`
+and `0x107CA4` for sector transfers and `0x1097A0` for completion. The virtual CF
+supplies those services. The separate `0x101FD8` file-loader call decodes the official
+package in memory. See [the runner](docs/EMULATOR_30D.md) for boundaries and inputs.
+
+- In QEMU, menu entry `0xFF86823C` registers callback `0xFF8682B4`. The property pairs
+  (`0x61`, `0x64`) of (1,1) and (0,0) reach error `0x9C`. (0,1) opens dialog `0x5D`.
+  Handler `0xFF867FC4` accepts cancel (1) or OK (2). OK requests modes `0x13` and 0
+  via `0xFF825930`. MainCtrl sets `[0x1CA4]` and sends `0x60,1,0` to the MPU.
+  The model follows this command. It never sets the lock for the probe. `[0x8E78]`
+  stays clear here. Shutdown notification `0xFF824494` and task `0xFF81D144` lead
+  to unlock with the defect operation stubbed. This supersedes the E1b explanation.
+- `IFControl` allocates and prefixes data at `0xFF81DA80`. It posts through
+  `0xFF81B5E4` at `0xFF81DAD8`. This writes a 12-byte entry in the ring at `0xFA20`
+  and queues the index. The MainCtrl loop at `0xFF81B470` can run immediately.
+  Dispatch through `0xFF823EF0` frees the act copy at `0xFF823F5C`. IFControl
+  reads byte 1 again at `0xFF81DAF8`. Immediate reuse in QEMU reproduces the
+  unintended `0xFF8116E4` path. The probe queues the same heap-owned messages
+  directly and never reads a successfully posted block again.
+- Start `0xFF824044` → `0xFF821E74` calls `0xFFA06120` and reaches `0x400`
+  without proving a completed readout. Worker `0xFFA05D20` calls `0xFFA0A790`
+  to build the table at `0x1B648`. Slot 1 starts at base + `0x438` and slot 2
+  another `0x98670` later. Both 1080 × 240 byte visible regions fit in the old
+  1 MiB prefix. That prefix also contained unrelated data and lacked a frame check.
+- The pass at `0xFFA083D0` receives modeled timing, read and error events through
+  `0xFFA0834C`, `0xFFA082E0` and `0xFFA08378`. `0xFFA0A5C0` selects a slot
+  (`[0x7718]`). RawToVram task `0xFFA09E98` uses a synthetic colour conversion
+  at `0xFFA0A348`. Its display path goes through `0xFFA09F88`, `0xFFA12F08`
+  and `0xFFA12BC0`. The emulator samples the requested plane at `0xFFA0A434`.
+  The 704 × 240 dimensions and alternating addresses are observed in the ROM path.
+  Colour packing, the input mosaic, physical DMA and timing remain model choices.
+- Stop `0xFF8240A8` → `0xFF822100` and end task `0xFFA06278` run with cooperative
+  event waits. The diagnostic variant calls `0xFFACD6D0` and `0xFFACD70C` directly.
+  They clear/set GPIO `0xC02200A0` bit 1 with hold word `0xD254` left clear
+  (see `payload/runtime/rom30d.h`). GPIO samples in QEMU have no bearing on the
+  missing physical E1c result.
+
 ## Current research boundary (2026-12-03)
 
 The historical startup feasibility questions below are superseded in part by [the hardware-tested branch's research](https://github.com/NVCLOC/silver-lantern/blob/1758512/RESEARCH.md) and [physical verification ledger](https://github.com/NVCLOC/silver-lantern/blob/1758512/VERIFICATION.md). Q1-Q6b established CF configuration, native startup, task residency and interactive menu operation on one EOS 30D. Q7 engine placement, CF capture interlock, photographic correctness and full physical recovery remain open. Keep the functional-alpha branch's separate R-78 variant and its corrected photography decoder distinct from the tested platform. Live View is still research only. Older experiments below are retained as historical evidence.

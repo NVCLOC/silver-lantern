@@ -21,6 +21,14 @@ menu. Its results are from host and emulator tests. [Develop Lab guide](docs/Q84
 
 > Engineering alpha, not an installation release. Both formal release gates remain WITHHELD. A successful configuration write on one body does not prove interrupted-write recovery or compatibility with other bodies. The historical [FIR manifest](FIR_MANIFEST.md) is not a current installer inventory.
 
+### Virtual EOS 30D
+
+Run `python3 tools/eos30d/run.py --interactive` in WSL with the local 1.0.6 package
+and captured bootloader. The [offline emulator](docs/EMULATOR_30D.md) boots a virtual
+CF card, runs Canon's cleaning and display handlers, and shows synthetic sensor frames.
+Omit `--interactive` for the automated checks and a self-contained replay. Physical
+Live View remains unverified.
+
 ### Development branches
 
 The staged camera line and the independently developed desktop branches have separate evidence.

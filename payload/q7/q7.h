@@ -11,6 +11,7 @@
 #ifndef SL_Q7_H
 #define SL_Q7_H
 #include <stdint.h>
+#include <stddef.h>
 
 #define Q7_ABI 0x51370005u
 #define Q7_HEADER 16u                   /* "SLQ7", image bytes, memory bytes, fixup count */
@@ -281,8 +282,12 @@ typedef struct {
 } q8_lv_arg;
 int q8_lv_film(q8_lv_arg *a);
 
+/* Canon heap bounds and reserve checks shared by development and Live View. */
+void *q7_alloc_workspace(const q7_services *svc, size_t total, uint8_t **bounce_out,
+                         void **arena_out);
+
 /* E1 Live View probe (lvprobe.c): q7_main runs it instead of a develop while ui->lv_probe is
- * set; q7_main disarms lv_probe first. It posts Canon's own Live View start and stop through IFControl
+ * set; q7_main disarms lv_probe first. It posts Canon's own Live View start and stop through PostMainMessage
  * during Canon's sensor cleaning, and records A:/SL/LVPRBnn.BIN. Camera only (services NULL). */
 int q8_lv_probe(q7_ctx *ctx, const q7_services *svc);
 

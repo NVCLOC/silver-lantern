@@ -1,5 +1,78 @@
 ﻿# VERIFICATION
 
+## 2026-12-12 · EOS 30D virtual boot, cleaning and E1 v2 [RE] [SRC] [EMU]
+
+The [offline runner](docs/EMULATOR_30D.md) produced 24 distinct synthetic frames.
+The two planes in the virtual probe record matched the LCD commits byte for byte.
+This is an emulator result. E1c has no confirmed physical result. No physical card
+was inspected or written, and no camera was connected or flashed for this run.
+
+### Reproduction
+
+Run under WSL Bash with the local pinned 1.0.6 artifacts. Tested with Python 3.12.3,
+Unicorn 2.1.4, Capstone 5.0.7, NumPy 1.26.4, Pillow 13.0.0, GNU Arm Embedded GCC
+13.2.1 20231009 and qemu-system-arm 8.2.2. The runner builds the paired resident
+and engine and a separate diagnostic resident from source in temporary directories.
+
+```sh
+ROM=artifacts/recovered_scratchpad/fw_dl/30d106/item1_MAIN_FIRMWARE.bin
+python3 tools/eos30d/run.py
+python3 tools/eos30d/run.py --rom "$ROM" --out dist/virtual-30d-extracted
+python3 tools/q7_rom_check.py "$ROM"
+python3 tools/r78_check.py "$ROM" --only lv_probe_session --only capture --only shutdown \
+    --only interactive_menu --only jump_menu_entry
+for name in set_ignored without_lock display_gate not_one_shot ignores_cancel \
+    stop_needs_state close_after_loss create_after_loss
+do
+    python3 tools/r78_check.py "$ROM" --only "lv_probe_$name"
+done
+SL_LV_DIAG=1 python3 tools/r78_check.py "$ROM" --only lv_probe_diag \
+    --only lv_probe_diag_skips_gate --only lv_probe_session
+```
+
+- **Pass.** The FIR and extracted-image routes produced matching executable hashes,
+  LCD bytes, probe bytes and replay from independent builds. Each resident boot read
+  84 virtual sectors. Normal AUTOEXEC measured 7,736 B with BSS ending at `0x17FFE8`,
+  24 B below the reserve limit. Diagnostic AUTOEXEC measured 7,732 B. ENGINE measured
+  121,644 B. The temporary VM ELF is a separate ARM926 test harness.
+- **Pass.** The guest handled property refusals, Cancel and OK and exercised 12 normal
+  build scenarios plus one diagnostic run. The virtual CF GPIO produced codes 1–4
+  under injected conditions. A sensor error left state `0x400` with zero frames and
+  a 292 B record, compared with 518,692 B in the positive run. Half-press, MENU and
+  PLAY each stopped after a single frame. A pre-existing session was left alone.
+  Tk controls were driven with scripted input through Cancel, OK, pause, step and resume.
+- **Controls rejected.** The captured loader rejected a one-bit package corruption
+  and fell back to stock on a card with a damaged boot marker. Black input failed
+  the motion check even with alternating slots. A frozen slot and invalid pointer
+  both failed the two-slot check. The old sender reproduced the post/free race.
+- **Pass.** The focused R-78 checks above passed, with all eight probe mutants
+  and one diagnostic mutant rejected. Q7 recorder interlock scenarios passed and
+  all six mutants were rejected. The full R-78 suite was outside this test run.
+
+| Output | SHA-256 |
+| --- | --- |
+| `AUTOEXEC.BIN` | `a5fbcae3f6eab999ab708900360136b92c1985020d2c599eb114576c923e27e2` |
+| `ENGINE.BIN` | `bce93abb7f7228b38125d12706575234595584c9d3fd600a7bdedccd65443e62` |
+| `vm.elf` | `8c6cdaa17faf06f63e5a970a59486fa9f3fb3a7f634ce809ac110a5f263b5950` |
+| `lcd` | `ec4ee6b4605d7133aaa876ef298760567d03003d0c5512b3f283c1507dd43260` |
+| `virtual-lv.bin` | `e387ea922fc5a09d497d4075cbe6b9fde5d28815d384c7743bb268ac20e2a6e6` |
+| `diagnostic.AUTOEXEC.BIN` | `da4e87bd8a29e31045b18e389e3281f01ce4d97b1ef44805438f86be856f6d64` |
+| `diagnostic.vm.elf` | `06b6955f74ce5a244bd93002d964ad6a770f4a4dd3f08e93ef9ccdf37d7e7f2c` |
+
+### Self-review for offline execution
+
+1. **Pass for the model.** Canon 30D code supplies the lock, dispatch and LCD requests.
+   Physical sensor readiness, mechanics and output remain deferred under R-101 and R-103.
+2. **Pass.** [RESEARCH](RESEARCH.md) traces loader, message lifetime, lamp and display
+   addresses to the local 1.0.6 inputs. The host checks hashes before execution.
+3. **Pass.** No 20Da hardware behavior is claimed for the 30D.
+4. **Pass.** Guest delays, simulated events and replay speed support no performance claim.
+5. **Pass for offline use.** The updater never runs. The virtual CF, RAM and GPIO model
+   do not touch hardware. Physical deployment review remains open (R-103).
+6. **Pass for `[EMU]`.** Real ARM binaries execute. Host-generated scene data and modeled
+   services are labeled in the [guide](docs/EMULATOR_30D.md).
+7. **Pass.** No new `[EXEC]`, `[FEAT]` or `[PHOTO]` claim or release approval.
+
 ## E1c: CF-lamp gate diagnostic for the probe during cleaning (2026-12-08, `platform/live-view-film`) [EXEC] [RE] [SRC] [EMU]
 
 **Live View is still not working on the 30D.** The owner ran E1b (card from the E1b flash,
