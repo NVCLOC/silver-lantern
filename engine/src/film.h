@@ -50,11 +50,14 @@ typedef struct {
     uint16_t black_level;    /* sensor black level in 16-bit linear scene units */
 } sl_profile_t;
 
-/* Compiled form: tone LUT baked from contrast/shadow/highlight. */
+/* Compiled form: tone LUT baked from contrast/shadow/highlight, plus a
+ * per-channel white-balance table indexed by the encoded sRGB byte. */
 typedef struct {
     const sl_profile_t *p;
-    fx_t tone[SL_TONE_LUT_N];   /* maps linear [0,1] -> linear [0,1] */
-    fx_t push_gain;             /* 2^(push_pull stops), Q16 */
+    fx_t tone[SL_TONE_LUT_N];       /* maps linear [0,1] -> linear [0,1] */
+    fx_t tone_d[SL_TONE_LUT_N - 1]; /* tone[i+1] - tone[i], for fast lerp */
+    fx_t push_gain;                 /* 2^(push_pull stops), Q16 */
+    fx_t wb[3 * 256];               /* [ch*256+s]: clamp01(fx_mul(srgb_to_lin[s], gain_ch)) */
 } sl_film_t;
 
 void sl_profile_defaults(sl_profile_t *p);      /* neutral identity profile */
@@ -83,6 +86,41 @@ void sl_film_grain_row(const sl_profile_t *p, int y, unsigned char *px, int widt
  * via the emit callback. finish() emits all remaining rows. free() releases a
  * heap-backed stream; it is a no-op for a caller-memory (arena) stream. */
 typedef int (*sl_film_stream_emit_fn)(int y, const unsigned char *rgb, int width, void *user);
+
+/* One spatial stage (halation or bloom) of the streaming pipeline. */
+typedef struct {
+    int width, height, radius, win;
+    int next_in;
+    int next_out;
+    int mode; /* 0 = halation, 1 = bloom */
+    fx_t intensity;
+    unsigned char *rgb_ring;   /* (radius+1) rows of width*3 bytes */
+    unsigned char *hm_ring;    /* (2*radius+1) rows of width bytes */
+    unsigned char *hm_scratch; /* width bytes */
+    sl_film_stream_emit_fn emit;
+    void *user;
+    uint64_t dM;   /* magic divisor: (n*dM)>>ds == n/win for n <= 255*win */
+    int ds;
+} sl_spatial_stage_t;
+
+struct sl_film_stream {
+    int width, height;
+    const sl_film_t *film;      /* caller-owned; must outlive the stream */
+    uint32_t seed;
+    sl_film_stream_emit_fn emit;
+    void *user;
+    unsigned char *row_scratch; /* width*3 */
+    int has_halation;
+    int has_bloom;
+    int has_grain;
+    sl_spatial_stage_t hal;
+    sl_spatial_stage_t bloom;
+    int finished;
+    int error;
+    size_t peak;
+    unsigned char *owned;   /* non-NULL when this stream owns a heap block */
+};
+
 typedef struct sl_film_stream sl_film_stream_t;
 
 /* Bytes the streaming renderer needs for this image/profile, including the stream object

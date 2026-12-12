@@ -59,14 +59,23 @@ static fx_t tone_eval(const sl_profile_t *p, double x) {
 }
 
 void sl_film_compile(sl_film_t *f, const sl_profile_t *p) {
-    int i;
+    int i, s;
     f->p = p;
     for (i = 0; i < SL_TONE_LUT_N; i++) {
         double x = (double)i / (SL_TONE_LUT_N - 1);
         f->tone[i] = tone_eval(p, x);
     }
+    for (i = 0; i < SL_TONE_LUT_N - 1; i++)
+        f->tone_d[i] = f->tone[i + 1] - f->tone[i];
     /* push/pull: gain = 2^stops, stops = push_pull/FX_ONE */
     f->push_gain = (fx_t)(pow(2.0, p->push_pull / (double)FX_ONE) * FX_ONE + 0.5);
+    /* per-channel WB table over the encoded sRGB byte: decode+gain fused into one load */
+    for (s = 0; s < 256; s++) {
+        fx_t lin = sl_srgb_to_lin[s];
+        f->wb[0 * 256 + s] = fx_clamp01(fx_mul(lin, p->wb_r));
+        f->wb[1 * 256 + s] = fx_clamp01(fx_mul(lin, p->wb_g));
+        f->wb[2 * 256 + s] = fx_clamp01(fx_mul(lin, p->wb_b));
+    }
 }
 
 /* saturation + optional global hue shift, operating via luma + chroma scaling. */
@@ -88,10 +97,20 @@ static void apply_sat_hue(const sl_profile_t *p, fx_t *r, fx_t *g, fx_t *b) {
     }
 }
 
-void sl_film_pixel(const sl_film_t *f, fx_t *r, fx_t *g, fx_t *b) {
+/* Tone LUT lookup specialised for SL_TONE_LUT_N=64: identical arithmetic to
+ * fx_lut_lookup, but the delta table turns interpolation into one multiply. */
+static inline fx_t tone_lookup(const sl_film_t *f, fx_t x) {
+    if (x <= 0) return f->tone[0];
+    if (x >= FX_ONE) return f->tone[SL_TONE_LUT_N - 1];
+    fx_t pos = fx_mul(x, fx_from_int(SL_TONE_LUT_N - 1));
+    int i = fx_to_int(pos);
+    fx_t frac = pos & (FX_ONE - 1);
+    return f->tone[i] + fx_mul(f->tone_d[i], frac);
+}
+
+/* CCM -> push gain -> tone -> saturation/hue, on linear Q16 inputs. */
+static void film_core(const sl_film_t *f, fx_t *r, fx_t *g, fx_t *b) {
     const sl_profile_t *p = f->p;
-    /* WB */
-    sl_wb_apply(p->wb_r, p->wb_g, p->wb_b, r, g, b);
     /* CCM (linear color response) */
     sl_ccm_apply(&p->ccm, r, g, b);
     /* push/pull exposure gain */
@@ -101,21 +120,30 @@ void sl_film_pixel(const sl_film_t *f, fx_t *r, fx_t *g, fx_t *b) {
         *b = fx_clamp01(fx_mul(*b, f->push_gain));
     }
     /* tone curve (per channel keeps film-like crosstalk minimal but saturated rolls) */
-    *r = fx_lut_lookup(f->tone, SL_TONE_LUT_N, *r);
-    *g = fx_lut_lookup(f->tone, SL_TONE_LUT_N, *g);
-    *b = fx_lut_lookup(f->tone, SL_TONE_LUT_N, *b);
+    *r = tone_lookup(f, *r);
+    *g = tone_lookup(f, *g);
+    *b = tone_lookup(f, *b);
     /* color */
     apply_sat_hue(p, r, g, b);
+}
+
+void sl_film_pixel(const sl_film_t *f, fx_t *r, fx_t *g, fx_t *b) {
+    const sl_profile_t *p = f->p;
+    /* WB */
+    sl_wb_apply(p->wb_r, p->wb_g, p->wb_b, r, g, b);
+    film_core(f, r, g, b);
 }
 
 void sl_film_render_image(const sl_film_t *f, struct sl_image *img, uint32_t seed) {
     int i, n = img->w * img->h;
     uint8_t *px = img->data;
+    const fx_t *wb = f->wb;
     for (i = 0; i < n; i++) {
-        fx_t r = sl_srgb8_to_linear(px[3*i+0]);
-        fx_t g = sl_srgb8_to_linear(px[3*i+1]);
-        fx_t b = sl_srgb8_to_linear(px[3*i+2]);
-        sl_film_pixel(f, &r, &g, &b);
+        /* fused decode+WB: one table load per channel */
+        fx_t r = wb[px[3*i+0]];
+        fx_t g = wb[256 + px[3*i+1]];
+        fx_t b = wb[512 + px[3*i+2]];
+        film_core(f, &r, &g, &b);
         px[3*i+0] = sl_linear_to_srgb8(r);
         px[3*i+1] = sl_linear_to_srgb8(g);
         px[3*i+2] = sl_linear_to_srgb8(b);
@@ -151,43 +179,6 @@ static unsigned char *stream_take(unsigned char **cursor, unsigned char *end, si
     return (unsigned char *)p;
 }
 
-typedef struct {
-    int width, height, radius, win;
-    int next_in;
-    int next_out;
-    int mode; /* 0 = halation, 1 = bloom */
-    fx_t intensity;
-    /* RGB ring: (radius+1) rows, each width*3 bytes */
-    unsigned char *rgb_ring;
-    /* horizontal-blurred mask ring: (2*radius+1) rows, each width bytes */
-    unsigned char *hm_ring;
-    unsigned char *hm_scratch; /* width bytes */
-    sl_film_stream_emit_fn emit;
-    void *user;
-    size_t peak;
-} sl_spatial_stage_t;
-
-struct sl_film_stream {
-    int width, height;
-    sl_film_t film;
-    int has_film;
-    uint32_t seed;
-    sl_film_stream_emit_fn emit;
-    void *user;
-    unsigned char *row_scratch; /* width*3 */
-    int has_halation;
-    int has_bloom;
-    int has_grain;
-    sl_spatial_stage_t hal;
-    sl_spatial_stage_t bloom;
-    int finished;
-    int error;
-    size_t peak;
-    unsigned char *owned;   /* non-NULL when this stream owns a heap block */
-};
-
-/* (peak accounting is the footprint computed by sl_film_stream_footprint) */
-
 static int stage_rgb_slot(sl_spatial_stage_t *st, int y) {
     int cap = st->radius + 1;
     return ((y % cap) + cap) % cap;
@@ -206,22 +197,19 @@ static unsigned char *stage_hm_row(sl_spatial_stage_t *st, int y) {
     return st->hm_ring + (size_t)stage_hm_slot(st, y) * (size_t)st->width;
 }
 
+/* Sliding-window horizontal box blur: O(w) per row instead of O(w*(2r+1)). */
 static void stage_hblur(sl_spatial_stage_t *st, const unsigned char *src, unsigned char *dst) {
-    int x, i, r = st->radius, w = st->width, win = st->win;
-    for (x = 0; x < w; x++) {
-        int sum = 0;
-        for (i = -r; i <= r; i++) sum += src[iclamp(x + i, 0, w - 1)];
-        dst[x] = (uint8_t)(sum / win);
+    int x, i, r = st->radius, w = st->width;
+    uint64_t M = st->dM;
+    int s = st->ds;
+    int sum = 0;
+    for (i = -r; i <= r; i++) sum += src[iclamp(i, 0, w - 1)];
+    dst[0] = (uint8_t)((sum * M) >> s);
+    for (x = 1; x < w; x++) {
+        sum -= src[iclamp(x - 1 - r, 0, w - 1)];
+        sum += src[iclamp(x + r, 0, w - 1)];
+        dst[x] = (uint8_t)((sum * M) >> s);
     }
-}
-
-static uint8_t stage_vblur_at(sl_spatial_stage_t *st, int y, int x) {
-    int i, sum = 0, r = st->radius, win = st->win;
-    for (i = -r; i <= r; i++) {
-        int yy = iclamp(y + i, 0, st->height - 1);
-        sum += stage_hm_row(st, yy)[x];
-    }
-    return (uint8_t)(sum / win);
 }
 
 static void stage_compute_mask_row(sl_spatial_stage_t *st, const unsigned char *rgb, unsigned char *mask) {
@@ -241,16 +229,30 @@ static void stage_compute_mask_row(sl_spatial_stage_t *st, const unsigned char *
     }
 }
 
+/* Vertical blur via per-column accumulators updated row by row: each output
+ * row costs O(w), not O(w*(2r+1)). Window rows are resolved once per row. */
 static void stage_apply_row(sl_spatial_stage_t *st, int y, unsigned char *rgb) {
-    int x, w = st->width;
-    for (x = 0; x < w; x++) {
-        uint8_t mv = stage_vblur_at(st, y, x);
-        int add = fx_to_int(fx_mul(st->intensity, fx_from_int(mv)));
-        if (add == 0) continue;
-        if (st->mode == 0) {
+    int x, k, r = st->radius, w = st->width, win = st->win;
+    uint64_t M = st->dM;
+    int s = st->ds;
+    const unsigned char *rows[win]; /* VLA: one pointer per window row */
+    for (k = 0; k < win; k++)
+        rows[k] = stage_hm_row(st, iclamp(y - r + k, 0, st->height - 1));
+    if (st->mode == 0) {
+        for (x = 0; x < w; x++) {
+            int sum = rows[0][x];
+            for (k = 1; k < win; k++) sum += rows[k][x];
+            int add = fx_to_int(fx_mul(st->intensity, fx_from_int((uint8_t)((sum * M) >> s))));
+            if (add == 0) continue;
             rgb[3*x+0] = (uint8_t)iclamp(rgb[3*x+0] + add, 0, 255);
             rgb[3*x+1] = (uint8_t)iclamp(rgb[3*x+1] + (add >> 2), 0, 255);
-        } else {
+        }
+    } else {
+        for (x = 0; x < w; x++) {
+            int sum = rows[0][x];
+            for (k = 1; k < win; k++) sum += rows[k][x];
+            int add = fx_to_int(fx_mul(st->intensity, fx_from_int((uint8_t)((sum * M) >> s))));
+            if (add == 0) continue;
             rgb[3*x+0] = (uint8_t)iclamp(rgb[3*x+0] + add, 0, 255);
             rgb[3*x+1] = (uint8_t)iclamp(rgb[3*x+1] + add, 0, 255);
             rgb[3*x+2] = (uint8_t)iclamp(rgb[3*x+2] + add, 0, 255);
@@ -322,38 +324,39 @@ static int stage_init_mem(sl_spatial_stage_t *st, int width, int height, int rad
     memset(st->rgb_ring, 0, rgb_bytes);
     memset(st->hm_ring, 0, hm_bytes);
     memset(st->hm_scratch, 0, scratch_bytes);
-    st->peak = rgb_bytes + hm_bytes + scratch_bytes;
+    fx_divrec((uint32_t)st->win, (uint32_t)(255u * (unsigned)st->win), &st->dM, &st->ds);
     return 0;
 }
 
 /* ---- stream ---- */
 
 void sl_film_grain_row(const sl_profile_t *p, int y, unsigned char *px, int w, uint32_t seed) {
-    int x, gs;
+    int x, xb, gs;
     fx_t intensity = p->grain_intensity;
     if (intensity <= 0) return;
     gs = fx_to_int(p->grain_size);
     if (gs < 1) gs = 1;
-    for (x = 0; x < w; x++) {
-        int i = x;
-        int l = (px[3*i]*77 + px[3*i+1]*150 + px[3*i+2]*29) >> 8;
-        int wgt = 255 - abs(2 * l - 255);
-        /* deterministic per absolute coordinate */
-        uint32_t h = (uint32_t)(x / gs) * 73856093u ^ (uint32_t)(y / gs) * 19349663u ^ seed;
+    uint32_t gy = (uint32_t)(y / gs) * 19349663u ^ seed;
+    /* one hash per grain cell: all pixels of a cell share the same nz */
+    for (xb = 0; xb < w; xb += gs) {
+        uint32_t h = (uint32_t)(xb / gs) * 73856093u ^ gy;
         h ^= h >> 16; h *= 0x7feb352dU; h ^= h >> 15; h *= 0x846ca68bU; h ^= h >> 16;
-        {
-            int nz = (int)(h & 0xFF) - 128;
-            int amt = (int)(((int64_t)fx_to_int(fx_mul(intensity, fx_from_int(wgt))) * nz) / 255);
+        int nz = (int)(h & 0xFF) - 128;
+        int xe = xb + gs < w ? xb + gs : w;
+        for (x = xb; x < xe; x++) {
+            int l = (px[3*x]*77 + px[3*x+1]*150 + px[3*x+2]*29) >> 8;
+            int wgt = 255 - abs(2 * l - 255);
+            int amt = (int)(((int64_t)((intensity * wgt) >> 16) * nz) / 255);
             if (amt == 0) continue;
-            px[3*i+0] = (uint8_t)iclamp(px[3*i+0] + amt, 0, 255);
-            px[3*i+1] = (uint8_t)iclamp(px[3*i+1] + amt, 0, 255);
-            px[3*i+2] = (uint8_t)iclamp(px[3*i+2] + amt, 0, 255);
+            px[3*x+0] = (uint8_t)iclamp(px[3*x+0] + amt, 0, 255);
+            px[3*x+1] = (uint8_t)iclamp(px[3*x+1] + amt, 0, 255);
+            px[3*x+2] = (uint8_t)iclamp(px[3*x+2] + amt, 0, 255);
         }
     }
 }
 
 static int stream_emit_final(sl_film_stream_t *s, int y, unsigned char *rgb) {
-    if (s->has_grain) sl_film_grain_row(s->film.p, y, rgb, s->width, s->seed);
+    if (s->has_grain) sl_film_grain_row(s->film->p, y, rgb, s->width, s->seed);
     if (s->emit(y, rgb, s->width, s->user) != 0) { s->error = 1; return -1; }
     return 0;
 }
@@ -411,8 +414,7 @@ sl_film_stream_t *sl_film_stream_init(void *mem, size_t bytes, int width, int he
     end = (unsigned char *)mem + bytes;
     s->width = width;
     s->height = height;
-    s->film = *film;
-    s->has_film = 1;
+    s->film = film;
     s->seed = seed;
     s->emit = emit;
     s->user = user;
@@ -457,15 +459,18 @@ int sl_film_stream_push(sl_film_stream_t *s, int y, const unsigned char *rgb, in
     if (!s || !rgb || width != s->width) return -1;
     if (s->error || s->finished) return -1;
     if (y < 0 || y >= s->height) return -1;
-    /* per-pixel film to scratch */
-    for (x = 0; x < width; x++) {
-        fx_t r = sl_srgb8_to_linear(rgb[x*3+0]);
-        fx_t g = sl_srgb8_to_linear(rgb[x*3+1]);
-        fx_t b = sl_srgb8_to_linear(rgb[x*3+2]);
-        sl_film_pixel(&s->film, &r, &g, &b);
-        s->row_scratch[x*3+0] = sl_linear_to_srgb8(r);
-        s->row_scratch[x*3+1] = sl_linear_to_srgb8(g);
-        s->row_scratch[x*3+2] = sl_linear_to_srgb8(b);
+    /* per-pixel film to scratch: fused decode+WB via the baked table */
+    {
+        const fx_t *wb = s->film->wb;
+        for (x = 0; x < width; x++) {
+            fx_t r = wb[rgb[x*3+0]];
+            fx_t g = wb[256 + rgb[x*3+1]];
+            fx_t b = wb[512 + rgb[x*3+2]];
+            film_core(s->film, &r, &g, &b);
+            s->row_scratch[x*3+0] = sl_linear_to_srgb8(r);
+            s->row_scratch[x*3+1] = sl_linear_to_srgb8(g);
+            s->row_scratch[x*3+2] = sl_linear_to_srgb8(b);
+        }
     }
     if (s->has_halation) {
         if (stage_push(&s->hal, y, s->row_scratch, width) != 0) { s->error = 1; return -1; }

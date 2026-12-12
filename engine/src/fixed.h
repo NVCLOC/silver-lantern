@@ -40,4 +40,16 @@ static inline fx_t fx_lut_lookup(const fx_t *lut, int n, fx_t x) {
     return lut[i] + fx_mul(lut[i + 1] - lut[i], frac);
 }
 
+/* Exact integer division by a runtime divisor d over the range 0..N:
+ * precompute M and s so that (n*M)>>s == n/d for every 0 <= n <= N.
+ * The loop guarantees N*(d-1) < 2^s, which makes the magic exact. */
+static inline void fx_divrec(uint32_t d, uint32_t N, uint64_t *Mout, int *sout) {
+    uint64_t M; int s = 0;
+    while ((uint64_t)N * (d - 1u) >= ((uint64_t)1 << s)) s++;
+    M = ((uint64_t)1 << s) / d;
+    if (((uint64_t)1 << s) % d) M++;        /* M = ceil(2^s / d) */
+    *Mout = M;
+    *sout = s;
+}
+
 #endif /* SL_FIXED_H */
