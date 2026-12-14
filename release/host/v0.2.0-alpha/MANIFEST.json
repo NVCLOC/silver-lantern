@@ -1,5 +1,5 @@
 {
-  "build_time_utc": "2026-12-08T19:12:47Z",
+  "build_time_utc": "2026-12-12T15:50:54Z",
   "capability_boundary": {
     "unverified_camera_features": "No [FEAT]/[PHOTO] camera runtime claims for this host release. Camera execution is limited to documented volatile experiments; normal shooting/runtime integration is unverified.",
     "working_host_features": "See docs/CAPABILITIES.md; host engine CLI, profiles, and tests validated on host."
@@ -10,8 +10,8 @@
       "name": "meta:BUILD_INFO.json",
       "notes": "Build environment and reproducibility metadata.",
       "path": "BUILD_INFO.json",
-      "sha256": "e45be5b7f3526562dd78c5b18861feb764bcee164433975a0164d394a03a5a82",
-      "size_bytes": 1050,
+      "sha256": "11efe10812c9776e23317de2ef54bab1c2e05c9bb8049350b79bd02722a2e8e9",
+      "size_bytes": 1053,
       "status": "informational"
     },
     {
@@ -28,8 +28,8 @@
       "name": "doc:README.md",
       "notes": "Documentation included in release package.",
       "path": "README.md",
-      "sha256": "d0d8a20e791c5c6f1bdd027be87428c9286acd5ccafe1e21fd86d25b3865dce4",
-      "size_bytes": 10856,
+      "sha256": "295f479df0f397655eff425c22434dc651780ce38e7538f4a369b35431ee8c1e",
+      "size_bytes": 11295,
       "status": "informational"
     },
     {
@@ -37,8 +37,8 @@
       "name": "doc:THIRD_PARTY_LICENSES.md",
       "notes": "Documentation included in release package.",
       "path": "THIRD_PARTY_LICENSES.md",
-      "sha256": "ca22993146d5d8af26129e2787661957a07167070730b01cad839375474b0968",
-      "size_bytes": 2333,
+      "sha256": "8176a1756e164875e3f681691f59cbbb102e68bba6a15fa2fd79fc0131d4f627",
+      "size_bytes": 2422,
       "status": "informational"
     },
     {
@@ -55,8 +55,8 @@
       "name": "sl",
       "notes": "Built from engine/ via make; host-only executable.",
       "path": "bin/sl",
-      "sha256": "aa0f8a0d1f9e845e0b295b4674839c8769dd4a96eed2f86fb59834a4ba187fa0",
-      "size_bytes": 134336,
+      "sha256": "25d00ea01db3d1714fb7445c7779ad8855b0e8a95e566609873f1a74d665d7b4",
+      "size_bytes": 134400,
       "status": "working-host"
     },
     {
@@ -64,8 +64,8 @@
       "name": "slsim",
       "notes": "Built from engine/ via make; host-only executable.",
       "path": "bin/slsim",
-      "sha256": "a0517fb7ae3bc3a2205ee229f4539e721d5f515bf2ae997879bb3da9a26e1263",
-      "size_bytes": 138872,
+      "sha256": "ca8999e1b61a4cf3559f0b5c537ceecfa4d30657e3d0786efc4311f1ae8f99fd",
+      "size_bytes": 138944,
       "status": "working-host"
     },
     {
@@ -73,7 +73,7 @@
       "name": "doc:CAPABILITIES.md",
       "notes": "Documentation included in release package.",
       "path": "docs/CAPABILITIES.md",
-      "sha256": "1b0efc583beccf2edee9632ea3ba8b3e6f99595bcaacc238595fff565f4ec815",
+      "sha256": "f7757fe3b4793e6c340f25befe780be27f1f7eb99891ab1e9ccbec1ba3e50895",
       "size_bytes": 6931,
       "status": "informational"
     },
@@ -82,7 +82,7 @@
       "name": "doc:HOST_RELEASE.md",
       "notes": "Documentation included in release package.",
       "path": "docs/HOST_RELEASE.md",
-      "sha256": "48c24f91b206656d0ed840542c49ece76acaed13b33b3357933d1b46844bc820",
+      "sha256": "7074edabea2c92b0efd6a4ae6a83f593b6f026227ac6093e0685400de1b4190c",
       "size_bytes": 2889,
       "status": "informational"
     },
@@ -384,7 +384,7 @@
       "status": "working-host"
     }
   ],
-  "git_commit": "67d96c862aba3238a31b90700140915af6c59e3d",
+  "git_commit": "b78908de3881156f630606c64aa4b492b1a25a77",
   "host_only": true,
   "platform": "linux-x86_64",
   "product": "silver-lantern",
